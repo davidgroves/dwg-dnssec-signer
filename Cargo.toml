@@ -1,6 +1,6 @@
 [package]
 name = "dwg-dnssec-signer"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.89"
 description = "Memory-bounded DNSSEC zone signer for very large zones"
@@ -10,6 +10,22 @@ repository = "https://github.com/davidgroves/dwg-dnssec-signer"
 homepage = "https://github.com/davidgroves/dwg-dnssec-signer"
 readme = "README.md"
 default-run = "dwg-dnssec-signer"
+# Allowlist for crates.io (overrides exclude). Leading `/` anchors to the
+# package root so LICENSE/README under tmp/ cannot match. README still links
+# to DEVELOPMENT/NOTES.
+include = [
+    "/src/**",
+    "/tests/**",
+    "/benches/**",
+    "/build.rs",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+    "/README.md",
+    "/DEVELOPMENT.md",
+    "/NOTES.md",
+]
 # CLI `--version` comes from build.rs (git tag or commit), not this field alone.
 
 [lib]

@@ -22,17 +22,22 @@ Agent conventions: [AGENTS.md](AGENTS.md).
 
 ## Install
 
-Release tags (`v0.1.0`, …) publish GitHub Release binaries and a multi-arch
-container via Actions:
+Release tags (`v0.1.0`, …) publish to crates.io, attach GitHub Release binaries,
+and push a multi-arch container via Actions. Bump `version` in `Cargo.toml` to
+match the tag (without the leading `v`) before tagging.
 
 | Artifact | Notes |
 |----------|--------|
+| crates.io | `cargo install dwg-dnssec-signer --locked` (needs Rust 1.89+, C toolchain + Make) |
 | `dwg-dnssec-signer-linux-x86_64.tar.gz` | glibc, x86_64 |
 | `dwg-dnssec-signer-linux-aarch64.tar.gz` | glibc, aarch64 (native ARM runners) |
 | `dwg-dnssec-signer-macos-aarch64.tar.gz` | Apple Silicon |
 | `ghcr.io/davidgroves/dwg-dnssec-signer` | distroless/cc, `linux/amd64` + `linux/arm64` |
 
 ```bash
+# From crates.io (source build)
+cargo install dwg-dnssec-signer --locked
+
 # Binary (example)
 curl -fsSL -o signer.tgz \
   https://github.com/davidgroves/dwg-dnssec-signer/releases/latest/download/dwg-dnssec-signer-linux-x86_64.tar.gz
@@ -70,10 +75,16 @@ The AArch64 parser uses NEON for full 16-byte blocks, with a portable fallback.
 Native Mac and Pi performance and RSS are **unverified**; see
 [DEVELOPMENT.md](DEVELOPMENT.md) for the device checks.
 
-To cut a release: push an annotated or lightweight tag matching `v*.*.*`
-(for example `git tag v0.1.0 && git push origin v0.1.0`). The Release workflow
-builds the three binaries, pushes the distroless image to GHCR, and creates the
-GitHub Release.
+To cut a release: set `Cargo.toml` `version` to `X.Y.Z`, then push a tag
+`vX.Y.Z` (for example `git tag v0.1.0 && git push origin v0.1.0`). The Release
+workflow publishes crates.io, builds the three binaries, pushes the distroless
+image to GHCR, and creates the GitHub Release.
+
+crates.io auth: set repository secret `CARGO_REGISTRY_TOKEN` for the first
+publish (API token from crates.io). After that crate exists, prefer Trusted
+Publishing on crates.io for workflow `release.yml` (owner
+`davidgroves`, repo `dwg-dnssec-signer`); the job then uses OIDC and the secret
+is optional.
 
 ## Quick start
 
