@@ -581,3 +581,31 @@ insecure.example.com. 172800 IN NS insecure.example.com.
         assert_eq!(cut_bitmaps, if opt_out { 1 } else { 2 }, "opt_out={opt_out}\n{signed}");
     }
 }
+
+#[test]
+fn missing_input_names_the_path() {
+    let dir = tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, &keys).unwrap();
+    let missing = dir.path().join("no-such.zone");
+    let out = Command::cargo_bin("dwg-dnssec-signer")
+        .unwrap()
+        .args(["sign", "--zone", "example.com.", "--input"])
+        .arg(&missing)
+        .arg("--output")
+        .arg(dir.path().join("out.signed"))
+        .arg("--key-dir")
+        .arg(&keys)
+        .arg("--tmpdir")
+        .arg(dir.path().join("tmp"))
+        .arg("--start-clean")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(missing.to_str().unwrap()),
+        "stderr should name the missing input:\n{err}"
+    );
+}

@@ -332,8 +332,8 @@ pub struct KeygenArgs {
     #[arg(long, default_value_t = 2048)]
     pub bits: u32,
 
-    /// Output directory
-    #[arg(long, default_value = ".")]
+    /// Directory for the new key pair (created if missing)
+    #[arg(long = "out-dir", visible_alias = "key-dir", default_value = ".")]
     pub out_dir: PathBuf,
 }
 

@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 static CPU_PER_CORE: AtomicBool = AtomicBool::new(false);
 /// Set false on Progress drop so the TUI driver thread exits.
 static TUI_ALIVE: AtomicBool = AtomicBool::new(false);
+/// Fixed TUI repaint cadence (key toggles still repaint immediately).
+const TUI_REFRESH: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressMode {
@@ -193,7 +195,7 @@ impl Progress {
         let interval = match mode {
             ProgressMode::Status => Duration::from_millis(250),
             ProgressMode::Line => Duration::from_millis(1000),
-            ProgressMode::Tui => Duration::from_millis(200),
+            ProgressMode::Tui => TUI_REFRESH,
             ProgressMode::Off => Duration::from_secs(3600),
         };
         let phases: Vec<PhaseRow> = phase_names
@@ -477,12 +479,11 @@ impl Progress {
         let Ok(mut inner) = tui.inner.lock() else {
             return;
         };
+        // The driver thread repaints on a fixed cadence; only publish state here.
         inner.paint.phases = self.phases.clone();
         inner.paint.activities = self.activities.iter().map(|(_, m)| m.clone()).collect();
         inner.paint.started = self.started;
         inner.paint.phase_started = self.phase_started;
-        inner.cpu.sample();
-        render_tui(&mut inner);
     }
 }
 
@@ -721,8 +722,10 @@ fn start_tui_driver(inner: Arc<Mutex<TuiInner>>) {
         .spawn(move || {
             use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
             let mut last_toggle = Instant::now() - Duration::from_secs(1);
+            let mut next_render = Instant::now();
             while TUI_ALIVE.load(Ordering::Relaxed) {
-                match crossterm::event::poll(Duration::from_millis(200)) {
+                let timeout = next_render.saturating_duration_since(Instant::now());
+                match crossterm::event::poll(timeout) {
                     Ok(true) => match crossterm::event::read() {
                         Ok(Event::Key(key)) => {
                             if key.kind == KeyEventKind::Repeat {
@@ -767,6 +770,7 @@ fn start_tui_driver(inner: Arc<Mutex<TuiInner>>) {
                             g.cpu.sample();
                             render_tui(&mut g);
                         }
+                        next_render = Instant::now() + TUI_REFRESH;
                     }
                     Err(_) => break,
                 }

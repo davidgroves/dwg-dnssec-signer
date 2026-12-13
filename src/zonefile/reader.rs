@@ -85,7 +85,10 @@ impl ZoneReader {
         on_progress: &mut dyn FnMut(u64, u64),
     ) -> Result<()> {
         let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let total = file.metadata()?.len();
+        let total = file
+            .metadata()
+            .with_context(|| format!("stat {}", path.display()))?
+            .len();
         let base = path.parent().unwrap_or(Path::new(".")).to_owned();
         let mut state = ParseState::new(&self.config.apex, base);
         state.cancelled = self.cancelled.clone();
@@ -188,7 +191,9 @@ impl ZoneReader {
         spill_notify: Arc<dyn Fn(SpillEvent) + Send + Sync>,
         on_progress: &(dyn Fn(u64, u64) + Send + Sync),
     ) -> Result<(u64, ParseSortParts)> {
-        let len = std::fs::metadata(path)?.len();
+        let len = std::fs::metadata(path)
+            .with_context(|| format!("opening {}", path.display()))?
+            .len();
         let target = budget.sort_arena_target();
         let chunk = self.config.chunk_size.max(1);
         let workers = self
@@ -220,7 +225,8 @@ impl ZoneReader {
                 on_progress(0, len);
                 let results = run_workers(workers, |i| {
                     let dir = spill_dir.join(format!("shard-{i}"));
-                    std::fs::create_dir_all(&dir)?;
+                    std::fs::create_dir_all(&dir)
+                        .with_context(|| format!("creating {}", dir.display()))?;
                     let mut arena = SortArena::with_capacity(shard_cap, dir, direct_io);
                     let mut count = 0;
                     let mut bytes = 0;
@@ -245,9 +251,13 @@ impl ZoneReader {
                     let (paths, estimate) = arena.finish_runs(&mut notify)?;
                     Ok((paths, estimate, count))
                 })?;
+                let end_len = std::fs::metadata(path)
+                    .with_context(|| format!("stat {}", path.display()))?
+                    .len();
                 ensure!(
-                    done.into_inner() == len && std::fs::metadata(path)?.len() == len,
-                    "zone size changed during parallel parse"
+                    done.into_inner() == len && end_len == len,
+                    "zone size changed during parallel parse of {}",
+                    path.display()
                 );
                 let mut paths = Vec::new();
                 let mut owner_estimate = 0;
@@ -323,10 +333,11 @@ fn visit_range(
     width: u64,
     visit: &mut dyn FnMut(&[u8]) -> Result<bool>,
 ) -> Result<bool> {
-    let mut file = File::open(path)?;
+    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let end = start.saturating_add(width).min(len);
     let mut pos = start.saturating_sub(1);
-    file.seek(SeekFrom::Start(pos))?;
+    file.seek(SeekFrom::Start(pos))
+        .with_context(|| format!("seeking {}", path.display()))?;
     let mut input = BufReader::with_capacity(READ_BUFFER, file);
     let mut line = Vec::with_capacity(256);
     while pos < end {

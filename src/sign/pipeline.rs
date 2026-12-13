@@ -583,7 +583,10 @@ impl SignPipeline {
             .expect("apex is processed before any denial record is built")
     }
 
-    pub fn run(&mut self) -> Result<SignStats> {
+    /// Runs parse through write. Returns progress still open so the CLI can
+    /// drive the trailing `finalize` phase (sync / publish / spill cleanup)
+    /// before tearing down the TUI and printing `--stats`.
+    pub fn run(&mut self) -> Result<(SignStats, Progress)> {
         self.apex_ttls.take();
         let mut stats = SignStats::default();
         stats.input = absolute_path(&self.cfg.input);
@@ -628,6 +631,8 @@ impl SignPipeline {
             }
             phase_names.push("write file");
         }
+        // sync / publish / tmp cleanup run in the CLI after this returns.
+        phase_names.push("finalize");
         let progress = Progress::new(self.cfg.progress_mode, &phase_names);
         let apex_key = encode_sort_key(&self.cfg.zone, &self.cfg.zone).context("apex sort key")?;
 
@@ -1114,7 +1119,8 @@ impl SignPipeline {
             stats.rrsets_signed > 0 && stats.rrsets_signed == window.signed_count() + extra,
             "incomplete signature output"
         );
-        Ok(stats)
+        // Leave `finalize` pending for the CLI (sync, publish, tmp cleanup).
+        Ok((stats, progress))
     }
 
     /// Prepare, sign, and emit the NSEC3 chain in order (parallel signing via
