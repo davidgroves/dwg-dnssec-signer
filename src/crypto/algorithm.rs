@@ -1,4 +1,5 @@
 use anyhow::{bail, Result};
+use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -51,6 +52,15 @@ impl Algorithm {
         })
     }
 
+    /// CLI / config parse: DNS number (`13`) or mnemonic (`ecdsap256sha256`).
+    pub fn parse_cli(s: &str) -> Result<Self> {
+        let s = s.trim();
+        if let Ok(n) = s.parse::<u8>() {
+            return Self::from_number(n);
+        }
+        Self::from_mnemonic(s)
+    }
+
     pub fn signature_len(self) -> usize {
         match self {
             Self::Rsasha256 => 0, // depends on key size
@@ -60,5 +70,29 @@ impl Algorithm {
             Self::Ed448 => 114,
             Self::Mldsa44 => 2420,
         }
+    }
+}
+
+impl FromStr for Algorithm {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Self::parse_cli(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_accepts_number_and_name() {
+        assert_eq!(Algorithm::parse_cli("13").unwrap(), Algorithm::Ecdsap256sha256);
+        assert_eq!(
+            Algorithm::parse_cli("ecdsap256sha256").unwrap(),
+            Algorithm::Ecdsap256sha256
+        );
+        assert_eq!(Algorithm::parse_cli("18").unwrap(), Algorithm::Mldsa44);
+        assert!(Algorithm::parse_cli("7").is_err());
     }
 }

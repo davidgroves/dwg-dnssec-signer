@@ -9,6 +9,8 @@ pub mod workdir;
 
 pub use workdir::WorkDir;
 
+use crate::crypto::algorithm::Algorithm;
+use crate::crypto::ds::DigestType;
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -318,9 +320,9 @@ pub struct KeygenArgs {
     #[arg(long)]
     pub zone: String,
 
-    /// Algorithm
-    #[arg(long, value_enum)]
-    pub algorithm: AlgorithmArg,
+    /// Algorithm name or number (8, 13, 14, 15, 16, 18)
+    #[arg(long, value_name = "NAME|NUM")]
+    pub algorithm: Algorithm,
 
     /// Key role
     #[arg(long, value_enum, default_value_t = KeyRole::Zsk)]
@@ -341,9 +343,9 @@ pub struct DsArgs {
     #[arg(long)]
     pub key: PathBuf,
 
-    /// Digest algorithm
-    #[arg(long, value_enum, default_value_t = DigestArg::Sha256)]
-    pub digest: DigestArg,
+    /// Digest name or number (2=SHA-256, 4=SHA-384)
+    #[arg(long, value_name = "NAME|NUM", default_value = "sha256")]
+    pub digest: DigestType,
 
     /// Also print CDS
     #[arg(long, default_value_t = false)]
@@ -386,24 +388,8 @@ pub enum ZonemdHash {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum AlgorithmArg {
-    Rsasha256,
-    Ecdsap256sha256,
-    Ecdsap384sha384,
-    Ed25519,
-    Ed448,
-    Mldsa44,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum KeyRole {
     Zsk,
     Ksk,
     Csk,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum DigestArg {
-    Sha256,
-    Sha384,
 }

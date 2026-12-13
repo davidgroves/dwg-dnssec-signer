@@ -324,7 +324,7 @@ fn keygen_mldsa44_and_ds() {
             "--zone",
             "example.com.",
             "--algorithm",
-            "mldsa44",
+            "18",
             "--role",
             "ksk",
             "--out-dir",
@@ -344,7 +344,7 @@ fn keygen_mldsa44_and_ds() {
 
     Command::cargo_bin("dwg-dnssec-signer")
         .unwrap()
-        .args(["ds", "--key", &base, "--digest", "sha256", "--cds", "--cdnskey"])
+        .args(["ds", "--key", &base, "--digest", "2", "--cds", "--cdnskey"])
         .assert()
         .success();
 }
