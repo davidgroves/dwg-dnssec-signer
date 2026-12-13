@@ -27,8 +27,8 @@ fn sha1_matches_reference_crate() {
 fn mldsa44_draft_seed_keytag() {
     // draft-westerbaan-dnssec-mldsa-04 §6 seed
     let dir = tempdir().unwrap();
-    let seed = hex::decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
-        .unwrap();
+    let seed =
+        hex::decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f").unwrap();
     // Write a BIND key pair from the seed via aws-lc
     use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair, ML_DSA_44_SIGNING};
     use base64::Engine;
@@ -67,9 +67,7 @@ fn mldsa44_draft_seed_keytag() {
     .unwrap();
     std::fs::write(
         format!("{}.private", base.display()),
-        format!(
-            "Private-key-format: v1.3\nAlgorithm: 18 (MLDSA44)\nPrivateKey: {b64seed}\n"
-        ),
+        format!("Private-key-format: v1.3\nAlgorithm: 18 (MLDSA44)\nPrivateKey: {b64seed}\n"),
     )
     .unwrap();
     let key = load_key_pair(&base).unwrap();

@@ -87,7 +87,10 @@ mod tests {
 
     #[test]
     fn parse_cli_accepts_number_and_name() {
-        assert_eq!(Algorithm::parse_cli("13").unwrap(), Algorithm::Ecdsap256sha256);
+        assert_eq!(
+            Algorithm::parse_cli("13").unwrap(),
+            Algorithm::Ecdsap256sha256
+        );
         assert_eq!(
             Algorithm::parse_cli("ecdsap256sha256").unwrap(),
             Algorithm::Ecdsap256sha256

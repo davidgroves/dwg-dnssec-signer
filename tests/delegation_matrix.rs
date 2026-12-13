@@ -171,10 +171,22 @@ struct Cfg {
 
 impl Cfg {
     fn nsec() -> Self {
-        Self { denial: "nsec", opt_out: false, salt: "", iters: 0, threads: "1", zonemd: false, split_keys: false }
+        Self {
+            denial: "nsec",
+            opt_out: false,
+            salt: "",
+            iters: 0,
+            threads: "1",
+            zonemd: false,
+            split_keys: false,
+        }
     }
     fn nsec3(opt_out: bool) -> Self {
-        Self { denial: "nsec3", opt_out, ..Self::nsec() }
+        Self {
+            denial: "nsec3",
+            opt_out,
+            ..Self::nsec()
+        }
     }
     fn threads(mut self, t: &'static str) -> Self {
         self.threads = t;
@@ -196,7 +208,13 @@ impl Cfg {
     fn label(&self) -> String {
         format!(
             "{} optout={} salt={} iters={} threads={} zonemd={} split={}",
-            self.denial, self.opt_out, self.salt, self.iters, self.threads, self.zonemd, self.split_keys
+            self.denial,
+            self.opt_out,
+            self.salt,
+            self.iters,
+            self.threads,
+            self.zonemd,
+            self.split_keys
         )
     }
 }
@@ -246,7 +264,10 @@ fn expected_nsec(cfg: &Cfg) -> BTreeMap<String, BTreeSet<String>> {
     if cfg.zonemd {
         apex.push("ZONEMD");
     }
-    m.insert(ZONE.to_string(), apex.iter().map(|s| s.to_string()).collect());
+    m.insert(
+        ZONE.to_string(),
+        apex.iter().map(|s| s.to_string()).collect(),
+    );
     for en in table() {
         let types: Vec<&str> = match en.kind {
             Kind::Auth => en.types.iter().copied().chain(["RRSIG", "NSEC"]).collect(),
@@ -280,7 +301,13 @@ fn keygen(dir: &Path, split: bool) -> PathBuf {
         Command::cargo_bin("dwg-dnssec-signer")
             .unwrap()
             .args([
-                "keygen", "--zone", ZONE, "--algorithm", "ecdsap256sha256", "--role", role,
+                "keygen",
+                "--zone",
+                ZONE,
+                "--algorithm",
+                "ecdsap256sha256",
+                "--role",
+                role,
                 "--out-dir",
             ])
             .arg(&keys)
@@ -308,8 +335,16 @@ fn sign_with_stderr(
     let _ = fs::remove_dir_all(&tmp);
     let mut cmd = Command::cargo_bin("dwg-dnssec-signer").unwrap();
     cmd.args([
-        "sign", "--zone", ZONE, "--denial", cfg.denial, "--memory-limit", "64M", "--threads",
-        cfg.threads, "--quiet",
+        "sign",
+        "--zone",
+        ZONE,
+        "--denial",
+        cfg.denial,
+        "--memory-limit",
+        "64M",
+        "--threads",
+        cfg.threads,
+        "--quiet",
     ]);
     if cfg.denial == "nsec3" {
         if cfg.opt_out {
@@ -324,7 +359,8 @@ fn sign_with_stderr(
         cmd.args(["--zonemd", "sha384"]);
     }
     cmd.args(extra);
-    let result = cmd.arg("--input")
+    let result = cmd
+        .arg("--input")
         .arg(&input)
         .arg("--output")
         .arg(&out)
@@ -334,7 +370,10 @@ fn sign_with_stderr(
         .arg(&tmp)
         .assert()
         .success();
-    (out, String::from_utf8_lossy(&result.get_output().stderr).into_owned())
+    (
+        out,
+        String::from_utf8_lossy(&result.get_output().stderr).into_owned(),
+    )
 }
 
 fn run_verify(path: &Path) -> (bool, String) {
@@ -410,14 +449,23 @@ fn denial_records(signed: &str, rtype: &str) -> BTreeMap<String, BTreeSet<String
             (label, f[9..].iter().map(|s| s.to_string()).collect())
         } else {
             // owner ttl IN NSEC next types...
-            (f[0].to_string(), f[5..].iter().map(|s| s.to_string()).collect())
+            (
+                f[0].to_string(),
+                f[5..].iter().map(|s| s.to_string()).collect(),
+            )
         };
-        assert!(m.insert(owner, types).is_none(), "duplicate {rtype}: {line}");
+        assert!(
+            m.insert(owner, types).is_none(),
+            "duplicate {rtype}: {line}"
+        );
     }
     m
 }
 
-fn diff(want: &BTreeMap<String, BTreeSet<String>>, have: &BTreeMap<String, BTreeSet<String>>) -> String {
+fn diff(
+    want: &BTreeMap<String, BTreeSet<String>>,
+    have: &BTreeMap<String, BTreeSet<String>>,
+) -> String {
     let mut out = String::new();
     for (k, v) in want {
         match have.get(k) {
@@ -456,7 +504,11 @@ fn check_kitchen(dir: &Path, cfg: &Cfg, extra: &[&str]) -> PathBuf {
     assert_verify_ok(&out, &what);
 
     let signed = fs::read_to_string(&out).unwrap();
-    if cfg.zonemd || extra.windows(2).any(|args| args == ["--order", "canonical"]) {
+    if cfg.zonemd
+        || extra
+            .windows(2)
+            .any(|args| args == ["--order", "canonical"])
+    {
         assert_canonical_owners(&signed);
     }
     let (rtype, want) = if cfg.denial == "nsec3" {
@@ -466,10 +518,15 @@ fn check_kitchen(dir: &Path, cfg: &Cfg, extra: &[&str]) -> PathBuf {
     };
     let have = denial_records(&signed, rtype);
     let d = diff(&want, &have);
-    assert!(d.is_empty(), "[{what}] {rtype} set differs from hand-written table:\n{d}");
+    assert!(
+        d.is_empty(),
+        "[{what}] {rtype} set differs from hand-written table:\n{d}"
+    );
     if cfg.denial == "nsec3" {
         assert!(
-            !signed.lines().any(|l| l.split_whitespace().nth(3) == Some("NSEC")),
+            !signed
+                .lines()
+                .any(|l| l.split_whitespace().nth(3) == Some("NSEC")),
             "[{what}] stray NSEC in NSEC3 zone"
         );
     }
@@ -480,7 +537,8 @@ fn check_kitchen(dir: &Path, cfg: &Cfg, extra: &[&str]) -> PathBuf {
         if f.len() > 4 && f[3] == "RRSIG" {
             let owner = f[0];
             let covered = f[4];
-            if owner.ends_with(".ins-glue-at-cut.example.com.") || owner == "ins-glue-at-cut.example.com."
+            if owner.ends_with(".ins-glue-at-cut.example.com.")
+                || owner == "ins-glue-at-cut.example.com."
                 || owner == "sec-glue-at-cut.example.com."
                 || owner == "ins-txt-at-cut.example.com."
             {
@@ -498,7 +556,10 @@ fn check_kitchen(dir: &Path, cfg: &Cfg, extra: &[&str]) -> PathBuf {
                 "x.a.example.com.",
                 "below.dn.example.com.",
             ] {
-                assert_ne!(owner, unsigned, "[{what}] signed non-authoritative {unsigned}");
+                assert_ne!(
+                    owner, unsigned,
+                    "[{what}] signed non-authoritative {unsigned}"
+                );
             }
         }
     }
@@ -533,7 +594,9 @@ fn check_kitchen(dir: &Path, cfg: &Cfg, extra: &[&str]) -> PathBuf {
         );
     }
     assert!(
-        !present.iter().any(|(o, _)| o == "deep.sec-plain.example.com."),
+        !present
+            .iter()
+            .any(|(o, _)| o == "deep.sec-plain.example.com."),
         "[{what}] occluded delegation below a cut was emitted"
     );
     bind_verify(&out, &what);
@@ -552,7 +615,11 @@ fn matrix(base: Cfg) {
         let dir = tempdir().unwrap();
         let cfg = base.clone().threads(threads);
         // Tiny segments so even this small zone takes the parallel path.
-        check_kitchen(dir.path(), &cfg, &["--segment-owners", "4", "--segment-bytes", "1K"]);
+        check_kitchen(
+            dir.path(),
+            &cfg,
+            &["--segment-owners", "4", "--segment-bytes", "1K"],
+        );
     }
 }
 
@@ -683,7 +750,10 @@ fn opt_out_stitches_first_included_siblings_across_empty_segments() {
     );
     // Independent base32hex(SHA-1(wire name)), no salt or extra iterations.
     let expected: BTreeMap<String, BTreeSet<String>> = [
-        ("onib9mgub9h0rml3cdf5bgrj59dkjhvk", "NS SOA DNSKEY RRSIG NSEC3PARAM"),
+        (
+            "onib9mgub9h0rml3cdf5bgrj59dkjhvk",
+            "NS SOA DNSKEY RRSIG NSEC3PARAM",
+        ),
         ("gufvra2sfio8rsfp7uo41e8ad1kr41fh", "A RRSIG"), // ns1
         ("lsub1j8pmikl11ulufqo67cnklb8ca5g", ""),        // s
         ("8fi03ambstjg8jcn356l7gltni146snr", ""),        // branch.s
@@ -693,7 +763,12 @@ fn opt_out_stitches_first_included_siblings_across_empty_segments() {
         ("qevv2ie1itgrqdpg59n5qura81g8pva9", "A RRSIG"), // z.branch.w
     ]
     .into_iter()
-    .map(|(hash, types)| (hash.to_string(), types.split_whitespace().map(String::from).collect()))
+    .map(|(hash, types)| {
+        (
+            hash.to_string(),
+            types.split_whitespace().map(String::from).collect(),
+        )
+    })
     .collect();
     let dir = tempdir().unwrap();
     let keys = keygen(dir.path(), false);
@@ -701,9 +776,16 @@ fn opt_out_stitches_first_included_siblings_across_empty_segments() {
         let cfg = Cfg::nsec3(true).threads(threads);
         let out = sign(dir.path(), &keys, &zone, &cfg, &["--segment-owners", "1"]);
         let text = fs::read_to_string(&out).unwrap();
-        assert_eq!(denial_records(&text, "NSEC3"), expected, "threads={threads}");
+        assert_eq!(
+            denial_records(&text, "NSEC3"),
+            expected,
+            "threads={threads}"
+        );
         // Opt-out omits the hashes, not the delegation data.
-        for ns in zone.lines().filter(|line| line.ends_with(" IN NS ns.other.")) {
+        for ns in zone
+            .lines()
+            .filter(|line| line.ends_with(" IN NS ns.other."))
+        {
             assert!(text.lines().any(|line| line == ns), "lost delegation {ns}");
         }
         assert_verify_ok(&out, &cfg.label());
@@ -877,7 +959,9 @@ fn verify_is_order_independent() {
 fn verify_forced_spill_small_budget() {
     let mut z = apex_only();
     for i in 0..4000 {
-        z.push_str(&format!("d{i:05}.example.com. 172800 IN NS ns.elsewhere.net.\n"));
+        z.push_str(&format!(
+            "d{i:05}.example.com. 172800 IN NS ns.elsewhere.net.\n"
+        ));
         z.push_str(&format!("d{i:05}.example.com. 86400 IN {DS_A}\n"));
         z.push_str(&format!("h{i:05}.example.com. 3600 IN A 192.0.2.1\n"));
     }
@@ -894,11 +978,7 @@ fn verify_forced_spill_small_budget() {
         .arg("--start-clean")
         .output()
         .unwrap();
-    assert!(
-        o.status.success(),
-        "{}",
-        String::from_utf8_lossy(&o.stderr)
-    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 // ---------------------------------------------------------------------------
@@ -920,7 +1000,12 @@ fn good(cfg: Cfg) -> Good {
         .lines()
         .map(String::from)
         .collect();
-    Good { _dir: dir, path, lines, cfg }
+    Good {
+        _dir: dir,
+        path,
+        lines,
+        cfg,
+    }
 }
 
 impl Good {
@@ -949,7 +1034,7 @@ fn nsec3_lines_for(lines: &[String], label: &str) -> Vec<usize> {
     lines
         .iter()
         .enumerate()
-        .filter(|(_, l)| l.starts_with(&format!("{label}.")) )
+        .filter(|(_, l)| l.starts_with(&format!("{label}.")))
         .map(|(i, _)| i)
         .collect()
 }
@@ -1035,7 +1120,10 @@ fn verify_catches_missing_rrsig() {
     let err = g.expect_failure("no-rrsig", |lines| {
         lines.retain(|l| !(l.starts_with("mail.example.com.") && is_rec(l, "RRSIG")));
     });
-    assert!(err.contains("mail.example.com.: no valid RRSIG covering A"), "{err}");
+    assert!(
+        err.contains("mail.example.com.: no valid RRSIG covering A"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1069,7 +1157,10 @@ fn verify_catches_tampered_data() {
             }
         }
     });
-    assert!(err.contains("bad RRSIG") && err.contains("web.example.com."), "{err}");
+    assert!(
+        err.contains("bad RRSIG") && err.contains("web.example.com."),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1115,7 +1206,10 @@ fn verify_checks_zonemd_over_unsigned_glue() {
             }
         }
     });
-    assert!(err.contains("ZONEMD") && err.contains("digest mismatch"), "{err}");
+    assert!(
+        err.contains("ZONEMD") && err.contains("digest mismatch"),
+        "{err}"
+    );
 
     // Control: without ZONEMD the same edit is (correctly) not detectable.
     let plain = good(Cfg::nsec3(true));

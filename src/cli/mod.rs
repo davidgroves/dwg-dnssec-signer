@@ -1,5 +1,6 @@
 //! Command-line interface.
 
+pub mod complete;
 pub mod ds;
 pub mod keygen;
 pub mod sign;
@@ -61,11 +62,16 @@ pub const VERSION: &str = env!("DWG_DNSSEC_SIGNER_VERSION");
 #[command(
     name = "dwg-dnssec-signer",
     about = "Memory-bounded DNSSEC zone signer for very large zones",
-    version = VERSION
+    version = VERSION,
+    arg_required_else_help = true
 )]
 pub struct Cli {
+    /// Install bash or zsh completions for the current shell
+    #[arg(long)]
+    pub setup_autocomplete: bool,
+
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 }
 
 #[derive(Debug, Subcommand)]

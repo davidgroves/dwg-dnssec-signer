@@ -37,9 +37,8 @@ impl OwnerBlock {
     pub fn sort_records(&mut self) {
         self.records
             .sort_unstable_by(|a, b| a.rtype.cmp(&b.rtype).then_with(|| a.rdata.cmp(&b.rdata)));
-        self.records.dedup_by(|a, b| {
-            a.rtype == b.rtype && a.rdata == b.rdata
-        });
+        self.records
+            .dedup_by(|a, b| a.rtype == b.rtype && a.rdata == b.rdata);
     }
 
     /// Iterate RRsets as (type, ttl, &[rdata]).
@@ -143,6 +142,13 @@ impl OwnerBlock {
             i += rdlen;
             records.push(RecordRef { rtype, ttl, rdata });
         }
-        Some((OwnerBlock { key, owner, records }, i))
+        Some((
+            OwnerBlock {
+                key,
+                owner,
+                records,
+            },
+            i,
+        ))
     }
 }

@@ -15,13 +15,15 @@ pub struct Ed448Key {
 }
 
 impl Ed448Key {
-    pub fn from_bind(fields: &BTreeMap<String, String>, flags: u16, public_key: &[u8]) -> Result<Self> {
-        let seed = fields
-            .get("PrivateKey")
-            .context("missing PrivateKey")?;
+    pub fn from_bind(
+        fields: &BTreeMap<String, String>,
+        flags: u16,
+        public_key: &[u8],
+    ) -> Result<Self> {
+        let seed = fields.get("PrivateKey").context("missing PrivateKey")?;
         let seed = base64::engine::general_purpose::STANDARD.decode(seed.trim())?;
-        let signing = SigningKey::try_from(seed.as_slice())
-            .map_err(|e| anyhow::anyhow!("Ed448 key: {e}"))?;
+        let signing =
+            SigningKey::try_from(seed.as_slice()).map_err(|e| anyhow::anyhow!("Ed448 key: {e}"))?;
         Ok(Self {
             signing,
             flags,

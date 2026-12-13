@@ -104,7 +104,13 @@ fn low_memory_warning_is_once_per_invocation_before_stats() {
     let cli = || Command::cargo_bin("dwg-dnssec-signer").unwrap();
     cli()
         .args([
-            "keygen", "--zone", "example.com.", "--algorithm", "ed25519", "--role", "csk",
+            "keygen",
+            "--zone",
+            "example.com.",
+            "--algorithm",
+            "ed25519",
+            "--role",
+            "csk",
             "--out-dir",
         ])
         .arg(dir.path())
@@ -123,7 +129,14 @@ fn low_memory_warning_is_once_per_invocation_before_stats() {
     ] {
         for op in ["sign", "verify"] {
             let mut cmd = cli();
-            cmd.args([op, "--zone", "example.com.", "--memory-limit", limit, "--stats"]);
+            cmd.args([
+                op,
+                "--zone",
+                "example.com.",
+                "--memory-limit",
+                limit,
+                "--stats",
+            ]);
             if op == "sign" {
                 cmd.args(["--quiet", "--verify-after", "--key-dir"])
                     .arg(dir.path())
@@ -138,10 +151,17 @@ fn low_memory_warning_is_once_per_invocation_before_stats() {
             let err = String::from_utf8_lossy(&result.get_output().stderr);
             let (before, stats) = err.split_once("[stats]\n").expect("missing TOML stats");
             let prefix = "WARNING: --memory-limit";
-            assert_eq!(before.matches(prefix).count(), usize::from(warn), "{op} {limit}: {err}");
+            assert_eq!(
+                before.matches(prefix).count(),
+                usize::from(warn),
+                "{op} {limit}: {err}"
+            );
             assert!(!stats.contains(prefix), "{op} {limit}: {err}");
             if warn {
-                assert!(before.contains("less than 1 GiB of memory is untested"), "{err}");
+                assert!(
+                    before.contains("less than 1 GiB of memory is untested"),
+                    "{err}"
+                );
             }
             if limit == "1073741823" {
                 assert!(before.contains("1073741823 bytes"), "{err}");
@@ -214,31 +234,56 @@ fn assert_signed_parity(dir: &Path, zone: &Path, extra: &[&str]) {
         Command::cargo_bin("dwg-dnssec-signer")
             .unwrap()
             .args([
-                "sign", "--zone", "example.com.", "--denial", "nsec3", "--nsec3-opt-out",
-                "--memory-limit", "512M", "--threads", threads, "--now", &now,
-                "--verify-after", "--quiet",
+                "sign",
+                "--zone",
+                "example.com.",
+                "--denial",
+                "nsec3",
+                "--nsec3-opt-out",
+                "--memory-limit",
+                "512M",
+                "--threads",
+                threads,
+                "--now",
+                &now,
+                "--verify-after",
+                "--quiet",
             ])
             .args(extra)
-            .arg("--input").arg(zone)
-            .arg("--output").arg(&out)
-            .arg("--key-dir").arg(&keys)
-            .arg("--tmpdir").arg(dir.join(format!("tmp{threads}")))
-            .assert().success();
+            .arg("--input")
+            .arg(zone)
+            .arg("--output")
+            .arg(&out)
+            .arg("--key-dir")
+            .arg(&keys)
+            .arg("--tmpdir")
+            .arg(dir.join(format!("tmp{threads}")))
+            .assert()
+            .success();
         let signed = fs::read_to_string(out).unwrap();
         for fields in [
             &["DNSKEY", "257", "3", "15"][..],
             &["RRSIG", "DNSKEY", "15"],
             &["RRSIG", "A", "15"],
         ] {
-            assert!(signed.lines().any(|line| {
-                line.split_whitespace().skip(3).take(fields.len()).eq(fields.iter().copied())
-            }), "missing {fields:?} with {threads} threads");
+            assert!(
+                signed.lines().any(|line| {
+                    line.split_whitespace()
+                        .skip(3)
+                        .take(fields.len())
+                        .eq(fields.iter().copied())
+                }),
+                "missing {fields:?} with {threads} threads"
+            );
         }
         signed
     };
     let serial = sign("1");
     let parallel = sign("4");
-    assert!(serial == parallel, "signed output differs across thread counts");
+    assert!(
+        serial == parallel,
+        "signed output differs across thread counts"
+    );
 }
 
 #[test]
@@ -308,7 +353,11 @@ fn threads_parity_segmented_delegations_opt_out() {
         }
     }
     fs::write(&zone, text).unwrap();
-    assert_signed_parity(dir.path(), &zone, &["--segment-owners", "3", "--segment-bytes", "1K"]);
+    assert_signed_parity(
+        dir.path(),
+        &zone,
+        &["--segment-owners", "3", "--segment-bytes", "1K"],
+    );
 }
 
 #[test]
@@ -498,11 +547,11 @@ fn tmpdir_refuse_start_clean_and_skip_clean() {
         .assert()
         .success();
 
-    assert!(!tmp.join("stale.bin").exists(), "--start-clean should remove stale files");
-    let retained: Vec<_> = fs::read_dir(&tmp)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .collect();
+    assert!(
+        !tmp.join("stale.bin").exists(),
+        "--start-clean should remove stale files"
+    );
+    let retained: Vec<_> = fs::read_dir(&tmp).unwrap().filter_map(|e| e.ok()).collect();
     assert!(
         !retained.is_empty(),
         "--skip-clean should leave spill files: {retained:?}"
@@ -535,8 +584,14 @@ insecure.example.com. 172800 IN NS insecure.example.com.
         Command::cargo_bin("dwg-dnssec-signer")
             .unwrap()
             .args([
-                "keygen", "--zone", "example.com.", "--algorithm", "ecdsap256sha256",
-                "--role", "csk", "--out-dir",
+                "keygen",
+                "--zone",
+                "example.com.",
+                "--algorithm",
+                "ecdsap256sha256",
+                "--role",
+                "csk",
+                "--out-dir",
             ])
             .arg(&keys)
             .assert()
@@ -544,8 +599,15 @@ insecure.example.com. 172800 IN NS insecure.example.com.
 
         let mut cmd = Command::cargo_bin("dwg-dnssec-signer").unwrap();
         cmd.args([
-            "sign", "--zone", "example.com.", "--denial", "nsec3", "--memory-limit", "64M",
-            "--threads", threads,
+            "sign",
+            "--zone",
+            "example.com.",
+            "--denial",
+            "nsec3",
+            "--memory-limit",
+            "64M",
+            "--threads",
+            threads,
         ]);
         if opt_out {
             cmd.arg("--nsec3-opt-out");
@@ -578,7 +640,11 @@ insecure.example.com. 172800 IN NS insecure.example.com.
             }
         }
         // secure always chained; insecure only without opt-out.
-        assert_eq!(cut_bitmaps, if opt_out { 1 } else { 2 }, "opt_out={opt_out}\n{signed}");
+        assert_eq!(
+            cut_bitmaps,
+            if opt_out { 1 } else { 2 },
+            "opt_out={opt_out}\n{signed}"
+        );
     }
 }
 

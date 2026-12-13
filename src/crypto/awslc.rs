@@ -5,11 +5,11 @@ use crate::crypto::traits::Signer;
 use anyhow::{bail, Context, Result};
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa;
 use aws_lc_rs::signature::{
     self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, PqdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING,
     ECDSA_P384_SHA384_FIXED_SIGNING, ED25519, ML_DSA_44, ML_DSA_44_SIGNING,
 };
-use aws_lc_rs::rsa;
 use base64::Engine;
 use std::collections::BTreeMap;
 
@@ -28,7 +28,11 @@ pub struct RsaSha256Key {
 }
 
 impl RsaSha256Key {
-    pub fn from_bind(fields: &BTreeMap<String, String>, flags: u16, public_key: &[u8]) -> Result<Self> {
+    pub fn from_bind(
+        fields: &BTreeMap<String, String>,
+        flags: u16,
+        public_key: &[u8],
+    ) -> Result<Self> {
         // Build PKCS#1 RSAPrivateKey DER from BIND fields
         let modulus = b64(fields, "Modulus")?;
         let public_exponent = b64(fields, "PublicExponent")?;
@@ -76,12 +80,7 @@ impl Signer for RsaSha256Key {
         let rng = SystemRandom::new();
         let mut sig = vec![0u8; self.pair.public_modulus_len()];
         self.pair
-            .sign(
-                &signature::RSA_PKCS1_SHA256,
-                &rng,
-                message,
-                &mut sig,
-            )
+            .sign(&signature::RSA_PKCS1_SHA256, &rng, message, &mut sig)
             .context("RSA sign")?;
         Ok(sig)
     }
@@ -171,7 +170,11 @@ pub struct EcdsaP256Key {
 }
 
 impl EcdsaP256Key {
-    pub fn from_bind(fields: &BTreeMap<String, String>, flags: u16, public_key: &[u8]) -> Result<Self> {
+    pub fn from_bind(
+        fields: &BTreeMap<String, String>,
+        flags: u16,
+        public_key: &[u8],
+    ) -> Result<Self> {
         let privkey = b64(fields, "PrivateKey")?;
         // BIND stores private as fixed-length integer; public is uncompressed 0x04||X||Y
         // DNSKEY public is X||Y (64 bytes) without 0x04
@@ -208,10 +211,7 @@ impl Signer for EcdsaP256Key {
     }
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
         let rng = SystemRandom::new();
-        let sig = self
-            .pair
-            .sign(&rng, message)
-            .context("ECDSA P-256 sign")?;
+        let sig = self.pair.sign(&rng, message).context("ECDSA P-256 sign")?;
         Ok(sig.as_ref().to_vec())
     }
 }
@@ -226,7 +226,11 @@ pub struct EcdsaP384Key {
 }
 
 impl EcdsaP384Key {
-    pub fn from_bind(fields: &BTreeMap<String, String>, flags: u16, public_key: &[u8]) -> Result<Self> {
+    pub fn from_bind(
+        fields: &BTreeMap<String, String>,
+        flags: u16,
+        public_key: &[u8],
+    ) -> Result<Self> {
         let privkey = b64(fields, "PrivateKey")?;
         let mut uncompressed = Vec::with_capacity(97);
         uncompressed.push(0x04);
@@ -261,10 +265,7 @@ impl Signer for EcdsaP384Key {
     }
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
         let rng = SystemRandom::new();
-        let sig = self
-            .pair
-            .sign(&rng, message)
-            .context("ECDSA P-384 sign")?;
+        let sig = self.pair.sign(&rng, message).context("ECDSA P-384 sign")?;
         Ok(sig.as_ref().to_vec())
     }
 }
@@ -279,10 +280,14 @@ pub struct Ed25519Key {
 }
 
 impl Ed25519Key {
-    pub fn from_bind(fields: &BTreeMap<String, String>, flags: u16, public_key: &[u8]) -> Result<Self> {
+    pub fn from_bind(
+        fields: &BTreeMap<String, String>,
+        flags: u16,
+        public_key: &[u8],
+    ) -> Result<Self> {
         let seed = b64(fields, "PrivateKey")?;
-        let pair = Ed25519KeyPair::from_seed_and_public_key(&seed, public_key)
-            .context("Ed25519 key")?;
+        let pair =
+            Ed25519KeyPair::from_seed_and_public_key(&seed, public_key).context("Ed25519 key")?;
         Ok(Self {
             pair,
             flags,
@@ -321,13 +326,20 @@ pub struct MlDsa44Key {
 }
 
 impl MlDsa44Key {
-    pub fn from_bind(fields: &BTreeMap<String, String>, flags: u16, public_key: &[u8]) -> Result<Self> {
+    pub fn from_bind(
+        fields: &BTreeMap<String, String>,
+        flags: u16,
+        public_key: &[u8],
+    ) -> Result<Self> {
         let seed = b64(fields, "PrivateKey")?;
         if seed.len() != 32 {
-            bail!("ML-DSA-44 PrivateKey seed must be 32 bytes, got {}", seed.len());
+            bail!(
+                "ML-DSA-44 PrivateKey seed must be 32 bytes, got {}",
+                seed.len()
+            );
         }
-        let pair = PqdsaKeyPair::from_seed(&ML_DSA_44_SIGNING, &seed)
-            .context("ML-DSA-44 from_seed")?;
+        let pair =
+            PqdsaKeyPair::from_seed(&ML_DSA_44_SIGNING, &seed).context("ML-DSA-44 from_seed")?;
         // Verify public key matches
         let derived = pair.public_key().as_ref();
         // as_ref may be raw or DER — try raw compare against DNSKEY

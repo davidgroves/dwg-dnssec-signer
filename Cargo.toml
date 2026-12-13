@@ -58,6 +58,7 @@ aws-lc-rs = "1.18"
 base64 = "0.22"
 base64-simd = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
 crossterm = "0.28"
 crossbeam-channel = "0.5"
 ratatui = "0.29"

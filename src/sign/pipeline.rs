@@ -456,6 +456,8 @@ pub struct SignStats {
     pub owners: u64,
     pub rrsets_signed: u64,
     pub nsec3_records: u64,
+    /// `nsec`, `nsec3`, or `nsec3-opt-out`.
+    pub denial_label: &'static str,
     pub phases: Vec<PhaseMetric>,
     pub window_wait_secs: f64,
     pub window_submitted: u64,
@@ -589,6 +591,11 @@ impl SignPipeline {
     pub fn run(&mut self) -> Result<(SignStats, Progress)> {
         self.apex_ttls.take();
         let mut stats = SignStats::default();
+        stats.denial_label = match self.cfg.denial {
+            DenialMode::Nsec => "nsec",
+            DenialMode::Nsec3 if self.cfg.nsec3_opt_out => "nsec3-opt-out",
+            DenialMode::Nsec3 => "nsec3",
+        };
         stats.input = absolute_path(&self.cfg.input);
         stats.input_bytes = std::fs::metadata(&self.cfg.input)
             .map(|m| m.len())
@@ -606,19 +613,33 @@ impl SignPipeline {
             })
             .collect();
         // Stages shown in the progress UI depend on denial mode and ZONEMD.
+        // NSEC signs denial records during the scan. NSEC3 (and opt-out) add a
+        // hash-chain stage and a later sign stage.
         let nsec3_mode = matches!(self.cfg.denial, DenialMode::Nsec3);
+        let opt_out = nsec3_mode && self.cfg.nsec3_opt_out;
+        let scan_phase: &'static str = if nsec3_mode { "scan+sign" } else { "nsec sign" };
+        let chain_phase: &'static str = if opt_out {
+            "nsec3 opt-out chain"
+        } else {
+            "nsec3 chain"
+        };
+        let nsec3_sign_phase: &'static str = if opt_out {
+            "nsec3 opt-out sign"
+        } else {
+            "nsec3 sign"
+        };
         let canonical = matches!(self.cfg.order, OutputOrder::Canonical);
         let mut phase_names = if self.cfg.presorted {
-            vec!["scan+sign"]
+            vec![scan_phase]
         } else {
-            vec!["parse", "sort", "scan+sign"]
+            vec!["parse", "sort", scan_phase]
         };
         if nsec3_mode {
-            phase_names.push("nsec3 chain");
+            phase_names.push(chain_phase);
         }
         if canonical {
             if nsec3_mode {
-                phase_names.push("nsec3 sign");
+                phase_names.push(nsec3_sign_phase);
             }
             if self.cfg.zonemd.is_some() {
                 phase_names.push("zonemd");
@@ -627,7 +648,7 @@ impl SignPipeline {
         } else {
             phase_names.push("write body");
             if nsec3_mode {
-                phase_names.push("nsec3 sign");
+                phase_names.push(nsec3_sign_phase);
             }
             phase_names.push("write file");
         }
@@ -764,7 +785,7 @@ impl SignPipeline {
 
         // Stream the merged owners once, writing the body while collecting
         // spillable tuples for the subsequent NSEC3 pass.
-        progress.phase("scan+sign");
+        progress.phase(scan_phase);
         let body_path = self.cfg.tmp_dir.join("signed-body.txt");
         // ZONEMD: wire RRs are spilled (grouped by owner) during emit and
         // hashed in canonical order in the final merge (see below).
@@ -923,7 +944,7 @@ impl SignPipeline {
             stats.owners, stats.rrsets_signed
         ));
 
-        push_phase(&mut stats, "scan+sign", phase_start, phase_cpu);
+        push_phase(&mut stats, scan_phase, phase_start, phase_cpu);
         phase_start = std::time::Instant::now();
         phase_cpu = crate::mem::cpu_time_seconds();
         // NSEC3 chain: order the spilled hash tuples and link successors.
@@ -934,13 +955,23 @@ impl SignPipeline {
 
         let nsec3_records = match nsec3.take() {
             Some(builder) => {
-                progress.phase("nsec3 chain");
+                progress.phase(chain_phase);
                 let nsec3_total = builder.names_added();
-                progress.tick_frac(0, nsec3_total, "nsec3", "sorting hashes...");
+                let sorting = if opt_out {
+                    "sorting opt-out hashes..."
+                } else {
+                    "sorting hashes..."
+                };
+                progress.tick_frac(0, nsec3_total, "nsec3", sorting);
                 let records = builder.finish()?;
                 stats.nsec3_records = records.len() as u64;
-                progress.done_phase(&format!("{} nsec3 records chained", records.len()));
-                push_phase(&mut stats, "nsec3 chain", phase_start, phase_cpu);
+                let chained = if opt_out {
+                    format!("{} nsec3 opt-out records chained", records.len())
+                } else {
+                    format!("{} nsec3 records chained", records.len())
+                };
+                progress.done_phase(&chained);
+                push_phase(&mut stats, chain_phase, phase_start, phase_cpu);
                 phase_start = std::time::Instant::now();
                 phase_cpu = crate::mem::cpu_time_seconds();
                 Some(records)
@@ -952,7 +983,7 @@ impl SignPipeline {
             // NSEC3 goes to its own file + wire spill so the canonical merge
             // can interleave it with the body by owner.
             if let Some(records) = nsec3_records {
-                progress.phase("nsec3 sign");
+                progress.phase(nsec3_sign_phase);
                 let nsec3_spill = zonemd_hash
                     .map(|_| SpillWriter::create(&nsec3_spill_path, self.cfg.direct_io))
                     .transpose()?;
@@ -971,8 +1002,13 @@ impl SignPipeline {
                 stats.rrsets_signed += signed;
                 expected_bytes += bytes;
                 has_nsec3_file = true;
-                progress.done_phase(&format!("{} nsec3 records signed", stats.nsec3_records));
-                push_phase(&mut stats, "nsec3 sign", phase_start, phase_cpu);
+                let signed_msg = if opt_out {
+                    format!("{} nsec3 opt-out records signed", stats.nsec3_records)
+                } else {
+                    format!("{} nsec3 records signed", stats.nsec3_records)
+                };
+                progress.done_phase(&signed_msg);
+                push_phase(&mut stats, nsec3_sign_phase, phase_start, phase_cpu);
                 phase_start = std::time::Instant::now();
                 phase_cpu = crate::mem::cpu_time_seconds();
             }
@@ -1030,7 +1066,14 @@ impl SignPipeline {
             progress.phase("merge+write");
             expected_bytes += extra_lines.iter().map(|s| line_bytes(s)).sum::<u64>();
             let mut final_out = OutputWriter::create(&self.cfg.output)?;
-            progress.activity("merge", "merging body + NSEC3 into final output...");
+            let merge_msg = if !has_nsec3_file {
+                "writing signed NSEC zone..."
+            } else if opt_out {
+                "merging body + NSEC3 opt-out into final output..."
+            } else {
+                "merging body + NSEC3 into final output..."
+            };
+            progress.activity("merge", merge_msg);
             merge_presentation(
                 &body_path,
                 if has_nsec3_file {
@@ -1068,7 +1111,7 @@ impl SignPipeline {
 
             match nsec3_records {
                 Some(records) => {
-                    progress.phase("nsec3 sign");
+                    progress.phase(nsec3_sign_phase);
                     let mut final_writer = EmitWriter::spawn(final_out, None)?;
                     self.sign_nsec3_chain(
                         records,
@@ -1080,8 +1123,13 @@ impl SignPipeline {
                     let (signed, bytes) = final_writer.finish()?;
                     stats.rrsets_signed += signed;
                     expected_bytes += bytes;
-                    progress.done_phase(&format!("{} nsec3 records signed", stats.nsec3_records));
-                    push_phase(&mut stats, "nsec3 sign", phase_start, phase_cpu);
+                    let signed_msg = if opt_out {
+                        format!("{} nsec3 opt-out records signed", stats.nsec3_records)
+                    } else {
+                        format!("{} nsec3 records signed", stats.nsec3_records)
+                    };
+                    progress.done_phase(&signed_msg);
+                    push_phase(&mut stats, nsec3_sign_phase, phase_start, phase_cpu);
                 }
                 None => {}
             }
@@ -1144,10 +1192,15 @@ impl SignPipeline {
             let job = self.prepare_nsec3_job(&rec?, window.next_seq());
             emitted += 1;
             self.enqueue_batched(job, &mut batch, &mut batch_units, window, writer, stats)?;
+            let unit = if self.cfg.nsec3_opt_out {
+                "nsec3 opt-out"
+            } else {
+                "nsec3"
+            };
             progress.tick_frac(
                 i as u64 + 1,
                 total,
-                "nsec3",
+                unit,
                 &format!("{} rrsets signed", window.signed_count()),
             );
         }

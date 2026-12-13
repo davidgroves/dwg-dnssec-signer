@@ -34,7 +34,13 @@ fn keygen(dir: &Path) -> PathBuf {
     Command::cargo_bin("dwg-dnssec-signer")
         .unwrap()
         .args([
-            "keygen", "--zone", ZONE, "--algorithm", "ecdsap256sha256", "--role", "csk",
+            "keygen",
+            "--zone",
+            ZONE,
+            "--algorithm",
+            "ecdsap256sha256",
+            "--role",
+            "csk",
             "--out-dir",
         ])
         .arg(&keys)
@@ -76,7 +82,10 @@ struct Seen {
 }
 
 fn scan(path: &Path) -> Seen {
-    let mut seen = Seen { records: Vec::new(), sigs: Vec::new() };
+    let mut seen = Seen {
+        records: Vec::new(),
+        sigs: Vec::new(),
+    };
     for l in fs::read_to_string(path).unwrap().lines() {
         let f: Vec<&str> = l.split_whitespace().collect();
         if f.len() < 5 {
@@ -87,7 +96,8 @@ fn scan(path: &Path) -> Seen {
             t @ ("NSEC" | "NSEC3" | "NSEC3PARAM") => seen.records.push((t.to_string(), ttl)),
             "RRSIG" if matches!(f[4], "NSEC" | "NSEC3" | "NSEC3PARAM") => {
                 // owner ttl IN RRSIG type alg labels origttl ...
-                seen.sigs.push((f[4].to_string(), ttl, f[7].parse().unwrap()));
+                seen.sigs
+                    .push((f[4].to_string(), ttl, f[7].parse().unwrap()));
             }
             _ => {}
         }
@@ -127,17 +137,32 @@ fn verify_with(path: &Path, extra: &[&str]) -> (bool, String) {
         .args(extra)
         .output()
         .unwrap();
-    (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
+    (
+        o.status.success(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
 }
 
 fn modes() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         ("nsec", vec!["--denial", "nsec"]),
         ("nsec3", vec!["--denial", "nsec3"]),
-        ("nsec3 opt-out", vec!["--denial", "nsec3", "--nsec3-opt-out"]),
+        (
+            "nsec3 opt-out",
+            vec!["--denial", "nsec3", "--nsec3-opt-out"],
+        ),
         (
             "nsec3 segmented",
-            vec!["--denial", "nsec3", "--threads", "4", "--segment-owners", "1", "--segment-bytes", "1K"],
+            vec![
+                "--denial",
+                "nsec3",
+                "--threads",
+                "4",
+                "--segment-owners",
+                "1",
+                "--segment-bytes",
+                "1K",
+            ],
         ),
     ]
 }
@@ -169,9 +194,10 @@ fn default_is_min_of_soa_ttl_and_minimum() {
 
 fn assert_ttl_warning(stderr: &str) {
     assert!(
-        stderr.to_ascii_lowercase().lines().any(|line| {
-            line.contains("warning") && line.contains("rfc 9077")
-        }),
+        stderr
+            .to_ascii_lowercase()
+            .lines()
+            .any(|line| { line.contains("warning") && line.contains("rfc 9077") }),
         "{stderr}"
     );
 }
@@ -189,7 +215,10 @@ fn nonstandard_denial_ttls_require_opt_in_for_sign_and_verify() {
             let (mut strict, _) = sign_cmd(dir.path(), &keys, &zone, &flags);
             let rejected = strict.assert().failure();
             let err = String::from_utf8_lossy(&rejected.get_output().stderr);
-            assert!(err.contains("9077") || err.contains(ALLOW), "{name} {value}: {err}");
+            assert!(
+                err.contains("9077") || err.contains(ALLOW),
+                "{name} {value}: {err}"
+            );
 
             // Check the signer's own warning separately from staged verification.
             let (mut allowed, out) = sign_cmd(dir.path(), &keys, &zone, &flags);
@@ -220,8 +249,14 @@ fn nsec3param_can_track_soa_independently() {
         &keys,
         &zone_text(3600, 900),
         &[
-            "--denial", "nsec3", "--nsec-ttl", "60", "--nsec3param-ttl", "negative",
-            ALLOW, "--verify-after",
+            "--denial",
+            "nsec3",
+            "--nsec-ttl",
+            "60",
+            "--nsec3param-ttl",
+            "negative",
+            ALLOW,
+            "--verify-after",
         ],
     );
     let seen = scan(&out);
@@ -254,7 +289,14 @@ fn ttl_units_and_bad_values() {
         dir.path(),
         &keys,
         &zone_text(3600, 900),
-        &["--denial", "nsec", "--nsec-ttl", "1d", ALLOW, "--verify-after"],
+        &[
+            "--denial",
+            "nsec",
+            "--nsec-ttl",
+            "1d",
+            ALLOW,
+            "--verify-after",
+        ],
     );
     let seen = scan(&out);
     assert_eq!(ttl_of(&seen, "NSEC"), vec![86400]);
@@ -262,7 +304,12 @@ fn ttl_units_and_bad_values() {
     assert!(verify_with(&out, &[ALLOW]).0);
 
     for bad in ["bogus", "10x", "", "nsec", "99999999999", "4294967295"] {
-        let (mut cmd, _) = sign_cmd(dir.path(), &keys, &zone_text(3600, 900), &["--nsec-ttl", bad]);
+        let (mut cmd, _) = sign_cmd(
+            dir.path(),
+            &keys,
+            &zone_text(3600, 900),
+            &["--nsec-ttl", bad],
+        );
         cmd.assert().failure();
     }
 }
@@ -271,18 +318,34 @@ fn ttl_units_and_bad_values() {
 fn data_ttls_are_untouched() {
     let dir = tempdir().unwrap();
     let keys = keygen(dir.path());
-    let out = sign(dir.path(), &keys, &zone_text(3600, 900), &["--denial", "nsec3"]);
+    let out = sign(
+        dir.path(),
+        &keys,
+        &zone_text(3600, 900),
+        &["--denial", "nsec3"],
+    );
     let text = fs::read_to_string(&out).unwrap();
-    assert!(text.lines().any(|l| l.starts_with("www.example.com. 4242 IN A ")));
-    assert!(text.lines().any(|l| l.starts_with("www.example.com. 4242 IN RRSIG A ")));
-    assert!(text.lines().any(|l| l.starts_with("example.com. 3600 IN SOA ")));
+    assert!(text
+        .lines()
+        .any(|l| l.starts_with("www.example.com. 4242 IN A ")));
+    assert!(text
+        .lines()
+        .any(|l| l.starts_with("www.example.com. 4242 IN RRSIG A ")));
+    assert!(text
+        .lines()
+        .any(|l| l.starts_with("example.com. 3600 IN SOA ")));
 }
 
 #[test]
 fn verify_rejects_ttl_above_rrsig_original_ttl() {
     let dir = tempdir().unwrap();
     let keys = keygen(dir.path());
-    let out = sign(dir.path(), &keys, &zone_text(3600, 900), &["--denial", "nsec3"]);
+    let out = sign(
+        dir.path(),
+        &keys,
+        &zone_text(3600, 900),
+        &["--denial", "nsec3"],
+    );
     let bad: Vec<String> = fs::read_to_string(&out)
         .unwrap()
         .lines()
@@ -306,7 +369,11 @@ fn verify_rejects_ttl_above_rrsig_original_ttl() {
         .lines()
         .flat_map(|l| {
             if l.starts_with("ns1.example.com. 86400 IN A ") {
-                vec![l.to_string(), l.replacen("86400", "100", 1).replace("192.0.2.1", "192.0.2.9")]
+                vec![
+                    l.to_string(),
+                    l.replacen("86400", "100", 1)
+                        .replace("192.0.2.1", "192.0.2.9"),
+                ]
             } else {
                 vec![l.to_string()]
             }
@@ -321,7 +388,10 @@ fn verify_rejects_ttl_above_rrsig_original_ttl() {
 
 #[test]
 fn bind_accepts_configured_ttls() {
-    let Ok(_) = std::process::Command::new("dnssec-verify").arg("-h").output() else {
+    let Ok(_) = std::process::Command::new("dnssec-verify")
+        .arg("-h")
+        .output()
+    else {
         eprintln!("skipping BIND dnssec-verify: not installed");
         return;
     };
@@ -373,15 +443,28 @@ fn dnskey_cds_zonemd_default_to_soa_ttl() {
             dir.path(),
             &keys,
             &zone_text(7200, 600),
-            &["--denial", denial, "--cds", "--cdnskey", "--zonemd", "sha384"],
+            &[
+                "--denial",
+                denial,
+                "--cds",
+                "--cdnskey",
+                "--zonemd",
+                "sha384",
+            ],
         );
         for ty in ["DNSKEY", "CDS", "CDNSKEY", "ZONEMD"] {
             let (recs, sigs) = apex_ttl(&out, ty);
             assert_eq!(recs, vec![7200], "{denial} {ty}");
             assert!(!sigs.is_empty(), "{denial} no RRSIG over {ty}");
-            assert!(sigs.iter().all(|&s| s == (7200, 7200)), "{denial} {ty}: {sigs:?}");
+            assert!(
+                sigs.iter().all(|&s| s == (7200, 7200)),
+                "{denial} {ty}: {sigs:?}"
+            );
         }
-        assert_eq!(ttl_of(&scan(&out), if denial == "nsec" { "NSEC" } else { "NSEC3" }), vec![600]);
+        assert_eq!(
+            ttl_of(&scan(&out), if denial == "nsec" { "NSEC" } else { "NSEC3" }),
+            vec![600]
+        );
         let (ok, err) = verify(&out);
         assert!(ok, "{denial}: {err}");
     }
@@ -396,11 +479,26 @@ fn dnskey_cds_zonemd_overrides() {
         &keys,
         &zone_text(7200, 600),
         &[
-            "--denial", "nsec3", "--cds", "--cdnskey", "--zonemd", "sha384", "--dnskey-ttl", "1h",
-            "--cds-ttl", "5m", "--zonemd-ttl", "soa-minimum",
+            "--denial",
+            "nsec3",
+            "--cds",
+            "--cdnskey",
+            "--zonemd",
+            "sha384",
+            "--dnskey-ttl",
+            "1h",
+            "--cds-ttl",
+            "5m",
+            "--zonemd-ttl",
+            "soa-minimum",
         ],
     );
-    for (ty, want) in [("DNSKEY", 3600), ("CDS", 300), ("CDNSKEY", 300), ("ZONEMD", 600)] {
+    for (ty, want) in [
+        ("DNSKEY", 3600),
+        ("CDS", 300),
+        ("CDNSKEY", 300),
+        ("ZONEMD", 600),
+    ] {
         let (recs, sigs) = apex_ttl(&out, ty);
         assert_eq!(recs, vec![want], "{ty}");
         assert!(sigs.iter().all(|&s| s == (want, want)), "{ty}: {sigs:?}");
@@ -412,7 +510,14 @@ fn dnskey_cds_zonemd_overrides() {
         dir.path(),
         &keys,
         &zone_text(7200, 600),
-        &["--denial", "nsec", "--cds", "--cdnskey", "--dnskey-ttl", "negative"],
+        &[
+            "--denial",
+            "nsec",
+            "--cds",
+            "--cdnskey",
+            "--dnskey-ttl",
+            "negative",
+        ],
     );
     for ty in ["DNSKEY", "CDS", "CDNSKEY"] {
         assert_eq!(apex_ttl(&out, ty).0, vec![600], "{ty}");
@@ -469,8 +574,15 @@ fn keep_normalizes_retained_and_generated_dnskeys_before_deriving_cds_ttls() {
             &keys,
             &zone,
             &[
-                "--dnskey", "keep", "--dnskey-ttl", dnskey, "--cds", "--cdnskey",
-                "--cds-ttl", cds, "--verify-after",
+                "--dnskey",
+                "keep",
+                "--dnskey-ttl",
+                dnskey,
+                "--cds",
+                "--cdnskey",
+                "--cds-ttl",
+                cds,
+                "--verify-after",
             ],
         );
         let text = fs::read_to_string(&out).unwrap();
@@ -497,7 +609,14 @@ fn key_ttl_option_uses_key_files() {
         dir.path(),
         &keys,
         &zone_text(7200, 600),
-        &["--denial", "nsec3", "--cds", "--cdnskey", "--dnskey-ttl", "key"],
+        &[
+            "--denial",
+            "nsec3",
+            "--cds",
+            "--cdnskey",
+            "--dnskey-ttl",
+            "key",
+        ],
     );
     // CDS / CDNSKEY follow DNSKEY by default.
     for ty in ["DNSKEY", "CDS", "CDNSKEY"] {

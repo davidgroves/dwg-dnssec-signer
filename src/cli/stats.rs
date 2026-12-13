@@ -108,13 +108,19 @@ pub fn sign_toml(wall_secs: f64, peak_rss: usize, threads: usize, stats: &SignSt
             .int("input_bytes", stats.input_bytes)
             .str("output", &stats.output.to_string_lossy())
             .int("output_bytes", stats.output_bytes),
-        Table::new("stats.records")
-            .int("parsed", stats.records_parsed)
-            .int("sorted", stats.records_sorted)
-            .int("merged", stats.records_merged)
-            .int("owners", stats.owners)
-            .int("rrsets_signed", stats.rrsets_signed)
-            .int("nsec3", stats.nsec3_records),
+        {
+            let mut records = Table::new("stats.records")
+                .int("parsed", stats.records_parsed)
+                .int("sorted", stats.records_sorted)
+                .int("merged", stats.records_merged)
+                .int("owners", stats.owners)
+                .int("rrsets_signed", stats.rrsets_signed)
+                .str("denial", stats.denial_label);
+            if stats.denial_label != "nsec" {
+                records = records.int("nsec3", stats.nsec3_records);
+            }
+            records
+        },
     ];
     for k in &stats.keys {
         tables.push(
@@ -186,16 +192,25 @@ mod tests {
             flags: 257,
         });
         let out = sign_toml(3.5, 2048, 4, &s);
-        assert!(out.contains("[stats.files]\ninput        = \"/z/com.txt\"\n"), "{out}");
+        assert!(
+            out.contains("[stats.files]\ninput        = \"/z/com.txt\"\n"),
+            "{out}"
+        );
         assert!(out.contains("output       = \"/z/com.signed\""), "{out}");
         assert!(out.contains("output_bytes = 99"), "{out}");
         assert_eq!(out.matches("[[stats.key]]").count(), 1);
-        assert!(out.contains("key_file     = \"/k/Kcom.+013+00001.key\""), "{out}");
+        assert!(
+            out.contains("key_file     = \"/k/Kcom.+013+00001.key\""),
+            "{out}"
+        );
         assert!(out.starts_with("[stats]\nwall_secs      = 3.50\n"), "{out}");
         assert!(out.contains("peak_rss       = \"2.00KiB\""), "{out}");
         assert_eq!(out.matches("[[stats.phase]]").count(), 2);
         assert!(out.contains("cpu_efficiency_pct = 100"), "{out}");
-        assert!(out.contains("name               = \"nsec3 chain\""), "{out}");
+        assert!(
+            out.contains("name               = \"nsec3 chain\""),
+            "{out}"
+        );
         assert!(out.contains("[stats.sign_window]"), "{out}");
     }
 }

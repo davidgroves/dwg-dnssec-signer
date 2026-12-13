@@ -28,6 +28,13 @@ On Apple Silicon, prefer the macOS binary for host-native runs. The container
 image is Linux only; use `linux/arm64` under Docker Desktop, Colima, or Podman
 Machine if you want the image path.
 
+```bash
+dwg-dnssec-signer --setup-autocomplete
+```
+
+That installs bash or zsh completions for the current shell (`$SHELL`). Open a
+new shell afterwards.
+
 ## Quick start
 
 ```bash

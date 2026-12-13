@@ -41,7 +41,16 @@ pub fn is_dnssec_meta(t: RrType) -> bool {
 pub fn rdata_has_dname(t: RrType) -> bool {
     matches!(
         t,
-        T_NS | T_CNAME | T_SOA | T_PTR | T_MX | T_HINFO | T_SRV | T_NAPTR | T_DNAME | T_RRSIG | T_NSEC
+        T_NS | T_CNAME
+            | T_SOA
+            | T_PTR
+            | T_MX
+            | T_HINFO
+            | T_SRV
+            | T_NAPTR
+            | T_DNAME
+            | T_RRSIG
+            | T_NSEC
     )
 }
 
@@ -123,6 +132,16 @@ pub fn rr_type_to_str(t: RrType) -> String {
 pub fn is_hot_type(t: RrType) -> bool {
     matches!(
         t,
-        T_A | T_NS | T_CNAME | T_SOA | T_PTR | T_MX | T_TXT | T_AAAA | T_SRV | T_DNAME | T_DS | T_DNSKEY
+        T_A | T_NS
+            | T_CNAME
+            | T_SOA
+            | T_PTR
+            | T_MX
+            | T_TXT
+            | T_AAAA
+            | T_SRV
+            | T_DNAME
+            | T_DS
+            | T_DNSKEY
     )
 }
