@@ -1,0 +1,118 @@
+//! Ordered zone indexes: in-memory or on-disk (redb).
+
+mod codec;
+mod memory;
+mod redb_store;
+
+#[cfg(test)]
+mod parity_tests;
+
+pub use codec::{decode_signed_diff, encode_signed_diff};
+pub use memory::MemoryStore;
+pub use redb_store::RedbStore;
+
+use crate::inline::journal::DiffJournal;
+use crate::inline::state::{Nsec3Node, NsecNode, OwnerData, StoredRrsig};
+use crate::name::SortKey;
+use crate::rr::types::RrType;
+use anyhow::Result;
+
+/// Persistent / ephemeral ordered indexes for unsigned data, denial, and RRSIGs.
+pub trait ZoneStore: Send + Sync {
+    /// Start a write batch (nested calls are no-ops after the first).
+    fn begin_write(&mut self) -> Result<()>;
+    /// Commit the open write batch.
+    fn commit_write(&mut self) -> Result<()>;
+    /// Discard the open write batch.
+    fn abort_write(&mut self);
+
+    /// Restore durable IXFR journal (no-op / empty for memory backend).
+    fn load_journal(&self, capacity: usize) -> Result<DiffJournal> {
+        Ok(DiffJournal::new(capacity))
+    }
+    /// Persist IXFR journal (no-op for memory backend).
+    fn save_journal(&self, _journal: &DiffJournal) -> Result<()> {
+        Ok(())
+    }
+    /// True when the backing DB has no owner data (fresh open).
+    fn backend_is_empty(&self) -> Result<bool> {
+        self.data_is_empty()
+    }
+
+    fn get_data(&self, key: &SortKey) -> Result<Option<OwnerData>>;
+    fn insert_data(&mut self, key: SortKey, data: OwnerData) -> Result<()>;
+    fn remove_data(&mut self, key: &SortKey) -> Result<Option<OwnerData>>;
+    fn contains_data(&self, key: &SortKey) -> Result<bool>;
+    fn data_is_empty(&self) -> Result<bool>;
+    fn data_len(&self) -> Result<usize>;
+    fn clear_data(&mut self) -> Result<()>;
+    fn iter_data(&self) -> Result<Vec<(SortKey, OwnerData)>>;
+    /// True if any owner under `key` (strict descendants) exists.
+    fn has_descendants(&self, key: &SortKey) -> Result<bool>;
+    /// Walk descendants under `key` (prefix range); stop early by returning false from `f`.
+    fn for_each_descendant(
+        &self,
+        key: &SortKey,
+        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
+    ) -> Result<()>;
+
+    fn get_nsec(&self, key: &SortKey) -> Result<Option<NsecNode>>;
+    fn insert_nsec(&mut self, key: SortKey, node: NsecNode) -> Result<()>;
+    fn remove_nsec(&mut self, key: &SortKey) -> Result<Option<NsecNode>>;
+    fn contains_nsec(&self, key: &SortKey) -> Result<bool>;
+    fn nsecs_is_empty(&self) -> Result<bool>;
+    fn nsecs_len(&self) -> Result<usize>;
+    fn clear_nsecs(&mut self) -> Result<()>;
+    fn iter_nsecs(&self) -> Result<Vec<(SortKey, NsecNode)>>;
+    fn nsec_predecessor(&self, key: &SortKey) -> Result<Option<SortKey>>;
+    fn nsec_last_key(&self) -> Result<Option<SortKey>>;
+    fn nsec_first_key(&self) -> Result<Option<SortKey>>;
+
+    fn get_nsec3(&self, hash: &[u8; 20]) -> Result<Option<Nsec3Node>>;
+    fn insert_nsec3(&mut self, hash: [u8; 20], node: Nsec3Node) -> Result<()>;
+    fn remove_nsec3(&mut self, hash: &[u8; 20]) -> Result<Option<Nsec3Node>>;
+    fn contains_nsec3(&self, hash: &[u8; 20]) -> Result<bool>;
+    fn nsec3s_is_empty(&self) -> Result<bool>;
+    fn nsec3s_len(&self) -> Result<usize>;
+    fn clear_nsec3s(&mut self) -> Result<()>;
+    fn iter_nsec3s(&self) -> Result<Vec<([u8; 20], Nsec3Node)>>;
+    fn nsec3_predecessor(&self, hash: &[u8; 20]) -> Result<Option<[u8; 20]>>;
+    fn nsec3_last_hash(&self) -> Result<Option<[u8; 20]>>;
+    fn nsec3_keys(&self) -> Result<Vec<[u8; 20]>>;
+
+    fn get_rrsigs(&self, key: &SortKey, rtype: RrType) -> Result<Option<Vec<StoredRrsig>>>;
+    fn insert_rrsigs(&mut self, key: SortKey, rtype: RrType, sigs: Vec<StoredRrsig>) -> Result<()>;
+    fn remove_rrsigs(&mut self, key: &SortKey, rtype: RrType) -> Result<Option<Vec<StoredRrsig>>>;
+    fn clear_rrsigs(&mut self) -> Result<()>;
+    fn iter_rrsigs(&self) -> Result<Vec<((SortKey, RrType), Vec<StoredRrsig>)>>;
+    /// Walk RRSIG index in key order starting after `after` (or from the start).
+    /// Callback returns `false` to stop early. Used by sharded signature refresh.
+    fn for_each_rrsig_from(
+        &self,
+        after: Option<&(SortKey, RrType)>,
+        f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
+    ) -> Result<()> {
+        let all = self.iter_rrsigs()?;
+        let mut started = after.is_none();
+        for (k, v) in &all {
+            if !started {
+                if after == Some(k) {
+                    started = true;
+                }
+                continue;
+            }
+            if !f(k, v)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+    /// Remove RRSIG entries matching the predicate.
+    fn retain_rrsigs(&mut self, f: &mut dyn FnMut(&(SortKey, RrType)) -> bool) -> Result<()>;
+    fn rrsig_keys_for_owner(&self, key: &SortKey) -> Result<Vec<(SortKey, RrType)>>;
+
+    fn clear_all(&mut self) -> Result<()>;
+
+    fn soa_serial(&self) -> Result<u32>;
+    fn set_soa_serial(&mut self, serial: u32) -> Result<()>;
+}

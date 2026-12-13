@@ -313,7 +313,7 @@ fn rrset_types(block: &OwnerBlock) -> impl Iterator<Item = RrType> + '_ {
         .map(|rrset| rrset[0].rtype)
 }
 
-fn bitmap_for_block(
+pub fn bitmap_for_block(
     block: &OwnerBlock,
     class: OwnerClass,
     nsec3: bool,
@@ -348,7 +348,7 @@ fn bitmap_for_block(
     TypeBitmap::from_types(&types)
 }
 
-fn sign_types_for(block: &OwnerBlock, class: OwnerClass) -> Vec<RrType> {
+pub fn sign_types_for(block: &OwnerBlock, class: OwnerClass) -> Vec<RrType> {
     let mut out = Vec::new();
     match class {
         OwnerClass::Apex | OwnerClass::Auth => {

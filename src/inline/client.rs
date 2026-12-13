@@ -1,0 +1,331 @@
+//! TCP DNS client helpers (AXFR pull, SOA query), optional TSIG.
+
+use crate::inline::dnsmsg::{
+    build_response, parse_message, Question, CLASS_IN, OPCODE_QUERY, QTYPE_AXFR, QTYPE_SOA,
+    RCODE_NOERROR,
+};
+use crate::inline::tsig::{self, TsigKey};
+use crate::inline::view::WireRr;
+use crate::rr::types;
+use anyhow::{bail, ensure, Context, Result};
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+fn connect(addr: impl ToSocketAddrs) -> Result<TcpStream> {
+    let stream = TcpStream::connect(addr).context("connect upstream")?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .ok();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(30)))
+        .ok();
+    Ok(stream)
+}
+
+fn write_msg(stream: &mut TcpStream, msg: &[u8]) -> Result<()> {
+    ensure!(msg.len() <= u16::MAX as usize, "message too large");
+    stream.write_all(&(msg.len() as u16).to_be_bytes())?;
+    stream.write_all(msg)?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn read_msg(stream: &mut TcpStream) -> Result<Vec<u8>> {
+    let mut lenb = [0u8; 2];
+    stream.read_exact(&mut lenb).context("read len")?;
+    let mut buf = vec![0u8; u16::from_be_bytes(lenb) as usize];
+    stream.read_exact(&mut buf).context("read body")?;
+    Ok(buf)
+}
+
+fn query_bytes(id: u16, name: &str, qtype: u16) -> Result<Vec<u8>> {
+    let q = Question {
+        name: name.to_string(),
+        qtype,
+        qclass: CLASS_IN,
+    };
+    let mut msg = build_response(id, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[])?;
+    msg[2] &= !0x80;
+    Ok(msg)
+}
+
+fn send_query(
+    stream: &mut TcpStream,
+    id: u16,
+    zone: &str,
+    qtype: u16,
+    tsig: Option<&TsigKey>,
+) -> Result<Vec<u8>> {
+    let msg = query_bytes(id, zone, qtype)?;
+    if let Some(key) = tsig {
+        let (signed, mac) = tsig::sign_request(msg, key)?;
+        write_msg(stream, &signed)?;
+        Ok(mac)
+    } else {
+        write_msg(stream, &msg)?;
+        Ok(Vec::new())
+    }
+}
+
+fn read_answer(
+    stream: &mut TcpStream,
+    tsig: Option<&TsigKey>,
+    prior_mac: &mut Vec<u8>,
+) -> Result<crate::inline::dnsmsg::ParsedMessage> {
+    let body = read_msg(stream)?;
+    let body = if let Some(key) = tsig {
+        ensure!(!prior_mac.is_empty(), "missing request MAC for TSIG verify");
+        let (stripped, mac) = tsig::verify_response(&body, key, prior_mac)?;
+        *prior_mac = mac;
+        stripped
+    } else {
+        body
+    };
+    parse_message(&body)
+}
+
+/// Fetch current SOA serial from upstream over TCP.
+pub fn query_soa_serial(
+    addr: impl ToSocketAddrs,
+    zone: &str,
+    tsig: Option<&TsigKey>,
+) -> Result<(u32, WireRr)> {
+    let mut stream = connect(addr)?;
+    let mut prior = send_query(&mut stream, 1, zone, QTYPE_SOA, tsig)?;
+    let p = read_answer(&mut stream, tsig, &mut prior)?;
+    ensure!(
+        p.flags & 0x0f == RCODE_NOERROR as u16,
+        "SOA query rcode {}",
+        p.flags & 0x0f
+    );
+    let soa = p
+        .answers
+        .iter()
+        .find(|r| r.rtype == types::T_SOA)
+        .context("no SOA in answer")?;
+    let serial = soa_serial_from_rdata(&soa.rdata)?;
+    Ok((serial, soa.to_wire_rr()))
+}
+
+/// Pull a full AXFR; returns all RRs including bookend SOAs.
+pub fn axfr_pull(
+    addr: impl ToSocketAddrs,
+    zone: &str,
+    tsig: Option<&TsigKey>,
+) -> Result<Vec<WireRr>> {
+    let mut stream = connect(addr)?;
+    let mut prior = send_query(&mut stream, 2, zone, QTYPE_AXFR, tsig)?;
+
+    let mut out = Vec::new();
+    let mut saw_first_soa = false;
+    loop {
+        let p = read_answer(&mut stream, tsig, &mut prior)?;
+        ensure!(
+            p.flags & 0x0f == RCODE_NOERROR as u16,
+            "AXFR rcode {}",
+            p.flags & 0x0f
+        );
+        for rr in p.answers {
+            if rr.rtype == tsig::T_TSIG {
+                continue;
+            }
+            let is_soa = rr.rtype == types::T_SOA;
+            out.push(rr.to_wire_rr());
+            if is_soa {
+                if saw_first_soa {
+                    return Ok(out);
+                }
+                saw_first_soa = true;
+            }
+        }
+        if out.len() > 10_000_000 {
+            bail!("AXFR too large");
+        }
+    }
+}
+
+/// Result of an IXFR attempt.
+pub enum IxfrResult {
+    /// Peer fell back to AXFR (or sent AXFR-style).
+    Axfr(Vec<WireRr>),
+    /// Incremental: already up to date (single SOA).
+    UpToDate,
+    /// Incremental diffs as unsigned RR changes (SOA excluded; caller bumps).
+    Diffs(Vec<crate::inline::apply::UnsignedDelta>),
+}
+
+/// Pull IXFR from `client_serial`. Falls back to interpreting AXFR-shaped answers.
+pub fn ixfr_pull(
+    addr: impl ToSocketAddrs,
+    zone: &str,
+    client_serial: u32,
+    current_soa_rdata: &[u8],
+    tsig: Option<&TsigKey>,
+) -> Result<IxfrResult> {
+    use crate::inline::apply::UnsignedDelta;
+    use crate::inline::dnsmsg::QTYPE_IXFR;
+
+    let mut stream = connect(addr)?;
+    // Build IXFR query with authority SOA carrying client_serial.
+    let q = Question {
+        name: zone.to_string(),
+        qtype: QTYPE_IXFR,
+        qclass: CLASS_IN,
+    };
+    let soa = WireRr {
+        owner: zone.to_string(),
+        rtype: types::T_SOA,
+        ttl: 3600,
+        rdata: patch_soa_serial(current_soa_rdata, client_serial)?,
+    };
+    let mut msg = crate::inline::dnsmsg::build_response(
+        3,
+        OPCODE_QUERY,
+        RCODE_NOERROR,
+        Some(&q),
+        &[],
+    )?;
+    msg[2] &= !0x80;
+    // Insert authority SOA: bump nscount and append RR
+    msg[8..10].copy_from_slice(&1u16.to_be_bytes());
+    msg.extend(crate::inline::dnsmsg::encode_rr(&soa)?);
+
+    let mut prior = if let Some(key) = tsig {
+        let (signed, mac) = tsig::sign_request(msg, key)?;
+        write_msg(&mut stream, &signed)?;
+        mac
+    } else {
+        write_msg(&mut stream, &msg)?;
+        Vec::new()
+    };
+
+    let mut all = Vec::new();
+    loop {
+        let p = read_answer(&mut stream, tsig, &mut prior)?;
+        ensure!(
+            p.flags & 0x0f == RCODE_NOERROR as u16,
+            "IXFR rcode {}",
+            p.flags & 0x0f
+        );
+        for rr in &p.answers {
+            if rr.rtype != tsig::T_TSIG {
+                all.push(rr.to_wire_rr());
+            }
+        }
+        // Done when we have seen closing SOA for IXFR/AXFR
+        let soa_count = all.iter().filter(|r| r.rtype == types::T_SOA).count();
+        if soa_count >= 2 {
+            // Heuristic finish: if last is SOA and we have content
+            if all.last().map(|r| r.rtype) == Some(types::T_SOA) {
+                break;
+            }
+        }
+        if all.len() == 1 && all[0].rtype == types::T_SOA {
+            return Ok(IxfrResult::UpToDate);
+        }
+        if all.len() > 10_000_000 {
+            bail!("IXFR too large");
+        }
+        // Single-message responses are common
+        if p.answers.is_empty() {
+            break;
+        }
+        // If TCP connection might send more; try one more read with short timeout — for
+        // simplicity break after first message if it already ends with SOA after ≥2 SOAs.
+        if soa_count >= 2 && all.last().map(|r| r.rtype) == Some(types::T_SOA) {
+            break;
+        }
+    }
+
+    // AXFR shape: SOA, non-SOA..., SOA  and no intermediate SOA pairs as IXFR
+    let soa_idxs: Vec<_> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.rtype == types::T_SOA)
+        .map(|(i, _)| i)
+        .collect();
+    if soa_idxs.len() == 2 && soa_idxs[0] == 0 && soa_idxs[1] == all.len() - 1 {
+        return Ok(IxfrResult::Axfr(all));
+    }
+    if soa_idxs.len() == 1 {
+        return Ok(IxfrResult::UpToDate);
+    }
+
+    // IXFR: SOA(new), then (SOA(old), deletes..., SOA(new), adds...)* , SOA(new)
+    let mut deltas = Vec::new();
+    let mut i = 1; // skip leading new SOA
+    while i < all.len() {
+        if all[i].rtype != types::T_SOA {
+            // Unexpected — treat as AXFR
+            return Ok(IxfrResult::Axfr(all));
+        }
+        i += 1; // old SOA
+        // deletes until next SOA
+        while i < all.len() && all[i].rtype != types::T_SOA {
+            if !types::is_dnssec_meta(all[i].rtype) {
+                deltas.push(UnsignedDelta::delete_rr(
+                    all[i].owner.clone(),
+                    all[i].rtype,
+                    all[i].rdata.clone(),
+                ));
+            }
+            i += 1;
+        }
+        if i >= all.len() {
+            break;
+        }
+        // new SOA for this increment
+        i += 1;
+        while i < all.len() && all[i].rtype != types::T_SOA {
+            if !types::is_dnssec_meta(all[i].rtype) {
+                deltas.push(UnsignedDelta::add(
+                    all[i].owner.clone(),
+                    all[i].rtype,
+                    all[i].ttl,
+                    all[i].rdata.clone(),
+                ));
+            }
+            i += 1;
+        }
+        // If this was the final SOA, stop
+        if i == all.len() - 1 && all[i].rtype == types::T_SOA {
+            break;
+        }
+    }
+    Ok(IxfrResult::Diffs(deltas))
+}
+
+pub fn soa_serial_from_rdata(rdata: &[u8]) -> Result<u32> {
+    let mut i = 0;
+    for _ in 0..2 {
+        while i < rdata.len() {
+            let len = rdata[i] as usize;
+            i += 1;
+            if len == 0 {
+                break;
+            }
+            i += len;
+        }
+    }
+    ensure!(i + 4 <= rdata.len(), "short SOA");
+    Ok(u32::from_be_bytes(rdata[i..i + 4].try_into().unwrap()))
+}
+
+pub fn patch_soa_serial(rdata: &[u8], serial: u32) -> Result<Vec<u8>> {
+    let mut out = rdata.to_vec();
+    let mut i = 0;
+    for _ in 0..2 {
+        while i < out.len() {
+            let len = out[i] as usize;
+            i += 1;
+            if len == 0 {
+                break;
+            }
+            i += len;
+        }
+    }
+    ensure!(i + 4 <= out.len(), "short SOA");
+    out[i..i + 4].copy_from_slice(&serial.to_be_bytes());
+    Ok(out)
+}

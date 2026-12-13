@@ -33,6 +33,39 @@ pub fn wire_name_from_presentation(name: &str) -> Result<Vec<u8>> {
     to_wire_name(name)
 }
 
+/// Decode an uncompressed wire name to lowercase presentation form.
+/// Returns the name and bytes consumed.
+pub fn from_wire_name(buf: &[u8]) -> Result<(String, usize)> {
+    let mut i = 0;
+    let mut out = String::new();
+    loop {
+        if i >= buf.len() {
+            bail!("truncated wire name");
+        }
+        let len = buf[i] as usize;
+        i += 1;
+        if len == 0 {
+            break;
+        }
+        if len > 63 {
+            bail!("invalid label length / compression in wire name");
+        }
+        if i + len > buf.len() {
+            bail!("truncated wire name label");
+        }
+        let label = &buf[i..i + len];
+        i += len;
+        for &b in label {
+            out.push((b as char).to_ascii_lowercase());
+        }
+        out.push('.');
+    }
+    if out.is_empty() {
+        out.push('.');
+    }
+    Ok((out, i))
+}
+
 /// Split an absolute presentation name into labels (without the root).
 pub fn labels_of(name: &str) -> Vec<String> {
     let mut n = name.trim().to_ascii_lowercase();

@@ -30,6 +30,7 @@ pub const T_ZONEMD: RrType = 63;
 pub const T_SVCB: RrType = 64;
 pub const T_HTTPS: RrType = 65;
 pub const T_CAA: RrType = 257;
+pub const T_ANY: RrType = 255;
 
 /// Types stripped from input when resigning from scratch.
 pub fn is_dnssec_meta(t: RrType) -> bool {

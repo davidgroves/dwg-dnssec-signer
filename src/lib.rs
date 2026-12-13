@@ -8,6 +8,7 @@
 pub mod cli;
 pub mod crypto;
 pub mod denial;
+pub mod inline;
 pub mod mem;
 pub mod name;
 pub mod output;

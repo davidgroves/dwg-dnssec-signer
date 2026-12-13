@@ -225,6 +225,18 @@ pub fn build_tbs(meta: &RrsigMeta, owner: &str, rdata_list: &[&[u8]]) -> Result<
     Ok(tbs)
 }
 
+/// Signature Expiration field (RFC 4034 §3.1.5) from RRSIG RDATA.
+pub fn rrsig_expiration(rdata: &[u8]) -> Result<u32> {
+    ensure!(rdata.len() >= 12, "RRSIG rdata too short for expiration");
+    Ok(u32::from_be_bytes([rdata[8], rdata[9], rdata[10], rdata[11]]))
+}
+
+/// Signature Inception field (RFC 4034 §3.1.5) from RRSIG RDATA.
+pub fn rrsig_inception(rdata: &[u8]) -> Result<u32> {
+    ensure!(rdata.len() >= 16, "RRSIG rdata too short for inception");
+    Ok(u32::from_be_bytes([rdata[12], rdata[13], rdata[14], rdata[15]]))
+}
+
 pub fn rrsig_to_presentation(owner: &str, ttl: u32, rdata: &[u8]) -> Result<String> {
     if rdata.len() < 18 {
         anyhow::bail!("RRSIG too short");

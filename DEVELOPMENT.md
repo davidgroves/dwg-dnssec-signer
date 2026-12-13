@@ -17,11 +17,15 @@ extension is required.
 ```bash
 cargo check --all-targets --locked
 cargo build --release --locked
+cargo build --release --locked --bin dwg-dnssec-signer-inline
 cargo test --release --locked
+cargo test --lib inline::
 cargo bench --locked --bench sort_bench
 ```
 
 Release profile uses thin LTO, `codegen-units = 1`, and `opt-level = 3`.
+The inline daemon binary is auto-discovered from
+`src/bin/dwg-dnssec-signer-inline.rs`.
 
 ### Native ARM validation
 
@@ -82,6 +86,7 @@ RSS accounting or performance. Run the commands above on each device.
 | Suite | Path | Role |
 |-------|------|------|
 | Unit / module | `src/**` | Sort keys, SIMD, crypto, denial helpers |
+| Inline daemon | `src/inline/**` (`cargo test --lib inline::`) | Store parity, NSEC incr, resign shards, catalog parse, TOML config, serve TCP UPDATE/AXFR/IXFR, observe smoke |
 | RFC / draft vectors | `tests/vectors.rs` | NSEC3, ECDSA/Ed25519/Ed448, ZONEMD, ML-DSA-44 |
 | End-to-end sign | `tests/e2e_sign.rs` | Small zones through the full pipeline |
 | Input fidelity | `tests/master_file.rs` | Expected wire records, BIND normalization, presorted order and stats |
@@ -168,11 +173,51 @@ storage, including in-memory runs and spill workers. Input uses bounded reads,
 never `mmap`. Tiny limits exercise spills with a minimum working allowance;
 they are not RSS certification tests.
 
+## Inline daemon
+
+Experimental second binary for incremental signing. Operator surface:
+[README.md](README.md) § Inline signer. Example config:
+`examples/inline-multizone.toml`.
+
+```
+serve (--config | single-zone CLI)
+  → load zones / catalog members into ZoneStore (memory or redb)
+  → TCP(+UDP) accept → QNAME demux → UPDATE / AXFR / IXFR / NOTIFY
+  → optional upstream refresh, outbound NOTIFY/DDNS
+  → background resign shards
+  → wide events (stdout) + optional Prometheus + optional OTLP/HTTP logs
+```
+
+| Concern | Path |
+|---------|------|
+| Binary / CLI | `src/bin/dwg-dnssec-signer-inline.rs` |
+| TOML config | `src/inline/config.rs` |
+| Multi-zone load / catalog sync | `src/inline/loader.rs`, `src/inline/catalog.rs` |
+| Listen / demux / DNS opcodes | `src/inline/serve.rs` |
+| Incremental NSEC / NSEC3 | `src/inline/nsec_incr.rs`, `src/inline/nsec3_incr.rs` |
+| Zone store | `src/inline/store/` (`MemoryStore`, `RedbStore`) |
+| Resign maintainer | `src/inline/resign.rs` |
+| Observability | `src/inline/observe/` (`wide`, `metrics`, `otlp`) |
+| Ingress / egress / TSIG | `src/inline/ingress.rs`, `egress.rs`, `notify.rs`, `tsig.rs` |
+
+Observe init is first-wins (`OnceLock`). Serve unit tests may print JSON
+lines when observe is uninitialized (pre-init stdout fallback). Metrics
+scrape is a tiny HTTP/1.0 listener, not a full web stack. OTLP export uses
+`ureq` (sync) with a bounded channel; no OpenTelemetry SDK.
+
+Addresses: listen/metrics/upstream/peers accept IPv4, bracketed IPv6
+(`[addr]:port`), or hostnames via `ToSocketAddrs`. Dual-stack listen is a
+single `[::]:port` bind (OS IPv4-mapped / `bindv6only`); there is no dual
+`0.0.0.0`+`::` listen list. Outbound NOTIFY binds a UDP socket per address
+family so IPv6 peers work. See README § Addressing.
+
 ## Layout
 
 | Path | Role |
 |------|------|
 | `src/cli/` | clap subcommands (`sign`, `verify`, `keygen`, `ds`) |
+| `src/bin/dwg-dnssec-signer-inline.rs` | Incremental / inline daemon CLI |
+| `src/inline/` | Inline store, serve, catalogs, resign, observe |
 | `src/zonefile/` | Structural scan, fast path, general `$INCLUDE`/`$GENERATE` path |
 | `src/name/` | Canonical sort-key codec and wire names |
 | `src/rr/` | Owner blocks, type tables, TTL dictionary, type bitmaps |
@@ -185,7 +230,8 @@ they are not RSS certification tests.
 | `src/verify/` | Memory-bounded verify |
 | `src/mem/` | Budget, pools, aligned direct spill transport, RSS sampling and high-water checks |
 | `src/simd/` | Byte classify, name helpers, SHA-1 kernels |
-| `src/progress.rs` | Line / TUI / quiet progress |
+| `src/progress.rs` | Line / TUI / quiet progress (offline `sign` only) |
+| `examples/` | Sample inline TOML (`inline-multizone.toml`) |
 | `benches/` | Criterion: parse, sort, SHA-1 |
 | `scripts/` | `bench_com.sh`, `stress_rss.py`, `measure_rss.py`, `gen_synthetic_zone.py` |
 | `clean.sh` | Wipe `tmp/`, `spill/`, and leftover OS spill dirs |
@@ -200,6 +246,10 @@ they are not RSS certification tests.
 | `domain` 0.12 | Rare RR types / fallback parse |
 | `rayon` / `crossbeam-channel` | Parallel parse, sort, sign |
 | `lz4_flex` | Spill-run frames |
+| `redb` | Inline durable zone store |
+| `serde` / `toml` / `serde_json` | Inline TOML config; wide-event JSON |
+| `prometheus` | Inline metrics registry + text exposition |
+| `ureq` | Inline OTLP/HTTP log export |
 | `memchr`, `base64`, `hex` | Scanning and text codecs; `base64-simd` and `hex-simd` are not enabled in the pipeline |
 | `clap`, `rustix`, `anyhow`, `thiserror` | CLI and OS I/O |
 | `ratatui` / `crossterm` | Optional TUI progress |

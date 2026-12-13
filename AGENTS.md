@@ -28,7 +28,9 @@ Settled product decisions (do not reopen without the user asking):
 - Crypto: `aws-lc-rs` for 8/13/14/15/18; pinned `ed448-goldilocks` for 16
 - Alg 18 is ML-DSA-44 (`draft-westerbaan-dnssec-mldsa`); isolate draft churn in the algorithm registry
 - Platform focus: x86_64 Linux + runtime SIMD dispatch; scalar fallback elsewhere
-- Single package: `src/lib.rs` + `src/main.rs`; `comzone/` and `tmp/` stay gitignored
+- Single package: `src/lib.rs` + `src/main.rs` (offline) and
+  `src/bin/dwg-dnssec-signer-inline.rs` (experimental incremental daemon);
+  `comzone/` and `tmp/` stay gitignored
 
 ## Where to change what
 
@@ -47,6 +49,12 @@ Settled product decisions (do not reopen without the user asking):
 | Memory pools / RSS | `src/mem/` |
 | SIMD kernels | `src/simd/` |
 | Progress UI | `src/progress.rs` |
+| Incremental / inline daemon | `src/inline/`, `src/bin/dwg-dnssec-signer-inline.rs` |
+| Inline TOML config / multi-zone load | `src/inline/config.rs`, `src/inline/loader.rs` |
+| Catalog zones (RFC 9432) / templates | `src/inline/catalog.rs`, `[[templates]]` / `[[catalogs]]` |
+| Inline RRSIG refresh (sharded sweep) | `src/inline/resign.rs` |
+| Inline observability (wide JSON / Prometheus / OTLP) | `src/inline/observe/` |
+| Inline zone store (memory/redb) | `src/inline/store/` |
 | com.txt bench | `scripts/bench_com.sh` |
 
 ## Hard constraints
@@ -66,14 +74,43 @@ Settled product decisions (do not reopen without the user asking):
 - Forced-spill tests intentionally use a tiny memory limit; failures there usually mean merge or tuple-spill regressions, not “just raise the limit”.
 - `scripts/bench_com.sh` expects `comzone/com.txt`; that tree is gitignored and may be missing on a fresh clone.
 - Criterion benches live under `benches/` with `harness = false`; use `cargo bench --bench <name>`.
+- Inline: `cargo test --lib inline::`. Serve tests may emit JSON wide-event
+  lines (pre-init stdout fallback). Do not require a live OTLP collector for
+  default tests; metrics scrape smoke binds `127.0.0.1:0`.
 
 ## Out of scope unless requested
 
-- Incremental re-signing
 - PKCS#8/PKCS#11
 - BIND raw or compressed I/O
 - stdin/stdout zone streaming
 - BIND `.state` files
 - OpenSSL-backed alg 16 replacement
-- rate limiting / daemon mode
+- rate limiting
 - `dnssec-signzone` flag compatibility
+- OpenTelemetry SDK / vendor observability SDKs (inline uses hand-rolled
+  wide events + `prometheus` + `ureq` OTLP/HTTP logs)
+
+## Inline daemon (experimental)
+
+`dwg-dnssec-signer-inline` is a separate binary for incremental signing.
+Operator docs: [README.md](README.md) § Inline signer. Layout and test notes:
+[DEVELOPMENT.md](DEVELOPMENT.md) § Inline daemon.
+
+ZONEMD is not on the hot path. Zone indexes use [`ZoneStore`](src/inline/store/):
+`MemoryStore` by default, or `RedbStore` with `--data-dir` / config `data_dir`
+(durable data / denial / RRSIGs / IXFR journal). `serve` is multi-zone:
+[`ServeState::zones`](src/inline/serve.rs) is a `BTreeMap` demuxed by QNAME.
+RFC 9432 catalogs (`[[catalogs]]`) expand members via named `[[templates]]`
+(TSIG, transfer servers, denial/signing); group TXT selects alternate
+templates; multiple catalogs may use different defaults
+([`src/inline/catalog.rs`](src/inline/catalog.rs)). TOML via `--config`
+([`src/inline/config.rs`](src/inline/config.rs), example
+`examples/inline-multizone.toml`); single-zone CLI flags still work.
+TCP AXFR/IXFR, UPDATE (prereqs + CLASS ANY deletes), NOTIFY (TCP+UDP),
+optional upstream IXFR/AXFR, outbound NOTIFY/DDNS, TSIG. Background
+signature refresh walks the RRSIG index with an expiry window and per-tick
+examine/resign budgets (`signing.refresh` / `budget` / `resign_limit`).
+Observability lives in [`src/inline/observe/`](src/inline/observe/): stdout
+wide JSON events (default), optional Prometheus scrape
+(`[daemon].metrics_listen`), optional OTLP/HTTP log export
+(`[daemon.otlp].endpoint`). Offline `sign` remains the bulk/RSS path.
