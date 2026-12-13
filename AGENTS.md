@@ -1,0 +1,79 @@
+# Agent notes
+
+Read [README.md](README.md) for operator behaviour and [DEVELOPMENT.md](DEVELOPMENT.md)
+for build, test, and layout. This file is project constraints for agents working
+in this repo. Prefer it over rediscovering design from chat history.
+
+## Defaults
+
+- Only commit when the user asks. Do not change git config, force-push, or skip hooks.
+- Keep diffs focused; no drive-by refactors or unsolicited markdown.
+- Do not invent features that were deliberately left out of v1.
+- Do not edit plan file unless the user asks.
+
+## What this project is
+
+Standalone Rust DNSSEC zone signer (`dwg-dnssec-signer`) for very large zones.
+The hard problem is NSEC/NSEC3 under an explicit peak-RSS limit via out-of-core
+sort and spilling NSEC3 tuple buckets — not the crypto itself.
+
+Settled product decisions (do not reopen without the user asking):
+
+- Peak **RSS** is the memory metric; page cache is excluded; `--direct-io` is opt-in
+- `comzone/com.txt` must sign with `--memory-limit 8G` (hard RSS gate)
+- Headline bench: NSEC3 **with opt-out**, alg 13; NSEC / full NSEC3 are supported but not timing targets
+- Always strip RRSIG/NSEC/NSEC3/NSEC3PARAM and re-sign from scratch
+- CLI is its own design (not `dnssec-signzone` flag-compatible)
+- Keys: BIND `K*.key` / `K*.private` only (no PKCS#8/PKCS#11 in v1)
+- Crypto: `aws-lc-rs` for 8/13/14/15/18; pinned `ed448-goldilocks` for 16
+- Alg 18 is ML-DSA-44 (`draft-westerbaan-dnssec-mldsa`); isolate draft churn in the algorithm registry
+- Platform focus: x86_64 Linux + runtime SIMD dispatch; scalar fallback elsewhere
+- Single package: `src/lib.rs` + `src/main.rs`; `comzone/` and `tmp/` stay gitignored
+
+## Where to change what
+
+| Concern | Location |
+|---------|----------|
+| CLI flags / subcommands | `src/cli/` |
+| Parse / `$GENERATE` / rare types | `src/zonefile/` |
+| Canonical sort key | `src/name/key.rs` — update property tests if order rules change |
+| External sort / spill runs | `src/sort/` |
+| Cuts, glue, occlusion, SOA/DNSKEY apex | `src/zone/scan.rs` |
+| NSEC | `src/denial/nsec.rs` |
+| NSEC3 hash / tuples / chain | `src/denial/nsec3/` |
+| Algorithms, key files, DS | `src/crypto/` |
+| Sign batches / RRSIG text | `src/sign/` |
+| Output order / ZONEMD patch | `src/output/` |
+| Memory pools / RSS | `src/mem/` |
+| SIMD kernels | `src/simd/` |
+| Progress UI | `src/progress.rs` |
+| com.txt bench | `scripts/bench_com.sh` |
+
+## Hard constraints
+
+- Honour `--memory-limit`: large allocations must come from the budgeted pools; do not `mmap` the input zone.
+- Producers must use bounded channels so work queues cannot grow without bound.
+- NSEC must stay O(1) memory (lookahead). NSEC3 must stay tuple+bucket based; do not load all owner names to build the chain.
+- Opt-out and empty-non-terminal rules must match RFC 5155 (including omitting ENTs that lead only to opted-out delegations).
+- RSA below 2048 bits stays unsupported (`aws-lc-rs`); do not paper over that with another RSA stack unless asked.
+- Keep `ed448-goldilocks` pinned; validate against RFC vectors / BIND rather than casually bumping the pre-release.
+- Lowercase presentation for owners and RFC 4034 §6.2 name-bearing RDATA; do not chase original-case preservation in v1.
+
+## Testing gotchas
+
+- Interop tests need local BIND 9.20 / `ldns-verify-zone` tools; skip cleanly when absent.
+- Alg 18 interop needs BIND ≥ 9.21.28 (often a container); do not require it for the default `cargo test` path.
+- Forced-spill tests intentionally use a tiny memory limit; failures there usually mean merge or tuple-spill regressions, not “just raise the limit”.
+- `scripts/bench_com.sh` expects `comzone/com.txt`; that tree is gitignored and may be missing on a fresh clone.
+- Criterion benches live under `benches/` with `harness = false`; use `cargo bench --bench <name>`.
+
+## Out of scope unless requested
+
+- Incremental re-signing
+- PKCS#8/PKCS#11
+- BIND raw or compressed I/O
+- stdin/stdout zone streaming
+- BIND `.state` files
+- OpenSSL-backed alg 16 replacement
+- rate limiting / daemon mode
+- `dnssec-signzone` flag compatibility

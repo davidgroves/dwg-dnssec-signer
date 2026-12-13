@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Linux .com release gate. Each run keeps its own CSK, signed zone and logs.
+set -euo pipefail
+umask 077
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ZONE_FILE="${ZONE_FILE:-$ROOT/comzone/com.txt}"
+OUT_DIR="${OUT_DIR:-$ROOT/tmp/bench}"
+
+usage() {
+  echo "usage: $0 [--progress-lines|--tui|--quiet]"
+  echo "  ZONE_FILE: .com snapshot; OUT_DIR: parent for new run (allow 4x input bytes free)"
+  echo "  Fixed: alg 13 CSK, NSEC3 opt-out, 16 threads, 8 GiB peak RSS"
+}
+
+unverified() {
+  echo "UNVERIFIED: $*" >&2
+  exit 2
+}
+
+if (( $# > 1 )); then usage >&2; exit 2; fi
+PROGRESS_FLAG="${1:---progress-lines}"
+case "$PROGRESS_FLAG" in
+  --tui|--progress-lines|--quiet) ;;
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+if [[ "${MEM:-8G}" != 8G || "${THREADS:-16}" != 16 ]]; then
+  unverified "the .com gate requires MEM=8G and THREADS=16"
+fi
+[[ -f "$ZONE_FILE" && -r "$ZONE_FILE" && -s "$ZONE_FILE" ]] ||
+  unverified "missing, unreadable or empty .com snapshot: $ZONE_FILE"
+
+trap 'unverified "could not prepare benchmark; see error above"' ERR
+mkdir -p -- "$OUT_DIR"
+# Leave room for simultaneous sort spills, temporary body, tuples and staged
+# output. This is a .com planning estimate, not a bound on arbitrary zones.
+INPUT_BYTES=$(stat -Lc %s -- "$ZONE_FILE")
+NEEDED=$((4 * INPUT_BYTES))
+AVAILABLE=$(df -B1 --output=avail -- "$OUT_DIR" | awk 'NR == 2 {print $1}')
+[[ "$AVAILABLE" =~ ^[0-9]+$ ]] || unverified "cannot determine free space in $OUT_DIR"
+(( AVAILABLE >= NEEDED )) ||
+  unverified "$OUT_DIR needs $NEEDED free bytes (4x input); available=$AVAILABLE"
+
+(cd "$ROOT" && cargo build --release --locked --bin dwg-dnssec-signer --target-dir "$ROOT/target")
+BIN="$ROOT/target/release/dwg-dnssec-signer"
+RUN=$(mktemp -d -- "$OUT_DIR/com.XXXXXXXX")
+echo "run=$RUN input_bytes=$INPUT_BYTES"
+"$BIN" keygen --zone com. --algorithm ecdsap256sha256 --role csk --out-dir "$RUN/keys"
+
+SIGN_ARGS=(
+  python3 "$ROOT/scripts/measure_rss.py" --limit-gib 8 --report "$RUN/measurement.log"
+  "$BIN" sign
+  --zone com.
+  --input "$ZONE_FILE"
+  --output "$RUN/com.signed"
+  --key-dir "$RUN/keys"
+  --denial nsec3
+  --nsec3-opt-out
+  --memory-limit 8G
+  --tmpdir "$RUN/spill"
+  --threads 16
+  "$PROGRESS_FLAG"
+  --stats
+)
+
+trap 'echo "UNVERIFIED: benchmark failed (exit=$?); run=$RUN" >&2' ERR
+# Preserve both stdout and stderr for the TUI. In line mode pipefail also
+# catches log writes failing if the filesystem fills during the run.
+if [[ "$PROGRESS_FLAG" == "--tui" ]]; then
+  "${SIGN_ARGS[@]}"
+else
+  "${SIGN_ARGS[@]}" 2>&1 | tee -- "$RUN/sign.log"
+fi
+[[ -s "$RUN/com.signed" ]] || unverified "no signed output"
+echo "PASS: .com alg 13 NSEC3 opt-out, 16 threads, peak RSS <= 8 GiB; run=$RUN"

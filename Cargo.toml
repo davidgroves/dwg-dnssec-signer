@@ -1,0 +1,80 @@
+[package]
+name = "dwg-dnssec-signer"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Memory-bounded DNSSEC zone signer for very large zones"
+license = "MIT OR Apache-2.0"
+authors = ["dwg"]
+repository = "https://github.com/davidgroves/dwg-dnssec-signer"
+homepage = "https://github.com/davidgroves/dwg-dnssec-signer"
+readme = "README.md"
+default-run = "dwg-dnssec-signer"
+# CLI `--version` comes from build.rs (git tag or commit), not this field alone.
+
+[lib]
+name = "dwg_dnssec_signer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dwg-dnssec-signer"
+path = "src/main.rs"
+
+[[bench]]
+name = "parse_bench"
+harness = false
+
+[[bench]]
+name = "sort_bench"
+harness = false
+
+[[bench]]
+name = "sha1_bench"
+harness = false
+
+[features]
+# Compare portable parser kernels with normal dispatch on the same host.
+force-scalar = []
+
+[dependencies]
+anyhow = "1"
+aws-lc-rs = "1.18"
+base64 = "0.22"
+base64-simd = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+crossterm = "0.28"
+crossbeam-channel = "0.5"
+ratatui = "0.29"
+domain = { version = "0.12", default-features = false, features = ["bytes", "std", "zonefile"] }
+ed448-goldilocks = { version = "=0.14.0-pre.15", features = ["signing"] }
+hex = "0.4"
+hex-simd = "0.8"
+itoa = "1"
+lz4_flex = "0.11"
+memchr = "2"
+rayon = "1"
+rustix = { version = "1", features = ["fs", "process", "stdio", "mm"] }
+thiserror = "2"
+tempfile = "3"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator = "0.8.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+assert_cmd = "2"
+criterion = { version = "0.5", features = ["html_reports"] }
+proptest = "1"
+sha1 = "0.10"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+
+[profile.bench]
+lto = "thin"
+codegen-units = 1

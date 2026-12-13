@@ -1,0 +1,12 @@
+.git
+.target
+tmp
+comzone
+keys
+spill
+*.signed
+*.signed.*
+target
+tmp/
+comzone/
+keys/

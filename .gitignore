@@ -1,0 +1,14 @@
+/target/
+/comzone/
+*.signed
+*.signed.*
+/keys/
+/tmp/
+/spill/
+*.profraw
+*.profdata
+.cargo-ok
+Cargo.lock.bak
+*.swp
+*~
+.DS_Store

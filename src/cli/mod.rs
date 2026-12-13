@@ -1,0 +1,409 @@
+//! Command-line interface.
+
+pub mod ds;
+pub mod keygen;
+pub mod sign;
+pub mod stats;
+pub mod verify;
+pub mod workdir;
+
+pub use workdir::WorkDir;
+
+use anyhow::Context;
+use clap::{Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+// Reject unsupported policies before --start-clean or any output staging.
+fn check_spill_mode(direct: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !direct || cfg!(target_os = "linux"),
+        "--direct-io requires Linux O_DIRECT; omit it for buffered scratch I/O"
+    );
+    Ok(())
+}
+
+fn configure_workers(requested: Option<usize>, limit: usize) -> anyhow::Result<usize> {
+    let available = std::thread::available_parallelism().map_or(4, usize::from);
+    let threads = requested.unwrap_or(available);
+    anyhow::ensure!(threads > 0, "--threads must be at least 1");
+    // Leave room for worker stacks, crypto scratch and the independent
+    // parser/scan threads. Bound the global pool before it starts any work.
+    let threads = threads.min((limit / (8 << 20)).clamp(4, 128));
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global()
+        .context("starting worker pool")?;
+    Ok(threads)
+}
+
+// Only the process limit warrants a warning, not batch or segment sizes.
+fn resolve_memory_limit(value: &str) -> anyhow::Result<usize> {
+    let limit = crate::mem::parse_memory_limit(value).context("parsing --memory-limit")?;
+    if limit < 1 << 30 {
+        let size = if limit % (1 << 20) == 0 {
+            format!("{} MiB", limit >> 20)
+        } else {
+            format!("{limit} bytes")
+        };
+        eprintln!(
+            "WARNING: --memory-limit resolved to {size}. Behaviour with less than 1 GiB of memory is untested."
+        );
+    }
+    Ok(limit)
+}
+
+/// Build-time version: release tag (`v0.1.0`) or short commit hash.
+pub const VERSION: &str = env!("DWG_DNSSEC_SIGNER_VERSION");
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "dwg-dnssec-signer",
+    about = "Memory-bounded DNSSEC zone signer for very large zones",
+    version = VERSION
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Sign a zone file
+    Sign(SignArgs),
+    /// Verify a signed zone
+    Verify(VerifyArgs),
+    /// Generate a DNSSEC key pair
+    Keygen(KeygenArgs),
+    /// Print DS / CDS / CDNSKEY for a key
+    Ds(DsArgs),
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct SignArgs {
+    /// Zone apex (e.g. com.)
+    #[arg(long)]
+    pub zone: String,
+
+    /// Input zone file
+    #[arg(long)]
+    pub input: PathBuf,
+
+    /// Output signed zone file
+    #[arg(long)]
+    pub output: PathBuf,
+
+    /// Directory containing BIND K*.key / K*.private pairs
+    #[arg(long)]
+    pub key_dir: Option<PathBuf>,
+
+    /// Explicit key base path (may be repeated; without .key/.private suffix)
+    #[arg(long = "key")]
+    pub keys: Vec<PathBuf>,
+
+    /// Denial of existence: nsec or nsec3
+    #[arg(long, value_enum, default_value_t = DenialMode::Nsec3)]
+    pub denial: DenialMode,
+
+    /// Enable NSEC3 opt-out
+    #[arg(long, default_value_t = false)]
+    pub nsec3_opt_out: bool,
+
+    /// NSEC3 salt as hex (empty for no salt)
+    #[arg(long, default_value = "")]
+    pub nsec3_salt: String,
+
+    /// NSEC3 extra iterations (0 is RFC 9276 best practice)
+    #[arg(long, default_value_t = 0)]
+    pub nsec3_iterations: u16,
+
+    /// TTL of NSEC/NSEC3 records: "negative" (the lesser of SOA TTL and SOA
+    /// MINIMUM, RFC 9077), "soa", "soa-minimum", or a value (300, 1h, 2d)
+    #[arg(long, default_value = "negative", value_name = "TTL")]
+    pub nsec_ttl: String,
+
+    /// Allow NSEC/NSEC3 TTLs other than min(SOA TTL, SOA MINIMUM), with a warning
+    #[arg(long)]
+    pub allow_nonstandard_denial_ttl: bool,
+
+    /// TTL of the NSEC3PARAM record: "nsec" (same as --nsec-ttl), or as --nsec-ttl
+    #[arg(long, default_value = "nsec", value_name = "TTL")]
+    pub nsec3param_ttl: String,
+
+    /// TTL of the DNSKEY RRset the signer adds: "soa" (SOA TTL), "key" (TTL in
+    /// the .key files), "negative", "soa-minimum", or a value
+    #[arg(long, default_value = "soa", value_name = "TTL")]
+    pub dnskey_ttl: String,
+
+    /// TTL of CDS/CDNSKEY records: "dnskey" (same as --dnskey-ttl), "key" (TTL in
+    /// the SEP keys' .key files), or as --dnskey-ttl
+    #[arg(long, default_value = "dnskey", value_name = "TTL")]
+    pub cds_ttl: String,
+
+    /// TTL of the ZONEMD record (RFC 8976 §3.1: SHOULD match the SOA TTL):
+    /// "soa", or as --dnskey-ttl
+    #[arg(long, default_value = "soa", value_name = "TTL")]
+    pub zonemd_ttl: String,
+
+    /// Peak RSS memory limit (e.g. 8G, 512M)
+    #[arg(long, default_value = "auto")]
+    pub memory_limit: String,
+
+    /// Directory for spill files (must be empty unless --start-clean)
+    #[arg(long = "tmpdir", visible_alias = "tmp-dir", value_name = "DIR")]
+    pub tmp_dir: Option<PathBuf>,
+
+    /// Empty --tmpdir before starting (required if it already has files)
+    #[arg(long, default_value_t = false, requires = "tmp_dir")]
+    pub start_clean: bool,
+
+    /// Keep spill files after exit (for debugging)
+    #[arg(long, default_value_t = false)]
+    pub skip_clean: bool,
+
+    /// Worker threads (default: available parallelism)
+    #[arg(long)]
+    pub threads: Option<usize>,
+
+    /// Max owner/NSEC fragments coalesced into one parallel sign job
+    #[arg(long, default_value_t = 4096)]
+    pub sign_batch_owners: usize,
+
+    /// Max estimated bytes coalesced into one parallel sign job (e.g. 8M)
+    #[arg(long, default_value = "8M")]
+    pub sign_batch_bytes: String,
+
+    /// Max RRSIG tasks coalesced into one parallel sign job
+    #[arg(long, default_value_t = 512)]
+    pub sign_batch_tasks: usize,
+
+    /// Min owners per scan segment before splitting at an apex-child boundary (NSEC3 segmented mode)
+    #[arg(long, default_value_t = 8192)]
+    pub segment_owners: usize,
+
+    /// Min estimated bytes per scan segment before splitting at an apex-child boundary
+    #[arg(long, default_value = "16M")]
+    pub segment_bytes: String,
+
+    /// SOA serial policy
+    #[arg(long, value_enum, default_value_t = SerialPolicy::Keep)]
+    pub serial: SerialPolicy,
+
+    /// How to treat DNSKEYs already in the zone
+    #[arg(long, value_enum, default_value_t = DnskeyPolicy::DropForeign)]
+    pub dnskey: DnskeyPolicy,
+
+    /// Emit CDS records for KSK/CSK keys
+    #[arg(long, default_value_t = false)]
+    pub cds: bool,
+
+    /// Emit CDNSKEY records for KSK/CSK keys
+    #[arg(long, default_value_t = false)]
+    pub cdnskey: bool,
+
+    /// Add ZONEMD (implies --order canonical)
+    #[arg(long, value_enum)]
+    pub zonemd: Option<ZonemdHash>,
+
+    /// Output record order
+    #[arg(long, value_enum, default_value_t = OutputOrder::Sectioned)]
+    pub order: OutputOrder,
+
+    /// Assert input is already in canonical order
+    #[arg(long, default_value_t = false)]
+    pub presorted: bool,
+
+    /// Use O_DIRECT for spill I/O (Linux only)
+    #[arg(long, default_value_t = false)]
+    pub direct_io: bool,
+
+    /// RRSIG inception (YYYYMMDDHHMMSS, unixtime, or relative to --now: +1h / -1d / now-1h; default: now)
+    #[arg(long, allow_hyphen_values = true)]
+    pub inception: Option<String>,
+
+    /// RRSIG expiration (YYYYMMDDHHMMSS, unixtime, or relative to --now: +30d / now+1y; default: now+30d)
+    #[arg(long, allow_hyphen_values = true)]
+    pub expiration: Option<String>,
+
+    /// Per-RRset expiration jitter in seconds
+    #[arg(long, default_value_t = 0)]
+    pub jitter: u32,
+
+    /// Override "now" for timing and signatures (YYYYMMDDHHMMSS, unixtime, or relative to wall clock)
+    #[arg(long, allow_hyphen_values = true)]
+    pub now: Option<String>,
+
+    /// Verify the staged zone, including publication coverage, before replacing the output
+    #[arg(long, default_value_t = false)]
+    pub verify_after: bool,
+
+    /// Require a local DNSKEY or parent DS to authenticate the apex DNSKEY RRset (implies --verify-after)
+    #[arg(long, value_name = "FILE")]
+    pub trust_anchor: Option<PathBuf>,
+
+    /// Print run statistics (peak RSS, phase timing) as TOML on stderr
+    #[arg(long, default_value_t = false)]
+    pub stats: bool,
+
+    /// Line-by-line progress on stderr (one update per line)
+    #[arg(long, default_value_t = false, conflicts_with = "tui")]
+    pub progress_lines: bool,
+
+    /// Full-screen TUI progress dashboard
+    #[arg(long, default_value_t = false, conflicts_with = "progress_lines")]
+    pub tui: bool,
+
+    /// Suppress progress output
+    #[arg(long, default_value_t = false, conflicts_with_all = ["progress_lines", "tui"])]
+    pub quiet: bool,
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct VerifyArgs {
+    /// Zone apex
+    #[arg(long)]
+    pub zone: String,
+
+    /// Signed zone file
+    #[arg(long)]
+    pub input: PathBuf,
+
+    /// Verification time (YYYYMMDDHHMMSS, unixtime, or relative to wall clock)
+    #[arg(long, allow_hyphen_values = true)]
+    pub now: Option<String>,
+
+    /// Require signature coverage by every published algorithm
+    #[arg(long)]
+    pub publication: bool,
+
+    /// Require a local DNSKEY or parent DS to authenticate the apex DNSKEY RRset
+    #[arg(long, value_name = "FILE")]
+    pub trust_anchor: Option<PathBuf>,
+
+    /// Allow NSEC/NSEC3 TTLs other than min(SOA TTL, SOA MINIMUM), with a warning
+    #[arg(long)]
+    pub allow_nonstandard_denial_ttl: bool,
+
+    /// Use O_DIRECT for spill I/O (Linux only)
+    #[arg(long)]
+    pub direct_io: bool,
+
+    /// Peak RSS memory limit
+    #[arg(long, default_value = "auto")]
+    pub memory_limit: String,
+
+    /// Directory for spill files (must be empty unless --start-clean)
+    #[arg(long = "tmpdir", visible_alias = "tmp-dir", value_name = "DIR")]
+    pub tmp_dir: Option<PathBuf>,
+
+    /// Empty --tmpdir before starting (required if it already has files)
+    #[arg(long, default_value_t = false, requires = "tmp_dir")]
+    pub start_clean: bool,
+
+    /// Keep spill files after exit (for debugging)
+    #[arg(long, default_value_t = false)]
+    pub skip_clean: bool,
+
+    /// Worker threads
+    #[arg(long)]
+    pub threads: Option<usize>,
+
+    /// Print stats
+    #[arg(long, default_value_t = false)]
+    pub stats: bool,
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct KeygenArgs {
+    /// Zone apex
+    #[arg(long)]
+    pub zone: String,
+
+    /// Algorithm
+    #[arg(long, value_enum)]
+    pub algorithm: AlgorithmArg,
+
+    /// Key role
+    #[arg(long, value_enum, default_value_t = KeyRole::Zsk)]
+    pub role: KeyRole,
+
+    /// RSA modulus bits (alg 8 only; default 2048)
+    #[arg(long, default_value_t = 2048)]
+    pub bits: u32,
+
+    /// Output directory
+    #[arg(long, default_value = ".")]
+    pub out_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct DsArgs {
+    /// Key base path (without .key/.private suffix)
+    #[arg(long)]
+    pub key: PathBuf,
+
+    /// Digest algorithm
+    #[arg(long, value_enum, default_value_t = DigestArg::Sha256)]
+    pub digest: DigestArg,
+
+    /// Also print CDS
+    #[arg(long, default_value_t = false)]
+    pub cds: bool,
+
+    /// Also print CDNSKEY
+    #[arg(long, default_value_t = false)]
+    pub cdnskey: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DenialMode {
+    Nsec,
+    Nsec3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SerialPolicy {
+    Keep,
+    Increment,
+    Unixtime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DnskeyPolicy {
+    Keep,
+    DropForeign,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputOrder {
+    Sectioned,
+    Canonical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ZonemdHash {
+    Sha384,
+    Sha512,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AlgorithmArg {
+    Rsasha256,
+    Ecdsap256sha256,
+    Ecdsap384sha384,
+    Ed25519,
+    Ed448,
+    Mldsa44,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KeyRole {
+    Zsk,
+    Ksk,
+    Csk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DigestArg {
+    Sha256,
+    Sha384,
+}

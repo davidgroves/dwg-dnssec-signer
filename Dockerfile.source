@@ -1,0 +1,28 @@
+# Optional local/dev image: build from source into distroless/cc.
+# Prefer release workflow images (prebuilt native binaries) for production.
+#
+#   docker build -f Dockerfile.source -t dwg-dnssec-signer:dev .
+
+FROM rust:1.89-bookworm AS builder
+
+WORKDIR /src
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY src ./src
+# Benches/tests are not needed for the release binary, but the package
+# metadata references them; keep the tree complete enough for cargo.
+COPY benches ./benches
+
+ARG DWG_DNSSEC_SIGNER_VERSION=0.0.0+docker
+ENV DWG_DNSSEC_SIGNER_VERSION=${DWG_DNSSEC_SIGNER_VERSION}
+
+RUN cargo build --release --locked --bin dwg-dnssec-signer
+
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY --from=builder --chown=nonroot:nonroot \
+    /src/target/release/dwg-dnssec-signer /usr/local/bin/dwg-dnssec-signer
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/dwg-dnssec-signer"]
