@@ -110,34 +110,63 @@ pub fn bin() -> Command {
 }
 
 pub fn rollover_start(key_dir: &Path, now: i64) -> Value {
+    rollover_start_with(key_dir, now, "zsk_pre_publication", None)
+}
+
+pub fn rollover_start_with(
+    key_dir: &Path,
+    now: i64,
+    method: &str,
+    algorithm: Option<&str>,
+) -> Value {
+    let mut args = vec![
+        "rollover".into(),
+        "--now".into(),
+        now.to_string(),
+        "start".into(),
+        "--zone".into(),
+        ZONE.into(),
+        "--key-dir".into(),
+        key_dir.display().to_string(),
+        "--method".into(),
+        method.into(),
+        "--timing-ttl-dnskey".into(),
+        FAST_TTL_DNSKEY.to_string(),
+        "--timing-propagation-delay".into(),
+        FAST_PROPAGATION.to_string(),
+        "--timing-publish-safety".into(),
+        FAST_PUBLISH_SAFETY.to_string(),
+        "--timing-signature-validity".into(),
+        FAST_SIGNATURE_VALIDITY.to_string(),
+        "--timing-retire-safety".into(),
+        FAST_RETIRE_SAFETY.to_string(),
+        "--timing-ttl-ds".into(),
+        "1".into(),
+    ];
+    if let Some(alg) = algorithm {
+        args.push("--algorithm".into());
+        args.push(alg.into());
+    }
+    let out = bin().args(&args).output().unwrap();
+    assert_success(&out, "rollover start");
+    first_json_object(&out.stdout)
+}
+
+pub fn rollover_ack(key_dir: &Path, now: i64, kind: &str) -> Value {
     let out = bin()
         .args([
             "rollover",
             "--now",
             &now.to_string(),
-            "start",
-            "--zone",
-            ZONE,
+            "ack",
             "--key-dir",
             &key_dir.display().to_string(),
-            "--method",
-            "zsk_pre_publication",
-            "--timing-ttl-dnskey",
-            &FAST_TTL_DNSKEY.to_string(),
-            "--timing-propagation-delay",
-            &FAST_PROPAGATION.to_string(),
-            "--timing-publish-safety",
-            &FAST_PUBLISH_SAFETY.to_string(),
-            "--timing-signature-validity",
-            &FAST_SIGNATURE_VALIDITY.to_string(),
-            "--timing-retire-safety",
-            &FAST_RETIRE_SAFETY.to_string(),
-            "--timing-ttl-ds",
-            "1",
+            "--kind",
+            kind,
         ])
         .output()
         .unwrap();
-    assert_success(&out, "rollover start");
+    assert_success(&out, "rollover ack");
     first_json_object(&out.stdout)
 }
 

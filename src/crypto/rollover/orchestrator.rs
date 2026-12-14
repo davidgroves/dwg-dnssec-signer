@@ -192,6 +192,12 @@ pub fn start_rollover(
             (old, vec![base], RolloverPhase::Prepublish)
         }
         RolloverMethod::Algorithm => {
+            // Liberal RFC 6781 §4.1.4 path: publish and activate the new
+            // algorithm together. SigningPlan (and RFC 4035 §2.2) require an
+            // active signer for every published algorithm; delayed Activate
+            // after Publish would leave a published alg with no signer.
+            // Conservative "sign then publish" needs unpublished-but-signing
+            // keys, which KeyTiming does not model yet.
             let old: Vec<_> = active_keys(keys, now, None);
             if old.is_empty() {
                 bail!("no active keys for algorithm roll");
@@ -199,6 +205,12 @@ pub fn start_rollover(
             let alg = opts
                 .algorithm
                 .context("--algorithm required for algorithm rollover")?;
+            if old.iter().any(|k| k.algorithm == alg) {
+                bail!(
+                    "algorithm roll target {:?} is already present among active keys",
+                    alg
+                );
+            }
             let mut bases = Vec::new();
             if opts.algorithm_csk || active_keys(keys, now, Some(false)).is_empty() {
                 let base = ensure_successor(zone, key_dir, &opts.successor, alg, true)?;
@@ -206,7 +218,7 @@ pub fn start_rollover(
                     &base,
                     &KeyTimingUpdate::default()
                         .set_publish(now)
-                        .set_activate(now + i64::from(intervals.ipublish))
+                        .set_activate(now)
                         .clear_inactive()
                         .clear_delete(),
                 )?;
@@ -219,7 +231,7 @@ pub fn start_rollover(
                         b,
                         &KeyTimingUpdate::default()
                             .set_publish(now)
-                            .set_activate(now + i64::from(intervals.ipublish))
+                            .set_activate(now)
                             .clear_inactive()
                             .clear_delete(),
                     )?;
@@ -227,7 +239,7 @@ pub fn start_rollover(
                 bases.push(ksk);
                 bases.push(zsk);
             }
-            (old, bases, RolloverPhase::Prepublish)
+            (old, bases, RolloverPhase::DoubleSign)
         }
         RolloverMethod::EmergencyRevoke => {
             // Successor should already exist, be SEP, matching algorithm, and active.
@@ -710,7 +722,7 @@ fn apply_phase_transition(state: &mut RollState, next: RolloverPhase, now: i64) 
             }
             if matches!(
                 state.method,
-                RolloverMethod::ZskPrePublication | RolloverMethod::Csk | RolloverMethod::Algorithm
+                RolloverMethod::ZskPrePublication | RolloverMethod::Csk
             ) {
                 // Old stops signing now; delete later after iretire.
                 for b in &state.old_key_bases {
@@ -729,8 +741,22 @@ fn apply_phase_transition(state: &mut RollState, next: RolloverPhase, now: i64) 
             );
         }
         RolloverPhase::RetireOld => {
-            for b in &state.old_key_bases {
-                set_key_timing(b, &KeyTimingUpdate::default().set_inactive(now))?;
+            if matches!(state.method, RolloverMethod::Algorithm) {
+                // Old algorithm must leave the apex DNSKEY RRset in the same
+                // step it stops signing; otherwise SigningPlan rejects a
+                // published algorithm with no active signer.
+                for b in &state.old_key_bases {
+                    set_key_timing(
+                        b,
+                        &KeyTimingUpdate::default()
+                            .set_inactive(now)
+                            .set_delete(now),
+                    )?;
+                }
+            } else {
+                for b in &state.old_key_bases {
+                    set_key_timing(b, &KeyTimingUpdate::default().set_inactive(now))?;
+                }
             }
             state.next_eligible_at = Some(now + i64::from(state.timing.retire_safety));
         }
@@ -988,6 +1014,74 @@ mod tests {
         ack_rollover(dir.path(), AckKind::TrustAnchorSeen, now, None).unwrap();
         let s = advance_rollover(dir.path(), now, 100, None, None).unwrap();
         assert_eq!(s.phase, RolloverPhase::RemoveOld);
+    }
+
+    #[test]
+    fn algorithm_start_double_signs_immediately() {
+        use crate::sign::rrsig::SigningPlan;
+
+        let dir = tempdir().unwrap();
+        let zone = "example.com.";
+        let now = 1_700_000_000_i64;
+        generate_key(zone, Algorithm::Ed25519, true, 0, dir.path()).unwrap();
+        activate_all(dir.path(), zone, now);
+        let keys = load_keys_from_dir(dir.path(), zone).unwrap();
+        let timing = TimingPolicy {
+            ttl_dnskey: 1,
+            propagation_delay: 1,
+            publish_safety: 1,
+            signature_validity: 10,
+            retire_safety: 1,
+            ttl_ds: 1,
+            parent_registration_delay: 0,
+        };
+        let state = start_rollover(
+            zone,
+            dir.path(),
+            &keys,
+            now,
+            StartRolloverOpts {
+                method: Some(RolloverMethod::Algorithm),
+                algorithm: Some(Algorithm::Ecdsap256sha256),
+                timing: Some(timing),
+                algorithm_csk: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(state.phase, RolloverPhase::DoubleSign);
+        let keys = load_keys_from_dir(dir.path(), zone).unwrap();
+        assert!(
+            SigningPlan::new(&keys, zone, now, now as u32 - 60, now as u32 + 3600, 0).is_ok(),
+            "published algorithms must all have active signers at start"
+        );
+        let new = load_key_pair(&state.new_key_bases[0]).unwrap();
+        assert!(new.is_published(now));
+        assert!(new.is_active(now));
+        assert_eq!(new.algorithm, Algorithm::Ecdsap256sha256);
+
+        // Drive to retire_old and confirm old alg is unpublished with inactive.
+        let t = now + 3;
+        advance_rollover(dir.path(), t, 100, None, None).unwrap(); // cds_publish
+        advance_rollover(dir.path(), t, 100, None, None).unwrap(); // wait_parent_ds
+        ack_rollover(dir.path(), AckKind::ParentDsSeen, t, None).unwrap();
+        let t2 = t + 3;
+        advance_rollover(dir.path(), t2, 100, None, None).unwrap(); // wait_rrsig_drain
+        advance_rollover(dir.path(), t2, 100, None, None).unwrap(); // cds_remove_old
+        advance_rollover(dir.path(), t2, 100, None, None).unwrap(); // wait_parent_ds_remove
+        ack_rollover(dir.path(), AckKind::ParentDsRemoveSeen, t2, None).unwrap();
+        let t3 = t2 + 3;
+        let s = advance_rollover(dir.path(), t3, 100, None, None).unwrap();
+        assert_eq!(s.phase, RolloverPhase::RetireOld);
+        let keys = load_keys_from_dir(dir.path(), zone).unwrap();
+        assert!(
+            SigningPlan::new(&keys, zone, t3, t3 as u32 - 60, t3 as u32 + 3600, 0).is_ok(),
+            "retire_old must unpublish old algorithm with inactivation"
+        );
+        let old = load_key_pair(&s.old_key_bases[0]).unwrap();
+        assert!(!old.is_published(t3));
+        assert!(!old.is_active(t3));
     }
 
     #[test]

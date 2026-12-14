@@ -121,6 +121,9 @@ pub struct RolloverStartBody {
     /// Optional successor key base path (without .key/.private).
     #[serde(default)]
     pub successor: Option<String>,
+    /// Target DNSSEC algorithm (number or mnemonic). Required for `algorithm` rolls.
+    #[serde(default)]
+    pub algorithm: Option<String>,
     /// DNSKEY TTL for timing intervals (seconds).
     #[serde(default)]
     pub timing_ttl_dnskey: Option<u32>,

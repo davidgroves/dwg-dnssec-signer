@@ -135,8 +135,9 @@ pub fn next_phase(method: RolloverMethod, phase: RolloverPhase) -> Option<Rollov
             _ => None,
         },
         RolloverMethod::Algorithm => match phase {
-            Planned => Some(Prepublish),
-            Prepublish => Some(DoubleSign),
+            // Liberal path: start already publishes+activates into DoubleSign.
+            // Keep Prepublish→DoubleSign so an older/broken start can recover.
+            Planned | Prepublish => Some(DoubleSign),
             DoubleSign => Some(CdsPublish),
             CdsPublish => Some(WaitParentDs),
             WaitParentDs => Some(WaitRrsigDrain),

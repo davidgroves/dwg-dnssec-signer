@@ -1,5 +1,6 @@
 //! Sync operations against [`ServeState`] (called from `spawn_blocking`).
 
+use crate::crypto::Algorithm;
 use crate::crypto::rollover::{
     StartRolloverOpts, TimingPolicy,
 };
@@ -282,10 +283,16 @@ pub fn rollover_start_zone(
     };
     let timing = timing_from_body(&body);
     let successor = body.successor.map(PathBuf::from);
+    let algorithm = body
+        .algorithm
+        .as_deref()
+        .map(Algorithm::parse_cli)
+        .transpose()
+        .context("parsing algorithm")?;
     let opts = StartRolloverOpts {
         method,
         successor,
-        algorithm: None,
+        algorithm,
         timing: Some(timing),
         algorithm_csk: true,
     };
