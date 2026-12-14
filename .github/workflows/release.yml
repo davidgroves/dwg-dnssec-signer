@@ -104,24 +104,31 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential
 
-      - name: Build release binary
+      - name: Build release binaries
         env:
           DWG_DNSSEC_SIGNER_VERSION: ${{ github.ref_name }}
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }} \
+            --bin dwg-dnssec-signer \
+            --bin dwg-dnssec-signer-inline \
+            --bin dwg-dnssec-parent-agent
 
       - name: Package tarball
         shell: bash
         run: |
           set -euo pipefail
-          bin="target/${{ matrix.target }}/release/dwg-dnssec-signer"
+          out="target/${{ matrix.target }}/release"
           stage="${{ matrix.artifact }}"
           mkdir -p "$stage"
-          cp "$bin" "$stage/"
+          : > version.txt
+          for bin in dwg-dnssec-signer dwg-dnssec-signer-inline dwg-dnssec-parent-agent; do
+            cp "$out/$bin" "$stage/"
+            # Sanity: --version must contain the release tag.
+            "$out/$bin" --version | tee -a version.txt
+            grep -F "${{ github.ref_name }}" <<<"$("$out/$bin" --version)"
+          done
           cp README.md LICENSE-MIT LICENSE-APACHE "$stage/"
           tar -czf "${stage}.tar.gz" "$stage"
-          # Sanity: --version must equal the release tag.
-          "$bin" --version | tee version.txt
-          grep -F "${{ github.ref_name }}" version.txt
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
@@ -130,12 +137,15 @@ jobs:
           path: ${{ matrix.artifact }}.tar.gz
           if-no-files-found: error
 
-      - name: Upload Linux binary for container
+      - name: Upload Linux binaries for container
         if: matrix.docker_arch != ''
         uses: actions/upload-artifact@v4
         with:
           name: container-bin-${{ matrix.docker_arch }}
-          path: target/${{ matrix.target }}/release/dwg-dnssec-signer
+          path: |
+            target/${{ matrix.target }}/release/dwg-dnssec-signer
+            target/${{ matrix.target }}/release/dwg-dnssec-signer-inline
+            target/${{ matrix.target }}/release/dwg-dnssec-parent-agent
           if-no-files-found: error
 
   container:
@@ -159,8 +169,14 @@ jobs:
 
       - name: Normalize binary names and mode
         run: |
-          chmod +x artifacts/amd64/dwg-dnssec-signer artifacts/arm64/dwg-dnssec-signer
+          for arch in amd64 arm64; do
+            for bin in dwg-dnssec-signer dwg-dnssec-signer-inline dwg-dnssec-parent-agent; do
+              chmod +x "artifacts/$arch/$bin"
+            done
+          done
           artifacts/amd64/dwg-dnssec-signer --version
+          artifacts/amd64/dwg-dnssec-signer-inline --version
+          artifacts/amd64/dwg-dnssec-parent-agent --version
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -222,18 +238,29 @@ jobs:
           notes="$(cat <<EOF
           Release ${TAG}
 
+          Offline \`sign\` remains the supported flagship. Each tarball and the
+          GHCR image also ship **experimental** \`dwg-dnssec-signer-inline\` and
+          \`dwg-dnssec-parent-agent\`.
+
           ### Install
           \`\`\`bash
           cargo install dwg-dnssec-signer --locked
+          # installs: dwg-dnssec-signer, dwg-dnssec-signer-inline, dwg-dnssec-parent-agent
           \`\`\`
-          Or download a binary below / pull \`${img}:${ver}\`.
+          Or download a binary tarball below / pull \`${img}:${ver}\`.
 
-          ### Binaries
-          - Linux x86_64 / aarch64
-          - macOS aarch64 (Apple Silicon)
+          ### Binaries (per archive)
+          - \`dwg-dnssec-signer\` — offline memory-bounded signer
+          - \`dwg-dnssec-signer-inline\` — experimental incremental daemon
+          - \`dwg-dnssec-parent-agent\` — experimental parent-DS hook agent
+          - Platforms: Linux x86_64 / aarch64, macOS aarch64 (Apple Silicon)
 
           ### Container
-          \`${img}:${ver}\` — distroless/cc, linux/amd64 + linux/arm64
+          \`${img}:${ver}\` — distroless/cc, linux/amd64 + linux/arm64  
+          Default entrypoint: offline signer. Override for inline:
+          \`\`\`bash
+          docker run --rm --entrypoint dwg-dnssec-signer-inline ${img}:${ver} --help
+          \`\`\`
 
           ### crates.io
           https://crates.io/crates/dwg-dnssec-signer/${ver}

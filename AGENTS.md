@@ -127,7 +127,9 @@ Settled product decisions (do not reopen without the user asking):
 
 ## Inline daemon (experimental)
 
-`dwg-dnssec-signer-inline` is a separate binary for incremental signing.
+`dwg-dnssec-signer-inline` (and `dwg-dnssec-parent-agent`) ship in release
+tarballs, GHCR, and `cargo install`, still labeled experimental. Default GHCR
+entrypoint remains the offline signer.
 Operator docs: [README.md](README.md) § Inline signer. Layout and test notes:
 [DEVELOPMENT.md](DEVELOPMENT.md) § Inline daemon.
 

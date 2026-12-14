@@ -12,6 +12,11 @@ NSEC3 / NSEC3PARAM before resigning.
 | Binary | [GitHub Releases](https://github.com/davidgroves/dwg-dnssec-signer/releases): `linux-x86_64`, `linux-aarch64`, `macos-aarch64` |
 | Container | `docker pull ghcr.io/davidgroves/dwg-dnssec-signer:latest` |
 
+Installs three binaries: offline `dwg-dnssec-signer` (supported), plus
+**experimental** `dwg-dnssec-signer-inline` and `dwg-dnssec-parent-agent`.
+Release tarballs and the GHCR image include all three (image default entrypoint
+is the offline signer).
+
 ```bash
 cargo install dwg-dnssec-signer --locked
 
@@ -22,6 +27,8 @@ tar -xzf signer.tgz
 
 # or container (linux/amd64 + linux/arm64)
 docker run --rm ghcr.io/davidgroves/dwg-dnssec-signer:latest --version
+docker run --rm --entrypoint dwg-dnssec-signer-inline \
+  ghcr.io/davidgroves/dwg-dnssec-signer:latest --help
 ```
 
 On Apple Silicon, prefer the macOS binary for host-native runs. The container

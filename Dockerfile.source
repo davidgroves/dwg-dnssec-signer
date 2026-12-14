@@ -19,10 +19,16 @@ COPY benches ./benches
 ARG DWG_DNSSEC_SIGNER_VERSION=0.0.0+docker
 ENV DWG_DNSSEC_SIGNER_VERSION=${DWG_DNSSEC_SIGNER_VERSION}
 
-RUN cargo build --release --locked --bin dwg-dnssec-signer
+RUN cargo build --release --locked \
+    --bin dwg-dnssec-signer \
+    --bin dwg-dnssec-signer-inline \
+    --bin dwg-dnssec-parent-agent
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=builder --chown=nonroot:nonroot \
-    /src/target/release/dwg-dnssec-signer /usr/local/bin/dwg-dnssec-signer
+    /src/target/release/dwg-dnssec-signer \
+    /src/target/release/dwg-dnssec-signer-inline \
+    /src/target/release/dwg-dnssec-parent-agent \
+    /usr/local/bin/
 USER nonroot:nonroot
 ENTRYPOINT ["/usr/local/bin/dwg-dnssec-signer"]
