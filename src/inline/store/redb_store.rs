@@ -31,6 +31,7 @@ const T_PNSEC3S: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("pnsec
 const T_PRRSIGS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("prrsigs");
 
 const META_SOA: &[u8] = b"soa_serial";
+const META_UNSIGNED_SOA: &[u8] = b"unsigned_soa_serial";
 const META_PUBLISHED_SOA: &[u8] = b"published_soa";
 const META_JOURNAL_CAP: &[u8] = b"journal_cap";
 
@@ -48,6 +49,7 @@ struct Staging {
     clear_rrsigs: bool,
     clear_all: bool,
     soa: Option<u32>,
+    unsigned_soa: Option<u32>,
 }
 
 pub struct RedbStore {
@@ -170,13 +172,21 @@ impl RedbStore {
     }
 
     fn db_soa(&self) -> Result<u32> {
+        self.db_meta_u32(META_SOA, "soa_serial")
+    }
+
+    fn db_unsigned_soa(&self) -> Result<u32> {
+        self.db_meta_u32(META_UNSIGNED_SOA, "unsigned_soa_serial")
+    }
+
+    fn db_meta_u32(&self, key: &[u8], label: &str) -> Result<u32> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_META)?;
-        match table.get(META_SOA)? {
+        match table.get(key)? {
             Some(v) => {
                 let b = v.value();
                 if b.len() != 4 {
-                    bail!("bad soa_serial meta");
+                    bail!("bad {label} meta");
                 }
                 Ok(u32::from_be_bytes(b.try_into().unwrap()))
             }
@@ -250,9 +260,17 @@ impl RedbStore {
                     table.insert(key.as_slice(), bytes.as_slice())?;
                 }
             }
-            if let Some(serial) = staging.soa.or(Some(staging.mem.soa_serial)) {
+            {
                 let mut meta = txn.open_table(T_META)?;
-                meta.insert(META_SOA, serial.to_be_bytes().as_slice())?;
+                if let Some(serial) = staging.soa.or(Some(staging.mem.soa_serial)) {
+                    meta.insert(META_SOA, serial.to_be_bytes().as_slice())?;
+                }
+                if let Some(serial) = staging
+                    .unsigned_soa
+                    .or(Some(staging.mem.unsigned_soa_serial))
+                {
+                    meta.insert(META_UNSIGNED_SOA, serial.to_be_bytes().as_slice())?;
+                }
             }
         }
         txn.commit()?;
@@ -280,6 +298,7 @@ impl ZoneStore for RedbStore {
         if self.staging.is_none() {
             let mut mem = MemoryStore::new();
             mem.soa_serial = self.db_soa()?;
+            mem.unsigned_soa_serial = self.db_unsigned_soa()?;
             self.staging = Some(Staging {
                 mem,
                 ..Staging::default()
@@ -936,6 +955,24 @@ impl ZoneStore for RedbStore {
         let st = self.staging.as_mut().unwrap();
         st.soa = Some(serial);
         st.mem.soa_serial = serial;
+        Ok(())
+    }
+
+    fn unsigned_soa_serial(&self) -> Result<u32> {
+        if let Some(st) = &self.staging {
+            if let Some(s) = st.unsigned_soa {
+                return Ok(s);
+            }
+            return Ok(st.mem.unsigned_soa_serial);
+        }
+        self.db_unsigned_soa()
+    }
+
+    fn set_unsigned_soa_serial(&mut self, serial: u32) -> Result<()> {
+        self.begin_write()?;
+        let st = self.staging.as_mut().unwrap();
+        st.unsigned_soa = Some(serial);
+        st.mem.unsigned_soa_serial = serial;
         Ok(())
     }
 

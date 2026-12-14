@@ -159,7 +159,9 @@ upstream_tsig = "xfer.example.com."
 refresh_secs = 60
 [zones.egress]
 notify = ["192.0.2.54:53"]
-# Signer-owned apex TXT (separate RR; rewritten on unsigned ingest only).
+# Signer-owned apex TXT (separate RR). {serial} = last unsigned upstream SOA
+# (persisted; not advanced by resign). Soft reload re-applies rules; under
+# periodic publish dig sees it after ctl publish / publish timer.
 # [[zones.apex_txt]]
 # match = "^#Unsigned_Serial:"
 # template = "#Unsigned_Serial: {serial}"

@@ -15,6 +15,7 @@ pub struct MemoryStore {
     pub(crate) nsec3s: BTreeMap<[u8; 20], Nsec3Node>,
     pub(crate) rrsigs: BTreeMap<(SortKey, RrType), Vec<StoredRrsig>>,
     pub(crate) soa_serial: u32,
+    pub(crate) unsigned_soa_serial: u32,
     writing: bool,
 }
 
@@ -365,6 +366,15 @@ impl ZoneStore for MemoryStore {
 
     fn set_soa_serial(&mut self, serial: u32) -> Result<()> {
         self.soa_serial = serial;
+        Ok(())
+    }
+
+    fn unsigned_soa_serial(&self) -> Result<u32> {
+        Ok(self.unsigned_soa_serial)
+    }
+
+    fn set_unsigned_soa_serial(&mut self, serial: u32) -> Result<()> {
+        self.unsigned_soa_serial = serial;
         Ok(())
     }
 }

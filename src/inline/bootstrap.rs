@@ -74,6 +74,7 @@ pub fn bootstrap_from_zonefile_with(
     crate::inline::apex_txt::inject_into_owner_data(&mut apex_data, apex_txt, serial)?;
     zone.store.insert_data(apex_key, apex_data)?;
     zone.set_soa_serial(serial)?;
+    zone.set_unsigned_soa_serial(serial)?;
 
     match zone.cfg.denial {
         crate::inline::state::DenialMode::Nsec => {
@@ -85,6 +86,9 @@ pub fn bootstrap_from_zonefile_with(
         }
     }
     zone.commit_write()?;
+    if !apex_txt.is_empty() {
+        crate::inline::apex_txt::note_inject(zone.cfg.apex.as_str(), serial);
+    }
     Ok(())
 }
 

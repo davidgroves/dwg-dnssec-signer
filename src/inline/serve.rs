@@ -831,6 +831,7 @@ fn refresh_zone_gauges(st: &ServeState) {
         }
         m.set_soa_serial(z.apex(), z.published_serial());
         m.set_working_soa_serial(z.apex(), z.zone.soa_serial());
+        m.set_unsigned_soa_serial(z.apex(), z.zone.unsigned_soa_serial());
         m.set_publish_dirty(z.apex(), z.pending.dirty);
         m.set_journal_depth(z.apex(), z.serve_journal().len());
     }

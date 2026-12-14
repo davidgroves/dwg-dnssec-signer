@@ -28,6 +28,8 @@ pub struct MetricsHandle {
     pub zones: IntGaugeVec,
     pub soa_serial: IntGaugeVec,
     pub working_soa_serial: IntGaugeVec,
+    pub unsigned_soa_serial: IntGaugeVec,
+    pub apex_txt_rewrites: IntCounterVec,
     pub publish_dirty: IntGaugeVec,
     pub journal_depth: IntGaugeVec,
     pub publish_total: IntCounterVec,
@@ -115,6 +117,16 @@ impl MetricsHandle {
         self.working_soa_serial
             .with_label_values(&[zone])
             .set(i64::from(serial));
+    }
+
+    pub fn set_unsigned_soa_serial(&self, zone: &str, serial: u32) {
+        self.unsigned_soa_serial
+            .with_label_values(&[zone])
+            .set(i64::from(serial));
+    }
+
+    pub fn record_apex_txt_rewrite(&self, zone: &str) {
+        self.apex_txt_rewrites.with_label_values(&[zone]).inc();
     }
 
     pub fn set_publish_dirty(&self, zone: &str, dirty: bool) {
@@ -252,6 +264,20 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         ),
         &["zone"],
     )?;
+    let unsigned_soa_serial = IntGaugeVec::new(
+        Opts::new(
+            "unsigned_soa_serial",
+            "Last unsigned upstream SOA serial used for apex TXT annotations",
+        ),
+        &["zone"],
+    )?;
+    let apex_txt_rewrites = IntCounterVec::new(
+        Opts::new(
+            "apex_txt_rewrites_total",
+            "Signer-owned apex TXT annotation rewrites (ingest or soft reload)",
+        ),
+        &["zone"],
+    )?;
     let publish_dirty = IntGaugeVec::new(
         Opts::new(
             "publish_dirty",
@@ -321,6 +347,8 @@ pub fn install_metrics() -> Result<MetricsHandle> {
     registry.register(Box::new(zones.clone()))?;
     registry.register(Box::new(soa_serial.clone()))?;
     registry.register(Box::new(working_soa_serial.clone()))?;
+    registry.register(Box::new(unsigned_soa_serial.clone()))?;
+    registry.register(Box::new(apex_txt_rewrites.clone()))?;
     registry.register(Box::new(publish_dirty.clone()))?;
     registry.register(Box::new(journal_depth.clone()))?;
     registry.register(Box::new(publish_total.clone()))?;
@@ -349,6 +377,8 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         zones,
         soa_serial,
         working_soa_serial,
+        unsigned_soa_serial,
+        apex_txt_rewrites,
         publish_dirty,
         journal_depth,
         publish_total,

@@ -669,7 +669,7 @@ fn reapply_apex_txt_after_reload(
         return Ok(());
     }
     let from = rt.zone.soa_serial();
-    let serial = from; // best available; next unsigned ingest refreshes {serial}
+    let serial = rt.zone.unsigned_soa_serial();
     let mut diff = SignedDiff {
         from_serial: from,
         to_serial: from,
@@ -682,6 +682,7 @@ fn reapply_apex_txt_after_reload(
         old_rules,
         &rt.apex_txt,
         serial,
+        "reload",
     ) {
         Ok(c) => c,
         Err(e) => {
@@ -1219,7 +1220,40 @@ mod tests {
             "texts={texts:?}"
         );
         assert_eq!(rt.zone.soa_serial(), serial_before.wrapping_add(1));
+        assert_eq!(rt.zone.unsigned_soa_serial(), serial_before);
         assert_eq!(rt.journal.len(), 1);
+
+        // Local SOA bumps (resign) must not change the annotation serial.
+        let bumped = rt.zone.soa_serial().wrapping_add(5);
+        rt.zone.begin_write().unwrap();
+        rt.zone.set_soa_serial(bumped).unwrap();
+        rt.zone.commit_write().unwrap();
+        z.apex_txt[0] = crate::apex_txt::ApexTxtRule::new(
+            "^#Unsigned_Serial:",
+            "#Unsigned_Serial: {serial} (reloaded)",
+            None,
+        )
+        .unwrap();
+        assert!(apply_soft_zone(&mut rt, &z, &TsigKeyStore::new()));
+        let apex = rt
+            .zone
+            .store
+            .get_data(&rt.zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
+        let texts: Vec<_> = apex
+            .rrset(types::T_TXT)
+            .iter()
+            .map(|r| crate::apex_txt::decode_txt(&r.rdata).unwrap())
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == &format!("#Unsigned_Serial: {serial_before} (reloaded)")),
+            "texts={texts:?} working_soa={} unsigned={}",
+            rt.zone.soa_serial(),
+            rt.zone.unsigned_soa_serial()
+        );
 
         // Clearing rules strips the owned RR.
         z.apex_txt.clear();

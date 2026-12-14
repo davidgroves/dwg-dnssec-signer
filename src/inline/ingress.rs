@@ -209,6 +209,7 @@ pub fn apply_upstream_ixfr(
     zone.begin_write()?;
     match bump_soa_serial(zone, &mut diff, remote_serial)
         .and_then(|_| {
+            zone.set_unsigned_soa_serial(remote_serial)?;
             crate::inline::apex_txt::sync_apex_txt(zone, &mut diff, apex_txt, remote_serial)?;
             crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
             zone.set_soa_serial(remote_serial)?;
@@ -287,6 +288,7 @@ pub fn load_axfr_into_zone(
     zone.store.insert_data(apex_key.clone(), entry)?;
 
     zone.set_soa_serial(serial)?;
+    zone.set_unsigned_soa_serial(serial)?;
 
     match zone.cfg.denial {
         DenialMode::Nsec => {
@@ -300,6 +302,9 @@ pub fn load_axfr_into_zone(
         bail!("AXFR produced empty zone");
     }
     zone.commit_write()?;
+    if !apex_txt.is_empty() {
+        crate::inline::apex_txt::note_inject(zone.cfg.apex.as_str(), serial);
+    }
     Ok(())
 }
 
@@ -417,5 +422,13 @@ mod tests {
             .get_rrsigs(&zone.apex_key().unwrap(), types::T_TXT)
             .unwrap();
         assert!(sigs.map(|s| !s.is_empty()).unwrap_or(false));
+        assert_eq!(zone.unsigned_soa_serial(), 5);
+
+        // Local resign-style SOA bump must not change unsigned serial.
+        zone.begin_write().unwrap();
+        zone.set_soa_serial(50).unwrap();
+        zone.commit_write().unwrap();
+        assert_eq!(zone.soa_serial(), 50);
+        assert_eq!(zone.unsigned_soa_serial(), 5);
     }
 }

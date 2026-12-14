@@ -127,10 +127,18 @@ updated on the stream mutation path.
 Optional `[[zones.apex_txt]]` / `[[templates.apex_txt]]` injects
 **signer-owned** apex TXT RRs (separate RRset members), e.g.
 `#Unsigned_Serial: {serial}`. They are rewritten on unsigned ingest
-(AXFR/IXFR/bootstrap) using the upstream SOA serial, signed like other apex
-data, and left alone during resign-only activity. UPDATE cannot remove them.
-Soft reload that changes these rules re-applies (and bumps SOA) immediately;
-catalog members pick up template `apex_txt` changes on soft reload too.
+(AXFR/IXFR/bootstrap) using the persisted upstream SOA serial, signed like
+other apex data, and left alone during resign-only activity. UPDATE cannot
+remove them. Soft reload that changes these rules re-applies (and bumps the
+local SOA) immediately using that same unsigned serial — not a resign-advanced
+working serial. Catalog members pick up template `apex_txt` changes on soft
+reload too.
+
+Under `publish_mode = "periodic"`, dig/AXFR see the **published** view: an
+ingest or soft-reload rewrite lands in the working store first and becomes
+query-visible only after the publish timer or `ctl publish`. Watch
+`zone.apex_txt` wide events and Prometheus `inline_unsigned_soa_serial` /
+`inline_apex_txt_rewrites_total`.
 
 **Interactive lab:** see [`demo/README.md`](demo/README.md) (docker-compose:
 BIND primary → inline signer → BIND secondary + validating resolver + tools).

@@ -197,6 +197,10 @@ pub trait ZoneStore: Send + Sync {
     fn soa_serial(&self) -> Result<u32>;
     fn set_soa_serial(&mut self, serial: u32) -> Result<()>;
 
+    /// Last unsigned upstream SOA serial (0 = unknown / never ingested).
+    fn unsigned_soa_serial(&self) -> Result<u32>;
+    fn set_unsigned_soa_serial(&mut self, serial: u32) -> Result<()>;
+
     /// Downcast to [`RedbStore`] when the backend is durable.
     fn as_redb(&self) -> Option<&RedbStore> {
         None
@@ -223,6 +227,7 @@ pub fn snapshot_memory(store: &dyn ZoneStore) -> Result<MemoryStore> {
         mem.insert_rrsigs(k, rtype, sigs)?;
     }
     mem.set_soa_serial(store.soa_serial()?)?;
+    mem.set_unsigned_soa_serial(store.unsigned_soa_serial()?)?;
     mem.commit_write()?;
     Ok(mem)
 }

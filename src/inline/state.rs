@@ -157,6 +157,20 @@ impl InlineZone {
         self.store.set_soa_serial(serial)
     }
 
+    /// Last unsigned upstream SOA serial, falling back to working SOA when unset.
+    pub fn unsigned_soa_serial(&self) -> u32 {
+        let u = self.store.unsigned_soa_serial().unwrap_or(0);
+        if u != 0 {
+            u
+        } else {
+            self.soa_serial()
+        }
+    }
+
+    pub fn set_unsigned_soa_serial(&mut self, serial: u32) -> Result<()> {
+        self.store.set_unsigned_soa_serial(serial)
+    }
+
     pub fn begin_write(&mut self) -> Result<()> {
         self.store.begin_write()
     }

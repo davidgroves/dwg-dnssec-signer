@@ -63,6 +63,7 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
         if let Some(m) = metrics() {
             m.set_soa_serial(rt.apex(), rt.published_serial());
             m.set_working_soa_serial(rt.apex(), rt.zone.soa_serial());
+            m.set_unsigned_soa_serial(rt.apex(), rt.zone.unsigned_soa_serial());
             m.set_journal_depth(rt.apex(), rt.serve_journal_len());
         }
         state.insert_zone(rt)?;

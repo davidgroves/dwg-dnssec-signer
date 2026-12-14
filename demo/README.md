@@ -68,6 +68,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `01-soa-and-axfr.sh` | SOA at each hop; signed AXFR; `#Unsigned_Serial` apex TXT |
 | `02-update-via-nsupdate.sh` | TSIG UPDATE on the signer; confirm via AXFR |
 | `03-primary-notify-ixfr.sh` | Primary change → NOTIFY → IXFR → publish → TXT serial update |
+| `10-apex-txt-reload.sh` | Soft-reload apex TXT template; unsigned serial preserved; `ctl publish` |
 | `04-secondary-catchup.sh` | Secondary QUERY/AXFR matches signer after NOTIFY |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
 | `06-delv-trust-anchor.sh` | `delv @validator` with a real DS trust-anchor |

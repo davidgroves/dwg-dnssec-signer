@@ -21,7 +21,7 @@ pub fn sync_apex_txt(
     rules: &[ApexTxtRule],
     serial: u32,
 ) -> Result<()> {
-    let _ = sync_apex_txt_replacing(zone, diff, &[], rules, serial)?;
+    let _ = sync_apex_txt_replacing(zone, diff, &[], rules, serial, "sync")?;
     Ok(())
 }
 
@@ -35,6 +35,7 @@ pub fn sync_apex_txt_replacing(
     old_rules: &[ApexTxtRule],
     new_rules: &[ApexTxtRule],
     serial: u32,
+    reason: &str,
 ) -> Result<bool> {
     if old_rules.is_empty() && new_rules.is_empty() {
         return Ok(false);
@@ -104,7 +105,28 @@ pub fn sync_apex_txt_replacing(
     }
 
     resign_apex_txt(zone, diff, &apex_key)?;
+    note_rewrite(zone.cfg.apex.as_str(), serial, reason);
     Ok(true)
+}
+
+/// Emit lifecycle + metrics after an apex TXT inject (AXFR / bootstrap path).
+pub fn note_inject(apex: &str, serial: u32) {
+    note_rewrite(apex, serial, "inject");
+}
+
+fn note_rewrite(apex: &str, serial: u32, reason: &str) {
+    crate::inline::observe::emit_lifecycle(
+        "zone.apex_txt",
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("serial", serde_json::json!(serial)),
+            ("reason", serde_json::json!(reason)),
+        ],
+    );
+    if let Some(m) = crate::inline::observe::metrics() {
+        m.record_apex_txt_rewrite(apex);
+        m.set_unsigned_soa_serial(apex, serial);
+    }
 }
 
 /// Inject owned apex TXT into an [`OwnerData`] before a full rebuild (AXFR/bootstrap).
@@ -307,7 +329,7 @@ mod tests {
 
         let mut diff2 = SignedDiff::default();
         let changed =
-            sync_apex_txt_replacing(&mut zone, &mut diff2, &rules, &[], 3).unwrap();
+            sync_apex_txt_replacing(&mut zone, &mut diff2, &rules, &[], 3, "test").unwrap();
         assert!(changed);
         sign_queue::flush_signatures(&mut zone, &mut diff2).unwrap();
         let apex = zone.store.get_data(&zone.apex_key().unwrap()).unwrap().unwrap();
