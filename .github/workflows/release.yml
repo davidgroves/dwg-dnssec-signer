@@ -7,6 +7,8 @@ on:
   push:
     tags:
       - "v*.*.*"
+  # Dry-run Trusted Publishing OIDC (same workflow filename crates.io trusts).
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -18,12 +20,34 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
+  trusted-publishing-check:
+    name: Trusted Publishing check
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Authenticate to crates.io (Trusted Publishing)
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Confirm token
+        env:
+          TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TOKEN:-}" ]]; then
+            echo "::error::Trusted Publishing returned an empty token"
+            exit 1
+          fi
+          echo "OK — Trusted Publishing OIDC exchange succeeded (token length ${#TOKEN})"
+
   crates:
     name: crates.io
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    # Prefer crates.io Trusted Publishing (OIDC). Falls back to
-    # CARGO_REGISTRY_TOKEN until setup-trusted-publishing.yml has been
-    # run successfully; remove the fallback after that.
+    # crates.io Trusted Publishing only (crate is trustpub_only).
+    # Config: owner davidgroves / repo dwg-dnssec-signer / workflow release.yml
     permissions:
       contents: read
       id-token: write
@@ -53,29 +77,17 @@ jobs:
 
       - name: Authenticate to crates.io (Trusted Publishing)
         id: auth
-        continue-on-error: true
         uses: rust-lang/crates-io-auth-action@v1
 
       - name: Publish to crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outcome == 'success' && steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           DWG_DNSSEC_SIGNER_VERSION: ${{ github.ref_name }}
-          AUTH_OUTCOME: ${{ steps.auth.outcome }}
-        run: |
-          set -euo pipefail
-          if [[ "${AUTH_OUTCOME}" == "success" ]]; then
-            echo "Using Trusted Publishing OIDC token"
-          else
-            echo "::warning::Trusted Publishing auth failed; falling back to CARGO_REGISTRY_TOKEN. Run workflow 'Setup Trusted Publishing' after granting the token the trusted-publishing scope."
-          fi
-          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
-            echo "::error::No crates.io credentials (OIDC failed and CARGO_REGISTRY_TOKEN is empty)"
-            exit 1
-          fi
-          cargo publish --locked
+        run: cargo publish --locked
 
   binaries:
     name: Binary (${{ matrix.artifact }})
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -154,6 +166,7 @@ jobs:
 
   container:
     name: Container (linux/amd64 + arm64)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: binaries
     runs-on: ubuntu-latest
     steps:
@@ -219,6 +232,7 @@ jobs:
 
   github-release:
     name: GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [binaries, container, crates]
     runs-on: ubuntu-latest
     steps:
