@@ -2,13 +2,46 @@
 
 use crate::crypto::keyfile::DnssecKey;
 use crate::name::wire::to_wire_name;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use aws_lc_rs::digest::{self, SHA256, SHA384};
+use std::str::FromStr;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum DigestType {
     Sha256 = 2,
     Sha384 = 4,
+}
+
+impl DigestType {
+    pub fn from_number(n: u8) -> Result<Self> {
+        Ok(match n {
+            2 => Self::Sha256,
+            4 => Self::Sha384,
+            other => bail!("unsupported DS digest type {other}"),
+        })
+    }
+
+    /// CLI / config parse: DNS number (`2`) or name (`sha256`).
+    pub fn parse_cli(s: &str) -> Result<Self> {
+        let s = s.trim();
+        if let Ok(n) = s.parse::<u8>() {
+            return Self::from_number(n);
+        }
+        Ok(match s.to_ascii_uppercase().as_str() {
+            "SHA256" | "SHA-256" => Self::Sha256,
+            "SHA384" | "SHA-384" => Self::Sha384,
+            other => bail!("unknown DS digest {other}"),
+        })
+    }
+}
+
+impl FromStr for DigestType {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Self::parse_cli(s)
+    }
 }
 
 pub struct DsRecord {
@@ -62,4 +95,17 @@ pub fn compute_ds(key: &DnssecKey, digest: DigestType) -> Result<DsRecord> {
         digest_type: digest as u8,
         digest: dig,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_accepts_number_and_name() {
+        assert_eq!(DigestType::parse_cli("2").unwrap(), DigestType::Sha256);
+        assert_eq!(DigestType::parse_cli("sha256").unwrap(), DigestType::Sha256);
+        assert_eq!(DigestType::parse_cli("4").unwrap(), DigestType::Sha384);
+        assert!(DigestType::parse_cli("1").is_err());
+    }
 }

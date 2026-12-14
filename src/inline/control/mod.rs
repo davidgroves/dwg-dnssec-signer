@@ -1,0 +1,291 @@
+//! REST control plane for the inline daemon (axum / tokio island).
+//!
+//! DNS serve, refresh workers, and Prometheus metrics remain synchronous.
+//! This module runs a dedicated multi-thread tokio runtime on one OS thread.
+
+mod auth;
+mod events;
+mod openapi;
+mod ops;
+mod routes;
+mod types;
+
+use crate::inline::observe::emit_lifecycle;
+use crate::inline::reload::ReloadContext;
+use crate::inline::serve::ServeState;
+use anyhow::{Context, Result};
+use serde_json::json;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+/// Shared state for axum handlers.
+#[derive(Clone)]
+pub struct ControlState {
+    pub token: String,
+    pub listen: String,
+    pub serve: Arc<Mutex<ServeState>>,
+    /// Present when the daemon was started with `--config`.
+    pub reload: Option<Arc<ReloadContext>>,
+}
+
+/// Spawn the control HTTP server on a background thread. Returns immediately.
+pub fn serve_control(
+    listen: &str,
+    token: &str,
+    dns_listen: &str,
+    serve: Arc<Mutex<ServeState>>,
+    reload: Option<Arc<ReloadContext>>,
+) -> Result<()> {
+    let addr: SocketAddr = listen
+        .parse()
+        .with_context(|| format!("parse control_listen {listen}"))?;
+    let state = ControlState {
+        token: token.to_string(),
+        listen: dns_listen.to_string(),
+        serve,
+        reload,
+    };
+    let bind = listen.to_string();
+    thread::Builder::new()
+        .name("control-api".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .worker_threads(2)
+                .thread_name("control-tokio")
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    emit_lifecycle(
+                        "daemon.control_error",
+                        &[("error", json!(format!("tokio runtime: {e}")))],
+                    );
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let listener = match tokio::net::TcpListener::bind(addr).await {
+                    Ok(l) => l,
+                    Err(e) => {
+                        emit_lifecycle(
+                            "daemon.control_error",
+                            &[("error", json!(format!("bind {bind}: {e}")))],
+                        );
+                        return;
+                    }
+                };
+                let local = listener
+                    .local_addr()
+                    .map(|a| a.to_string())
+                    .unwrap_or(bind.clone());
+                emit_lifecycle(
+                    "daemon.control_listen",
+                    &[
+                        ("listen", json!(local)),
+                        ("docs", json!("/docs")),
+                        ("redoc", json!("/redoc")),
+                        ("openapi", json!("/openapi.json")),
+                    ],
+                );
+                let app = routes::router(state);
+                if let Err(e) = axum::serve(listener, app).await {
+                    emit_lifecycle(
+                        "daemon.control_error",
+                        &[("error", json!(format!("serve: {e}")))],
+                    );
+                }
+            });
+        })
+        .context("spawn control-api thread")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inline::observe::{init_observe, set_log_level, LogFormat, LogLevel, ObserveConfig};
+    use crate::inline::serve::ServeState;
+    use crate::inline::tsig::TsigKeyStore;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    fn test_state(token: &str) -> ControlState {
+        let _ = init_observe(ObserveConfig {
+            level: LogLevel::Info,
+            format: LogFormat::Json,
+            service: "test".into(),
+            version: "0".into(),
+            otlp_endpoint: None,
+            otlp_service_name: None,
+        });
+        ControlState {
+            token: token.into(),
+            listen: "127.0.0.1:5353".into(),
+            serve: Arc::new(Mutex::new(ServeState::empty(TsigKeyStore::new()))),
+            reload: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn health_no_auth() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn status_requires_bearer() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn status_with_token() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/status")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn log_level_roundtrip() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/log-level")
+                    .header("Authorization", "Bearer secret")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"level":"debug"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        set_log_level(LogLevel::Info);
+    }
+
+    #[tokio::test]
+    async fn key_rollover_listed_as_implemented() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/events")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let ev = &v["events"][0];
+        assert_eq!(ev["name"], "key-rollover");
+        assert_eq!(ev["status"], "implemented");
+    }
+
+    #[tokio::test]
+    async fn openapi_and_docs_no_auth() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["openapi"].as_str().unwrap().chars().next(), Some('3'));
+        assert!(v["paths"]["/v1/status"].is_object());
+        assert!(v["paths"]["/v1/reload"].is_object());
+
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/docs/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // Swagger UI serves HTML (or redirect) without auth.
+        assert!(
+            res.status().is_success() || res.status().is_redirection(),
+            "docs status {}",
+            res.status()
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_requires_bearer() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/reload")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn reload_without_config_is_conflict() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/reload")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+}

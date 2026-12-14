@@ -1,0 +1,958 @@
+//! Soft config reload for the inline daemon.
+//!
+//! Re-reads TOML, applies soft deltas in place, and leaves bind-time / zone-disruptive
+//! settings unchanged (with WARNING remediation). Parse/apply prefetch failures keep
+//! the running state untouched.
+
+use crate::inline::config::{
+    load_file, PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedZone,
+};
+use crate::inline::loader::{load_zone_runtime, sync_catalog_members};
+use crate::inline::observe::{emit_lifecycle, set_log_level, WideEvent, LogLevel};
+use crate::inline::publish::PublishPolicy;
+use crate::inline::resign::ResignPolicy;
+use crate::inline::serve::{
+    arm_refresh, CatalogRuntime, RefreshRequest, RuntimeNotifyPeer, RuntimeUpstream, ServeState,
+    ZoneRole, ZoneRuntime,
+};
+use crate::inline::state::{DenialMode, InlineZone};
+use crate::inline::tsig::{TsigKey, TsigKeyStore};
+use anyhow::{bail, Context, Result};
+use serde_json::json;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// CLI flags that override TOML at boot and must be re-applied on every reload.
+#[derive(Clone, Debug, Default)]
+pub struct CliOverrides {
+    pub listen: Option<String>,
+    /// When true, force `listen_udp = false`.
+    pub no_udp: bool,
+    pub metrics_listen: Option<String>,
+    pub control_listen: Option<String>,
+    pub control_token: Option<String>,
+    pub otlp_endpoint: Option<String>,
+    pub log_level: Option<String>,
+    pub log_format: Option<String>,
+    pub memory_limit: Option<usize>,
+}
+
+/// Daemon bind / observe settings as they were when the process started.
+#[derive(Clone, Debug)]
+pub struct BootDaemonSnapshot {
+    pub listen: String,
+    pub listen_udp: bool,
+    pub control_listen: String,
+    pub control_token: String,
+    pub metrics_listen: String,
+    pub memory_limit: Option<usize>,
+    pub log_format: String,
+    pub otlp_endpoint: Option<String>,
+    pub otlp_service_name: Option<String>,
+}
+
+/// Shared reload handle for control API + SIGHUP.
+pub struct ReloadContext {
+    pub config_path: PathBuf,
+    pub overrides: CliOverrides,
+    pub boot: BootDaemonSnapshot,
+    /// Serializes concurrent reload attempts (API vs SIGHUP).
+    lock: Mutex<()>,
+}
+
+impl ReloadContext {
+    pub fn new(config_path: PathBuf, overrides: CliOverrides, boot: BootDaemonSnapshot) -> Self {
+        Self {
+            config_path,
+            overrides,
+            boot,
+            lock: Mutex::new(()),
+        }
+    }
+}
+
+/// Why a setting was not applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipClass {
+    DaemonRestart,
+    ZoneDisruptive,
+}
+
+impl SkipClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DaemonRestart => "daemon_restart",
+            Self::ZoneDisruptive => "zone_disruptive",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SkippedChange {
+    pub class: SkipClass,
+    pub setting: String,
+    pub zone: Option<String>,
+    pub action: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReloadReport {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub updated: Vec<String>,
+    pub skipped: Vec<SkippedChange>,
+}
+
+/// Apply the same CLI overrides `run_serve` uses after `load_file`.
+pub fn apply_cli_overrides(cfg: &mut ResolvedConfig, o: &CliOverrides) -> Result<()> {
+    if let Some(l) = &o.listen {
+        cfg.listen = l.clone();
+    }
+    if o.no_udp {
+        cfg.listen_udp = false;
+    }
+    if let Some(m) = &o.metrics_listen {
+        cfg.metrics_listen = m.clone();
+    }
+    if let Some(c) = &o.control_listen {
+        cfg.control_listen = c.clone();
+    }
+    if let Some(t) = &o.control_token {
+        cfg.control_token = t.clone();
+    }
+    if let Some(e) = &o.otlp_endpoint {
+        cfg.otlp_endpoint = Some(e.clone());
+    }
+    if let Some(l) = &o.log_level {
+        cfg.log_level = l.clone();
+    }
+    if let Some(f) = &o.log_format {
+        cfg.log_format = f.clone();
+    }
+    if let Some(lim) = o.memory_limit {
+        cfg.memory_limit = Some(lim);
+        for z in cfg.zones.iter().chain(cfg.catalogs.iter().map(|c| &c.zone)) {
+            if z.data_dir.is_none() && cfg.paths.data_root.is_none() {
+                bail!(
+                    "--memory-limit requires data_dir (or paths.data_root) for zone {}",
+                    z.name
+                );
+            }
+        }
+        if !cfg.catalogs.is_empty() && cfg.paths.data_root.is_none() {
+            bail!("--memory-limit with catalogs requires paths.data_root");
+        }
+    }
+    if !cfg.control_listen.trim().is_empty() && cfg.control_token.is_empty() {
+        bail!(
+            "control_listen is set but control token is empty \
+             (--control-token, --control-token-file, or DWG_CONTROL_TOKEN)"
+        );
+    }
+    Ok(())
+}
+
+/// Load TOML, re-apply CLI overrides, soft-apply into `serve`. Keeps live state on failure.
+pub fn reload_from_context(
+    ctx: &ReloadContext,
+    serve: &Arc<Mutex<ServeState>>,
+) -> Result<ReloadReport> {
+    let _guard = ctx.lock.lock().expect("reload lock poison");
+    let mut cfg = load_file(&ctx.config_path)
+        .with_context(|| format!("reload_invalid: reading {}", ctx.config_path.display()))?;
+    apply_cli_overrides(&mut cfg, &ctx.overrides).context("reload_invalid")?;
+    apply_resolved(cfg, &ctx.boot, serve)
+}
+
+fn apply_resolved(
+    cfg: ResolvedConfig,
+    boot: &BootDaemonSnapshot,
+    serve: &Arc<Mutex<ServeState>>,
+) -> Result<ReloadReport> {
+    let mut report = ReloadReport::default();
+    collect_daemon_skips(boot, &cfg, &mut report.skipped);
+
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let memory_capped = boot.memory_limit.is_some();
+
+    // Snapshot of desired static / catalog apexes.
+    let desired_static: HashMap<String, ResolvedZone> = cfg
+        .zones
+        .iter()
+        .map(|z| (InlineZone::normalize_owner(&z.name), z.clone()))
+        .collect();
+    let desired_catalogs: HashMap<String, ResolvedCatalog> = cfg
+        .catalogs
+        .iter()
+        .map(|c| (InlineZone::normalize_owner(&c.zone.name), c.clone()))
+        .collect();
+
+    // Prefetch brand-new zone runtimes outside the serve lock.
+    let mut new_static: HashMap<String, ZoneRuntime> = HashMap::new();
+    let mut new_catalog_apex: HashMap<String, (ResolvedCatalog, ZoneRuntime)> = HashMap::new();
+    {
+        let st = serve.lock().expect("poison");
+        for (apex, z) in &desired_static {
+            match st.zones.get(apex) {
+                None => {
+                    let rt = load_zone_runtime(
+                        z,
+                        &cfg.tsig_keys,
+                        now,
+                        ZoneRole::Static,
+                        memory_capped,
+                    )
+                    .with_context(|| format!("reload_invalid: loading new zone {apex}"))?;
+                    new_static.insert(apex.clone(), rt);
+                }
+                Some(rt) if matches!(rt.role, ZoneRole::Static) => {
+                    collect_zone_skips(rt, z, &mut report.skipped);
+                }
+                Some(rt) => {
+                    report.skipped.push(SkippedChange {
+                        class: SkipClass::ZoneDisruptive,
+                        setting: "role".into(),
+                        zone: Some(apex.clone()),
+                        action: format!(
+                            "zone {apex} is loaded as {:?}; remove the conflicting entry or restart after fixing TOML",
+                            role_label(&rt.role)
+                        ),
+                    });
+                }
+            }
+        }
+        for (apex, cat) in &desired_catalogs {
+            match st.zones.get(apex) {
+                None => {
+                    let rt = load_zone_runtime(
+                        &cat.zone,
+                        &cfg.tsig_keys,
+                        now,
+                        ZoneRole::Catalog,
+                        memory_capped,
+                    )
+                    .with_context(|| format!("reload_invalid: loading new catalog {apex}"))?;
+                    new_catalog_apex.insert(apex.clone(), (cat.clone(), rt));
+                }
+                Some(rt) if matches!(rt.role, ZoneRole::Catalog) => {
+                    collect_zone_skips(rt, &cat.zone, &mut report.skipped);
+                }
+                Some(rt) => {
+                    report.skipped.push(SkippedChange {
+                        class: SkipClass::ZoneDisruptive,
+                        setting: "role".into(),
+                        zone: Some(apex.clone()),
+                        action: format!(
+                            "catalog apex {apex} conflicts with existing {:?}; fix TOML or restart",
+                            role_label(&rt.role)
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut arm_after: Vec<String> = Vec::new();
+
+    {
+        let mut st = serve.lock().expect("poison");
+
+        // Global soft state first so new zones/catalogs resolve TSIG/templates/paths.
+        let tsig_changed = !st.tsig.content_eq(&cfg.tsig_keys);
+        st.tsig = cfg.tsig_keys.clone();
+        st.templates = cfg.templates.clone();
+        st.paths = cfg.paths.clone();
+        st.tsig_required = cfg.zones.iter().any(|z| z.tsig_required)
+            || cfg.catalogs.iter().any(|c| c.zone.tsig_required)
+            || cfg.templates.values().any(|t| t.tsig_required)
+            || !cfg.tsig_keys.is_empty();
+        if tsig_changed {
+            report.updated.push("tsig".into());
+        }
+
+        // Remove static / catalog apexes no longer in TOML.
+        let to_remove: Vec<(String, ZoneRole)> = st
+            .zones
+            .iter()
+            .filter_map(|(apex, rt)| match &rt.role {
+                ZoneRole::Static if !desired_static.contains_key(apex) => {
+                    Some((apex.clone(), ZoneRole::Static))
+                }
+                ZoneRole::Catalog if !desired_catalogs.contains_key(apex) => {
+                    Some((apex.clone(), ZoneRole::Catalog))
+                }
+                _ => None,
+            })
+            .collect();
+        for (apex, role) in to_remove {
+            if matches!(role, ZoneRole::Catalog) {
+                if let Some(cat) = st.catalogs.remove(&apex) {
+                    for member in cat.members.keys() {
+                        st.remove_zone(member);
+                        report.removed.push(member.clone());
+                    }
+                }
+            }
+            st.remove_zone(&apex);
+            report.removed.push(apex);
+        }
+
+        // Soft-update existing static zones.
+        for (apex, z) in &desired_static {
+            if new_static.contains_key(apex) {
+                continue;
+            }
+            let Some(rt) = st.zones.get_mut(apex) else {
+                continue;
+            };
+            if !matches!(rt.role, ZoneRole::Static) {
+                continue;
+            }
+            if zone_has_disruptive(rt, z) {
+                continue;
+            }
+            if apply_soft_zone(rt, z, &cfg.tsig_keys) {
+                report.updated.push(apex.clone());
+                if rt.has_upstream() && rt.refresh_tx.is_none() {
+                    arm_after.push(apex.clone());
+                }
+            }
+        }
+
+        // Soft-update existing catalog apexes + catalog policy.
+        for (apex, cat) in &desired_catalogs {
+            if new_catalog_apex.contains_key(apex) {
+                continue;
+            }
+            if let Some(rt) = st.zones.get_mut(apex) {
+                if matches!(rt.role, ZoneRole::Catalog) && !zone_has_disruptive(rt, &cat.zone) {
+                    if apply_soft_zone(rt, &cat.zone, &cfg.tsig_keys) {
+                        if !report.updated.iter().any(|u| u == apex) {
+                            report.updated.push(apex.clone());
+                        }
+                        if rt.has_upstream() && rt.refresh_tx.is_none() {
+                            arm_after.push(apex.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(cr) = st.catalogs.get_mut(apex) {
+                let mut cat_updated = false;
+                if cr.default_template != cat.default_template {
+                    cr.default_template = cat.default_template.clone();
+                    cat_updated = true;
+                }
+                if cr.groups != cat.groups {
+                    cr.groups = cat.groups.clone();
+                    cat_updated = true;
+                }
+                if cr.xfr_properties != cat.xfr_properties {
+                    cr.xfr_properties = cat.xfr_properties;
+                    cat_updated = true;
+                }
+                if cr.allow_xfr_override != cat.allow_xfr_override {
+                    cr.allow_xfr_override = cat.allow_xfr_override;
+                    cat_updated = true;
+                }
+                if cat_updated && !report.updated.iter().any(|u| u == apex) {
+                    report.updated.push(apex.clone());
+                }
+            }
+        }
+
+        // Insert prefetched new static zones.
+        for (apex, rt) in new_static {
+            let needs_arm = rt.has_upstream();
+            st.insert_zone(rt)
+                .with_context(|| format!("inserting zone {apex}"))?;
+            report.added.push(apex.clone());
+            if needs_arm {
+                arm_after.push(apex);
+            }
+        }
+
+        // Insert new catalog apexes and sync members already present in the store.
+        for (apex, (cat, rt)) in new_catalog_apex {
+            let needs_arm = rt.has_upstream();
+            st.insert_zone(rt)
+                .with_context(|| format!("inserting catalog {apex}"))?;
+            st.catalogs.insert(
+                apex.clone(),
+                CatalogRuntime {
+                    default_template: cat.default_template.clone(),
+                    groups: cat.groups.clone(),
+                    members: HashMap::new(),
+                    xfr_properties: cat.xfr_properties,
+                    allow_xfr_override: cat.allow_xfr_override,
+                },
+            );
+            report.added.push(apex.clone());
+            if needs_arm {
+                arm_after.push(apex.clone());
+            }
+            let members = sync_catalog_members(&mut st, &apex, now)
+                .with_context(|| format!("reload_invalid: syncing catalog {apex}"))?;
+            for m in members {
+                report.added.push(m.clone());
+                if st
+                    .zones
+                    .get(&m)
+                    .map(|z| z.has_upstream() && z.refresh_tx.is_none())
+                    .unwrap_or(false)
+                {
+                    arm_after.push(m);
+                }
+            }
+        }
+
+    }
+
+    for apex in arm_after {
+        arm_refresh(serve, &apex);
+        // Kick an immediate refresh for new catalog / upstream zones.
+        if let Ok(st) = serve.lock() {
+            if let Some(rt) = st.zones.get(&apex) {
+                rt.queue_refresh(RefreshRequest::default());
+            }
+        }
+    }
+
+    // Soft-apply log level from file (CLI override already folded into cfg).
+    if let Some(level) = LogLevel::try_parse(&cfg.log_level) {
+        set_log_level(level);
+    }
+
+    emit_skipped_warnings(&report.skipped);
+    emit_lifecycle(
+        "daemon.reload",
+        &[
+            ("added", json!(report.added.len())),
+            ("removed", json!(report.removed.len())),
+            ("updated", json!(report.updated.len())),
+            ("skipped", json!(report.skipped.len())),
+            ("config", json!(boot_path_hint(boot))),
+        ],
+    );
+
+    Ok(report)
+}
+
+fn boot_path_hint(_boot: &BootDaemonSnapshot) -> &'static str {
+    "toml"
+}
+
+fn role_label(role: &ZoneRole) -> &'static str {
+    match role {
+        ZoneRole::Static => "static",
+        ZoneRole::Catalog => "catalog",
+        ZoneRole::CatalogMember { .. } => "catalog_member",
+    }
+}
+
+fn collect_daemon_skips(
+    boot: &BootDaemonSnapshot,
+    cfg: &ResolvedConfig,
+    skipped: &mut Vec<SkippedChange>,
+) {
+    let restart =
+        "Restart the dwg-dnssec-signer-inline serve process with the updated config (and the same CLI overrides you still want). Soft reload cannot rebind sockets or change memory/OTLP/log format.";
+    let mut push = |setting: &str, changed: bool| {
+        if changed {
+            skipped.push(SkippedChange {
+                class: SkipClass::DaemonRestart,
+                setting: setting.into(),
+                zone: None,
+                action: restart.into(),
+            });
+        }
+    };
+    push("listen", boot.listen != cfg.listen);
+    push("listen_udp", boot.listen_udp != cfg.listen_udp);
+    push("control_listen", boot.control_listen != cfg.control_listen);
+    push("control_token", boot.control_token != cfg.control_token);
+    push("metrics_listen", boot.metrics_listen != cfg.metrics_listen);
+    push("memory_limit", boot.memory_limit != cfg.memory_limit);
+    push("log_format", boot.log_format != cfg.log_format);
+    push("otlp_endpoint", boot.otlp_endpoint != cfg.otlp_endpoint);
+    push(
+        "otlp_service_name",
+        boot.otlp_service_name != cfg.otlp_service_name,
+    );
+}
+
+fn collect_zone_skips(rt: &ZoneRuntime, z: &ResolvedZone, skipped: &mut Vec<SkippedChange>) {
+    let apex = InlineZone::normalize_owner(&z.name);
+    let disrupt = "Soft reload will not rebuild this zone in-process. Set rebootstrap=true (or clear the zone data_dir) if a denial/store rebuild is required, then restart the serve process.";
+    let mut push = |setting: &str, changed: bool| {
+        if changed {
+            skipped.push(SkippedChange {
+                class: SkipClass::ZoneDisruptive,
+                setting: setting.into(),
+                zone: Some(apex.clone()),
+                action: disrupt.into(),
+            });
+        }
+    };
+    push("data_dir", rt.data_dir != z.data_dir);
+    push("key_dir", rt.key_dir != z.key_dir);
+    push("denial", rt.zone.cfg.denial != z.denial);
+    push(
+        "nsec3",
+        denial_nsec3_differs(&rt.zone.cfg.denial, rt.zone.cfg.nsec3.as_ref(), z),
+    );
+    push("publish_mode", rt.publish.mode != z.publish_mode);
+    if z.rebootstrap {
+        if let Ok(empty) = rt.zone.store.backend_is_empty() {
+            push("rebootstrap", !empty);
+        }
+    }
+}
+
+fn zone_has_disruptive(rt: &ZoneRuntime, z: &ResolvedZone) -> bool {
+    if rt.data_dir != z.data_dir {
+        return true;
+    }
+    if rt.key_dir != z.key_dir {
+        return true;
+    }
+    if rt.zone.cfg.denial != z.denial {
+        return true;
+    }
+    if denial_nsec3_differs(&rt.zone.cfg.denial, rt.zone.cfg.nsec3.as_ref(), z) {
+        return true;
+    }
+    if rt.publish.mode != z.publish_mode {
+        return true;
+    }
+    if z.rebootstrap {
+        if let Ok(false) = rt.zone.store.backend_is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn denial_nsec3_differs(
+    live_mode: &DenialMode,
+    live_nsec3: Option<&crate::denial::nsec3::Nsec3Params>,
+    z: &ResolvedZone,
+) -> bool {
+    if *live_mode != DenialMode::Nsec3 || z.denial != DenialMode::Nsec3 {
+        return false;
+    }
+    let Some(p) = live_nsec3 else {
+        return true;
+    };
+    let want_opt_out = z.nsec3_opt_out;
+    let live_opt_out = p.flags & 1 != 0;
+    if live_opt_out != want_opt_out || p.iterations != z.nsec3_iterations {
+        return true;
+    }
+    let want_salt = if z.nsec3_salt.is_empty() || z.nsec3_salt == "-" {
+        Vec::new()
+    } else {
+        hex::decode(&z.nsec3_salt).unwrap_or_else(|_| vec![0xff])
+    };
+    p.salt != want_salt
+}
+
+/// Apply soft fields; returns true if anything changed.
+fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) -> bool {
+    let mut changed = false;
+
+    let upstreams = resolve_upstreams(z, keys);
+    let notify_peers = resolve_notify_peers(z, keys);
+    let egress_tsig = resolve_egress_tsig(z, keys, &upstreams);
+
+    if rt.refresh_secs != z.refresh_secs {
+        rt.refresh_secs = z.refresh_secs;
+        changed = true;
+    }
+    if !upstreams_eq(&rt.upstreams, &upstreams) {
+        rt.upstreams = upstreams;
+        changed = true;
+    }
+    if !notify_eq(&rt.notify_peers, &notify_peers) {
+        rt.notify_peers = notify_peers;
+        changed = true;
+    }
+    if rt.ddns_peers != z.ddns {
+        rt.ddns_peers = z.ddns.clone();
+        changed = true;
+    }
+    if !tsig_opt_eq(&rt.egress_tsig, &egress_tsig) {
+        rt.egress_tsig = egress_tsig;
+        changed = true;
+    }
+    if rt.allow_transfer != z.allow_transfer {
+        rt.allow_transfer = z.allow_transfer.clone();
+        changed = true;
+    }
+    if rt.allow_query != z.allow_query {
+        rt.allow_query = z.allow_query.clone();
+        changed = true;
+    }
+    if rt.allow_update != z.allow_update {
+        rt.allow_update = z.allow_update.clone();
+        changed = true;
+    }
+    if rt.allow_notify != z.allow_notify {
+        rt.allow_notify = z.allow_notify.clone();
+        changed = true;
+    }
+
+    // Hooks / parent_ds apply on the next control op; no disruptive restart needed.
+    rt.hooks = z.hooks.clone();
+    rt.parent_ds = z.parent_ds.clone();
+
+    let resign = ResignPolicy {
+        enabled: z.resign_enabled,
+        interval_secs: z.resign_interval_secs.max(1),
+        window_secs: z.resign_window_secs,
+        inception_offset_secs: z.inception_offset_secs,
+        expiration_offset_secs: z.expiration_offset_secs,
+        examine_budget: z.resign_examine_budget,
+        resign_limit: z.resign_limit,
+    };
+    if rt.resign != resign {
+        rt.resign = resign;
+        changed = true;
+    }
+
+    // Soft publish interval only when mode already matches (mode change is disruptive).
+    if rt.publish.mode == z.publish_mode
+        && z.publish_mode == PublishMode::Periodic
+        && rt.publish.interval_secs != z.publish_interval_secs
+    {
+        rt.publish = PublishPolicy::periodic(z.publish_interval_secs);
+        changed = true;
+    }
+
+    if rt.journal.capacity() != z.journal.max(1) {
+        rt.journal.set_capacity(z.journal);
+        changed = true;
+    }
+
+    changed
+}
+
+fn resolve_upstreams(z: &ResolvedZone, keys: &TsigKeyStore) -> Vec<RuntimeUpstream> {
+    let default_listen_tsig = z
+        .listen_tsig_names
+        .first()
+        .and_then(|n| keys.get(n).cloned());
+    z.upstreams
+        .iter()
+        .filter_map(|u| {
+            let tsig = match &u.tsig {
+                Some(n) => keys.get(n).cloned(),
+                None => default_listen_tsig.clone(),
+            };
+            Some(RuntimeUpstream {
+                addr: u.addr.clone(),
+                tsig,
+            })
+        })
+        .collect()
+}
+
+fn resolve_notify_peers(z: &ResolvedZone, keys: &TsigKeyStore) -> Vec<RuntimeNotifyPeer> {
+    z.notify_peers
+        .iter()
+        .map(|p| RuntimeNotifyPeer {
+            addr: p.addr.clone(),
+            tsig: p.tsig.as_ref().and_then(|n| keys.get(n).cloned()),
+        })
+        .collect()
+}
+
+fn resolve_egress_tsig(
+    z: &ResolvedZone,
+    keys: &TsigKeyStore,
+    upstreams: &[RuntimeUpstream],
+) -> Option<TsigKey> {
+    z.ddns_tsig
+        .as_ref()
+        .and_then(|n| keys.get(n).cloned())
+        .or_else(|| upstreams.iter().find_map(|u| u.tsig.clone()))
+}
+
+fn upstreams_eq(a: &[RuntimeUpstream], b: &[RuntimeUpstream]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).all(|(x, y)| {
+        x.addr == y.addr && tsig_opt_eq(&x.tsig, &y.tsig)
+    })
+}
+
+fn notify_eq(a: &[RuntimeNotifyPeer], b: &[RuntimeNotifyPeer]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).all(|(x, y)| {
+        x.addr == y.addr && tsig_opt_eq(&x.tsig, &y.tsig)
+    })
+}
+
+fn tsig_opt_eq(a: &Option<TsigKey>, b: &Option<TsigKey>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x.name == y.name && x.algorithm == y.algorithm && x.secret == y.secret
+        }
+        _ => false,
+    }
+}
+
+fn emit_skipped_warnings(skipped: &[SkippedChange]) {
+    for s in skipped {
+        let mut ev = WideEvent::new("daemon.reload_skipped");
+        ev.set_str("class", s.class.as_str());
+        ev.set_str("setting", &s.setting);
+        if let Some(z) = &s.zone {
+            ev.set_str("zone", z);
+        }
+        ev.set_str("action", &s.action);
+        ev.warn(format!(
+            "config reload skipped {}{}: {}",
+            s.setting,
+            s.zone
+                .as_ref()
+                .map(|z| format!(" for {z}"))
+                .unwrap_or_default(),
+            s.action
+        ));
+        ev.finish();
+    }
+}
+
+/// Start a Unix SIGHUP watcher that reloads config into `serve`.
+pub fn spawn_sighup_watcher(ctx: Arc<ReloadContext>, serve: Arc<Mutex<ServeState>>) {
+    #[cfg(unix)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::thread;
+        use std::time::Duration;
+
+        static HUP: AtomicBool = AtomicBool::new(false);
+
+        // SAFETY: handler only stores an AtomicBool (async-signal-safe).
+        unsafe extern "C" fn on_hup(_: libc::c_int) {
+            HUP.store(true, Ordering::SeqCst);
+        }
+        unsafe {
+            libc::signal(libc::SIGHUP, on_hup as *const () as libc::sighandler_t);
+        }
+
+        thread::Builder::new()
+            .name("sighup-reload".into())
+            .spawn(move || loop {
+                thread::sleep(Duration::from_millis(250));
+                if !HUP.swap(false, Ordering::SeqCst) {
+                    continue;
+                }
+                emit_lifecycle("daemon.sighup", &[]);
+                match reload_from_context(&ctx, &serve) {
+                    Ok(r) => {
+                        emit_lifecycle(
+                            "daemon.reload",
+                            &[
+                                ("source", json!("sighup")),
+                                ("added", json!(r.added.len())),
+                                ("removed", json!(r.removed.len())),
+                                ("updated", json!(r.updated.len())),
+                                ("skipped", json!(r.skipped.len())),
+                            ],
+                        );
+                    }
+                    Err(e) => {
+                        let mut ev = WideEvent::new("daemon.reload");
+                        ev.error(format!("{e:#}"));
+                        ev.finish();
+                    }
+                }
+            })
+            .expect("spawn sighup-reload");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (ctx, serve);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inline::config::{ResolvedPaths, TransferAcl};
+    use crate::inline::observe::{init_observe, LogFormat, ObserveConfig};
+    use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
+    use tempfile::TempDir;
+
+    fn init_log() {
+        let _ = init_observe(ObserveConfig {
+            level: LogLevel::Warn,
+            format: LogFormat::Json,
+            service: "test".into(),
+            version: "0".into(),
+            otlp_endpoint: None,
+            otlp_service_name: None,
+        });
+    }
+
+    fn empty_boot(listen: &str) -> BootDaemonSnapshot {
+        BootDaemonSnapshot {
+            listen: listen.into(),
+            listen_udp: true,
+            control_listen: String::new(),
+            control_token: String::new(),
+            metrics_listen: "127.0.0.1:9100".into(),
+            memory_limit: None,
+            log_format: "json".into(),
+            otlp_endpoint: None,
+            otlp_service_name: None,
+        }
+    }
+
+    #[test]
+    fn daemon_listen_change_is_skipped() {
+        init_log();
+        let boot = empty_boot("127.0.0.1:5353");
+        let mut skipped = Vec::new();
+        let cfg = ResolvedConfig {
+            listen: "127.0.0.1:5354".into(),
+            listen_udp: true,
+            log_level: "info".into(),
+            log_format: "json".into(),
+            metrics_listen: "127.0.0.1:9100".into(),
+            control_listen: String::new(),
+            control_token: String::new(),
+            resign_interval_secs: 30,
+            memory_limit: None,
+            max_connections: 256,
+            tcp_idle_secs: 60,
+            otlp_endpoint: None,
+            otlp_service_name: None,
+            hooks: None,
+            tsig_keys: TsigKeyStore::new(),
+            paths: ResolvedPaths::default(),
+            templates: HashMap::new(),
+            catalogs: Vec::new(),
+            zones: Vec::new(),
+        };
+        collect_daemon_skips(&boot, &cfg, &mut skipped);
+        assert!(skipped.iter().any(|s| s.setting == "listen"));
+        assert!(skipped.iter().all(|s| s.class == SkipClass::DaemonRestart));
+    }
+
+    #[test]
+    fn denial_change_is_zone_disruptive() {
+        init_log();
+        use crate::crypto::algorithm::Algorithm;
+        use crate::crypto::keyfile::load_keys_from_dir;
+        use crate::crypto::keygen::generate_key;
+
+        let dir = TempDir::new().unwrap();
+        let keys_dir = dir.path().join("keys");
+        std::fs::create_dir_all(&keys_dir).unwrap();
+        generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys_dir).unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let keys = load_keys_from_dir(&keys_dir, "example.com.").unwrap();
+        let cfg = InlineConfig {
+            apex: "example.com.".into(),
+            denial: DenialMode::Nsec,
+            nsec3: None,
+            nsec_ttl: 3600,
+            inception: now as u32,
+            expiration: (now + 3600) as u32,
+        };
+        let zone = InlineZone::new(cfg, keys, now).unwrap();
+        let rt = ZoneRuntime {
+            zone,
+            key_dir: keys_dir.clone(),
+            data_dir: None,
+            hooks: None,
+            parent_ds: None,
+            journal: crate::inline::DiffJournal::new(64),
+            upstreams: Vec::new(),
+            refresh_secs: 0,
+            notify_peers: Vec::new(),
+            ddns_peers: Vec::new(),
+            egress_tsig: None,
+            allow_transfer: TransferAcl::Unrestricted,
+            allow_query: None,
+            allow_update: crate::inline::acl::PeerAcl::loopback(),
+            allow_notify: crate::inline::acl::PeerAcl::Any,
+            refresh_tx: None,
+            role: ZoneRole::Static,
+            resign: ResignPolicy::default(),
+            resign_cursor: None,
+            keyset_cursor: None,
+            resign_last_tick: None,
+            publish: PublishPolicy::stream(),
+            published: None,
+            pending: crate::inline::publish::PendingPublish::default(),
+        };
+        let mut z = ResolvedZone {
+            name: "example.com.".into(),
+            data_dir: None,
+            key_dir: keys_dir,
+            bootstrap: None,
+            rebootstrap: false,
+            denial: DenialMode::Nsec3,
+            nsec3_opt_out: true,
+            nsec3_iterations: 0,
+            nsec3_salt: String::new(),
+            journal: 64,
+            inception_offset_secs: 0,
+            expiration_offset_secs: 3600,
+            resign_window_secs: 86400,
+            resign_interval_secs: 30,
+            resign_examine_budget: 100,
+            resign_limit: 10,
+            resign_enabled: true,
+            publish_mode: PublishMode::Stream,
+            publish_interval_secs: 0,
+            listen_tsig_names: Vec::new(),
+            tsig_required: false,
+            upstreams: Vec::new(),
+            refresh_secs: 0,
+            notify_peers: Vec::new(),
+            ddns: Vec::new(),
+            ddns_tsig: None,
+            allow_transfer: TransferAcl::Unrestricted,
+            allow_query: None,
+            allow_update: crate::inline::acl::PeerAcl::loopback(),
+            allow_notify: crate::inline::acl::PeerAcl::Any,
+            props_fingerprint: 0,
+            from_catalog: false,
+            hooks: None,
+            parent_ds: None,
+        };
+        let mut skipped = Vec::new();
+        collect_zone_skips(&rt, &z, &mut skipped);
+        assert!(skipped.iter().any(|s| s.setting == "denial"));
+        assert!(zone_has_disruptive(&rt, &z));
+
+        z.denial = DenialMode::Nsec;
+        assert!(!zone_has_disruptive(&rt, &z));
+    }
+
+    #[test]
+    fn parse_failure_keeps_state() {
+        init_log();
+        let dir = TempDir::new().unwrap();
+        let bad = dir.path().join("bad.toml");
+        std::fs::write(&bad, "not = valid toml [[[").unwrap();
+        let serve = Arc::new(Mutex::new(ServeState::empty(TsigKeyStore::new())));
+        let ctx = ReloadContext::new(
+            bad,
+            CliOverrides::default(),
+            empty_boot("127.0.0.1:5353"),
+        );
+        let err = reload_from_context(&ctx, &serve).unwrap_err();
+        assert!(format!("{err:#}").contains("reload_invalid") || err.root_cause().to_string().contains("parsing") || format!("{err:#}").contains("parsing") || format!("{err:#}").contains("TOML") || format!("{err:#}").contains("toml") || format!("{err:#}").contains("invalid"));
+        assert!(serve.lock().unwrap().zones.is_empty());
+    }
+}

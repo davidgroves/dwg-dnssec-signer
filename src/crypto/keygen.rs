@@ -44,6 +44,7 @@ pub fn generate_key(
         Algorithm::Ed25519 => gen_ed25519(flags)?,
         Algorithm::Ed448 => gen_ed448(flags)?,
         Algorithm::Mldsa44 => gen_mldsa44(flags)?,
+        Algorithm::Mtlmldsa44 => gen_mtlmldsa44(flags)?,
     };
 
     // BIND: for zone "example.com." file is Kexample.com.+013+tag
@@ -354,6 +355,15 @@ fn gen_ed448(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
 
 fn gen_mldsa44(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
     let (key, seed) = awslc::MlDsa44Key::generate(flags)?;
+    let fields = vec![(
+        "PrivateKey".into(),
+        base64::engine::general_purpose::STANDARD.encode(seed),
+    )];
+    Ok((key.public_key_bytes().to_vec(), fields, key.key_tag()))
+}
+
+fn gen_mtlmldsa44(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
+    let (key, seed) = crate::crypto::mtl::MtlMlDsa44Key::generate(flags)?;
     let fields = vec![(
         "PrivateKey".into(),
         base64::engine::general_purpose::STANDARD.encode(seed),

@@ -15,13 +15,15 @@ pub struct Ed448Key {
 }
 
 impl Ed448Key {
-    pub fn from_bind(fields: &BTreeMap<String, String>, flags: u16, public_key: &[u8]) -> Result<Self> {
-        let seed = fields
-            .get("PrivateKey")
-            .context("missing PrivateKey")?;
+    pub fn from_bind(
+        fields: &BTreeMap<String, String>,
+        flags: u16,
+        public_key: &[u8],
+    ) -> Result<Self> {
+        let seed = fields.get("PrivateKey").context("missing PrivateKey")?;
         let seed = base64::engine::general_purpose::STANDARD.decode(seed.trim())?;
-        let signing = SigningKey::try_from(seed.as_slice())
-            .map_err(|e| anyhow::anyhow!("Ed448 key: {e}"))?;
+        let signing =
+            SigningKey::try_from(seed.as_slice()).map_err(|e| anyhow::anyhow!("Ed448 key: {e}"))?;
         Ok(Self {
             signing,
             flags,
@@ -74,5 +76,45 @@ impl Signer for Ed448Key {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
         let sig = self.signing.sign_raw(message);
         Ok(sig.to_bytes().to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed448_goldilocks::{Signature, VerifyingKey};
+
+    /// RFC 8032 §7.4 Ed448 empty-message vector (raw crypto, no DNSSEC framing).
+    #[test]
+    fn rfc8032_ed448_empty_message() {
+        let seed = hex::decode(
+            "6c82a562cb808d10d632be89c8513ebf6c929f34ddfa8c9f63c9960ef6e348a3\
+             528c8a3fcc2f044e39a3fc5b94492f8f032e7549a20098f95b",
+        )
+        .unwrap();
+        let expect_pk = hex::decode(
+            "5fd7449b59b461fd2ce787ec616ad46a1da1342485a70e1f8a0ea75d80e96778\
+             edf124769b46c7061bd6783df1e50f6cd1fa1abeafe8256180",
+        )
+        .unwrap();
+        let expect_sig = hex::decode(
+            "533a37f6bbe457251f023c0d88f976ae2dfb504a843e34d2074fd823d41a591f\
+             2b233f034f628281f2fd7a22ddd47d7828c59bd0a21bfd3980ff0d2028d4b18a\
+             9df63e006c5d1c2d345b925d8dc00b4104852db99ac5c7cdda8530a113a0f4db\
+             b61149f05a7363268c71d95808ff2e652600",
+        )
+        .unwrap();
+        assert_eq!(expect_sig.len(), 114);
+
+        let signing = SigningKey::try_from(seed.as_slice()).unwrap();
+        let pk = signing.verifying_key().to_bytes().to_vec();
+        assert_eq!(pk, expect_pk);
+
+        let sig = signing.sign_raw(&[]).to_bytes().to_vec();
+        assert_eq!(sig, expect_sig);
+
+        let vk = VerifyingKey::from_bytes(pk.as_slice().try_into().unwrap()).unwrap();
+        let signature = Signature::from_bytes(sig.as_slice().try_into().unwrap());
+        vk.verify_raw(&signature, &[]).unwrap();
     }
 }

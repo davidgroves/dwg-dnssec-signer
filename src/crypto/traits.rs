@@ -6,6 +6,11 @@ pub trait Signer: Send + Sync {
     fn flags(&self) -> u16;
     fn public_key_bytes(&self) -> &[u8];
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>>;
+    /// Sign many messages. Default: one `sign` per message.
+    /// MTL overrides this to share one underlying signature across the batch.
+    fn sign_batch(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>> {
+        messages.iter().map(|m| self.sign(m)).collect()
+    }
     fn is_sep(&self) -> bool {
         self.flags() & 0x0001 != 0
     }

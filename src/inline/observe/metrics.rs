@@ -1,0 +1,427 @@
+//! Prometheus metrics registry and scrape HTTP endpoint.
+
+use anyhow::{Context, Result};
+use prometheus::{
+    Encoder, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
+    Registry, TextEncoder,
+};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::thread;
+
+#[derive(Clone)]
+pub struct MetricsHandle {
+    pub registry: Registry,
+    pub dns_requests: IntCounterVec,
+    pub dns_duration: HistogramVec,
+    pub update_rr_changes: HistogramVec,
+    pub xfr_out: IntCounterVec,
+    pub xfr_in: IntCounterVec,
+    pub notify_in: IntCounterVec,
+    pub notify_out: IntCounterVec,
+    pub ddns_out: IntCounterVec,
+    pub resign_examined: IntCounterVec,
+    pub resign_resigned: IntCounterVec,
+    pub resign_duration: HistogramVec,
+    pub catalog_members: IntGaugeVec,
+    pub zones: IntGaugeVec,
+    pub soa_serial: IntGaugeVec,
+    pub working_soa_serial: IntGaugeVec,
+    pub publish_dirty: IntGaugeVec,
+    pub journal_depth: IntGaugeVec,
+    pub publish_total: IntCounterVec,
+    pub publish_guard_warnings: IntCounterVec,
+    pub rss_bytes: IntGaugeVec,
+    pub rss_limit_bytes: IntGauge,
+    pub otlp_export_errors: IntCounter,
+    pub otlp_dropped: IntCounter,
+}
+
+impl MetricsHandle {
+    pub fn record_dns(
+        &self,
+        zone: &str,
+        opcode: &str,
+        rcode: &str,
+        outcome: &str,
+        duration_secs: f64,
+    ) {
+        self.dns_requests
+            .with_label_values(&[zone, opcode, rcode, outcome])
+            .inc();
+        self.dns_duration
+            .with_label_values(&[opcode])
+            .observe(duration_secs);
+    }
+
+    pub fn record_update_rr_changes(&self, zone: &str, n: f64) {
+        self.update_rr_changes.with_label_values(&[zone]).observe(n);
+    }
+
+    pub fn record_xfr_out(&self, zone: &str, xfr_type: &str, outcome: &str) {
+        self.xfr_out
+            .with_label_values(&[zone, xfr_type, outcome])
+            .inc();
+    }
+
+    pub fn record_xfr_in(&self, zone: &str, xfr_type: &str, outcome: &str) {
+        self.xfr_in
+            .with_label_values(&[zone, xfr_type, outcome])
+            .inc();
+    }
+
+    pub fn record_notify_in(&self, zone: &str, outcome: &str) {
+        self.notify_in.with_label_values(&[zone, outcome]).inc();
+    }
+
+    pub fn record_notify_out(&self, zone: &str, outcome: &str) {
+        self.notify_out.with_label_values(&[zone, outcome]).inc();
+    }
+
+    pub fn record_ddns_out(&self, zone: &str, outcome: &str) {
+        self.ddns_out.with_label_values(&[zone, outcome]).inc();
+    }
+
+    pub fn record_resign(&self, zone: &str, examined: u64, resigned: u64, duration_secs: f64) {
+        self.resign_examined
+            .with_label_values(&[zone])
+            .inc_by(examined);
+        self.resign_resigned
+            .with_label_values(&[zone])
+            .inc_by(resigned);
+        self.resign_duration
+            .with_label_values(&[zone])
+            .observe(duration_secs);
+    }
+
+    pub fn set_catalog_members(&self, catalog: &str, n: i64) {
+        self.catalog_members.with_label_values(&[catalog]).set(n);
+    }
+
+    pub fn set_zones(&self, role: &str, n: i64) {
+        self.zones.with_label_values(&[role]).set(n);
+    }
+
+    pub fn set_soa_serial(&self, zone: &str, serial: u32) {
+        self.soa_serial
+            .with_label_values(&[zone])
+            .set(i64::from(serial));
+    }
+
+    pub fn set_working_soa_serial(&self, zone: &str, serial: u32) {
+        self.working_soa_serial
+            .with_label_values(&[zone])
+            .set(i64::from(serial));
+    }
+
+    pub fn set_publish_dirty(&self, zone: &str, dirty: bool) {
+        self.publish_dirty
+            .with_label_values(&[zone])
+            .set(if dirty { 1 } else { 0 });
+    }
+
+    pub fn set_journal_depth(&self, zone: &str, depth: usize) {
+        self.journal_depth
+            .with_label_values(&[zone])
+            .set(depth as i64);
+    }
+
+    pub fn record_publish(&self, zone: &str) {
+        self.publish_total.with_label_values(&[zone]).inc();
+    }
+
+    pub fn record_publish_guard_warning(&self, zone: &str) {
+        self.publish_guard_warnings.with_label_values(&[zone]).inc();
+    }
+
+    pub fn set_rss_bytes(&self, bytes: i64) {
+        self.rss_bytes.with_label_values(&["self"]).set(bytes);
+    }
+
+    pub fn set_rss_limit(&self, bytes: i64) {
+        self.rss_limit_bytes.set(bytes);
+    }
+
+    pub fn otlp_error(&self) {
+        self.otlp_export_errors.inc();
+    }
+
+    pub fn otlp_drop(&self) {
+        self.otlp_dropped.inc();
+    }
+}
+
+static METRICS: std::sync::OnceLock<MetricsHandle> = std::sync::OnceLock::new();
+
+pub fn metrics() -> Option<&'static MetricsHandle> {
+    METRICS.get()
+}
+
+pub fn install_metrics() -> Result<MetricsHandle> {
+    let registry = Registry::new_custom(Some("inline".into()), None)?;
+
+    let dns_requests = IntCounterVec::new(
+        Opts::new(
+            "dns_requests_total",
+            "DNS messages handled (query/update/notify)",
+        ),
+        &["zone", "opcode", "rcode", "outcome"],
+    )?;
+    let dns_duration = HistogramVec::new(
+        HistogramOpts::new(
+            "dns_request_duration_seconds",
+            "DNS message handling latency",
+        )
+        .buckets(vec![
+            0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0,
+        ]),
+        &["opcode"],
+    )?;
+    let update_rr_changes = HistogramVec::new(
+        HistogramOpts::new("update_rr_changes", "RR changes per successful UPDATE")
+            .buckets(vec![1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0]),
+        &["zone"],
+    )?;
+    let xfr_out = IntCounterVec::new(
+        Opts::new("xfr_out_total", "Outbound AXFR/IXFR answers"),
+        &["zone", "type", "outcome"],
+    )?;
+    let xfr_in = IntCounterVec::new(
+        Opts::new("xfr_in_total", "Inbound upstream AXFR/IXFR pulls"),
+        &["zone", "type", "outcome"],
+    )?;
+    let notify_in = IntCounterVec::new(
+        Opts::new("notify_in_total", "Inbound NOTIFY messages"),
+        &["zone", "outcome"],
+    )?;
+    let notify_out = IntCounterVec::new(
+        Opts::new("notify_out_total", "Outbound NOTIFY messages"),
+        &["zone", "outcome"],
+    )?;
+    let ddns_out = IntCounterVec::new(
+        Opts::new("ddns_out_total", "Outbound DDNS UPDATE pushes"),
+        &["zone", "outcome"],
+    )?;
+    let resign_examined = IntCounterVec::new(
+        Opts::new("resign_examined", "RRSIG RRsets examined by resign ticks"),
+        &["zone"],
+    )?;
+    let resign_resigned = IntCounterVec::new(
+        Opts::new("resign_resigned", "RRSIG RRsets resigned by resign ticks"),
+        &["zone"],
+    )?;
+    let resign_duration = HistogramVec::new(
+        HistogramOpts::new(
+            "resign_tick_duration_seconds",
+            "Resign shard tick duration",
+        )
+        .buckets(vec![0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 15.0]),
+        &["zone"],
+    )?;
+    let catalog_members = IntGaugeVec::new(
+        Opts::new("catalog_members", "Member zones currently loaded per catalog"),
+        &["catalog"],
+    )?;
+    let zones = IntGaugeVec::new(
+        Opts::new("zones", "Loaded zones by role"),
+        &["role"],
+    )?;
+    let soa_serial = IntGaugeVec::new(
+        Opts::new(
+            "soa_serial",
+            "Published SOA serial per zone (secondary-visible)",
+        ),
+        &["zone"],
+    )?;
+    let working_soa_serial = IntGaugeVec::new(
+        Opts::new(
+            "working_soa_serial",
+            "Working-store SOA serial per zone (may lead published in periodic mode)",
+        ),
+        &["zone"],
+    )?;
+    let publish_dirty = IntGaugeVec::new(
+        Opts::new(
+            "publish_dirty",
+            "1 when periodic mode has unpublished working changes",
+        ),
+        &["zone"],
+    )?;
+    let journal_depth = IntGaugeVec::new(
+        Opts::new("journal_depth", "IXFR journal entry count per zone"),
+        &["zone"],
+    )?;
+    let publish_total = IntCounterVec::new(
+        Opts::new("publish_total", "Coalesced periodic publishes"),
+        &["zone"],
+    )?;
+    let publish_guard_warnings = IntCounterVec::new(
+        Opts::new(
+            "publish_guard_warnings_total",
+            "Stream publish attempted while publish_mode=periodic",
+        ),
+        &["zone"],
+    )?;
+    let rss_bytes = IntGaugeVec::new(
+        Opts::new("rss_bytes", "Process RSS bytes (sampled)"),
+        &["scope"],
+    )?;
+    let rss_limit_bytes = IntGauge::new(
+        "rss_limit_bytes",
+        "Configured peak RSS limit (0 = uncapped)",
+    )?;
+    let otlp_export_errors =
+        IntCounter::new("otlp_export_errors_total", "OTLP export failures")?;
+    let otlp_dropped = IntCounter::new(
+        "otlp_dropped_total",
+        "Wide events dropped from OTLP backlog",
+    )?;
+
+    registry.register(Box::new(dns_requests.clone()))?;
+    registry.register(Box::new(dns_duration.clone()))?;
+    registry.register(Box::new(update_rr_changes.clone()))?;
+    registry.register(Box::new(xfr_out.clone()))?;
+    registry.register(Box::new(xfr_in.clone()))?;
+    registry.register(Box::new(notify_in.clone()))?;
+    registry.register(Box::new(notify_out.clone()))?;
+    registry.register(Box::new(ddns_out.clone()))?;
+    registry.register(Box::new(resign_examined.clone()))?;
+    registry.register(Box::new(resign_resigned.clone()))?;
+    registry.register(Box::new(resign_duration.clone()))?;
+    registry.register(Box::new(catalog_members.clone()))?;
+    registry.register(Box::new(zones.clone()))?;
+    registry.register(Box::new(soa_serial.clone()))?;
+    registry.register(Box::new(working_soa_serial.clone()))?;
+    registry.register(Box::new(publish_dirty.clone()))?;
+    registry.register(Box::new(journal_depth.clone()))?;
+    registry.register(Box::new(publish_total.clone()))?;
+    registry.register(Box::new(publish_guard_warnings.clone()))?;
+    registry.register(Box::new(rss_bytes.clone()))?;
+    registry.register(Box::new(rss_limit_bytes.clone()))?;
+    registry.register(Box::new(otlp_export_errors.clone()))?;
+    registry.register(Box::new(otlp_dropped.clone()))?;
+
+    let handle = MetricsHandle {
+        registry,
+        dns_requests,
+        dns_duration,
+        update_rr_changes,
+        xfr_out,
+        xfr_in,
+        notify_in,
+        notify_out,
+        ddns_out,
+        resign_examined,
+        resign_resigned,
+        resign_duration,
+        catalog_members,
+        zones,
+        soa_serial,
+        working_soa_serial,
+        publish_dirty,
+        journal_depth,
+        publish_total,
+        publish_guard_warnings,
+        rss_bytes,
+        rss_limit_bytes,
+        otlp_export_errors,
+        otlp_dropped,
+    };
+    let _ = METRICS.set(handle.clone());
+    Ok(handle)
+}
+
+/// Serve Prometheus text exposition on `listen` (GET /metrics).
+pub fn serve_metrics(listen: &str, handle: MetricsHandle) -> Result<()> {
+    let listener = TcpListener::bind(listen).with_context(|| format!("bind metrics {listen}"))?;
+    let handle = Arc::new(handle);
+    let addr = listener.local_addr()?;
+    crate::inline::observe::emit_lifecycle(
+        "daemon.metrics_listen",
+        &[("listen", serde_json::json!(addr.to_string()))],
+    );
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            match conn {
+                Ok(stream) => {
+                    let h = Arc::clone(&handle);
+                    thread::spawn(move || {
+                        let _ = handle_metrics_conn(stream, &h);
+                    });
+                }
+                Err(_) => continue,
+            }
+        }
+    });
+    Ok(())
+}
+
+fn handle_metrics_conn(mut stream: TcpStream, handle: &MetricsHandle) -> Result<()> {
+    let mut buf = [0u8; 1024];
+    let _ = stream.read(&mut buf);
+    let req = std::str::from_utf8(&buf).unwrap_or("");
+    if !req.starts_with("GET /metrics") && !req.starts_with("GET / ") {
+        let body = b"not found\n";
+        write_http(&mut stream, 404, "text/plain", body)?;
+        return Ok(());
+    }
+    let encoder = TextEncoder::new();
+    let metric_families = handle.registry.gather();
+    let mut buffer = Vec::new();
+    encoder.encode(&metric_families, &mut buffer)?;
+    write_http(&mut stream, 200, encoder.format_type(), &buffer)?;
+    Ok(())
+}
+
+fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) -> Result<()> {
+    let reason = match status {
+        200 => "OK",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    let header = format!(
+        "HTTP/1.0 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    #[test]
+    fn metrics_scrape_contains_counters() {
+        let handle = install_metrics().expect("install");
+        handle.record_dns("example.com.", "QUERY", "NOERROR", "ok", 0.001);
+        handle.set_soa_serial("example.com.", 42);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = handle.clone();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let _ = handle_metrics_conn(stream, &h);
+            }
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(b"GET /metrics HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut buf = String::new();
+        stream.read_to_string(&mut buf).unwrap();
+        assert!(buf.contains("200 OK"), "{buf}");
+        assert!(
+            buf.contains("inline_dns_requests_total"),
+            "missing counter in {buf}"
+        );
+        assert!(buf.contains("example.com."), "{buf}");
+    }
+}

@@ -1,0 +1,663 @@
+//! Bootstrap [`ServeState`] from CLI args or resolved TOML config.
+
+use crate::crypto::keyfile::load_keys_from_dir;
+use crate::inline::bootstrap::bootstrap_from_zonefile;
+use crate::inline::catalog::{
+    member_to_resolved_zone_with_props, parse_members, parse_xfr_bundle, resolve_member_props,
+    select_template, CatalogMember, CatalogXfrBundle, XfrProperties,
+};
+use crate::inline::config::{PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedZone};
+use crate::inline::ingress;
+use crate::inline::observe::{emit_lifecycle, metrics, WideEvent, EVENT_CATALOG_SYNC};
+use crate::inline::publish::{
+    ensure_durable_seed, PendingPublish, PublishPolicy, PublishedView,
+};
+use crate::inline::resign::ResignPolicy;
+use crate::inline::serve::{
+    CatalogRuntime, MemberInfo, RuntimeNotifyPeer, RuntimeUpstream, ServeState, ZoneRole,
+    ZoneRuntime,
+};
+use crate::inline::state::InlineZone;
+use crate::inline::tsig::TsigKey;
+use crate::inline::verify_chain::verify_denial_chain;
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::json;
+use std::collections::HashMap;
+
+/// Load every enabled zone + catalog members from config into a multi-zone [`ServeState`].
+pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut state = ServeState::empty(cfg.tsig_keys.clone());
+    state.tsig_required = cfg.zones.iter().any(|z| z.tsig_required)
+        || cfg.catalogs.iter().any(|c| c.zone.tsig_required)
+        || cfg.templates.values().any(|t| t.tsig_required)
+        || !cfg.tsig_keys.is_empty();
+    state.templates = cfg.templates.clone();
+    state.paths = cfg.paths.clone();
+    state.memory_limit = cfg.memory_limit;
+
+    for z in &cfg.zones {
+        let rt = load_zone_runtime(
+            z,
+            &cfg.tsig_keys,
+            now,
+            ZoneRole::Static,
+            cfg.memory_limit.is_some(),
+        )?;
+        emit_lifecycle(
+            "zone.loaded",
+            &[
+                ("zone", json!(rt.apex())),
+                ("owners", json!(rt.zone.store.data_len()?)),
+                ("serial", json!(rt.zone.soa_serial())),
+                (
+                    "store",
+                    json!(if z.data_dir.is_some() {
+                        "redb"
+                    } else {
+                        "memory"
+                    }),
+                ),
+                ("role", json!("static")),
+            ],
+        );
+        if let Some(m) = metrics() {
+            m.set_soa_serial(rt.apex(), rt.published_serial());
+            m.set_working_soa_serial(rt.apex(), rt.zone.soa_serial());
+            m.set_journal_depth(rt.apex(), rt.serve_journal_len());
+        }
+        state.insert_zone(rt)?;
+    }
+
+    for cat in &cfg.catalogs {
+        load_catalog(&mut state, cat, &cfg.tsig_keys, now)?;
+    }
+
+    refresh_zone_gauges(&state);
+    Ok(state)
+}
+
+fn refresh_zone_gauges(state: &ServeState) {
+    let Some(m) = metrics() else {
+        return;
+    };
+    let mut static_n = 0i64;
+    let mut catalog_n = 0i64;
+    let mut member_n = 0i64;
+    for rt in state.zones.values() {
+        match &rt.role {
+            ZoneRole::Static => static_n += 1,
+            ZoneRole::Catalog => catalog_n += 1,
+            ZoneRole::CatalogMember { .. } => member_n += 1,
+        }
+    }
+    m.set_zones("static", static_n);
+    m.set_zones("catalog", catalog_n);
+    m.set_zones("catalog_member", member_n);
+    for (apex, cat) in &state.catalogs {
+        m.set_catalog_members(apex, cat.members.len() as i64);
+    }
+}
+
+fn load_catalog(
+    state: &mut ServeState,
+    cat: &ResolvedCatalog,
+    keys: &crate::inline::tsig::TsigKeyStore,
+    now: i64,
+) -> Result<()> {
+    let apex = cat.zone.name.clone();
+    let memory_capped = state.memory_limit.is_some();
+    let rt = load_zone_runtime(&cat.zone, keys, now, ZoneRole::Catalog, memory_capped)?;
+    emit_lifecycle(
+        "catalog.loaded",
+        &[
+            ("zone", json!(apex.as_str())),
+            ("serial", json!(rt.zone.soa_serial())),
+            ("template", json!(cat.default_template.as_str())),
+        ],
+    );
+    if let Some(m) = metrics() {
+        m.set_soa_serial(rt.apex(), rt.zone.soa_serial());
+    }
+    state.insert_zone(rt)?;
+
+    let (members, xfr_bundle) = {
+        let cat_rt = state.get(&apex).context("catalog just inserted")?;
+        match parse_members(&cat_rt.zone) {
+            Ok(m) => {
+                let bundle = if cat.xfr_properties {
+                    match parse_xfr_bundle(&cat_rt.zone) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            let mut ev = WideEvent::new(EVENT_CATALOG_SYNC);
+                            ev.set_str("catalog", &apex);
+                            ev.warn(format!("XFR properties not processable yet: {e:#}"));
+                            CatalogXfrBundle::default()
+                        }
+                    }
+                } else {
+                    CatalogXfrBundle::default()
+                };
+                (m, bundle)
+            }
+            Err(e) => {
+                let mut ev = WideEvent::new(EVENT_CATALOG_SYNC);
+                ev.set_str("catalog", &apex);
+                ev.warn(format!("not processable yet: {e:#}"));
+                (Vec::new(), CatalogXfrBundle::default())
+            }
+        }
+    };
+
+    let mut runtime = CatalogRuntime {
+        default_template: cat.default_template.clone(),
+        groups: cat.groups.clone(),
+        members: HashMap::new(),
+        xfr_properties: cat.xfr_properties,
+        allow_xfr_override: cat.allow_xfr_override,
+    };
+
+    for m in &members {
+        let props = member_props_for(&runtime, &xfr_bundle, m);
+        add_catalog_member(state, &apex, m, keys, now, &mut runtime, props.as_ref())?;
+    }
+    if let Some(m) = metrics() {
+        m.set_catalog_members(&apex, runtime.members.len() as i64);
+    }
+    state.catalogs.insert(apex, runtime);
+    Ok(())
+}
+
+fn member_props_for(
+    runtime: &CatalogRuntime,
+    bundle: &CatalogXfrBundle,
+    member: &CatalogMember,
+) -> Option<XfrProperties> {
+    if !runtime.xfr_properties {
+        return None;
+    }
+    let props = resolve_member_props(bundle, member);
+    if !runtime.allow_xfr_override {
+        if !props.is_empty() {
+            let mut ev = WideEvent::new(EVENT_CATALOG_SYNC);
+            ev.warn(format!(
+                "catalog XFR properties ignored for {} (xfr_properties.allow_override=false)",
+                member.apex
+            ));
+        }
+        return None;
+    }
+    Some(props)
+}
+
+fn add_catalog_member(
+    state: &mut ServeState,
+    catalog_apex: &str,
+    member: &CatalogMember,
+    keys: &crate::inline::tsig::TsigKeyStore,
+    now: i64,
+    runtime: &mut CatalogRuntime,
+    props: Option<&XfrProperties>,
+) -> Result<()> {
+    if state.zones.contains_key(&member.apex) {
+        bail!(
+            "catalog {catalog_apex}: member {} already loaded as a static/other zone",
+            member.apex
+        );
+    }
+    let tpl_name = select_template(member, &runtime.default_template, &runtime.groups);
+    let tpl = state
+        .templates
+        .get(&tpl_name)
+        .with_context(|| format!("template {tpl_name}"))?
+        .clone();
+    let rz = member_to_resolved_zone_with_props(
+        &member.apex,
+        &tpl,
+        state.paths.data_root.as_ref(),
+        state.paths.keys_root.as_ref(),
+        state.paths.zones_root.as_ref(),
+        props,
+        runtime.xfr_properties && runtime.allow_xfr_override,
+    )?;
+    let props_fingerprint = rz.props_fingerprint;
+    let memory_capped = state.memory_limit.is_some();
+    let rt = load_zone_runtime(
+        &rz,
+        keys,
+        now,
+        ZoneRole::CatalogMember {
+            catalog: catalog_apex.to_string(),
+        },
+        memory_capped,
+    )?;
+    emit_lifecycle(
+        "catalog.member_add",
+        &[
+            ("catalog", json!(catalog_apex)),
+            ("zone", json!(member.apex.as_str())),
+            ("label", json!(member.label.as_str())),
+            ("template", json!(tpl_name.as_str())),
+        ],
+    );
+    if let Some(m) = metrics() {
+        m.set_soa_serial(rt.apex(), rt.zone.soa_serial());
+    }
+    state.insert_zone(rt)?;
+    runtime.members.insert(
+        member.apex.clone(),
+        MemberInfo {
+            label: member.label.clone(),
+            template: tpl_name,
+            props_fingerprint,
+        },
+    );
+    Ok(())
+}
+
+/// Re-read catalog contents and insert/remove member zones. Returns apexes that
+/// were newly inserted (caller may arm refresh threads).
+pub fn sync_catalog_members(
+    state: &mut ServeState,
+    catalog_apex: &str,
+    now: i64,
+) -> Result<Vec<String>> {
+    let catalog_apex = InlineZone::normalize_owner(catalog_apex);
+    let mut ev = WideEvent::new(EVENT_CATALOG_SYNC);
+    ev.set_str("catalog", &catalog_apex);
+
+    let (members, xfr_bundle) = {
+        let cat_rt = state
+            .get(&catalog_apex)
+            .with_context(|| format!("catalog {catalog_apex} not loaded"))?;
+        let members = parse_members(&cat_rt.zone)?;
+        let xfr_on = state
+            .catalogs
+            .get(&catalog_apex)
+            .map(|c| c.xfr_properties)
+            .unwrap_or(false);
+        let bundle = if xfr_on {
+            parse_xfr_bundle(&cat_rt.zone)?
+        } else {
+            CatalogXfrBundle::default()
+        };
+        (members, bundle)
+    };
+
+    let (default_tpl, groups, old_members, xfr_properties, allow_xfr_override) = {
+        let cat = state
+            .catalogs
+            .get(&catalog_apex)
+            .with_context(|| format!("catalog runtime {catalog_apex}"))?;
+        (
+            cat.default_template.clone(),
+            cat.groups.clone(),
+            cat.members.clone(),
+            cat.xfr_properties,
+            cat.allow_xfr_override,
+        )
+    };
+
+    let mut removed = 0u64;
+    let mut added_n = 0u64;
+    let new_set: HashMap<String, &CatalogMember> =
+        members.iter().map(|m| (m.apex.clone(), m)).collect();
+    for apex in old_members.keys() {
+        if !new_set.contains_key(apex) {
+            emit_lifecycle(
+                "catalog.member_remove",
+                &[
+                    ("catalog", json!(catalog_apex.as_str())),
+                    ("zone", json!(apex.as_str())),
+                ],
+            );
+            state.remove_zone(apex);
+            if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
+                cat.members.remove(apex);
+            }
+            removed += 1;
+        }
+    }
+
+    let keys = state.tsig.clone();
+    let mut added = Vec::new();
+    for m in &members {
+        let tpl_name = select_template(m, &default_tpl, &groups);
+        let mut scratch_meta = CatalogRuntime {
+            default_template: default_tpl.clone(),
+            groups: groups.clone(),
+            members: HashMap::new(),
+            xfr_properties,
+            allow_xfr_override,
+        };
+        let props = member_props_for(&scratch_meta, &xfr_bundle, m);
+        let props_fp = props.as_ref().map(|p| p.fingerprint()).unwrap_or(0);
+        let needs_add = match old_members.get(&m.apex) {
+            None => true,
+            Some(info) if info.label != m.label => {
+                emit_lifecycle(
+                    "catalog.member_reset",
+                    &[
+                        ("catalog", json!(catalog_apex.as_str())),
+                        ("zone", json!(m.apex.as_str())),
+                        ("reason", json!("label_change")),
+                        ("label_from", json!(info.label.as_str())),
+                        ("label_to", json!(m.label.as_str())),
+                    ],
+                );
+                state.remove_zone(&m.apex);
+                if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
+                    cat.members.remove(&m.apex);
+                }
+                true
+            }
+            Some(info) if info.template != tpl_name => {
+                emit_lifecycle(
+                    "catalog.member_reset",
+                    &[
+                        ("catalog", json!(catalog_apex.as_str())),
+                        ("zone", json!(m.apex.as_str())),
+                        ("reason", json!("template_change")),
+                        ("template_from", json!(info.template.as_str())),
+                        ("template_to", json!(tpl_name.as_str())),
+                    ],
+                );
+                state.remove_zone(&m.apex);
+                if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
+                    cat.members.remove(&m.apex);
+                }
+                true
+            }
+            Some(info) if info.props_fingerprint != props_fp => {
+                emit_lifecycle(
+                    "catalog.member_reset",
+                    &[
+                        ("catalog", json!(catalog_apex.as_str())),
+                        ("zone", json!(m.apex.as_str())),
+                        ("reason", json!("xfr_props_change")),
+                    ],
+                );
+                state.remove_zone(&m.apex);
+                if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
+                    cat.members.remove(&m.apex);
+                }
+                true
+            }
+            Some(_) => false,
+        };
+        if !needs_add {
+            continue;
+        }
+        if let Some(existing) = state.get(&m.apex) {
+            match &existing.role {
+                ZoneRole::CatalogMember { catalog } if catalog == &catalog_apex => {
+                    state.remove_zone(&m.apex);
+                }
+                _ => {
+                    bail!(
+                        "catalog {catalog_apex}: member {} conflicts with existing zone",
+                        m.apex
+                    );
+                }
+            }
+        }
+        add_catalog_member(
+            state,
+            &catalog_apex,
+            m,
+            &keys,
+            now,
+            &mut scratch_meta,
+            props.as_ref(),
+        )?;
+        if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
+            if let Some(info) = scratch_meta.members.remove(&m.apex) {
+                cat.members.insert(m.apex.clone(), info);
+            }
+        }
+        added.push(m.apex.clone());
+        added_n += 1;
+    }
+
+    ev.set_u64("added", added_n);
+    ev.set_u64("removed", removed);
+    ev.set_u64("members", members.len() as u64);
+    if let Some(cat) = state.catalogs.get(&catalog_apex) {
+        if let Some(m) = metrics() {
+            m.set_catalog_members(&catalog_apex, cat.members.len() as i64);
+        }
+    }
+    refresh_zone_gauges(state);
+    Ok(added)
+}
+
+pub fn load_zone_runtime(
+    z: &ResolvedZone,
+    keys: &crate::inline::tsig::TsigKeyStore,
+    now: i64,
+    role: ZoneRole,
+    memory_capped: bool,
+) -> Result<ZoneRuntime> {
+    let dns_keys = load_keys_from_dir(&z.key_dir, &z.name)
+        .with_context(|| format!("loading keys for {} from {}", z.name, z.key_dir.display()))?;
+    let icfg = z.inline_config(now)?;
+    let mut zone = if let Some(dir) = &z.data_dir {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("create data_dir {}", dir.display()))?;
+        InlineZone::open_redb(icfg, dns_keys, now, dir.join("zone.redb"))?
+    } else {
+        InlineZone::new(icfg, dns_keys, now)?
+    };
+
+    let empty = zone.store.backend_is_empty()?;
+    if empty || z.rebootstrap {
+        if let Some(boot) = &z.bootstrap {
+            if boot.exists() {
+                bootstrap_from_zonefile(&mut zone, boot, now, 3600)
+                    .with_context(|| format!("bootstrap {}", boot.display()))?;
+            } else if z.has_upstream() {
+                bootstrap_from_upstreams(&mut zone, z, keys, now)?;
+            } else if empty {
+                bail!(
+                    "zone {}: empty store needs bootstrap path or ingress.upstream",
+                    z.name
+                );
+            }
+        } else if z.has_upstream() {
+            bootstrap_from_upstreams(&mut zone, z, keys, now)?;
+        } else if empty {
+            bail!(
+                "zone {}: empty store needs bootstrap path or ingress.upstream",
+                z.name
+            );
+        }
+    }
+    if !zone.store.backend_is_empty()? {
+        verify_denial_chain(&zone)?;
+    }
+
+    let journal = zone
+        .store
+        .load_journal(z.journal)
+        .unwrap_or_else(|_| crate::inline::DiffJournal::new(z.journal));
+
+    let default_listen_tsig = z
+        .listen_tsig_names
+        .first()
+        .and_then(|n| keys.get(n).cloned());
+    let upstreams: Vec<RuntimeUpstream> = z
+        .upstreams
+        .iter()
+        .filter_map(|u| {
+            let tsig = match &u.tsig {
+                Some(n) => match keys.get(n) {
+                    Some(k) => Some(k.clone()),
+                    None => {
+                        // Missing key → skip this endpoint (draft MUST NOT attempt).
+                        let mut ev = WideEvent::new("zone.upstream_skip");
+                        ev.set_str("zone", &z.name);
+                        ev.set_str("upstream", &u.addr);
+                        ev.warn(format!("TSIG key {n} not found"));
+                        return None;
+                    }
+                },
+                None => default_listen_tsig.clone(),
+            };
+            Some(RuntimeUpstream {
+                addr: u.addr.clone(),
+                tsig,
+            })
+        })
+        .collect();
+    let notify_peers: Vec<RuntimeNotifyPeer> = z
+        .notify_peers
+        .iter()
+        .filter_map(|p| {
+            let tsig = match &p.tsig {
+                Some(n) => match keys.get(n) {
+                    Some(k) => Some(k.clone()),
+                    None => {
+                        let mut ev = WideEvent::new("zone.notify_skip");
+                        ev.set_str("zone", &z.name);
+                        ev.set_str("peer", &p.addr);
+                        ev.warn(format!("TSIG key {n} not found"));
+                        return None;
+                    }
+                },
+                None => None,
+            };
+            Some(RuntimeNotifyPeer {
+                addr: p.addr.clone(),
+                tsig,
+            })
+        })
+        .collect();
+    let first_upstream_tsig = upstreams.iter().find_map(|u| u.tsig.clone());
+    let egress_tsig = z
+        .ddns_tsig
+        .as_ref()
+        .and_then(|n| keys.get(n).cloned())
+        .or(first_upstream_tsig);
+
+    let publish = match z.publish_mode {
+        PublishMode::Stream => PublishPolicy::stream(),
+        PublishMode::Periodic => PublishPolicy::periodic(z.publish_interval_secs),
+    };
+    let published = if publish.is_periodic() {
+        let mut view = if memory_capped {
+            ensure!(
+                z.data_dir.is_some(),
+                "periodic publish under memory_limit requires data_dir for {}",
+                z.name
+            );
+            ensure_durable_seed(zone.store.as_mut())?;
+            PublishedView::durable(z.journal)
+        } else {
+            if z.data_dir.is_some() {
+                emit_lifecycle(
+                    "zone.publish_warn",
+                    &[
+                        ("zone", json!(z.name.as_str())),
+                        (
+                            "warning",
+                            json!(
+                                "periodic publish keeps an in-RAM published snapshot; RSS ≈ working + published (prefer memory_limit + durable publish for large zones)"
+                            ),
+                        ),
+                    ],
+                );
+            }
+            PublishedView::from_memory(zone.store.as_ref(), z.journal)?
+        };
+        for d in journal.iter_diffs() {
+            view.journal.push(d.clone());
+        }
+        Some(view)
+    } else {
+        None
+    };
+
+    Ok(ZoneRuntime {
+        zone,
+        key_dir: z.key_dir.clone(),
+        data_dir: z.data_dir.clone(),
+        hooks: z.hooks.clone(),
+        parent_ds: z.parent_ds.clone(),
+        journal,
+        upstreams,
+        refresh_secs: z.refresh_secs,
+        notify_peers,
+        ddns_peers: z.ddns.clone(),
+        egress_tsig,
+        allow_transfer: z.allow_transfer.clone(),
+        allow_query: z.allow_query.clone(),
+        allow_update: z.allow_update.clone(),
+        allow_notify: z.allow_notify.clone(),
+        refresh_tx: None,
+        role,
+        resign: ResignPolicy {
+            enabled: z.resign_enabled,
+            interval_secs: z.resign_interval_secs.max(1),
+            window_secs: z.resign_window_secs,
+            inception_offset_secs: z.inception_offset_secs,
+            expiration_offset_secs: z.expiration_offset_secs,
+            examine_budget: z.resign_examine_budget,
+            resign_limit: z.resign_limit,
+        },
+        resign_cursor: None,
+        keyset_cursor: None,
+        resign_last_tick: None,
+        publish,
+        published,
+        pending: PendingPublish::default(),
+    })
+}
+
+fn bootstrap_from_upstreams(
+    zone: &mut InlineZone,
+    z: &ResolvedZone,
+    keys: &crate::inline::tsig::TsigKeyStore,
+    now: i64,
+) -> Result<()> {
+    let default_tsig = z
+        .listen_tsig_names
+        .first()
+        .and_then(|n| keys.get(n));
+    let mut last_err = None;
+    for u in &z.upstreams {
+        let tsig = match &u.tsig {
+            Some(n) => match keys.get(n) {
+                Some(k) => Some(k),
+                None => {
+                    emit_lifecycle(
+                        "zone.upstream_skip",
+                        &[
+                            ("zone", json!(z.name.as_str())),
+                            ("upstream", json!(u.addr.as_str())),
+                            ("warning", json!(format!("TSIG key {n} not found"))),
+                        ],
+                    );
+                    continue;
+                }
+            },
+            None => default_tsig,
+        };
+        emit_lifecycle(
+            "zone.bootstrap_axfr",
+            &[
+                ("zone", json!(z.name.as_str())),
+                ("upstream", json!(u.addr.as_str())),
+            ],
+        );
+        match ingress::refresh_from_upstream(zone, u.addr.as_str(), now, true, false, tsig) {
+            Ok(_) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no usable upstreams for {}", z.name)))
+}
+
+/// Resolve a named TSIG from the store (for CLI overrides).
+pub fn lookup_tsig(store: &crate::inline::tsig::TsigKeyStore, name: &str) -> Option<TsigKey> {
+    store.get(name).cloned()
+}

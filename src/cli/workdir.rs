@@ -137,6 +137,8 @@ pub struct WorkDir {
     /// User-supplied `--tmpdir` (empty contents on clean; do not remove the dir).
     user_owned: bool,
     skip_clean: bool,
+    /// Set after [`Self::cleanup`] so Drop is a no-op.
+    cleaned: bool,
 }
 
 impl WorkDir {
@@ -166,6 +168,7 @@ impl WorkDir {
                     temp: None,
                     user_owned: true,
                     skip_clean,
+                    cleaned: false,
                 })
             }
             None => {
@@ -182,6 +185,7 @@ impl WorkDir {
                     temp: Some(guard),
                     user_owned: false,
                     skip_clean,
+                    cleaned: false,
                 })
             }
         }
@@ -199,10 +203,37 @@ impl WorkDir {
     pub fn clear(&self) -> Result<()> {
         empty_dir(&self.path).with_context(|| format!("clearing tmpdir {}", self.path.display()))
     }
+
+    /// Finish-of-run cleanup with a progress-friendly call site. Idempotent;
+    /// Drop becomes a no-op afterwards so `--stats` can print and exit promptly.
+    pub fn cleanup(&mut self) -> Result<()> {
+        if self.cleaned {
+            return Ok(());
+        }
+        if self.skip_clean {
+            if let Some(temp) = self.temp.take() {
+                let _ = temp.keep();
+            }
+            eprintln!("tmpdir retained (--skip-clean): {}", self.path.display());
+            self.cleaned = true;
+            return Ok(());
+        }
+        if self.user_owned {
+            empty_dir(&self.path)
+                .with_context(|| format!("clearing tmpdir {}", self.path.display()))?;
+        } else if let Some(temp) = self.temp.take() {
+            drop(temp);
+        }
+        self.cleaned = true;
+        Ok(())
+    }
 }
 
 impl Drop for WorkDir {
     fn drop(&mut self) {
+        if self.cleaned {
+            return;
+        }
         if self.skip_clean {
             if let Some(temp) = self.temp.take() {
                 // Persist the auto-created directory for debugging.
@@ -357,5 +388,20 @@ mod tests {
         std::fs::write(work.path().join("new.bin"), b"y").unwrap();
         drop(work);
         assert!(dir.join("new.bin").exists(), "--skip-clean should retain");
+    }
+
+    #[test]
+    fn cleanup_empties_before_drop() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("spill");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut work = WorkDir::create(Some(&dir), "test-", false, false).unwrap();
+        std::fs::write(work.path().join("spill.bin"), b"x").unwrap();
+        work.cleanup().unwrap();
+        assert!(!dir_non_empty(&dir).unwrap());
+        // Drop must not recreate or error after an explicit cleanup.
+        drop(work);
+        assert!(dir.is_dir());
+        assert!(!dir_non_empty(&dir).unwrap());
     }
 }

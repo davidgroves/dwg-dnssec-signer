@@ -1,0 +1,157 @@
+# Multi-zone + catalog config for `dwg-dnssec-signer-inline serve --config …`
+# Paths are relative to this file unless absolute.
+
+version = 1
+
+[daemon]
+# IPv4 loopback default.
+# Dual-stack (IPv4+IPv6) on typical Linux: listen = "[::]:5353"
+#   (requires net.ipv6.bindv6only=0; otherwise [::] is IPv6-only).
+# IPv6 loopback only: "[::1]:5353"
+listen = "127.0.0.1:5353"
+listen_udp = true
+# Peak RSS cap (auto|8G|…); requires data_root / data_dir (redb only)
+# memory_limit = "8G"
+# Concurrent TCP DNS connections (0 = unlimited) and idle timeout
+# max_connections = 256
+# tcp_idle_secs = 60
+# Default interval between per-zone signature-refresh ticks
+resign_interval_secs = 60
+# Wide events on stdout (json|text); DWG_LOG_LEVEL / RUST_LOG override level
+log_level = "info"
+log_format = "json"
+# Prometheus scrape; empty string disables.
+# Dual-stack: "[::]:9100"  |  IPv6 loopback: "[::1]:9100"
+metrics_listen = "127.0.0.1:9100"
+# Control REST API (axum); empty disables. Requires a Bearer token.
+# control_listen = "127.0.0.1:9101"
+# control_token = "change-me"
+# control_token_file = "secrets/control.token"
+# Optional OTLP/HTTP logs (also OTEL_EXPORTER_OTLP_ENDPOINT)
+# [daemon.otlp]
+# endpoint = "http://127.0.0.1:4318"
+# endpoint = "http://[::1]:4318"
+# service_name = "dwg-dnssec-signer-inline"
+
+[paths]
+data_root = "data"
+keys_root = "keys"
+zones_root = "zones"
+
+[[tsig.keys]]
+name = "xfer.example.com."
+algorithm = "hmac-sha256"
+secret_file = "secrets/xfer.b64"
+
+# Optional: parental / lifecycle hooks (e.g. dwg-dnssec-parent-agent).
+# [hooks]
+# retries = 2
+# [[hooks.endpoints]]
+# type = "http"
+# url = "http://127.0.0.1:9053/hook"
+# events = ["rollover.parent_ds_needed", "rollover.parent_ds_remove_needed"]
+
+# ---------------------------------------------------------------------------
+# Templates: TSIG + transfer servers (+ denial/signing) for catalog members.
+# Multiple catalogs can point at different templates.
+# ---------------------------------------------------------------------------
+
+[[templates]]
+name = "signed-secondary"
+[templates.denial]
+mode = "nsec3"
+opt_out = true
+[templates.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"          # resign when less than 7d remains
+budget = 500            # RRSIG RRsets examined per tick
+resign_limit = 50       # max resigns per tick
+# publish_mode = "stream"   # default: each mutation NOTIFY/journals immediately
+# publish_mode = "periodic"
+# publish_interval = "60s"  # required when periodic; coalesce SOA/AXFR/NOTIFY
+[templates.listen]
+tsig = ["xfer.example.com."]
+tsig_required = true
+[templates.ingress]
+upstream = "192.0.2.53:53"
+upstream_tsig = "xfer.example.com."
+refresh_secs = 60
+[templates.egress]
+notify = ["192.0.2.54:53"]
+ddns = ["192.0.2.55:53"]
+
+[[templates]]
+name = "unsigned-secondary"
+[templates.denial]
+mode = "nsec"
+[templates.ingress]
+upstream = "192.0.2.53:53"
+upstream_tsig = "xfer.example.com."
+refresh_secs = 120
+
+# ---------------------------------------------------------------------------
+# Catalogs (RFC 9432): each has a default template; optional group → template.
+# Member zones appear as <unique>.zones.$CATZ PTR <member>.
+# group.<unique>.zones.$CATZ TXT "<name>" selects catalogs.groups[<name>].
+# ---------------------------------------------------------------------------
+
+[[catalogs]]
+name = "catalog-east.example."
+template = "signed-secondary"
+bootstrap = "zones/catalog-east.example.zone"
+# Nested [catalogs.*] tables apply only to this [[catalogs]] entry.
+[catalogs.xfr_properties]
+enabled = true
+allow_override = true
+[catalogs.groups]
+"unsigned" = "unsigned-secondary"
+[catalogs.denial]
+mode = "nsec"
+[catalogs.ingress]
+upstream = "192.0.2.1:53"
+upstream_tsig = "xfer.example.com."
+refresh_secs = 30
+
+[[catalogs]]
+name = "catalog-west.example."
+template = "unsigned-secondary"
+bootstrap = "zones/catalog-west.example.zone"
+# No [catalogs.xfr_properties] here → draft RRs ignored; template XFR policy only.
+[catalogs.denial]
+mode = "nsec"
+[catalogs.ingress]
+upstream = "192.0.2.2:53"
+refresh_secs = 30
+
+# ---------------------------------------------------------------------------
+# Static zones (optional alongside catalogs)
+# ---------------------------------------------------------------------------
+
+[[zones]]
+name = "example.com."
+bootstrap = "zones/example.com.zone"
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.example.com."]
+tsig_required = true
+# Peer IP ACLs (default allow_update = loopback; allow_notify = any)
+# [zones.acl]
+# allow_update = ["127.0.0.1", "::1", "192.0.2.0/24"]
+# allow_notify = ["192.0.2.53"]
+[zones.ingress]
+upstream = "192.0.2.53:53"
+upstream_tsig = "xfer.example.com."
+refresh_secs = 60
+[zones.egress]
+notify = ["192.0.2.54:53"]

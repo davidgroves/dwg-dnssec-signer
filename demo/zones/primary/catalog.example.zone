@@ -1,0 +1,13 @@
+$TTL 3600	; 1 hour
+catalog.example.	IN SOA	ns.catalog.example. admin.catalog.example. (
+				4936       ; serial
+				7200       ; refresh (2 hours)
+				3600       ; retry (1 hour)
+				1209600    ; expire (2 weeks)
+				3600       ; minimum (1 hour)
+				)
+			NS	ns.catalog.example.
+ns.catalog.example.	A	10.66.0.10
+version.catalog.example. TXT	"2"
+m1.zones.catalog.example. PTR	member.example.
+m2.zones.catalog.example. PTR	newmember.example.

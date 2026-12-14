@@ -313,7 +313,7 @@ fn rrset_types(block: &OwnerBlock) -> impl Iterator<Item = RrType> + '_ {
         .map(|rrset| rrset[0].rtype)
 }
 
-fn bitmap_for_block(
+pub fn bitmap_for_block(
     block: &OwnerBlock,
     class: OwnerClass,
     nsec3: bool,
@@ -348,7 +348,7 @@ fn bitmap_for_block(
     TypeBitmap::from_types(&types)
 }
 
-fn sign_types_for(block: &OwnerBlock, class: OwnerClass) -> Vec<RrType> {
+pub fn sign_types_for(block: &OwnerBlock, class: OwnerClass) -> Vec<RrType> {
     let mut out = Vec::new();
     match class {
         OwnerClass::Apex | OwnerClass::Auth => {
@@ -430,12 +430,27 @@ fn labels_abs(name: &str) -> Vec<String> {
     n.split('.').map(|s| s.to_string()).collect()
 }
 
+/// How CDS/CDNSKEY should be emitted at the apex.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CdsMode {
+    /// No CDS/CDNSKEY RRsets.
+    #[default]
+    None,
+    /// Advertise CDS/CDNSKEY for published SEP keys.
+    /// When `include_tags` is `Some`, only those key tags are advertised.
+    SepKeys {
+        include_tags: Option<Vec<u16>>,
+    },
+    /// RFC 8078 §4 delete-all sentinel (`CDS 0 0 0 0` / `CDNSKEY 0 3 0 AA==`).
+    DeleteAll,
+}
+
 /// Build apex DNSKEY / CDS / CDNSKEY records from keys.
 pub fn apex_dnssec_records(
     apex: &str,
     keys: &[DnssecKey],
     now: i64,
-    emit_cds: bool,
+    cds_mode: CdsMode,
     emit_cdnskey: bool,
     dnskey_ttl: u32,
     cds_ttl: u32,
@@ -446,23 +461,39 @@ pub fn apex_dnssec_records(
             out.push((types::T_DNSKEY, dnskey_ttl, k.dnskey_rdata()));
         }
     }
-    if emit_cdnskey {
-        for k in keys {
-            if k.is_published(now) && k.signer.is_sep() {
-                out.push((types::T_CDNSKEY, cds_ttl, k.dnskey_rdata()));
+    match &cds_mode {
+        CdsMode::None => {}
+        CdsMode::DeleteAll => {
+            // RFC 8078 §4: CDS 0 0 0 00 and CDNSKEY 0 3 0 AA==
+            out.push((types::T_CDS, cds_ttl, vec![0, 0, 0, 0]));
+            if emit_cdnskey {
+                // flags=0, protocol=3, algorithm=0, public key = empty (base64 "AA==" is 0x00)
+                out.push((types::T_CDNSKEY, cds_ttl, vec![0, 0, 3, 0, 0]));
             }
         }
-    }
-    if emit_cds {
-        for k in keys {
-            if k.is_published(now) && k.signer.is_sep() {
-                let ds = crate::crypto::ds::compute_ds(k, crate::crypto::ds::DigestType::Sha256)?;
-                let mut rdata = Vec::new();
-                rdata.extend_from_slice(&ds.key_tag.to_be_bytes());
-                rdata.push(ds.algorithm);
-                rdata.push(ds.digest_type);
-                rdata.extend_from_slice(&ds.digest);
-                out.push((types::T_CDS, cds_ttl, rdata));
+        CdsMode::SepKeys { include_tags } => {
+            let tag_ok = |tag: u16| match include_tags {
+                None => true,
+                Some(tags) => tags.contains(&tag),
+            };
+            if emit_cdnskey {
+                for k in keys {
+                    if k.is_published(now) && k.signer.is_sep() && tag_ok(k.key_tag) {
+                        out.push((types::T_CDNSKEY, cds_ttl, k.dnskey_rdata()));
+                    }
+                }
+            }
+            for k in keys {
+                if k.is_published(now) && k.signer.is_sep() && tag_ok(k.key_tag) {
+                    let ds =
+                        crate::crypto::ds::compute_ds(k, crate::crypto::ds::DigestType::Sha256)?;
+                    let mut rdata = Vec::new();
+                    rdata.extend_from_slice(&ds.key_tag.to_be_bytes());
+                    rdata.push(ds.algorithm);
+                    rdata.push(ds.digest_type);
+                    rdata.extend_from_slice(&ds.digest);
+                    out.push((types::T_CDS, cds_ttl, rdata));
+                }
             }
         }
     }

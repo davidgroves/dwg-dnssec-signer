@@ -1,10 +1,27 @@
 /target/
 /comzone/
+/zones/
 *.signed
 *.signed.*
 /keys/
 /tmp/
+# Explicit: release PDFs / Markdown under tmp/release-reports/ (also covered by /tmp/).
+# Never commit release performance reports.
+/tmp/release-reports/
+*release-performance-compliance.pdf
+*release-performance-compliance.md
+*release-performance-compliance.html
 /spill/
+# Demo lab: TSIG/control/hook secrets are committed (lab-only, not production).
+# Zone keys and runtime artefacts stay local.
+/demo/keys/
+/demo/tmp/
+/demo/.env
+**/__pycache__/
+*.pyc
+/demo/config/validator/trust-anchors/example.com.keys
+/demo/zones/alg18.example.signed
+/demo/zones/primary/*.jnl
 *.profraw
 *.profdata
 .cargo-ok

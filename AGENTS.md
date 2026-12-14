@@ -26,9 +26,11 @@ Settled product decisions (do not reopen without the user asking):
 - CLI is its own design (not `dnssec-signzone` flag-compatible)
 - Keys: BIND `K*.key` / `K*.private` only (no PKCS#8/PKCS#11 in v1)
 - Crypto: `aws-lc-rs` for 8/13/14/15/18; pinned `ed448-goldilocks` for 16
-- Alg 18 is ML-DSA-44 (`draft-westerbaan-dnssec-mldsa`); isolate draft churn in the algorithm registry
+- Alg 18 is ML-DSA-44 (`draft-westerbaan-dnssec-mldsa`); alg 19 is MTL-ML-DSA-44 (`draft-kaizer-dnsop-ml-dsa-mtl-dnssec`); isolate draft churn in the algorithm registry / `src/crypto/mtl.rs`
 - Platform focus: x86_64 Linux + runtime SIMD dispatch; scalar fallback elsewhere
-- Single package: `src/lib.rs` + `src/main.rs`; `comzone/` and `tmp/` stay gitignored
+- Single package: `src/lib.rs` + `src/main.rs` (offline) and
+  `src/bin/dwg-dnssec-signer-inline.rs` (experimental incremental daemon);
+  `comzone/` and `tmp/` stay gitignored
 
 ## Where to change what
 
@@ -42,12 +44,33 @@ Settled product decisions (do not reopen without the user asking):
 | NSEC | `src/denial/nsec.rs` |
 | NSEC3 hash / tuples / chain | `src/denial/nsec3/` |
 | Algorithms, key files, DS | `src/crypto/` |
+| MTL-ML-DSA-44 (alg 19) / inline batch queue | `src/crypto/mtl.rs`, `src/inline/sign_queue.rs` |
+| Key rollover (RFC 6781/7583) | `src/crypto/rollover/`, `src/crypto/settime.rs`, `src/inline/keys.rs`, `src/inline/rollover_api.rs` |
+| Parent DS hooks / observer / agent | `src/inline/parent_ds.rs`, `src/inline/parent_agent/`, `src/bin/dwg-dnssec-parent-agent.rs`, `[hooks]` / `[zones.parent_ds]` in `src/inline/config.rs` |
+| KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs`, `tests/inline_common/parent.rs` |
 | Sign batches / RRSIG text | `src/sign/` |
 | Output order / ZONEMD patch | `src/output/` |
 | Memory pools / RSS | `src/mem/` |
 | SIMD kernels | `src/simd/` |
 | Progress UI | `src/progress.rs` |
-| com.txt bench | `scripts/bench_com.sh` |
+| Incremental / inline daemon | `src/inline/`, `src/bin/dwg-dnssec-signer-inline.rs` |
+| Inline TOML config / multi-zone load | `src/inline/config.rs`, `src/inline/loader.rs` |
+| Catalog zones (RFC 9432) / templates | `src/inline/catalog/`, `[[templates]]` / `[[catalogs]]` |
+| Catalog XFR properties (draft-axu) | `src/inline/catalog/props.rs`, `src/inline/acl.rs`; per-catalog `[catalogs.xfr_properties]` |
+| Inline RRSIG refresh (sharded sweep) | `src/inline/resign.rs` |
+| Inline periodic publish | `src/inline/publish.rs`, `ZoneRuntime` in `src/inline/serve.rs` |
+| Inline memory cap / streaming AXFR | `[daemon].memory_limit`, `src/inline/store/`, `AxfrBatcher` in `dnsmsg.rs` |
+| Inline observability (wide JSON / Prometheus / OTLP) | `src/inline/observe/` |
+| Inline control REST API (axum/tokio island) + `ctl` | `src/inline/control/`, `dwg-dnssec-signer-inline ctl` |
+| Control OpenAPI (utoipa Swagger UI / ReDoc) | `src/inline/control/openapi.rs` (`/docs`, `/redoc`, `/openapi.json`) |
+| Inline zone store (memory/redb) | `src/inline/store/` |
+| com.txt bench | `scripts/bench_com.sh` (default `zones/com.unsigned`) |
+| Synthetic com-like zones | `dwg-dnssec-signer genzone` (`src/simd/genzone.rs`) |
+| Inline 100k demo benches | `demo/scripts/bench-0*.sh` |
+| Prep-release cargo integration | `scripts/release_integration.sh` (inline + ZSK + KSK/CSK parent-roll) |
+| Prep-release offline gates | `scripts/release_gates.sh` (runs integration first, then stress + `.com`) |
+| Release performance PDF | `scripts/release_performance_report.sh` → `tmp/release-reports/` (never commit) |
+| IXFR E2E pipeline stress | `scripts/ixfr_e2e_stress.py` + `demo/scripts/ixfr-stress-*.sh` (large synthetic) |
 
 ## Hard constraints
 
@@ -56,24 +79,73 @@ Settled product decisions (do not reopen without the user asking):
 - NSEC must stay O(1) memory (lookahead). NSEC3 must stay tuple+bucket based; do not load all owner names to build the chain.
 - Opt-out and empty-non-terminal rules must match RFC 5155 (including omitting ENTs that lead only to opted-out delegations).
 - RSA below 2048 bits stays unsupported (`aws-lc-rs`); do not paper over that with another RSA stack unless asked.
-- Keep `ed448-goldilocks` pinned; validate against RFC vectors / BIND rather than casually bumping the pre-release.
+- Keep `ed448-goldilocks` pinned; RFC 8032 + RFC 8080/errata 4935 KATs in
+  `tests/vectors.rs` / `crypto::ed448` must stay green before bumping.
 - Lowercase presentation for owners and RFC 4034 §6.2 name-bearing RDATA; do not chase original-case preservation in v1.
 
 ## Testing gotchas
 
+- GitHub Actions CI runs `cargo check` / `cargo test --locked` with
+  `DWG_SKIP_BIND_CONTAINER=1`. Prep-release still uses
+  `scripts/release_gates.sh` then `scripts/ixfr_e2e_stress.py` (see
+  DEVELOPMENT.md checklist).
 - Interop tests need local BIND 9.20 / `ldns-verify-zone` tools; skip cleanly when absent.
-- Alg 18 interop needs BIND ≥ 9.21.28 (often a container); do not require it for the default `cargo test` path.
+- ISC BIND via container (`internetsystemsconsortium/bind9:9.21`, override
+  `DWG_BIND_IMAGE`): `named-checkzone` + `dnssec-verify -z`. Used by inline
+  XFR/NOTIFY (soft-skip if missing) and required by `delegation_matrix` unless
+  `DWG_SKIP_BIND_CONTAINER=1`. Fail hard elsewhere with
+  `DWG_REQUIRE_BIND_CONTAINER=1`.
+- Interactive demo lab lives under `demo/` (compose: primary → signer →
+  secondary + validator + tools). See `demo/README.md`; not a CI gate.
+- Alg 18 interop needs BIND ≥ 9.21.28 (the `:9.21` image currently ships that);
+  the `alg18_mldsa_zone_validates_with_bind921` test skips if the container is
+  missing or older. Do not require the container for the default `cargo test` path.
 - Forced-spill tests intentionally use a tiny memory limit; failures there usually mean merge or tuple-spill regressions, not “just raise the limit”.
-- `scripts/bench_com.sh` expects `comzone/com.txt`; that tree is gitignored and may be missing on a fresh clone.
+- `scripts/bench_com.sh` expects `zones/com.unsigned` (or `comzone/com.txt`); both are gitignored and may be missing on a fresh clone.
+- Inline proof at ~100k owners is the demo bench path (`demo/scripts/bench-0*.sh`); full `.com` is offline-only via `release_gates.sh`.
 - Criterion benches live under `benches/` with `harness = false`; use `cargo bench --bench <name>`.
+- Inline: `cargo test --lib inline::`, `cargo test --test inline_serve`, and
+  `cargo test --test inline_xfr_notify`.
+  Rollover E2Es: `zsk_roll_offline`, `inline_zsk_roll`, `inline_parent_roll`.
+  Prep-release suite: `./scripts/release_integration.sh` (also the first stage
+  of `release_gates.sh`). Integration tests spawn the binary with
+  `--metrics-listen ""` and `--log-level error`. Lib serve tests may emit
+  JSON wide-event lines (pre-init stdout fallback). Do not require a live
+  OTLP collector.
 
 ## Out of scope unless requested
 
-- Incremental re-signing
 - PKCS#8/PKCS#11
 - BIND raw or compressed I/O
 - stdin/stdout zone streaming
 - BIND `.state` files
 - OpenSSL-backed alg 16 replacement
-- rate limiting / daemon mode
+- rate limiting
 - `dnssec-signzone` flag compatibility
+- OpenTelemetry SDK / vendor observability SDKs (inline uses hand-rolled
+  wide events + `prometheus` + `ureq` OTLP/HTTP logs)
+
+## Inline daemon (experimental)
+
+`dwg-dnssec-signer-inline` is a separate binary for incremental signing.
+Operator docs: [README.md](README.md) § Inline signer. Layout and test notes:
+[DEVELOPMENT.md](DEVELOPMENT.md) § Inline daemon.
+
+ZONEMD is not on the hot path. Zone indexes use [`ZoneStore`](src/inline/store/):
+`MemoryStore` by default, or `RedbStore` with `--data-dir` / config `data_dir`
+(durable data / denial / RRSIGs / IXFR journal). `serve` is multi-zone:
+[`ServeState::zones`](src/inline/serve.rs) is a `BTreeMap` demuxed by QNAME.
+RFC 9432 catalogs (`[[catalogs]]`) expand members via named `[[templates]]`
+(TSIG, transfer servers, denial/signing); group TXT selects alternate
+templates; multiple catalogs may use different defaults
+([`src/inline/catalog.rs`](src/inline/catalog.rs)). TOML via `--config`
+([`src/inline/config.rs`](src/inline/config.rs), example
+`examples/inline-multizone.toml`); single-zone CLI flags still work.
+TCP AXFR/IXFR, UPDATE (prereqs + CLASS ANY deletes), NOTIFY (TCP+UDP),
+optional upstream IXFR/AXFR, outbound NOTIFY/DDNS, TSIG. Background
+signature refresh walks the RRSIG index with an expiry window and per-tick
+examine/resign budgets (`signing.refresh` / `budget` / `resign_limit`).
+Observability lives in [`src/inline/observe/`](src/inline/observe/): stdout
+wide JSON events (default), optional Prometheus scrape
+(`[daemon].metrics_listen`), optional OTLP/HTTP log export
+(`[daemon.otlp].endpoint`). Offline `sign` remains the bulk/RSS path.

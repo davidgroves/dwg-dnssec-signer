@@ -6,8 +6,18 @@ pub mod ds;
 pub mod ed448;
 pub mod keyfile;
 pub mod keygen;
+pub mod mtl;
+pub mod rollover;
+pub mod settime;
 pub mod traits;
 
+// Re-export common rollover types for the control plane.
+pub use rollover::{
+    AckKind, HookConfig, HookEvent, HookPayload, RolloverMethod, RolloverPhase, RollState,
+    StartRolloverOpts, TimingPolicy, ZoneKeyStatus,
+};
+
 pub use algorithm::Algorithm;
-pub use keyfile::{load_key_pair, DnssecKey};
+pub use keyfile::{load_key_pair, load_keys_from_dir, DnssecKey};
+pub use settime::{set_key_timing, KeyTimingUpdate};
 pub use traits::{Signer, Verifier};

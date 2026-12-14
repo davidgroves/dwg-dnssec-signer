@@ -1,9 +1,9 @@
 //! NSEC records. The scan hands each owner its successor (one-owner
 //! lookahead), so the chain needs no state here.
 
+use crate::name::wire::to_wire_name;
 use crate::rr::types::{self, RrType};
 use crate::rr::TypeBitmap;
-use crate::name::wire::to_wire_name;
 use anyhow::Result;
 
 pub struct NsecRecord {

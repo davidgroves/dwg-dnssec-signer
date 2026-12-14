@@ -31,7 +31,7 @@ pub struct DnssecKey {
 }
 
 impl DnssecKey {
-    pub(crate) fn validate_lifecycle(&self) -> Result<()> {
+    pub fn validate_lifecycle(&self) -> Result<()> {
         // Publication and activation may coincide, as may retirement and
         // deletion. A key cannot start at or after the end of its lifetime.
         if let (Some(p), Some(a)) = (self.publish, self.activate) {
@@ -133,8 +133,9 @@ fn load_for_zone(base: &Path, zone: Option<&str>) -> Result<Option<DnssecKey>> {
         }
     }
     ensure!(protocol == 3, "DNSKEY protocol must be 3");
+    // 256 = ZSK, 257 = KSK/CSK (SEP), 384/385 = same with RFC 5011 REVOKE bit.
     ensure!(
-        matches!(flags, 256 | 257),
+        matches!(flags, 256 | 257 | 384 | 385),
         "unsupported DNSKEY flags {flags}"
     );
     let priv_txt = std::fs::read_to_string(&priv_path)
@@ -179,6 +180,9 @@ fn load_for_zone(base: &Path, zone: Option<&str>) -> Result<Option<DnssecKey>> {
         Algorithm::Ed25519 => Arc::new(awslc::Ed25519Key::from_bind(&fields, flags, &public_key)?),
         Algorithm::Ed448 => Arc::new(ed448_mod::Ed448Key::from_bind(&fields, flags, &public_key)?),
         Algorithm::Mldsa44 => Arc::new(awslc::MlDsa44Key::from_bind(&fields, flags, &public_key)?),
+        Algorithm::Mtlmldsa44 => {
+            Arc::new(crate::crypto::mtl::MtlMlDsa44Key::from_bind(&fields, flags, &public_key)?)
+        }
     };
 
     let key_tag = compute_key_tag(flags, protocol, alg_num, &public_key);
@@ -293,7 +297,7 @@ pub fn parse_private_file(txt: &str) -> Result<BTreeMap<String, String>> {
     Ok(map)
 }
 
-fn parse_bind_time(s: &str) -> Option<i64> {
+pub fn parse_bind_time(s: &str) -> Option<i64> {
     // A truncated calendar timestamp must not silently become a Unix time.
     if !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -311,6 +315,20 @@ fn parse_bind_time(s: &str) -> Option<i64> {
         return Some(dt.assume_utc().unix_timestamp());
     }
     s.parse::<u32>().ok().map(i64::from)
+}
+
+/// Format a unix timestamp as BIND `YYYYMMDDHHMMSS` UTC.
+pub fn format_bind_time(ts: i64) -> Result<String> {
+    let dt = time::OffsetDateTime::from_unix_timestamp(ts).context("timestamp out of range")?;
+    Ok(format!(
+        "{:04}{:02}{:02}{:02}{:02}{:02}",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    ))
 }
 
 /// RFC 4034 Appendix B key tag.

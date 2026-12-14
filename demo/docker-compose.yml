@@ -1,0 +1,250 @@
+# Interactive lab: BIND primary → inline signer → BIND secondary + validator + tools.
+# See demo/README.md. Run from repo root or demo/:
+#   ./scripts/00-bootstrap.sh && docker compose up --build -d
+
+name: dwg-inline-lab
+
+x-bind-image: &bind_image
+  image: ${BIND_IMAGE:-internetsystemsconsortium/bind9:9.21}
+
+services:
+  primary:
+    <<: *bind_image
+    hostname: primary
+    networks:
+      lab:
+        ipv4_address: 10.66.0.10
+    volumes:
+      - ./config/primary/named.conf:/etc/bind/named.conf:ro
+      - ./zones/primary:/var/lib/bind/zones
+      - ./secrets:/etc/bind/secrets:ro
+    ports:
+      - "${PRIMARY_DNS_PORT:-15354}:53/tcp"
+      - "${PRIMARY_DNS_PORT:-15354}:53/udp"
+    healthcheck:
+      test: ["CMD-SHELL", "dig +time=1 +tries=1 @127.0.0.1 example.com SOA >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  lgtm:
+    image: ${LGTM_IMAGE:-grafana/otel-lgtm:latest}
+    hostname: lgtm
+    networks:
+      lab:
+        ipv4_address: 10.66.0.60
+    environment:
+      # Demo: no login wall (anonymous Admin).
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_USERS_DEFAULT_THEME: dark
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/grafana/conf/provisioning/dashboards/custom/inline-signer.json
+    volumes:
+      - ./config/lgtm/prometheus.yaml:/otel-lgtm/prometheus.yaml:ro
+      - ./config/lgtm/dashboards-provisioning.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/custom.yaml:ro
+      - ./config/lgtm/dashboards/inline-signer.json:/otel-lgtm/grafana/conf/provisioning/dashboards/custom/inline-signer.json:ro
+      - ./config/lgtm/dashboards/inline-signer-zone.json:/otel-lgtm/grafana/conf/provisioning/dashboards/custom/inline-signer-zone.json:ro
+      - lgtm-data:/data
+
+    ports:
+      - "${GRAFANA_PORT:-13000}:3000"
+      - "${LGTM_OTLP_HTTP_PORT:-14318}:4318"
+    # Collector readiness (Grafana itself may lag a bit after this).
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "bash -c 'exec 3<>/dev/tcp/127.0.0.1/13133'",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 36
+      start_period: 20s
+    restart: unless-stopped
+
+  signer:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: signer
+    networks:
+      lab:
+        ipv4_address: 10.66.0.20
+    volumes:
+      - ./config/signer/inline.toml:/config/inline.toml:ro
+      - ./keys:/keys
+      - ./secrets:/secrets:ro
+      - ./zones/signer-bootstrap:/zones:ro
+      - signer-data:/data
+    environment:
+      DWG_LOG_LEVEL: info
+    command:
+      - serve
+      - --config
+      - /config/inline.toml
+      - --listen
+      - 0.0.0.0:53
+    ports:
+      - "${SIGNER_DNS_PORT:-15353}:53/tcp"
+      - "${SIGNER_DNS_PORT:-15353}:53/udp"
+      - "${SIGNER_METRICS_PORT:-19100}:9100"
+      - "${SIGNER_CONTROL_PORT:-19101}:9101"
+    depends_on:
+      primary:
+        condition: service_healthy
+      lgtm:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "S=$$(tr -d '\\n' </secrets/xfer.b64) && dig +time=2 +tries=2 -y hmac-sha512:xfer.example.com.:$$S @127.0.0.1 example.com SOA >/dev/null",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+
+  # Receives signer [hooks] parent-DS events; UPDATEs DS in primary's `example.` zone.
+  parent-agent:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: parent-agent
+    networks:
+      lab:
+        ipv4_address: 10.66.0.25
+    volumes:
+      - ./secrets:/secrets:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S=$$(tr -d '\n' </secrets/xfer.b64)
+        T=$$(tr -d '\n' </secrets/control.token)
+        exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --listen 0.0.0.0:9200 \
+          --parent primary:53 \
+          --parent-zone example. \
+          --child example.com. \
+          --signer-url http://signer:9101 \
+          --signer-token "$$T" \
+          --hook-secret-file /secrets/hook.secret \
+          --tsig "xfer.example.com.:hmac-sha512:$$S" \
+          --confirm-timeout-secs 120
+    ports:
+      - "${PARENT_AGENT_PORT:-19200}:9200"
+    depends_on:
+      primary:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  secondary:
+    <<: *bind_image
+    hostname: secondary
+    networks:
+      lab:
+        ipv4_address: 10.66.0.30
+    volumes:
+      - ./config/secondary/named.conf:/etc/bind/named.conf:ro
+      - ./secrets:/etc/bind/secrets:ro
+      - secondary-data:/var/cache/bind
+    ports:
+      - "${SECONDARY_DNS_PORT:-15355}:53/tcp"
+      - "${SECONDARY_DNS_PORT:-15355}:53/udp"
+    depends_on:
+      signer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 example.com SOA >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  validator:
+    <<: *bind_image
+    hostname: validator
+    networks:
+      lab:
+        ipv4_address: 10.66.0.40
+    volumes:
+      - ./config/validator/named.conf:/etc/bind/named.conf:ro
+      - ./config/validator/trust-anchors:/etc/bind/trust-anchors:ro
+      - validator-data:/var/cache/bind
+    ports:
+      - "${VALIDATOR_DNS_PORT:-15356}:53/tcp"
+      - "${VALIDATOR_DNS_PORT:-15356}:53/udp"
+    depends_on:
+      secondary:
+        condition: service_healthy
+    healthcheck:
+      # No root hints in the lab; probe local named rather than ".".
+      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 example.com SOA >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+    restart: unless-stopped
+
+  tools:
+    <<: *bind_image
+    hostname: tools
+    networks:
+      lab:
+        ipv4_address: 10.66.0.50
+    entrypoint: ["sleep", "infinity"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+      - ./zones:/zones:ro
+      - ./keys:/keys:ro
+    depends_on:
+      - primary
+      - signer
+      - secondary
+      - validator
+      - lgtm
+    restart: unless-stopped
+
+  # Continuous mutations: signed-zone NSEC3 churn + catalog add/mutate/remove.
+  changer:
+    <<: *bind_image
+    hostname: changer
+    networks:
+      lab:
+        ipv4_address: 10.66.0.70
+    entrypoint: ["/bin/sh", "/scripts/changer-loop.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+    environment:
+      CHANGER_INTERVAL_SECS: ${CHANGER_INTERVAL_SECS:-30}
+      TSIG_SECRET_FILE: /secrets/xfer.b64
+      TSIG_NAME: xfer.example.com.
+    depends_on:
+      primary:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  lab:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.66.0.0/24
+
+volumes:
+  signer-data:
+  secondary-data:
+  validator-data:
+  lgtm-data:
