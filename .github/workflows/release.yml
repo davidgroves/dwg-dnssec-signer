@@ -21,9 +21,9 @@ jobs:
   crates:
     name: crates.io
     runs-on: ubuntu-latest
-    # Short-lived OIDC token when Trusted Publishing is configured on the crate;
-    # otherwise set repository secret CARGO_REGISTRY_TOKEN (required for the
-    # very first publish before Trusted Publishing can be enabled).
+    # Short-lived OIDC token via crates.io Trusted Publishing (see
+    # .github/workflows/setup-trusted-publishing.yml). No long-lived
+    # CARGO_REGISTRY_TOKEN fallback — the crate is trustpub_only.
     permissions:
       contents: read
       id-token: write
@@ -53,22 +53,13 @@ jobs:
 
       - name: Authenticate to crates.io (Trusted Publishing)
         id: auth
-        continue-on-error: true
         uses: rust-lang/crates-io-auth-action@v1
 
       - name: Publish to crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outcome == 'success' && steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           DWG_DNSSEC_SIGNER_VERSION: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
-            echo "::error::No crates.io credentials. Either:"
-            echo "  1. Add secret CARGO_REGISTRY_TOKEN (API token from crates.io), or"
-            echo "  2. After the first publish, enable Trusted Publishing for workflow release.yml"
-            exit 1
-          fi
-          cargo publish --locked
+        run: cargo publish --locked
 
   binaries:
     name: Binary (${{ matrix.artifact }})

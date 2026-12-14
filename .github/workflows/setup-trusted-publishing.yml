@@ -1,0 +1,78 @@
+# One-shot: register crates.io Trusted Publishing for this repo's release.yml.
+# Uses CARGO_REGISTRY_TOKEN (needs `trusted-publishing` scope, or a legacy
+# unscoped token). Run once after the crate exists on crates.io, then delete
+# this workflow if you like — release.yml does not depend on it.
+name: Setup Trusted Publishing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  register:
+    name: Register crates.io Trusted Publishing
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create GitHub Trusted Publishing config
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "::error::CARGO_REGISTRY_TOKEN secret is missing"
+            exit 1
+          fi
+
+          UA="dwg-dnssec-signer-trusted-publishing-setup (https://github.com/davidgroves/dwg-dnssec-signer)"
+          CRATE=dwg-dnssec-signer
+          OWNER=davidgroves
+          REPO=dwg-dnssec-signer
+          WORKFLOW=release.yml
+
+          echo "==> Listing existing GitHub Trusted Publishing configs"
+          list="$(curl -fsS \
+            -H "Authorization: ${CARGO_REGISTRY_TOKEN}" \
+            -H "Accept: application/json" \
+            -H "User-Agent: ${UA}" \
+            "https://crates.io/api/v1/trusted_publishing/github_configs?crate=${CRATE}")"
+          echo "$list" | python3 -m json.tool
+
+          match="$(echo "$list" | python3 -c "
+import json,sys
+data=json.load(sys.stdin)
+for c in data.get('github_configs', []):
+    if (c.get('repository_owner')=='${OWNER}'
+        and c.get('repository_name')=='${REPO}'
+        and c.get('workflow_filename')=='${WORKFLOW}'
+        and not c.get('environment')):
+        print(c.get('id',''))
+        break
+")"
+
+          if [[ -n "$match" ]]; then
+            echo "==> Already configured (id=$match); nothing to do"
+          else
+            echo "==> Creating Trusted Publishing config"
+            curl -fsS -X POST \
+              -H "Authorization: ${CARGO_REGISTRY_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -H "Accept: application/json" \
+              -H "User-Agent: ${UA}" \
+              -d "{\"github_config\":{\"crate\":\"${CRATE}\",\"repository_owner\":\"${OWNER}\",\"repository_name\":\"${REPO}\",\"workflow_filename\":\"${WORKFLOW}\"}}" \
+              "https://crates.io/api/v1/trusted_publishing/github_configs" \
+              | python3 -m json.tool
+          fi
+
+          echo "==> Enabling trustpub_only (require Trusted Publishing for new versions)"
+          curl -fsS -X PATCH \
+            -H "Authorization: ${CARGO_REGISTRY_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json" \
+            -H "User-Agent: ${UA}" \
+            -d '{"crate":{"trustpub_only":true}}' \
+            "https://crates.io/api/v1/crates/${CRATE}" \
+            | python3 -m json.tool | head -40
+
+          echo "OK — Trusted Publishing ready for ${OWNER}/${REPO} workflow ${WORKFLOW}"
