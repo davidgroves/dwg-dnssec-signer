@@ -98,6 +98,9 @@ EOF
 echo "    wrote $TA/example.com.keys"
 echo "    $DS"
 
+echo "==> Restore primary zones from committed seeds (runtime dir is gitignored)"
+"$DEMO/scripts/reset-primary-zones.sh"
+
 echo "==> Seed DS into parent zone com. (for parent-agent lab rolls)"
 PARENT_ZONE="$DEMO/zones/primary/com.zone"
 # Rebuild a minimal parent zone with the live CSK DS (serial bumped each bootstrap).
@@ -119,12 +122,7 @@ ns.example.com.		A	10.66.0.10
 $DS
 EOF
 echo "    wrote $PARENT_ZONE (serial $SERIAL)"
-
-echo "==> Writable primary zone files (for nsupdate); drop BIND journals"
-chmod -R a+rwX "$DEMO/zones/primary" || true
-# Dynamic UPDATEs land in *.jnl beside the zone files; remove so serials reset.
-find "$DEMO/zones/primary" -name '*.jnl' -delete 2>/dev/null || true
-echo "    cleared any *.jnl under zones/primary"
+chmod a+rw "$PARENT_ZONE" || true
 
 # Copy .env if missing
 if [[ ! -f "$DEMO/.env" && -f "$DEMO/.env.example" ]]; then

@@ -219,6 +219,11 @@ That removes `tmp/`, repo-root `spill/` if present, and the default OS temp
 spill directories. It does not delete `comzone/`, `keys/`, or `target/`.
 Do not run it while another signer or benchmark is using those directories.
 
+Demo primary zonefiles under `demo/zones/primary/` are **gitignored** runtime
+copies (BIND/DDNS/changer mutate them). Committed starters are
+`demo/zones/seeds/`. Restore with `./demo/scripts/reset-primary-zones.sh`
+(or `./demo/scripts/00-bootstrap.sh`, which also rewrites `com.` DS).
+
 ## Pipeline
 
 ```

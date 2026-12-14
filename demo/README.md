@@ -103,7 +103,8 @@ docker compose exec tools bash
 | `config/secondary/named.conf` | Slave of signed `example.com` from signer |
 | `config/validator/named.conf` | Recursor + `static-stub` + trust-anchors include |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
-| `zones/primary/*.zone` | Starter unsigned zonefiles |
+| `zones/seeds/*.zone` | Committed starter unsigned zonefiles |
+| `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
 | `secrets/xfer.b64` | Generated TSIG secret (gitignored) |
 
 ## Troubleshooting

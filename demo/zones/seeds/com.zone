@@ -1,0 +1,13 @@
+$TTL 3600
+@	IN SOA	ns.com. admin.com. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.com.
+ns.com.			A	10.66.0.10
+example.com.		NS	ns.example.com.
+ns.example.com.		A	10.66.0.10
+; DS for example.com is rewritten by demo/scripts/00-bootstrap.sh

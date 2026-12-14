@@ -21,7 +21,11 @@
 *.pyc
 /demo/config/validator/trust-anchors/example.com.keys
 /demo/zones/alg18.example.signed
-/demo/zones/primary/*.jnl
+# Primary zonefiles are runtime (BIND/DDNS/changer mutate them). Committed
+# starters live in demo/zones/seeds/; restore via demo/scripts/reset-primary-zones.sh
+# (also run from 00-bootstrap.sh).
+/demo/zones/primary/**
+!/demo/zones/primary/.gitkeep
 *.profraw
 *.profdata
 .cargo-ok
