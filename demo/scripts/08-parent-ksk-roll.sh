@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Watched CSK parent-DS roll against the lab parent zone (example.).
+# Watched CSK parent-DS roll against the lab parent zone (com.).
 # Requires: compose up (primary, signer, parent-agent), bootstrap keys/DS.
 #
 # Timing uses compressed gates (~10–30s) so the lab is watchable.
@@ -18,8 +18,30 @@ ctl() {
     dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9101 --token "$TOKEN" "$@"
 }
 
+phase_of() {
+  # Nested roll.phase from status JSON (compact one-liner from ctl).
+  local json
+  json="$(ctl rollover-status "$ZONE" 2>/dev/null || true)"
+  printf '%s' "$json" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    r = d.get("roll") or {}
+    print(r.get("phase") or "")
+except Exception:
+    print("")
+' 2>/dev/null || true
+}
+
 echo "==> Current rollover status"
 ctl rollover-status "$ZONE" || true
+
+# Clear a stuck prior roll so this script is re-runnable.
+prior="$(phase_of || true)"
+if [[ -n "$prior" && "$prior" != "done" && "$prior" != "aborted" ]]; then
+  echo "==> Aborting prior in-progress roll (phase=$prior)"
+  ctl rollover-abort --zone "$ZONE" || true
+fi
 
 echo "==> Start CSK roll with compressed lab timing"
 ctl rollover-start "$ZONE" \
@@ -31,11 +53,6 @@ ctl rollover-start "$ZONE" \
   --timing-signature-validity 30 \
   --timing-retire-safety 5 \
   --timing-parent-registration-delay 0
-
-phase_of() {
-  ctl --quiet rollover-status "$ZONE" 2>/dev/null \
-    | sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
-}
 
 echo "==> Advance through prepublish (wait ~20s for propagation)"
 sleep 22
@@ -90,9 +107,14 @@ done
 
 echo "==> Final status"
 ctl rollover-status "$ZONE"
+final="$(phase_of || true)"
 echo
-echo "Parent DS at primary:"
-dig_at primary example.com DS || true
+echo "Parent DS RRset (AXFR com. at primary — dig example.com DS hits the child zone):"
+dig_at primary com. AXFR +tcp 2>/dev/null | grep -E '[[:space:]]DS[[:space:]]' || true
 echo
-echo "Done. JFDI break-glass (lab only — screams in status/events):"
-echo "  ctl rollover-advance $ZONE --jfdi 'lab break-glass reason'"
+if [[ "$final" != "done" ]]; then
+  echo "ERROR: expected phase=done, got phase=${final:-unknown}" >&2
+  echo "JFDI break-glass (lab only): ctl rollover-advance $ZONE --jfdi 'lab break-glass reason'" >&2
+  exit 1
+fi
+echo "OK — CSK parent-DS roll completed (phase=done)."

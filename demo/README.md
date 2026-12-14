@@ -49,7 +49,7 @@ cd demo && docker compose down -v
 
 | Service     | Role                                      | Host port (default) |
 |-------------|-------------------------------------------|---------------------|
-| `primary`   | Unsigned auth + catalog + parent `example.` | 15354 → 53        |
+| `primary`   | Unsigned auth + catalog + parent `com.`     | 15354 → 53        |
 | `signer`    | Inline incremental signer                 | 15353 → 53, 19100 metrics, 19101 control |
 | `parent-agent` | Hook → DS UPDATE on primary → auto-ack | 19200 → 9200     |
 | `secondary` | Signed slave of `example.com`             | 15355 → 53          |
@@ -72,7 +72,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
 | `06-delv-trust-anchor.sh` | `delv @validator` with a real DS trust-anchor |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
-| `08-parent-ksk-roll.sh` | CSK roll with parent zone `example.` + `parent-agent` auto-ack |
+| `08-parent-ksk-roll.sh` | CSK roll with parent zone `com.` + `parent-agent` auto-ack |
 | `bench-00-genzone.sh` | Generate ~100k-owner `bench.example` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
 

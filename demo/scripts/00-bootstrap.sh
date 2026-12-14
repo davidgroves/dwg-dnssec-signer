@@ -98,21 +98,22 @@ EOF
 echo "    wrote $TA/example.com.keys"
 echo "    $DS"
 
-echo "==> Seed DS into parent zone example. (for parent-agent lab rolls)"
-PARENT_ZONE="$DEMO/zones/primary/example.zone"
+echo "==> Seed DS into parent zone com. (for parent-agent lab rolls)"
+PARENT_ZONE="$DEMO/zones/primary/com.zone"
 # Rebuild a minimal parent zone with the live CSK DS (serial bumped each bootstrap).
+# Zone apex must be com. so example.com is in-zone for BIND UPDATEs.
 SERIAL="$(date +%s)"
 cat >"$PARENT_ZONE" <<EOF
 \$TTL 3600
-example.		IN SOA	ns.example. admin.example. (
+com.			IN SOA	ns.com. admin.com. (
 				${SERIAL}     ; serial
 				7200       ; refresh
 				3600       ; retry
 				1209600    ; expire
 				3600       ; minimum
 				)
-			NS	ns.example.
-ns.example.		A	10.66.0.10
+			NS	ns.com.
+ns.com.			A	10.66.0.10
 example.com.		NS	ns.example.com.
 ns.example.com.		A	10.66.0.10
 $DS
