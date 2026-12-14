@@ -1,7 +1,8 @@
 # Development
 
 Operator docs live in [README.md](README.md). Conventions for AI agents are in
-[AGENTS.md](AGENTS.md).
+[AGENTS.md](AGENTS.md). Commit vs tagged-release checks are in
+[RELEASE.md](RELEASE.md).
 
 ## Build
 
@@ -132,10 +133,9 @@ python3 scripts/gen_synthetic_zone.py --help
 
 ## Performance and compliance tests
 
-GitHub Actions **CI** (`.github/workflows/ci.yml`) runs `cargo check` /
-`cargo test --locked` with `DWG_SKIP_BIND_CONTAINER=1` on every push/PR. That
-is the default gate. The tiers below are **prep-release / manual** and are not
-CI.
+Two tracks — **commits / PRs** (cheap CI) vs **tagged release** (manual, capable
+host, big zones) — are documented in [RELEASE.md](RELEASE.md). Big-zone RSS,
+real `.com`, and IXFR stress stay off CI by design.
 
 Interop tools (`named-compilezone`, `dnssec-verify`, `ldns-verify-zone`,
 `dnspython`) soft-skip in the unit/integration suite unless a require flag is
@@ -143,24 +143,14 @@ set.
 
 | Tier | When | Scale | Entry point |
 |------|------|-------|-------------|
-| CI | Every PR / push to `main` | Unit + integration (BIND skipped) | `.github/workflows/ci.yml` |
+| CI (commits / PRs) | Every PR / push to `main` | Unit + integration (BIND skipped) | `.github/workflows/ci.yml` — see [RELEASE.md](RELEASE.md) Track A |
 | Normal (inline) | Anytime you change incremental paths | ~100k owners | `demo/scripts/bench-0*.sh` |
-| Release (cargo integration) | Prep-release / before offline gates | Daemon E2Es (incl. ZSK + KSK/CSK parent-roll) | `scripts/release_integration.sh` |
-| Release (offline) | Prep-release only | Integration + 6M stress + real `.com` | `scripts/release_gates.sh` |
-| Release (IXFR E2E) | Prep-release only | Large synthetic (default **25M** owners; push 50M–100M) | `scripts/ixfr_e2e_stress.py` |
+| Tagged release (cargo + offline) | Before tagging `v*.*.*` | Integration + 6M stress + real `.com` | `scripts/release_gates.sh` — [RELEASE.md](RELEASE.md) Track B |
+| Tagged release (IXFR E2E) | Before tagging when inline/IXFR changed | Large synthetic (default **25M** owners) | `scripts/ixfr_e2e_stress.py` |
 | PDF report | After gates / benches | Assembles evidence | `scripts/release_performance_report.sh` |
 
-### Prep-release checklist
-
-Run in order before tagging a release. IXFR stress is **not** wired into
-`release_gates.sh`; treat it as a required follow-on for any inline/IXFR change.
-
-1. `./scripts/release_gates.sh` (integration → `stress_rss.py` → `.com` @ 8G)
-2. `python3 scripts/ixfr_e2e_stress.py --help` then a full rapid/grow run on a
-   machine with enough disk/RAM (see script defaults; raise owners for
-   confidence)
-3. Optional: `demo/scripts/bench-0*.sh` (~100k) and
-   `./scripts/release_performance_report.sh`
+Prep-release checklist, prerequisites, and “what each gate is for”:
+[RELEASE.md](RELEASE.md) Track B.
 
 ### Normal: inline ~100k (demo stack)
 
@@ -194,127 +184,25 @@ Grafana (http://127.0.0.1:13000) shows UPDATE / resign latency histograms.
 Control API for forced refresh: http://127.0.0.1:19101 (Bearer token in
 `demo/secrets/control.token`).
 
-### Release: IXFR pipeline stress (large synthetic)
+### Tagged release: knobs (details in RELEASE.md)
 
-End-to-end path under load:
-
-1. Primary `nsupdate` + NOTIFY → **start clock**
-2. Signer IXFR → sign → NOTIFY secondary
-3. Secondary IXFR completes → **stop clock**
-
-Two stress dimensions (both matter):
-
-| Phase | What it does |
-|-------|----------------|
-| `rapid` | 1-RR updates with high in-flight overlap (pipeline depth) |
-| `grow` | Exponentially growing RR batches (1 → 2 → … → `grow-max`) |
-| `mixed` | Rapid small fire **while** large batches are injected |
-
-Break signals (recorded in `report.json`, not a soft failure): E2E timeout,
-secondary serial lag, `nsupdate`/dig errors, signer `xfr_*` error metrics,
-drain timeout. Journal depth on the stress zone is **512** so overlap can
-build; overflow that forces secondary AXFR still shows up as lag/timeouts.
+Full checklist, prerequisites, and suite catalogue:
+[RELEASE.md](RELEASE.md) Track B. Quick re-entry points:
 
 ```bash
-./demo/scripts/00-bootstrap.sh
-# Aggressive default 25M owners; raise on big release boxes:
-# IXFR_STRESS_OWNERS=50000000 ./demo/scripts/ixfr-stress-00-genzone.sh
-./demo/scripts/ixfr-stress-00-genzone.sh
-
-cd demo
-docker compose up --build -d
-# After first large load, wait until secondary serves ixfrstress.example SOA
-cd ..
-
-./demo/scripts/ixfr-stress-run.sh
-# or: python3 -B scripts/ixfr_e2e_stress.py --phases rapid,grow,mixed
-
-# Results: tmp/ixfr-e2e-stress/<stamp>/{report.json,samples.csv}
-```
-
-Useful knobs: `--rapid-inflight`, `--grow-max`, `--e2e-timeout`, `--lag-break`.
-Expect multi-GiB zone files and a long initial AXFR bootstrap before timing
-starts.
-
-### Release: cargo integration (prep-release)
-
-Fail-fast daemon/rollover suite before the expensive offline gates. Builds
-offline + inline + parent-agent bins, then runs RFC crypto vectors, BIND/ldns
-interop for headline algs 8+13 (`DWG_REQUIRE_BIND_TOOLS=1`), inline serve/XFR,
-ZSK rolls, and KSK/CSK parent-roll E2Es. Sets `DWG_REQUIRE_BIND_CONTAINER=1`
-unless `DWG_SKIP_BIND_CONTAINER=1`.
-
-```bash
-./scripts/release_integration.sh
-# faster local iteration:
-RELEASE_INTEGRATION_DEBUG=1 ./scripts/release_integration.sh
-# included automatically as the first stage of:
 ./scripts/release_gates.sh
-# offline-only re-run:
 SKIP_INTEGRATION=1 ./scripts/release_gates.sh
-```
-
-### Release: offline stress + `.com` (prep-release only)
-
-Needs a `.com` snapshot at `zones/com.unsigned` (preferred) or
-`comzone/com.txt` (both gitignored). Hard gate on `.com`: peak RSS **≤ 8 GiB**,
-NSEC3 opt-out, alg 13, 16 threads. Wall time is informational.
-`release_gates.sh` runs cargo integration first, then these offline gates.
-
-```bash
-# One shot (integration + stress_rss.py + bench_com.sh)
-./scripts/release_gates.sh
-# or separately:
-./scripts/release_integration.sh
+RELEASE_INTEGRATION_DEBUG=1 ./scripts/release_integration.sh
 python3 -B scripts/stress_rss.py
+python3 -B scripts/stress_rss.py --quick   # not the 6M gate; see Native ARM above
 ./scripts/bench_com.sh
-# ZONE_FILE=... OUT_DIR=... ./scripts/bench_com.sh --quiet
-# ./scripts/bench_com.sh --tui
-```
-
-`stress_rss.py` needs ~12 GiB free under `OUT_DIR` (default `tmp/stress`):
-6M owners per case (full NSEC3; then one large cut with NSEC and NSEC3),
-sign+verify at 4 GiB and 1 GiB, count checks, byte-for-byte parity.
-`bench_com.sh` needs free space ≥ 4× the input size; writes
-`tmp/bench/com.*/` with CSK, signed zone, `measurement.log`, and (non-TUI)
-`sign.log`. Both rebuild the locked release binary. Missing input,
-insufficient space, or missing RSS measurements leave the gate
-**unverified**, never passed.
-
-Quick scalar/default parity (not the full stress gate):
-
-```bash
-python3 -B scripts/stress_rss.py --quick
-```
-
-### Release performance & compliance PDF
-
-Assembles a branded HTML scorecard and PDF with:
-
-- large PASS/FAIL table (green ticks / red crosses)
-- requirement vs achieved numbers for each gate
-- SVG graphs (`.com` RSS headroom, stress RSS vs limit, wall times, inline latency)
-
-Output is under `tmp/release-reports/` and **must never be committed**
-(gitignored). PDF is printed via headless Chrome from the HTML.
-
-```bash
-# From latest evidence (and optional inline JSON)
-./scripts/release_performance_report.sh
-./scripts/release_performance_report.sh --include-inline
-
-# Cargo integration only (no .com), then PDF
-./scripts/release_performance_report.sh --run-integration
-
-# Full gates (integration + stress + .com), then PDF
-./scripts/release_performance_report.sh --run-gates
-
-# Full prep-release package: gates + inline evidence + PDF
 ./scripts/release_performance_report.sh --run-gates --include-inline
 ```
 
-Requires Google Chrome / Chromium for PDF. HTML is always written
-(`release-performance-compliance.html`) and can be opened directly.
+IXFR pipeline stress (large synthetic; volume reset after genzone): see
+[RELEASE.md](RELEASE.md). Knobs: `--rapid-inflight`, `--grow-max`,
+`--e2e-timeout`, `--lag-break`. Results under
+`tmp/ixfr-e2e-stress/<stamp>/`; judge `"broke"` in `report.json`.
 
 ### Cleaning spill / bench output
 

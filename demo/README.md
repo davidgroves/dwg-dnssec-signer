@@ -145,9 +145,10 @@ resign latency histograms. Signer uses `memory_limit = 2G` + redb so the bench
 exercises the capped streaming-AXFR path. Control API:
 `http://127.0.0.1:19101` (Bearer token in `secrets/control.token`).
 
-Prep-release **offline** `.com` scale is separate: `../scripts/release_gates.sh`
-against `zones/com.unsigned` (not loaded into the inline daemon). Fold gate +
-inline results into a PDF with
+Prep-release **offline** `.com` scale is separate (capable host, not CI): see
+[`../RELEASE.md`](../RELEASE.md) Track B. Entry:
+`../scripts/release_gates.sh` against `zones/com.unsigned` (not loaded into the
+inline daemon). Fold gate + inline results into a PDF with
 `../scripts/release_performance_report.sh --run-gates --include-inline`
 (writes under `tmp/release-reports/`; **never commit**).
 
@@ -165,7 +166,7 @@ docker compose up --build -d   # wait for secondary SOA on ixfrstress.example
 ./scripts/ixfr-stress-run.sh
 ```
 
-See [DEVELOPMENT.md](../DEVELOPMENT.md) § Release: IXFR pipeline stress.
+See [RELEASE.md](../RELEASE.md) Track B (IXFR E2E checklist and volume reset).
 
 ## Continuous changer
 

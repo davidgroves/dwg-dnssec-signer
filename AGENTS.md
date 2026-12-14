@@ -89,7 +89,7 @@ Settled product decisions (do not reopen without the user asking):
 - GitHub Actions CI runs `cargo check` / `cargo test --locked` with
   `DWG_SKIP_BIND_CONTAINER=1`. Prep-release still uses
   `scripts/release_gates.sh` then `scripts/ixfr_e2e_stress.py` (see
-  DEVELOPMENT.md checklist).
+  [RELEASE.md](RELEASE.md) Track B; Track A is CI).
 - Interop tests need local BIND 9.20 / `ldns-verify-zone` tools; skip cleanly when absent.
 - ISC BIND via container (`internetsystemsconsortium/bind9:9.21`, override
   `DWG_BIND_IMAGE`): `named-checkzone` + `dnssec-verify -z`. Used by inline

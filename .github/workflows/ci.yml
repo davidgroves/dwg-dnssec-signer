@@ -1,5 +1,6 @@
 # Default PR / push gate. Soft-skips BIND container and local interop tools.
-# Prep-release (BIND-required, stress, .com, IXFR) stays manual — see DEVELOPMENT.md.
+# Tagged-release smoke (BIND-required, stress, .com, IXFR) stays manual —
+# see RELEASE.md (Track A = this workflow; Track B = capable-host prep-release).
 name: CI
 
 on:
