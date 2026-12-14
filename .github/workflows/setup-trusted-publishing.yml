@@ -54,6 +54,15 @@ jobs:
               except urllib.error.HTTPError as e:
                   detail = e.read().decode()
                   print(f"HTTP {e.code} {method} {path}: {detail}", file=sys.stderr)
+                  if e.code == 403 and "required permissions" in detail:
+                      print(
+                          "\n::error::CARGO_REGISTRY_TOKEN lacks the "
+                          "`trusted-publishing` scope. Create a new token at "
+                          "https://crates.io/settings/tokens with that scope "
+                          "(or a legacy unscoped token), update the GitHub "
+                          "secret, then re-run this workflow.",
+                          file=sys.stderr,
+                      )
                   raise
 
           print("==> Listing existing GitHub Trusted Publishing configs")
