@@ -1,0 +1,135 @@
+//! RFC 2136 UPDATE builders for parent DS add / specific delete.
+
+use super::ds::DsSpec;
+use super::wire::tcp_exchange;
+use crate::inline::dnsmsg::{
+    parse_message, CLASS_IN, OPCODE_UPDATE, QTYPE_SOA, RCODE_NOERROR,
+};
+use crate::inline::tsig::{self, TsigKey};
+use crate::name::wire::to_wire_name;
+use crate::rr::types::T_DS;
+use anyhow::{bail, ensure, Result};
+use std::time::Duration;
+
+/// RFC 2136 §2.5.4: "delete an RR from an RRset" uses CLASS NONE.
+pub const CLASS_NONE: u16 = 254;
+/// RFC 2136 §2.5.2: "delete an RRset" uses CLASS ANY.
+pub const CLASS_ANY: u16 = 255;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DsUpdateOp {
+    /// Add this DS (CLASS IN).
+    Add(DsSpec),
+    /// Delete exactly this DS RDATA (CLASS NONE, TTL 0).
+    DeleteSpecific(DsSpec),
+    /// Delete the whole DS RRset at the child name (CLASS ANY). Not used by hooks.
+    DeleteAll,
+}
+
+/// Build an UPDATE message for `parent_zone` touching DS at `child`.
+pub fn build_ds_update(
+    id: u16,
+    parent_zone: &str,
+    child: &str,
+    ops: &[DsUpdateOp],
+    ttl: u32,
+) -> Result<Vec<u8>> {
+    ensure!(!ops.is_empty(), "no DS update operations");
+    let owner = to_wire_name(child)?;
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&id.to_be_bytes());
+    msg.extend_from_slice(&((u16::from(OPCODE_UPDATE) & 0x0f) << 11).to_be_bytes());
+    msg.extend_from_slice(&1u16.to_be_bytes()); // ZOCOUNT
+    msg.extend_from_slice(&0u16.to_be_bytes()); // PRCOUNT
+    msg.extend_from_slice(&(ops.len() as u16).to_be_bytes()); // UPCOUNT
+    msg.extend_from_slice(&0u16.to_be_bytes()); // ADCOUNT
+    msg.extend(to_wire_name(parent_zone)?);
+    msg.extend_from_slice(&QTYPE_SOA.to_be_bytes());
+    msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+    for op in ops {
+        msg.extend_from_slice(&owner);
+        msg.extend_from_slice(&T_DS.to_be_bytes());
+        match op {
+            DsUpdateOp::Add(ds) => {
+                let rd = ds.rdata();
+                msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+                msg.extend_from_slice(&ttl.to_be_bytes());
+                msg.extend_from_slice(&(rd.len() as u16).to_be_bytes());
+                msg.extend_from_slice(&rd);
+            }
+            DsUpdateOp::DeleteSpecific(ds) => {
+                let rd = ds.rdata();
+                msg.extend_from_slice(&CLASS_NONE.to_be_bytes());
+                msg.extend_from_slice(&0u32.to_be_bytes());
+                msg.extend_from_slice(&(rd.len() as u16).to_be_bytes());
+                msg.extend_from_slice(&rd);
+            }
+            DsUpdateOp::DeleteAll => {
+                msg.extend_from_slice(&CLASS_ANY.to_be_bytes());
+                msg.extend_from_slice(&0u32.to_be_bytes());
+                msg.extend_from_slice(&0u16.to_be_bytes());
+            }
+        }
+    }
+    Ok(msg)
+}
+
+/// Send an UPDATE over TCP (optionally TSIG-signed) and require NOERROR.
+pub fn send_update(
+    parent: &str,
+    msg: Vec<u8>,
+    tsig_key: Option<&TsigKey>,
+    timeout: Duration,
+) -> Result<()> {
+    let (wire, mac) = match tsig_key {
+        Some(k) => tsig::sign_request(msg, k)?,
+        None => (msg, Vec::new()),
+    };
+    let resp = tcp_exchange(parent, &wire, timeout)?;
+    let resp = match tsig_key {
+        Some(k) => tsig::verify_response(&resp, k, &mac)?.0,
+        None => resp,
+    };
+    let p = parse_message(&resp)?;
+    let rcode = (p.flags & 0x0f) as u8;
+    if rcode != RCODE_NOERROR {
+        bail!("parent UPDATE rcode {rcode}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_wire_layout() {
+        let ds = DsSpec {
+            key_tag: 1,
+            algorithm: 13,
+            digest_type: 2,
+            digest: vec![0xaa; 32],
+        };
+        let msg = build_ds_update(
+            7,
+            "com.",
+            "example.com.",
+            &[
+                DsUpdateOp::Add(ds.clone()),
+                DsUpdateOp::DeleteSpecific(ds.clone()),
+            ],
+            3600,
+        )
+        .unwrap();
+        let p = parse_message(&msg).unwrap();
+        assert_eq!(p.opcode, OPCODE_UPDATE);
+        assert_eq!(p.questions[0].name, "com.");
+        assert_eq!(p.authority.len(), 2);
+        assert_eq!(p.authority[0].class, CLASS_IN);
+        assert_eq!(p.authority[0].ttl, 3600);
+        assert_eq!(p.authority[1].class, CLASS_NONE);
+        assert_eq!(p.authority[1].ttl, 0);
+        assert_eq!(p.authority[1].rdata, ds.rdata());
+        assert_eq!(p.authority[1].owner, "example.com.");
+    }
+}

@@ -12,9 +12,9 @@ use crate::inline::journal::DiffJournal;
 use crate::inline::state::{Nsec3Node, NsecNode, OwnerData, StoredRrsig};
 use crate::name::SortKey;
 use crate::rr::types::RrType;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -24,8 +24,14 @@ const T_NSEC3S: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("nsec3s
 const T_RRSIGS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("rrsigs");
 const T_META: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("meta");
 const T_JOURNAL: TableDefinition<'_, u32, &[u8]> = TableDefinition::new("journal");
+/// Published generation (periodic publish under memory cap).
+const T_PDATA: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("pdata");
+const T_PNSECS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("pnsecs");
+const T_PNSEC3S: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("pnsec3s");
+const T_PRRSIGS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("prrsigs");
 
 const META_SOA: &[u8] = b"soa_serial";
+const META_PUBLISHED_SOA: &[u8] = b"published_soa";
 const META_JOURNAL_CAP: &[u8] = b"journal_cap";
 
 /// Staging overlay for an open write batch.
@@ -65,6 +71,10 @@ impl RedbStore {
             let _ = txn.open_table(T_NSECS)?;
             let _ = txn.open_table(T_NSEC3S)?;
             let _ = txn.open_table(T_RRSIGS)?;
+            let _ = txn.open_table(T_PDATA)?;
+            let _ = txn.open_table(T_PNSECS)?;
+            let _ = txn.open_table(T_PNSEC3S)?;
+            let _ = txn.open_table(T_PRRSIGS)?;
             let _ = txn.open_table(T_META)?;
             let _ = txn.open_table(T_JOURNAL)?;
             txn.commit()?;
@@ -342,30 +352,60 @@ impl ZoneStore for RedbStore {
     }
 
     fn iter_data(&self) -> Result<Vec<(SortKey, OwnerData)>> {
-        let mut map: std::collections::BTreeMap<SortKey, OwnerData> = BTreeMap::new();
+        let mut out = Vec::new();
+        self.for_each_data(&mut |k, v| {
+            out.push((k.clone(), v.clone()));
+            Ok(true)
+        })?;
+        Ok(out)
+    }
+
+    fn for_each_data(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
+    ) -> Result<()> {
         if let Some(st) = &self.staging {
             if st.clear_all || st.clear_data {
-                return st.mem.iter_data();
+                return st.mem.for_each_data(f);
             }
         }
-        {
-            let txn = self.db.begin_read()?;
-            let table = txn.open_table(T_DATA)?;
-            for item in table.iter()? {
-                let (k, v) = item?;
-                let key = SortKey(k.value().to_vec());
-                map.insert(key, decode_owner_data(v.value())?);
-            }
-        }
+        // When staging overlays exist, fall back to merged map (small batches only).
         if let Some(st) = &self.staging {
-            for k in &st.del_data {
-                map.remove(k);
-            }
-            for (k, v) in &st.mem.data {
-                map.insert(k.clone(), v.clone());
+            if !st.del_data.is_empty() || !st.mem.data.is_empty() {
+                let mut map: BTreeMap<SortKey, OwnerData> = BTreeMap::new();
+                {
+                    let txn = self.db.begin_read()?;
+                    let table = txn.open_table(T_DATA)?;
+                    for item in table.iter()? {
+                        let (k, v) = item?;
+                        map.insert(SortKey(k.value().to_vec()), decode_owner_data(v.value())?);
+                    }
+                }
+                for k in &st.del_data {
+                    map.remove(k);
+                }
+                for (k, v) in &st.mem.data {
+                    map.insert(k.clone(), v.clone());
+                }
+                for (k, v) in &map {
+                    if !f(k, v)? {
+                        break;
+                    }
+                }
+                return Ok(());
             }
         }
-        Ok(map.into_iter().collect())
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_DATA)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = SortKey(k.value().to_vec());
+            let data = decode_owner_data(v.value())?;
+            if !f(&key, &data)? {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn has_descendants(&self, key: &SortKey) -> Result<bool> {
@@ -382,12 +422,13 @@ impl ZoneStore for RedbStore {
         key: &SortKey,
         f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
     ) -> Result<()> {
-        for (k, v) in self.iter_data()? {
-            if key.is_ancestor_of(&k) && !f(&k, &v)? {
-                break;
+        self.for_each_data(&mut |k, v| {
+            if key.is_ancestor_of(k) {
+                f(k, v)
+            } else {
+                Ok(true)
             }
-        }
-        Ok(())
+        })
     }
 
     fn load_journal(&self, capacity: usize) -> Result<DiffJournal> {
@@ -455,42 +496,91 @@ impl ZoneStore for RedbStore {
     }
 
     fn iter_nsecs(&self) -> Result<Vec<(SortKey, NsecNode)>> {
-        let mut map = BTreeMap::new();
+        let mut out = Vec::new();
+        self.for_each_nsec(&mut |k, v| {
+            out.push((k.clone(), v.clone()));
+            Ok(true)
+        })?;
+        Ok(out)
+    }
+
+    fn for_each_nsec(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>,
+    ) -> Result<()> {
         if let Some(st) = &self.staging {
             if st.clear_all || st.clear_nsecs {
-                return st.mem.iter_nsecs();
+                return st.mem.for_each_nsec(f);
+            }
+            if !st.del_nsecs.is_empty() || !st.mem.nsecs.is_empty() {
+                let all = self.iter_nsecs_collect()?;
+                for (k, v) in &all {
+                    if !f(k, v)? {
+                        break;
+                    }
+                }
+                return Ok(());
             }
         }
-        {
-            let txn = self.db.begin_read()?;
-            let table = txn.open_table(T_NSECS)?;
-            for item in table.iter()? {
-                let (k, v) = item?;
-                map.insert(SortKey(k.value().to_vec()), decode_nsec_node(v.value())?);
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSECS)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = SortKey(k.value().to_vec());
+            let node = decode_nsec_node(v.value())?;
+            if !f(&key, &node)? {
+                break;
             }
         }
-        if let Some(st) = &self.staging {
-            for k in &st.del_nsecs {
-                map.remove(k);
-            }
-            for (k, v) in &st.mem.nsecs {
-                map.insert(k.clone(), v.clone());
-            }
-        }
-        Ok(map.into_iter().collect())
+        Ok(())
     }
 
     fn nsec_predecessor(&self, key: &SortKey) -> Result<Option<SortKey>> {
-        let keys: Vec<_> = self.iter_nsecs()?.into_iter().map(|(k, _)| k).collect();
-        Ok(keys.iter().rev().find(|k| *k < key).cloned())
+        self.nsec_pred_range(key)
     }
 
     fn nsec_last_key(&self) -> Result<Option<SortKey>> {
-        Ok(self.iter_nsecs()?.into_iter().map(|(k, _)| k).next_back())
+        if let Some(st) = &self.staging {
+            if st.clear_all || st.clear_nsecs {
+                return st.mem.nsec_last_key();
+            }
+            if let Some(k) = st.mem.nsecs.keys().next_back() {
+                // Prefer staging max; still check DB if staging is a partial overlay.
+                let db_last = self.db_nsec_last()?;
+                return Ok(match db_last {
+                    Some(ref d) if !st.del_nsecs.contains(d) && !st.mem.nsecs.contains_key(d) && d > k => {
+                        Some(d.clone())
+                    }
+                    _ => Some(k.clone()),
+                });
+            }
+            // Staging may only delete — walk DB skipping dels.
+            return self.db_nsec_last_skipping(|k| st.del_nsecs.contains(k));
+        }
+        self.db_nsec_last()
     }
 
     fn nsec_first_key(&self) -> Result<Option<SortKey>> {
-        Ok(self.iter_nsecs()?.into_iter().map(|(k, _)| k).next())
+        if let Some(st) = &self.staging {
+            if st.clear_all || st.clear_nsecs {
+                return st.mem.nsec_first_key();
+            }
+            if let Some(k) = st.mem.nsecs.keys().next() {
+                let db_first = self.db_nsec_first()?;
+                return Ok(match db_first {
+                    Some(ref d)
+                        if !st.del_nsecs.contains(d)
+                            && !st.mem.nsecs.contains_key(d)
+                            && d < k =>
+                    {
+                        Some(d.clone())
+                    }
+                    _ => Some(k.clone()),
+                });
+            }
+            return self.db_nsec_first_skipping(|k| st.del_nsecs.contains(k));
+        }
+        self.db_nsec_first()
     }
 
     fn get_nsec3(&self, hash: &[u8; 20]) -> Result<Option<Nsec3Node>> {
@@ -576,16 +666,53 @@ impl ZoneStore for RedbStore {
     }
 
     fn nsec3_predecessor(&self, hash: &[u8; 20]) -> Result<Option<[u8; 20]>> {
-        let keys = self.nsec3_keys()?;
-        Ok(keys.iter().rev().find(|h| *h < hash).copied())
+        self.nsec3_pred_range(hash)
     }
 
     fn nsec3_last_hash(&self) -> Result<Option<[u8; 20]>> {
-        Ok(self.nsec3_keys()?.into_iter().next_back())
+        if let Some(st) = &self.staging {
+            if st.clear_all || st.clear_nsec3s {
+                return st.mem.nsec3_last_hash();
+            }
+            if let Some(h) = st.mem.nsec3s.keys().next_back() {
+                let db_last = self.db_nsec3_last()?;
+                return Ok(match db_last {
+                    Some(d) if !st.del_nsec3s.contains(&d) && !st.mem.nsec3s.contains_key(&d) && d > *h => {
+                        Some(d)
+                    }
+                    _ => Some(*h),
+                });
+            }
+            return self.db_nsec3_last_skipping(|h| st.del_nsec3s.contains(h));
+        }
+        self.db_nsec3_last()
     }
 
     fn nsec3_keys(&self) -> Result<Vec<[u8; 20]>> {
+        // Prefer streaming when there is no staging overlay.
+        if self.staging.is_none() {
+            let txn = self.db.begin_read()?;
+            let table = txn.open_table(T_NSEC3S)?;
+            let mut out = Vec::new();
+            for item in table.iter()? {
+                let (k, _) = item?;
+                let kb = k.value();
+                ensure_hash(kb)?;
+                let mut hash = [0u8; 20];
+                hash.copy_from_slice(kb);
+                out.push(hash);
+            }
+            return Ok(out);
+        }
         Ok(self.iter_nsec3s()?.into_iter().map(|(h, _)| h).collect())
+    }
+
+    fn for_each_rrsig_from(
+        &self,
+        after: Option<&(SortKey, RrType)>,
+        f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
+    ) -> Result<()> {
+        self.rrsig_walk_from(after, f)
     }
 
     fn get_rrsigs(&self, key: &SortKey, rtype: RrType) -> Result<Option<Vec<StoredRrsig>>> {
@@ -708,6 +835,14 @@ impl ZoneStore for RedbStore {
         st.mem.soa_serial = serial;
         Ok(())
     }
+
+    fn as_redb(&self) -> Option<&RedbStore> {
+        Some(self)
+    }
+
+    fn as_redb_mut(&mut self) -> Option<&mut RedbStore> {
+        Some(self)
+    }
 }
 
 fn ensure_hash(b: &[u8]) -> Result<()> {
@@ -717,4 +852,391 @@ fn ensure_hash(b: &[u8]) -> Result<()> {
     Ok(())
 }
 
-use std::collections::BTreeMap;
+impl RedbStore {
+    /// O(log n) NSEC predecessor via redb range (plus small staging overlay).
+    fn nsec_pred_range(&self, key: &SortKey) -> Result<Option<SortKey>> {
+        if let Some(st) = &self.staging {
+            if st.clear_all || st.clear_nsecs {
+                return st.mem.nsec_predecessor(key);
+            }
+            let mem_pred = st
+                .mem
+                .nsecs
+                .range(..key.clone())
+                .next_back()
+                .map(|(k, _)| k.clone());
+            let db_pred = self.db_nsec_pred_skipping(key, |k| {
+                st.del_nsecs.contains(k) || st.mem.nsecs.contains_key(k)
+            })?;
+            return Ok(match (mem_pred, db_pred) {
+                (Some(m), Some(d)) => Some(if m > d { m } else { d }),
+                (Some(m), None) => Some(m),
+                (None, Some(d)) => Some(d),
+                (None, None) => None,
+            });
+        }
+        self.db_nsec_pred_skipping(key, |_| false)
+    }
+
+    fn db_nsec_pred_skipping(
+        &self,
+        key: &SortKey,
+        skip: impl Fn(&SortKey) -> bool,
+    ) -> Result<Option<SortKey>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSECS)?;
+        let mut range = table.range(..encode_sort_key(key))?;
+        while let Some(item) = range.next_back() {
+            let (k, _) = item?;
+            let sk = SortKey(k.value().to_vec());
+            if skip(&sk) {
+                continue;
+            }
+            return Ok(Some(sk));
+        }
+        Ok(None)
+    }
+
+    fn db_nsec_first(&self) -> Result<Option<SortKey>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSECS)?;
+        let out = table
+            .first()?
+            .map(|(k, _)| SortKey(k.value().to_vec()));
+        Ok(out)
+    }
+
+    fn db_nsec_last(&self) -> Result<Option<SortKey>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSECS)?;
+        let out = table
+            .last()?
+            .map(|(k, _)| SortKey(k.value().to_vec()));
+        Ok(out)
+    }
+
+    fn db_nsec_first_skipping(&self, skip: impl Fn(&SortKey) -> bool) -> Result<Option<SortKey>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSECS)?;
+        for item in table.iter()? {
+            let (k, _) = item?;
+            let sk = SortKey(k.value().to_vec());
+            if skip(&sk) {
+                continue;
+            }
+            return Ok(Some(sk));
+        }
+        Ok(None)
+    }
+
+    fn db_nsec_last_skipping(&self, skip: impl Fn(&SortKey) -> bool) -> Result<Option<SortKey>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSECS)?;
+        let mut range = table.range::<&[u8]>(..)?;
+        while let Some(item) = range.next_back() {
+            let (k, _) = item?;
+            let sk = SortKey(k.value().to_vec());
+            if skip(&sk) {
+                continue;
+            }
+            return Ok(Some(sk));
+        }
+        Ok(None)
+    }
+
+    fn nsec3_pred_range(&self, hash: &[u8; 20]) -> Result<Option<[u8; 20]>> {
+        if let Some(st) = &self.staging {
+            if st.clear_all || st.clear_nsec3s {
+                return st.mem.nsec3_predecessor(hash);
+            }
+            let mem_pred = st
+                .mem
+                .nsec3s
+                .range(..*hash)
+                .next_back()
+                .map(|(h, _)| *h);
+            let db_pred = self.db_nsec3_pred_skipping(hash, |h| {
+                st.del_nsec3s.contains(h) || st.mem.nsec3s.contains_key(h)
+            })?;
+            return Ok(match (mem_pred, db_pred) {
+                (Some(m), Some(d)) => Some(if m > d { m } else { d }),
+                (Some(m), None) => Some(m),
+                (None, Some(d)) => Some(d),
+                (None, None) => None,
+            });
+        }
+        self.db_nsec3_pred_skipping(hash, |_| false)
+    }
+
+    fn db_nsec3_pred_skipping(
+        &self,
+        hash: &[u8; 20],
+        skip: impl Fn(&[u8; 20]) -> bool,
+    ) -> Result<Option<[u8; 20]>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSEC3S)?;
+        let mut range = table.range(..hash.as_slice())?;
+        while let Some(item) = range.next_back() {
+            let (k, _) = item?;
+            let kb = k.value();
+            ensure_hash(kb)?;
+            let mut h = [0u8; 20];
+            h.copy_from_slice(kb);
+            if skip(&h) {
+                continue;
+            }
+            return Ok(Some(h));
+        }
+        Ok(None)
+    }
+
+    fn db_nsec3_last(&self) -> Result<Option<[u8; 20]>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSEC3S)?;
+        let out = match table.last()? {
+            Some((k, _)) => {
+                let kb = k.value();
+                ensure_hash(kb)?;
+                let mut h = [0u8; 20];
+                h.copy_from_slice(kb);
+                Some(h)
+            }
+            None => None,
+        };
+        Ok(out)
+    }
+
+    fn db_nsec3_last_skipping(
+        &self,
+        skip: impl Fn(&[u8; 20]) -> bool,
+    ) -> Result<Option<[u8; 20]>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSEC3S)?;
+        let mut range = table.range::<&[u8]>(..)?;
+        while let Some(item) = range.next_back() {
+            let (k, _) = item?;
+            let kb = k.value();
+            ensure_hash(kb)?;
+            let mut h = [0u8; 20];
+            h.copy_from_slice(kb);
+            if skip(&h) {
+                continue;
+            }
+            return Ok(Some(h));
+        }
+        Ok(None)
+    }
+
+    /// Walk RRSIG index from `after` without materializing the full map when clean.
+    fn rrsig_walk_from(
+        &self,
+        after: Option<&(SortKey, RrType)>,
+        f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
+    ) -> Result<()> {
+        if let Some(st) = &self.staging {
+            if st.clear_all || st.clear_rrsigs {
+                return st.mem.for_each_rrsig_from(after, f);
+            }
+            // Dirty overlay: merge via collected map (staging batches are small).
+            let all = self.iter_rrsigs()?;
+            let mut started = after.is_none();
+            for (k, v) in &all {
+                if !started {
+                    if after == Some(k) {
+                        started = true;
+                    }
+                    continue;
+                }
+                if !f(k, v)? {
+                    break;
+                }
+            }
+            return Ok(());
+        }
+
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_RRSIGS)?;
+        let after_key = after.map(|(k, t)| encode_rrsig_key(k, *t));
+        let range = match &after_key {
+            Some(bound) => table.range(bound.as_slice()..)?,
+            None => table.range::<&[u8]>(..)?,
+        };
+        let mut skip_exact = after.is_some();
+        for item in range {
+            let (k, v) = item?;
+            let key = decode_rrsig_key(k.value())?;
+            if skip_exact {
+                // Inclusive lower bound from `bound..` — skip the cursor key itself.
+                skip_exact = false;
+                if after == Some(&key) {
+                    continue;
+                }
+            }
+            let sigs = decode_rrsigs(v.value())?;
+            if !f(&key, &sigs)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Collect NSEC map with staging overlay (used when staging is dirty).
+    fn iter_nsecs_collect(&self) -> Result<Vec<(SortKey, NsecNode)>> {
+        let mut map = BTreeMap::new();
+        if let Some(st) = &self.staging {
+            if st.clear_all || st.clear_nsecs {
+                return st.mem.iter_nsecs();
+            }
+        }
+        {
+            let txn = self.db.begin_read()?;
+            let table = txn.open_table(T_NSECS)?;
+            for item in table.iter()? {
+                let (k, v) = item?;
+                map.insert(SortKey(k.value().to_vec()), decode_nsec_node(v.value())?);
+            }
+        }
+        if let Some(st) = &self.staging {
+            for k in &st.del_nsecs {
+                map.remove(k);
+            }
+            for (k, v) in &st.mem.nsecs {
+                map.insert(k.clone(), v.clone());
+            }
+        }
+        Ok(map.into_iter().collect())
+    }
+
+    /// Copy committed working tables into the published generation (same DB).
+    pub fn copy_working_to_published(&mut self) -> Result<()> {
+        ensure!(
+            self.staging.is_none(),
+            "cannot copy to published while a write batch is open"
+        );
+        let soa = self.db_soa()?;
+        let txn = self.db.begin_write().context("publish write")?;
+        {
+            clear_table(&txn, T_PDATA)?;
+            clear_table(&txn, T_PNSECS)?;
+            clear_table(&txn, T_PNSEC3S)?;
+            clear_table(&txn, T_PRRSIGS)?;
+            copy_table(&txn, T_DATA, T_PDATA)?;
+            copy_table(&txn, T_NSECS, T_PNSECS)?;
+            copy_table(&txn, T_NSEC3S, T_PNSEC3S)?;
+            copy_table(&txn, T_RRSIGS, T_PRRSIGS)?;
+            let mut meta = txn.open_table(T_META)?;
+            meta.insert(META_PUBLISHED_SOA, soa.to_be_bytes().as_slice())?;
+        }
+        txn.commit().context("publish commit")?;
+        Ok(())
+    }
+
+    pub fn published_soa_serial(&self) -> Result<Option<u32>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_META)?;
+        match table.get(META_PUBLISHED_SOA)? {
+            Some(v) => {
+                let b = v.value();
+                if b.len() != 4 {
+                    bail!("bad published_soa meta");
+                }
+                Ok(Some(u32::from_be_bytes(b.try_into().unwrap())))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn for_each_published_data(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
+    ) -> Result<()> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_PDATA)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = SortKey(k.value().to_vec());
+            let data = decode_owner_data(v.value())?;
+            if !f(&key, &data)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn for_each_published_nsec(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>,
+    ) -> Result<()> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_PNSECS)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = SortKey(k.value().to_vec());
+            let node = decode_nsec_node(v.value())?;
+            if !f(&key, &node)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn for_each_published_nsec3(
+        &self,
+        f: &mut dyn FnMut(&[u8; 20], &Nsec3Node) -> Result<bool>,
+    ) -> Result<()> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_PNSEC3S)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let kb = k.value();
+            ensure_hash(kb)?;
+            let mut hash = [0u8; 20];
+            hash.copy_from_slice(kb);
+            let node = decode_nsec3_node(v.value())?;
+            if !f(&hash, &node)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn for_each_published_rrsig(
+        &self,
+        f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
+    ) -> Result<()> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_PRRSIGS)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = decode_rrsig_key(k.value())?;
+            let sigs = decode_rrsigs(v.value())?;
+            if !f(&key, &sigs)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn published_get_data(&self, key: &SortKey) -> Result<Option<OwnerData>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_PDATA)?;
+        match table.get(encode_sort_key(key))? {
+            Some(v) => Ok(Some(decode_owner_data(v.value())?)),
+            None => Ok(None),
+        }
+    }
+}
+
+fn copy_table(
+    txn: &redb::WriteTransaction,
+    src: TableDefinition<'_, &[u8], &[u8]>,
+    dst: TableDefinition<'_, &[u8], &[u8]>,
+) -> Result<()> {
+    let source = txn.open_table(src)?;
+    let mut dest = txn.open_table(dst)?;
+    for item in source.iter()? {
+        let (k, v) = item?;
+        dest.insert(k.value(), v.value())?;
+    }
+    Ok(())
+}

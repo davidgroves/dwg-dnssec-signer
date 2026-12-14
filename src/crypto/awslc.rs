@@ -1,4 +1,4 @@
-//! AWS-LC backed signers for algs 8, 13, 14, 15, 18.
+//! AWS-LC backed signers for algs 8, 13, 14, 15, 18 (and ML-DSA pairs for 19).
 
 use crate::crypto::keyfile::compute_key_tag;
 use crate::crypto::traits::Signer;
@@ -316,10 +316,11 @@ impl Signer for Ed25519Key {
     }
 }
 
-// ---- ML-DSA-44 (alg 18) ----
+// ---- ML-DSA-44 (alg 18; also the underlying pair for alg 19) ----
 
 pub struct MlDsa44Key {
     pair: PqdsaKeyPair,
+    algorithm: u8,
     flags: u16,
     public_key: Vec<u8>,
     key_tag: u16,
@@ -330,6 +331,15 @@ impl MlDsa44Key {
         fields: &BTreeMap<String, String>,
         flags: u16,
         public_key: &[u8],
+    ) -> Result<Self> {
+        Self::from_bind_alg(fields, flags, public_key, 18)
+    }
+
+    pub fn from_bind_alg(
+        fields: &BTreeMap<String, String>,
+        flags: u16,
+        public_key: &[u8],
+        algorithm: u8,
     ) -> Result<Self> {
         let seed = b64(fields, "PrivateKey")?;
         if seed.len() != 32 {
@@ -355,13 +365,18 @@ impl MlDsa44Key {
         };
         Ok(Self {
             pair,
+            algorithm,
             flags,
             public_key: pub_bytes,
-            key_tag: compute_key_tag(flags, 3, 18, public_key),
+            key_tag: compute_key_tag(flags, 3, algorithm, public_key),
         })
     }
 
     pub fn generate(flags: u16) -> Result<(Self, [u8; 32])> {
+        Self::generate_alg(flags, 18)
+    }
+
+    pub fn generate_alg(flags: u16, algorithm: u8) -> Result<(Self, [u8; 32])> {
         let pair = PqdsaKeyPair::generate(&ML_DSA_44_SIGNING).context("ML-DSA generate")?;
         let seed = pair
             .seed()
@@ -373,16 +388,28 @@ impl MlDsa44Key {
         let pk = pair.public_key();
         // Try raw encoding
         let public_key = extract_mldsa_raw_public(pk)?;
-        let key_tag = compute_key_tag(flags, 3, 18, &public_key);
+        let key_tag = compute_key_tag(flags, 3, algorithm, &public_key);
         Ok((
             Self {
                 pair,
+                algorithm,
                 flags,
                 public_key,
                 key_tag,
             },
             seed,
         ))
+    }
+
+    /// Sign an arbitrary message with the underlying ML-DSA-44 key.
+    pub fn sign_raw(&self, message: &[u8]) -> Result<Vec<u8>> {
+        let mut sig = vec![0u8; ML_DSA_44_SIGNING.signature_len()];
+        let n = self
+            .pair
+            .sign(message, &mut sig)
+            .context("ML-DSA-44 sign")?;
+        sig.truncate(n);
+        Ok(sig)
     }
 }
 
@@ -408,7 +435,7 @@ fn extract_mldsa_raw_public(pk: &signature::PqdsaPublicKey) -> Result<Vec<u8>> {
 
 impl Signer for MlDsa44Key {
     fn algorithm(&self) -> u8 {
-        18
+        self.algorithm
     }
     fn key_tag(&self) -> u16 {
         self.key_tag
@@ -420,13 +447,7 @@ impl Signer for MlDsa44Key {
         &self.public_key
     }
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
-        let mut sig = vec![0u8; ML_DSA_44_SIGNING.signature_len()];
-        let n = self
-            .pair
-            .sign(message, &mut sig)
-            .context("ML-DSA-44 sign")?;
-        sig.truncate(n);
-        Ok(sig)
+        self.sign_raw(message)
     }
 }
 

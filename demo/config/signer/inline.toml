@@ -1,0 +1,213 @@
+# Demo lab config for dwg-dnssec-signer-inline (compose DNS names / 10.66.0.0/24).
+
+version = 1
+
+[daemon]
+listen = "0.0.0.0:53"
+listen_udp = true
+resign_interval_secs = 30
+log_level = "info"
+log_format = "json"
+metrics_listen = "0.0.0.0:9100"
+# Cap RSS so the 100k bench zone uses redb + streaming AXFR (requires data_root).
+memory_limit = "2G"
+# Control REST API for bench refresh / status (Bearer token in secrets).
+control_listen = "0.0.0.0:9101"
+control_token_file = "/secrets/control.token"
+
+[daemon.otlp]
+endpoint = "http://lgtm:4318"
+service_name = "dwg-dnssec-signer-inline"
+
+[paths]
+data_root = "/data"
+keys_root = "/keys"
+zones_root = "/zones"
+
+[[tsig.keys]]
+name = "xfer.example.com."
+algorithm = "hmac-sha512"
+secret_file = "/secrets/xfer.b64"
+
+# Parental / lifecycle hooks → dwg-dnssec-parent-agent (compose service).
+[hooks]
+retries = 2
+[[hooks.endpoints]]
+type = "http"
+url = "http://parent-agent:9200/hook"
+timeout_ms = 5000
+secret_file = "/secrets/hook.secret"
+events = [
+  "rollover.parent_ds_needed",
+  "rollover.parent_ds_remove_needed",
+  "rollover.blocked",
+  "rollover.completed",
+]
+
+# ---------------------------------------------------------------------------
+# Templates for catalog members
+# ---------------------------------------------------------------------------
+
+[[templates]]
+name = "signed-secondary"
+[templates.denial]
+mode = "nsec3"
+opt_out = true
+[templates.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[templates.listen]
+tsig = ["xfer.example.com."]
+tsig_required = true
+# Compose lab: allow UPDATE/NOTIFY from the docker network (default UPDATE is loopback-only).
+[templates.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[templates.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.example.com."
+refresh_secs = 15
+[templates.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.example.com."
+
+[[templates]]
+name = "nsec-secondary"
+[templates.denial]
+mode = "nsec"
+[templates.signing]
+journal = 32
+[templates.listen]
+tsig = ["xfer.example.com."]
+[templates.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+tsig_required = true
+[templates.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.example.com."
+refresh_secs = 15
+[templates.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.example.com."
+
+# ---------------------------------------------------------------------------
+# Catalog (members pulled from primary)
+# ---------------------------------------------------------------------------
+
+[[catalogs]]
+name = "catalog.example."
+template = "signed-secondary"
+# No local bootstrap file — AXFR from primary on empty store.
+[catalogs.groups]
+"nsec-group" = "nsec-secondary"
+[catalogs.denial]
+mode = "nsec"
+[catalogs.listen]
+tsig = ["xfer.example.com."]
+tsig_required = true
+[catalogs.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.example.com."
+refresh_secs = 15
+[catalogs.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.example.com."
+
+# ---------------------------------------------------------------------------
+# Static demo zone
+# ---------------------------------------------------------------------------
+
+[[zones]]
+name = "example.com."
+# Empty store → AXFR from primary (no local bootstrap required).
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.example.com."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.example.com."
+refresh_secs = 15
+[zones.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.example.com."
+# Signer-side DS observer (mirrors what the parent-agent confirms).
+[zones.parent_ds]
+servers = ["primary:53"]
+tsig = "xfer.example.com."
+timeout_ms = 5000
+require_parent_evidence = false
+
+# Opt-in bench zone (~100k owners after bench-00-genzone.sh).
+[[zones]]
+name = "bench.example."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.example.com."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.example.com."
+refresh_secs = 15
+[zones.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.example.com."
+
+# Opt-in IXFR pipeline stress zone (large genzone; deep journal for overlap).
+[[zones]]
+name = "ixfrstress.example."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+[zones.signing]
+# Deep journal so rapid overlapping IXFRs are not immediately truncated;
+# overflow (secondary forced to AXFR) is still a measured break signal.
+journal = 512
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.example.com."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.example.com."
+# NOTIFY-driven; keep poll fallback short for stress.
+refresh_secs = 2
+[zones.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.example.com."

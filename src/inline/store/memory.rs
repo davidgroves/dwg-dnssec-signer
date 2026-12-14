@@ -72,6 +72,18 @@ impl ZoneStore for MemoryStore {
         Ok(self.data.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
     }
 
+    fn for_each_data(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
+    ) -> Result<()> {
+        for (k, v) in &self.data {
+            if !f(k, v)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn has_descendants(&self, key: &SortKey) -> Result<bool> {
         let mut found = false;
         self.for_each_descendant(key, &mut |_, _| {
@@ -139,6 +151,18 @@ impl ZoneStore for MemoryStore {
             .collect())
     }
 
+    fn for_each_nsec(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>,
+    ) -> Result<()> {
+        for (k, v) in &self.nsecs {
+            if !f(k, v)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn nsec_predecessor(&self, key: &SortKey) -> Result<Option<SortKey>> {
         Ok(self
             .nsecs
@@ -193,6 +217,18 @@ impl ZoneStore for MemoryStore {
             .collect())
     }
 
+    fn for_each_nsec3(
+        &self,
+        f: &mut dyn FnMut(&[u8; 20], &Nsec3Node) -> Result<bool>,
+    ) -> Result<()> {
+        for (h, v) in &self.nsec3s {
+            if !f(h, v)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn nsec3_predecessor(&self, hash: &[u8; 20]) -> Result<Option<[u8; 20]>> {
         Ok(self
             .nsec3s
@@ -233,6 +269,18 @@ impl ZoneStore for MemoryStore {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect())
+    }
+
+    fn for_each_rrsig(
+        &self,
+        f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
+    ) -> Result<()> {
+        for (k, v) in &self.rrsigs {
+            if !f(k, v)? {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn for_each_rrsig_from(

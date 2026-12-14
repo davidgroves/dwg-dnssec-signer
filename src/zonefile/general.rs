@@ -502,6 +502,7 @@ pub(crate) fn parse_rdata_general(rtype: RrType, text: &str, origin: &str) -> Re
             }
         }
         types::T_TXT => return parse_txt(text),
+        types::T_APL => return parse_apl(text),
         types::T_A | types::T_AAAA => {
             let addr = fields.next().context("missing address")?;
             out = fastpath::parse_hot_rdata(rtype, &[addr.as_bytes()])?;
@@ -561,6 +562,12 @@ pub(crate) fn parse_rdata_general(rtype: RrType, text: &str, origin: &str) -> Re
     }
     ensure!(fields.next().is_none(), "unexpected trailing RDATA");
     Ok(out)
+}
+
+/// APL presentation ([RFC 3123](https://www.rfc-editor.org/rfc/rfc3123)): space-separated
+/// `[!]<family>:<address>/<prefix>` items (family 1 = IPv4, 2 = IPv6).
+fn parse_apl(text: &str) -> Result<Vec<u8>> {
+    crate::rr::apl::encode_apl_presentation(text)
 }
 
 /// One or more quoted or bare character strings, with \X and \DDD escapes.

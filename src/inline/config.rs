@@ -1,5 +1,8 @@
 //! TOML configuration for `dwg-dnssec-signer-inline serve`.
 
+use crate::crypto::rollover::HookConfig;
+use crate::inline::acl::{AclPolicy, PeerAcl};
+use crate::inline::parent_ds::ParentDsConfig;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
 use crate::inline::tsig::{TsigAlgorithm, TsigKey, TsigKeyStore};
 use anyhow::{bail, ensure, Context, Result};
@@ -7,6 +10,64 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// One upstream XFR endpoint (host:port + optional TSIG key name).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpstreamEndpoint {
+    pub addr: String,
+    pub tsig: Option<String>,
+}
+
+/// One outbound NOTIFY peer (host:port + optional TSIG key name).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotifyPeerSpec {
+    pub addr: String,
+    pub tsig: Option<String>,
+}
+
+/// Inbound AXFR/IXFR access control for a zone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TransferAcl {
+    /// No catalog IP ACL (TSIG-only / open as configured).
+    #[default]
+    Unrestricted,
+    /// Catalog XFR properties enabled but no `allow-transfer` → deny all.
+    DenyAll,
+    /// Explicit APL/TSIG policy from the catalog.
+    Policy(AclPolicy),
+}
+
+impl TransferAcl {
+    pub fn allows(&self, ip: std::net::IpAddr, tsig_key: Option<&str>) -> bool {
+        match self {
+            Self::Unrestricted => true,
+            Self::DenyAll => false,
+            Self::Policy(p) => p.allows(ip, tsig_key),
+        }
+    }
+}
+
+fn upstreams_from_ingress(ingress: &IngressSection) -> Vec<UpstreamEndpoint> {
+    match &ingress.upstream {
+        Some(addr) => vec![UpstreamEndpoint {
+            addr: addr.clone(),
+            tsig: ingress.upstream_tsig.as_ref().map(|s| normalize_name(s)),
+        }],
+        None => Vec::new(),
+    }
+}
+
+fn notify_peers_from_egress(egress: &EgressSection) -> Vec<NotifyPeerSpec> {
+    let tsig = egress.notify_tsig.as_ref().map(|s| normalize_name(s));
+    egress
+        .notify
+        .iter()
+        .map(|addr| NotifyPeerSpec {
+            addr: addr.clone(),
+            tsig: tsig.clone(),
+        })
+        .collect()
+}
 
 #[derive(Debug, Deserialize)]
 pub struct FileConfig {
@@ -23,6 +84,43 @@ pub struct FileConfig {
     pub catalogs: Vec<CatalogSection>,
     #[serde(default)]
     pub zones: Vec<ZoneSection>,
+    /// Daemon-wide rollover / lifecycle hooks (inherited by zones unless overridden).
+    #[serde(default)]
+    pub hooks: Option<HookConfig>,
+}
+
+/// Per-zone signer-side parent DS observation (`[zones.parent_ds]`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ParentDsSection {
+    /// Parent authoritative addresses (`host:port`). Empty = disabled.
+    #[serde(default)]
+    pub servers: Vec<String>,
+    /// TSIG key name from `[[tsig.keys]]` for parent queries.
+    #[serde(default)]
+    pub tsig: Option<String>,
+    #[serde(default = "default_parent_ds_timeout_ms")]
+    pub timeout_ms: u64,
+    /// Reject control `ack` unless parent DS evidence matches.
+    #[serde(default)]
+    pub require_parent_evidence: bool,
+}
+
+fn default_parent_ds_timeout_ms() -> u64 {
+    5_000
+}
+
+impl ParentDsSection {
+    fn resolve(&self) -> Option<ParentDsConfig> {
+        if self.servers.is_empty() {
+            return None;
+        }
+        Some(ParentDsConfig {
+            servers: self.servers.clone(),
+            tsig: self.tsig.as_ref().map(|s| normalize_name(s)),
+            timeout_ms: self.timeout_ms,
+            require_parent_evidence: self.require_parent_evidence,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,11 +136,37 @@ pub struct DaemonSection {
     /// Prometheus scrape listen address; empty = metrics off.
     #[serde(default = "default_metrics_listen")]
     pub metrics_listen: String,
+    /// Control REST API listen; empty = disabled. Recommended `127.0.0.1:9101`.
+    #[serde(default)]
+    pub control_listen: String,
+    /// Bearer token for the control API (or set `control_token_file` / `DWG_CONTROL_TOKEN`).
+    #[serde(default)]
+    pub control_token: String,
+    /// Path to a file containing the control Bearer token (trimmed).
+    #[serde(default)]
+    pub control_token_file: Option<PathBuf>,
     /// Default seconds between per-zone signature-refresh ticks.
     #[serde(default = "default_resign_interval")]
     pub resign_interval_secs: u64,
+    /// Peak RSS cap (`auto` / `8G` / …). Empty = uncapped. Requires redb `data_dir` for all zones.
+    #[serde(default)]
+    pub memory_limit: String,
+    /// Max concurrent TCP DNS connections (default 256). `0` = unlimited.
+    #[serde(default = "default_max_connections")]
+    pub max_connections: usize,
+    /// TCP read/write idle timeout seconds (default 60).
+    #[serde(default = "default_tcp_idle_secs")]
+    pub tcp_idle_secs: u64,
     #[serde(default)]
     pub otlp: OtlpSection,
+}
+
+fn default_max_connections() -> usize {
+    256
+}
+
+fn default_tcp_idle_secs() -> u64 {
+    60
 }
 
 impl Default for DaemonSection {
@@ -53,7 +177,13 @@ impl Default for DaemonSection {
             log_level: default_log_level(),
             log_format: default_log_format(),
             metrics_listen: default_metrics_listen(),
+            control_listen: String::new(),
+            control_token: String::new(),
+            control_token_file: None,
             resign_interval_secs: default_resign_interval(),
+            memory_limit: String::new(),
+            max_connections: default_max_connections(),
+            tcp_idle_secs: default_tcp_idle_secs(),
             otlp: OtlpSection::default(),
         }
     }
@@ -137,6 +267,25 @@ pub struct ZoneSection {
     pub ingress: IngressSection,
     #[serde(default)]
     pub egress: EgressSection,
+    /// Peer IP ACLs for UPDATE / inbound NOTIFY.
+    #[serde(default)]
+    pub acl: ZoneAclSection,
+    /// Per-zone hooks; when absent the top-level `[hooks]` section is inherited.
+    #[serde(default)]
+    pub hooks: Option<HookConfig>,
+    #[serde(default)]
+    pub parent_ds: ParentDsSection,
+}
+
+/// Per-zone peer ACLs (`[zones.acl]` / `[templates.acl]`).
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct ZoneAclSection {
+    /// CIDRs / `any` / `none`. Default when omitted: loopback only.
+    #[serde(default)]
+    pub allow_update: Option<Vec<String>>,
+    /// CIDRs / `any` / `none`. Default when omitted: `any` (NOTIFY from any peer).
+    #[serde(default)]
+    pub allow_notify: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,6 +315,16 @@ fn default_denial_mode() -> String {
     "nsec3".into()
 }
 
+/// How zone changes become visible to secondaries / egress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PublishMode {
+    /// Each mutation bumps SOA visibility, journal, and NOTIFY/DDNS immediately.
+    #[default]
+    Stream,
+    /// Mutations accumulate in the working store; SOA/AXFR/IXFR/NOTIFY wait for a timer.
+    Periodic,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SigningSection {
     #[serde(default = "default_journal")]
@@ -191,6 +350,12 @@ pub struct SigningSection {
     /// Set false to disable background signature refresh for this zone/template.
     #[serde(default = "default_true")]
     pub resign: bool,
+    /// `stream` (default) or `periodic`.
+    #[serde(default = "default_publish_mode")]
+    pub publish_mode: String,
+    /// Publish coalescing interval when `publish_mode = "periodic"` (`60s`, `5m`, …).
+    #[serde(default)]
+    pub publish_interval: String,
 }
 
 impl Default for SigningSection {
@@ -204,8 +369,14 @@ impl Default for SigningSection {
             budget: default_resign_budget(),
             resign_limit: default_resign_limit(),
             resign: true,
+            publish_mode: default_publish_mode(),
+            publish_interval: String::new(),
         }
     }
+}
+
+fn default_publish_mode() -> String {
+    "stream".into()
 }
 
 fn default_journal() -> usize {
@@ -267,6 +438,30 @@ pub struct TemplateSection {
     pub ingress: IngressSection,
     #[serde(default)]
     pub egress: EgressSection,
+    #[serde(default)]
+    pub acl: ZoneAclSection,
+}
+
+/// Per-catalog draft-axu XFR property options (`[catalogs.xfr_properties]`).
+#[derive(Debug, Deserialize)]
+pub struct CatalogXfrPropertiesSection {
+    /// Consume `primaries` / `notify` / `allow-transfer` / `allow-query` / apex `groups`.
+    #[serde(default)]
+    pub enabled: bool,
+    /// When enabled, allow catalog RRs to override template defaults.
+    #[serde(default = "default_true")]
+    pub allow_override: bool,
+}
+
+impl Default for CatalogXfrPropertiesSection {
+    fn default() -> Self {
+        // Match serde field defaults: a missing `[catalogs.xfr_properties]`
+        // section must not flip `allow_override` to false.
+        Self {
+            enabled: false,
+            allow_override: true,
+        }
+    }
 }
 
 /// Catalog zone consumer: pulls `$CATZ`, expands members via a template.
@@ -280,6 +475,9 @@ pub struct CatalogSection {
     /// Map RFC 9432 `group` TXT values → template names.
     #[serde(default)]
     pub groups: HashMap<String, String>,
+    /// Draft-axu catalog zone XFR properties (per catalog).
+    #[serde(default)]
+    pub xfr_properties: CatalogXfrPropertiesSection,
     pub data_dir: Option<PathBuf>,
     pub key_dir: Option<PathBuf>,
     pub bootstrap: Option<PathBuf>,
@@ -295,6 +493,12 @@ pub struct CatalogSection {
     pub ingress: IngressSection,
     #[serde(default)]
     pub egress: EgressSection,
+    #[serde(default)]
+    pub acl: ZoneAclSection,
+    #[serde(default)]
+    pub hooks: Option<HookConfig>,
+    #[serde(default)]
+    pub parent_ds: ParentDsSection,
 }
 
 /// Fully resolved runtime settings for one zone.
@@ -317,17 +521,34 @@ pub struct ResolvedZone {
     pub resign_examine_budget: usize,
     pub resign_limit: usize,
     pub resign_enabled: bool,
+    pub publish_mode: PublishMode,
+    /// Seconds between coalesced publishes; `0` when [`PublishMode::Stream`].
+    pub publish_interval_secs: u64,
     pub listen_tsig_names: Vec<String>,
     pub tsig_required: bool,
-    pub upstream: Option<String>,
-    pub upstream_tsig: Option<String>,
+    pub upstreams: Vec<UpstreamEndpoint>,
     pub refresh_secs: u64,
-    pub notify: Vec<String>,
+    pub notify_peers: Vec<NotifyPeerSpec>,
     pub ddns: Vec<String>,
-    pub notify_tsig: Option<String>,
     pub ddns_tsig: Option<String>,
+    pub allow_transfer: TransferAcl,
+    pub allow_query: Option<AclPolicy>,
+    pub allow_update: PeerAcl,
+    pub allow_notify: PeerAcl,
+    /// Fingerprint of catalog XFR props (0 when unused).
+    pub props_fingerprint: u64,
     /// True when this zone was synthesized from a catalog member.
     pub from_catalog: bool,
+    /// Effective rollover hooks (zone override or top-level `[hooks]`).
+    pub hooks: Option<HookConfig>,
+    /// Signer-side parent DS observer (`[zones.parent_ds]`).
+    pub parent_ds: Option<ParentDsConfig>,
+}
+
+impl ResolvedZone {
+    pub fn has_upstream(&self) -> bool {
+        !self.upstreams.is_empty()
+    }
 }
 
 /// Resolved named template (TSIG / transfer / denial / signing).
@@ -346,15 +567,19 @@ pub struct ResolvedTemplate {
     pub resign_examine_budget: usize,
     pub resign_limit: usize,
     pub resign_enabled: bool,
+    pub publish_mode: PublishMode,
+    pub publish_interval_secs: u64,
     pub listen_tsig_names: Vec<String>,
     pub tsig_required: bool,
-    pub upstream: Option<String>,
-    pub upstream_tsig: Option<String>,
+    pub upstreams: Vec<UpstreamEndpoint>,
     pub refresh_secs: u64,
-    pub notify: Vec<String>,
+    pub notify_peers: Vec<NotifyPeerSpec>,
     pub ddns: Vec<String>,
+    /// Default NOTIFY TSIG when catalog `notify` omits a key.
     pub notify_tsig: Option<String>,
     pub ddns_tsig: Option<String>,
+    pub allow_update: PeerAcl,
+    pub allow_notify: PeerAcl,
 }
 
 /// One catalog zone + template selection policy.
@@ -365,6 +590,8 @@ pub struct ResolvedCatalog {
     pub default_template: String,
     /// group TXT value → template name.
     pub groups: HashMap<String, String>,
+    pub xfr_properties: bool,
+    pub allow_xfr_override: bool,
 }
 
 /// Path roots kept for expanding catalog members at runtime.
@@ -383,9 +610,21 @@ pub struct ResolvedConfig {
     pub log_level: String,
     pub log_format: String,
     pub metrics_listen: String,
+    /// Empty = control API disabled.
+    pub control_listen: String,
+    /// Required when `control_listen` is non-empty.
+    pub control_token: String,
     pub resign_interval_secs: u64,
+    /// Peak RSS bytes; `None` = uncapped.
+    pub memory_limit: Option<usize>,
+    /// Max concurrent TCP DNS connections; `0` = unlimited.
+    pub max_connections: usize,
+    /// TCP idle timeout seconds.
+    pub tcp_idle_secs: u64,
     pub otlp_endpoint: Option<String>,
     pub otlp_service_name: Option<String>,
+    /// Top-level `[hooks]` (inherited by zones without an override).
+    pub hooks: Option<HookConfig>,
     pub tsig_keys: TsigKeyStore,
     pub paths: ResolvedPaths,
     pub templates: HashMap<String, ResolvedTemplate>,
@@ -448,6 +687,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
             &name,
             false,
             raw.daemon.resign_interval_secs,
+            raw.hooks.as_ref(),
         )?);
     }
 
@@ -478,6 +718,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
             base,
             &name,
             raw.daemon.resign_interval_secs,
+            raw.hooks.as_ref(),
         )?);
     }
 
@@ -487,6 +728,36 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
     );
 
     validate_tsig_refs(&tsig_keys, &zones, &templates, &catalogs)?;
+
+    let memory_limit = if raw.daemon.memory_limit.trim().is_empty() {
+        None
+    } else {
+        Some(
+            crate::mem::parse_memory_limit(&raw.daemon.memory_limit)
+                .with_context(|| {
+                    format!(
+                        "daemon.memory_limit {:?}",
+                        raw.daemon.memory_limit
+                    )
+                })?,
+        )
+    };
+    if memory_limit.is_some() {
+        for z in zones.iter().chain(catalogs.iter().map(|c| &c.zone)) {
+            ensure!(
+                z.data_dir.is_some() || paths.data_root.is_some(),
+                "daemon.memory_limit requires data_dir (or paths.data_root) for zone {}; MemoryStore is forbidden under a memory cap",
+                z.name
+            );
+        }
+        // Catalog members resolve data_dir from paths.data_root at load time.
+        if !catalogs.is_empty() {
+            ensure!(
+                paths.data_root.is_some(),
+                "daemon.memory_limit with [[catalogs]] requires paths.data_root so members use redb"
+            );
+        }
+    }
 
     let otlp_endpoint = raw
         .daemon
@@ -504,21 +775,76 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
             .filter(|s| !s.trim().is_empty())
     });
 
+    let control_token = resolve_control_token(
+        &raw.daemon.control_token,
+        raw.daemon.control_token_file.as_ref(),
+        base,
+    )?;
+    let control_listen = raw.daemon.control_listen;
+    if !control_listen.trim().is_empty() && control_token.is_empty() {
+        bail!(
+            "daemon.control_listen is set but control token is empty \
+             (set daemon.control_token, daemon.control_token_file, or DWG_CONTROL_TOKEN)"
+        );
+    }
+
     Ok(ResolvedConfig {
         listen: raw.daemon.listen,
         listen_udp: raw.daemon.listen_udp,
         log_level: raw.daemon.log_level,
         log_format: raw.daemon.log_format,
         metrics_listen: raw.daemon.metrics_listen,
+        control_listen,
+        control_token,
         resign_interval_secs: raw.daemon.resign_interval_secs,
+        memory_limit,
+        max_connections: raw.daemon.max_connections,
+        tcp_idle_secs: raw.daemon.tcp_idle_secs.max(1),
         otlp_endpoint,
         otlp_service_name,
+        hooks: raw.hooks,
         tsig_keys,
         paths,
         templates,
         catalogs,
         zones,
     })
+}
+
+fn resolve_zone_acls(acl: &ZoneAclSection, ctx: &str) -> Result<(PeerAcl, PeerAcl)> {
+    let allow_update = match &acl.allow_update {
+        None => PeerAcl::loopback(),
+        Some(list) => PeerAcl::parse_list(list)
+            .with_context(|| format!("{ctx}.acl.allow_update"))?,
+    };
+    let allow_notify = match &acl.allow_notify {
+        None => PeerAcl::Any,
+        Some(list) => PeerAcl::parse_list(list)
+            .with_context(|| format!("{ctx}.acl.allow_notify"))?,
+    };
+    Ok((allow_update, allow_notify))
+}
+
+fn resolve_control_token(
+    inline: &str,
+    file: Option<&PathBuf>,
+    base: &Path,
+) -> Result<String> {
+    if let Some(p) = file {
+        let path = abs(base, p.clone());
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("reading control_token_file {}", path.display()))?;
+        return Ok(text.trim().to_string());
+    }
+    let from_cfg = inline.trim().to_string();
+    if !from_cfg.is_empty() {
+        return Ok(from_cfg);
+    }
+    Ok(std::env::var("DWG_CONTROL_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default())
 }
 
 fn validate_tsig_refs(
@@ -538,24 +864,38 @@ fn validate_tsig_refs(
     };
     for z in zones.iter().chain(catalogs.iter().map(|c| &c.zone)) {
         let mut names = z.listen_tsig_names.clone();
-        if let Some(n) = &z.upstream_tsig {
-            names.push(n.clone());
+        for u in &z.upstreams {
+            if let Some(n) = &u.tsig {
+                names.push(n.clone());
+            }
         }
-        if let Some(n) = &z.notify_tsig {
-            names.push(n.clone());
+        for p in &z.notify_peers {
+            if let Some(n) = &p.tsig {
+                names.push(n.clone());
+            }
         }
         if let Some(n) = &z.ddns_tsig {
             names.push(n.clone());
+        }
+        if let Some(n) = z.parent_ds.as_ref().and_then(|p| p.tsig.clone()) {
+            names.push(n);
         }
         check(&format!("zone {}", z.name), &names)?;
     }
     for t in templates.values() {
         let mut names = t.listen_tsig_names.clone();
-        if let Some(n) = &t.upstream_tsig {
-            names.push(n.clone());
+        for u in &t.upstreams {
+            if let Some(n) = &u.tsig {
+                names.push(n.clone());
+            }
         }
         if let Some(n) = &t.notify_tsig {
             names.push(n.clone());
+        }
+        for p in &t.notify_peers {
+            if let Some(n) = &p.tsig {
+                names.push(n.clone());
+            }
         }
         if let Some(n) = &t.ddns_tsig {
             names.push(n.clone());
@@ -572,6 +912,7 @@ fn resolve_zone(
     name: &str,
     from_catalog: bool,
     daemon_resign_interval: u64,
+    daemon_hooks: Option<&HookConfig>,
 ) -> Result<ResolvedZone> {
     let key_dir = z
         .key_dir
@@ -608,6 +949,8 @@ fn resolve_zone(
 
     let denial = parse_denial(&z.denial.mode, name)?;
     let resign = resolve_resign_fields(&z.signing, name, daemon_resign_interval)?;
+    let (publish_mode, publish_interval_secs) = resolve_publish_fields(&z.signing, name)?;
+    let (allow_update, allow_notify) = resolve_zone_acls(&z.acl, &format!("zone {name}"))?;
 
     Ok(ResolvedZone {
         name: name.to_string(),
@@ -627,6 +970,8 @@ fn resolve_zone(
         resign_examine_budget: resign.examine_budget,
         resign_limit: resign.resign_limit,
         resign_enabled: resign.enabled,
+        publish_mode,
+        publish_interval_secs,
         listen_tsig_names: z
             .listen
             .tsig
@@ -634,14 +979,19 @@ fn resolve_zone(
             .map(|s| normalize_name(s))
             .collect(),
         tsig_required: z.listen.tsig_required,
-        upstream: z.ingress.upstream.clone(),
-        upstream_tsig: z.ingress.upstream_tsig.as_ref().map(|s| normalize_name(s)),
+        upstreams: upstreams_from_ingress(&z.ingress),
         refresh_secs: z.ingress.refresh_secs,
-        notify: z.egress.notify.clone(),
+        notify_peers: notify_peers_from_egress(&z.egress),
         ddns: z.egress.ddns.clone(),
-        notify_tsig: z.egress.notify_tsig.as_ref().map(|s| normalize_name(s)),
         ddns_tsig: z.egress.ddns_tsig.as_ref().map(|s| normalize_name(s)),
+        allow_transfer: TransferAcl::Unrestricted,
+        allow_query: None,
+        allow_update,
+        allow_notify,
+        props_fingerprint: 0,
         from_catalog,
+        hooks: z.hooks.clone().or_else(|| daemon_hooks.cloned()),
+        parent_ds: z.parent_ds.resolve(),
     })
 }
 
@@ -678,10 +1028,37 @@ fn resolve_resign_fields(
     })
 }
 
+fn resolve_publish_fields(s: &SigningSection, ctx: &str) -> Result<(PublishMode, u64)> {
+    let mode = match s.publish_mode.trim().to_ascii_lowercase().as_str() {
+        "stream" | "" => PublishMode::Stream,
+        "periodic" => PublishMode::Periodic,
+        other => bail!("{ctx}: unknown signing.publish_mode {other} (want stream|periodic)"),
+    };
+    match mode {
+        PublishMode::Stream => Ok((PublishMode::Stream, 0)),
+        PublishMode::Periodic => {
+            ensure!(
+                !s.publish_interval.trim().is_empty(),
+                "{ctx}: signing.publish_interval required when publish_mode=periodic"
+            );
+            let secs = parse_duration_secs(&s.publish_interval)
+                .with_context(|| format!("{ctx} signing.publish_interval"))?;
+            ensure!(
+                secs > 0,
+                "{ctx}: signing.publish_interval must be > 0 for periodic publish"
+            );
+            Ok((PublishMode::Periodic, secs))
+        }
+    }
+}
+
 fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<ResolvedTemplate> {
     let name = t.name.trim();
     let denial = parse_denial(&t.denial.mode, name)?;
     let resign = resolve_resign_fields(&t.signing, name, daemon_resign_interval)?;
+    let (publish_mode, publish_interval_secs) = resolve_publish_fields(&t.signing, name)?;
+    let (allow_update, allow_notify) =
+        resolve_zone_acls(&t.acl, &format!("template {name}"))?;
     Ok(ResolvedTemplate {
         name: name.to_string(),
         denial,
@@ -696,6 +1073,8 @@ fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<
         resign_examine_budget: resign.examine_budget,
         resign_limit: resign.resign_limit,
         resign_enabled: resign.enabled,
+        publish_mode,
+        publish_interval_secs,
         listen_tsig_names: t
             .listen
             .tsig
@@ -703,13 +1082,14 @@ fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<
             .map(|s| normalize_name(s))
             .collect(),
         tsig_required: t.listen.tsig_required,
-        upstream: t.ingress.upstream.clone(),
-        upstream_tsig: t.ingress.upstream_tsig.as_ref().map(|s| normalize_name(s)),
+        upstreams: upstreams_from_ingress(&t.ingress),
         refresh_secs: t.ingress.refresh_secs,
-        notify: t.egress.notify.clone(),
+        notify_peers: notify_peers_from_egress(&t.egress),
         ddns: t.egress.ddns.clone(),
         notify_tsig: t.egress.notify_tsig.as_ref().map(|s| normalize_name(s)),
         ddns_tsig: t.egress.ddns_tsig.as_ref().map(|s| normalize_name(s)),
+        allow_update,
+        allow_notify,
     })
 }
 
@@ -719,6 +1099,7 @@ fn resolve_catalog(
     base: &Path,
     name: &str,
     daemon_resign_interval: u64,
+    daemon_hooks: Option<&HookConfig>,
 ) -> Result<ResolvedCatalog> {
     // Reuse zone path resolution by synthesizing a ZoneSection.
     let zs = ZoneSection {
@@ -743,6 +1124,8 @@ fn resolve_catalog(
             budget: c.signing.budget,
             resign_limit: c.signing.resign_limit,
             resign: c.signing.resign,
+            publish_mode: c.signing.publish_mode.clone(),
+            publish_interval: c.signing.publish_interval.clone(),
         },
         listen: ZoneListenSection {
             tsig: c.listen.tsig.clone(),
@@ -759,12 +1142,25 @@ fn resolve_catalog(
             notify_tsig: c.egress.notify_tsig.clone(),
             ddns_tsig: c.egress.ddns_tsig.clone(),
         },
+        acl: c.acl.clone(),
+        hooks: c.hooks.clone(),
+        parent_ds: c.parent_ds.clone(),
     };
-    let zone = resolve_zone(&zs, paths, base, name, false, daemon_resign_interval)?;
+    let zone = resolve_zone(
+        &zs,
+        paths,
+        base,
+        name,
+        false,
+        daemon_resign_interval,
+        daemon_hooks,
+    )?;
     Ok(ResolvedCatalog {
         zone,
         default_template: c.template.clone(),
         groups: c.groups.clone(),
+        xfr_properties: c.xfr_properties.enabled,
+        allow_xfr_override: c.xfr_properties.allow_override,
     })
 }
 
@@ -934,7 +1330,7 @@ notify = ["192.0.2.54:53"]
         assert_eq!(r.zones.len(), 1);
         assert_eq!(r.zones[0].name, "example.com.");
         assert!(r.tsig_keys.get("xfer.example.com.").is_some());
-        assert_eq!(r.zones[0].upstream.as_deref(), Some("192.0.2.53:53"));
+        assert_eq!(r.zones[0].upstreams[0].addr, "192.0.2.53:53");
         assert_eq!(r.log_format, "json");
         assert_eq!(r.metrics_listen, "127.0.0.1:9100");
         assert!(r.otlp_endpoint.is_none());
@@ -947,6 +1343,91 @@ notify = ["192.0.2.54:53"]
         assert_eq!(parse_offset("now+14d").unwrap(), 14 * 86400);
         assert_eq!(parse_duration_secs("7d").unwrap(), 7 * 86400);
         assert_eq!(parse_duration_secs("now+7d").unwrap(), 7 * 86400);
+    }
+
+    #[test]
+    fn parse_periodic_publish() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.signing]
+publish_mode = "periodic"
+publish_interval = "30s"
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones[0].publish_mode, PublishMode::Periodic);
+        assert_eq!(r.zones[0].publish_interval_secs, 30);
+    }
+
+    #[test]
+    fn reject_periodic_without_interval() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+[zones.signing]
+publish_mode = "periodic"
+"#,
+        )
+        .unwrap();
+        assert!(load_file(&cfg_path).is_err());
+    }
+
+    #[test]
+    fn memory_limit_requires_data_dir() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[daemon]
+memory_limit = "512M"
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+"#,
+        )
+        .unwrap();
+        assert!(load_file(&cfg_path).is_err());
+    }
+
+    #[test]
+    fn memory_limit_with_data_dir_ok() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[daemon]
+memory_limit = "512M"
+[paths]
+data_root = "data"
+keys_root = "keys"
+[[zones]]
+name = "example.com."
+bootstrap = "example.com.zone"
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.memory_limit, Some(512 * 1024 * 1024));
     }
 
     #[test]
@@ -1040,10 +1521,49 @@ bootstrap = "cat-b.zone"
             r.catalogs[0].groups.get("unsigned").map(|s| s.as_str()),
             Some("unsigned-sec")
         );
-        assert_eq!(
-            r.templates["signed-sec"].upstream.as_deref(),
-            Some("192.0.2.53:53")
-        );
+        assert_eq!(r.templates["signed-sec"].upstreams[0].addr, "192.0.2.53:53");
         assert_eq!(r.catalogs[1].default_template, "unsigned-sec");
+        assert!(!r.catalogs[0].xfr_properties);
+        assert!(r.catalogs[0].allow_xfr_override);
+    }
+
+    #[test]
+    fn parse_catalog_xfr_properties_section() {
+        let dir = TempDir::new().unwrap();
+        let secret = dir.path().join("secret.b64");
+        fs::write(&secret, "dGVzdA==\n").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[paths]
+keys_root = "keys"
+zones_root = "zones"
+[[tsig.keys]]
+name = "xfer.example."
+algorithm = "hmac-sha256"
+secret_file = "{}"
+[[templates]]
+name = "sec"
+[templates.ingress]
+upstream = "192.0.2.53:53"
+[[catalogs]]
+name = "catalog.example."
+template = "sec"
+[catalogs.xfr_properties]
+enabled = true
+allow_override = false
+[catalogs.denial]
+mode = "nsec"
+"#,
+                secret.display()
+            ),
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert!(r.catalogs[0].xfr_properties);
+        assert!(!r.catalogs[0].allow_xfr_override);
     }
 }

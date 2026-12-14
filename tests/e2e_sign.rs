@@ -649,6 +649,97 @@ insecure.example.com. 172800 IN NS insecure.example.com.
 }
 
 #[test]
+fn sign_and_verify_mtl_mldsa44_nsec3() {
+    let dir = tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    let zone = dir.path().join("example.com.zone");
+    write_zone(&zone);
+    let out = dir.path().join("example.com.signed");
+    generate_key("example.com.", Algorithm::Mtlmldsa44, true, 0, &keys).unwrap();
+
+    Command::cargo_bin("dwg-dnssec-signer")
+        .unwrap()
+        .args([
+            "sign",
+            "--zone",
+            "example.com.",
+            "--denial",
+            "nsec3",
+            "--nsec3-opt-out",
+            "--sign-batch-tasks",
+            "4",
+            "--memory-limit",
+            "64M",
+            "--verify-after",
+        ])
+        .arg("--input")
+        .arg(&zone)
+        .arg("--output")
+        .arg(&out)
+        .arg("--key-dir")
+        .arg(&keys)
+        .arg("--tmpdir")
+        .arg(dir.path().join("tmp"))
+        .assert()
+        .success();
+
+    let signed = fs::read_to_string(&out).unwrap();
+    assert!(signed.contains("DNSKEY"));
+    assert!(signed.lines().any(|l| {
+        l.split_whitespace()
+            .skip(3)
+            .take(4)
+            .eq(["DNSKEY", "257", "3", "19"].into_iter())
+    }));
+    assert!(signed.contains("RRSIG"));
+    assert!(signed.contains("NSEC3"));
+}
+
+#[test]
+fn sign_and_verify_mtl_mldsa44_nsec_ksk_zsk() {
+    let dir = tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    let zone = dir.path().join("example.com.zone");
+    write_zone(&zone);
+    let out = dir.path().join("example.com.signed");
+    generate_key("example.com.", Algorithm::Mtlmldsa44, true, 0, &keys).unwrap();
+    generate_key("example.com.", Algorithm::Mtlmldsa44, false, 0, &keys).unwrap();
+
+    Command::cargo_bin("dwg-dnssec-signer")
+        .unwrap()
+        .args([
+            "sign",
+            "--zone",
+            "example.com.",
+            "--denial",
+            "nsec",
+            "--sign-batch-tasks",
+            "3",
+            "--memory-limit",
+            "64M",
+            "--verify-after",
+            "--zonemd",
+            "sha384",
+        ])
+        .arg("--input")
+        .arg(&zone)
+        .arg("--output")
+        .arg(&out)
+        .arg("--key-dir")
+        .arg(&keys)
+        .arg("--tmpdir")
+        .arg(dir.path().join("tmp"))
+        .assert()
+        .success();
+
+    let signed = fs::read_to_string(&out).unwrap();
+    assert!(signed.contains("ZONEMD"));
+    assert!(signed.contains("NSEC"));
+}
+
+#[test]
 fn missing_input_names_the_path() {
     let dir = tempdir().unwrap();
     let keys = dir.path().join("keys");

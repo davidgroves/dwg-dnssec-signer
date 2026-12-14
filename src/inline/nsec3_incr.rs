@@ -4,10 +4,10 @@ use crate::denial::nsec3::hash::{base32hex_encode, nsec3_hash_owner};
 use crate::denial::nsec3::{Nsec3Params, Nsec3Record};
 use crate::inline::classify::{classify_owner, in_nsec3_chain, owner_data_as_block, parent_owner};
 use crate::inline::diff::SignedDiff;
-use crate::inline::state::{InlineZone, Nsec3Node, OwnerData, StoredRrsig};
+use crate::inline::sign_queue::{self, QueuedRrset};
+use crate::inline::state::{InlineZone, Nsec3Node, OwnerData};
 use crate::rr::types;
 use crate::rr::TypeBitmap;
-use crate::sign::rrsig::sign_rrset;
 use crate::zone::{bitmap_for_block, sign_types_for, OwnerClass};
 use anyhow::{bail, Context, Result};
 
@@ -87,27 +87,18 @@ pub(crate) fn resign_nsec3(zone: &mut InlineZone, diff: &mut SignedDiff, hash: &
             diff.push_delete(s.owner, types::T_RRSIG, s.ttl, s.rdata);
         }
     }
-    let mut new_sigs = Vec::new();
-    for key_mat in zone.plan.keys(&zone.keys, types::T_NSEC3) {
-        let sig = sign_rrset(
-            &node.owner,
-            types::T_NSEC3,
-            node.ttl,
-            &[&rdata],
-            key_mat,
-            zone.cfg.inception,
-            zone.cfg.expiration,
-        )?;
-        diff.push_add(node.owner.clone(), types::T_RRSIG, node.ttl, sig.clone());
-        new_sigs.push(StoredRrsig {
+    sign_queue::unqueue(zone, &sk, types::T_NSEC3);
+    sign_queue::queue_rrset(
+        zone,
+        diff,
+        QueuedRrset {
+            key: sk,
             owner: node.owner.clone(),
-            type_covered: types::T_NSEC3,
+            rtype: types::T_NSEC3,
             ttl: node.ttl,
-            rdata: sig,
-        });
-    }
-    zone.store
-        .insert_rrsigs(sk, types::T_NSEC3, new_sigs)?;
+            rdatas: vec![rdata],
+        },
+    )?;
     Ok(())
 }
 
@@ -164,7 +155,10 @@ pub fn nsec3_ensure(zone: &mut InlineZone, diff: &mut SignedDiff, owner: &str) -
 
 fn ent_has_chain_descendant(zone: &InlineZone, parent: &str) -> Result<bool> {
     let oo = opt_out(zone);
-    let pk = zone.owner_key(parent)?;
+    let Ok(pk) = zone.owner_key(parent) else {
+        // Parent outside the zone apex (e.g. walking above apex) → no in-zone descendants.
+        return Ok(false);
+    };
     let mut found = false;
     zone.store.for_each_descendant(&pk, &mut |_k, data| {
         let class = classify_owner(zone, data);
@@ -305,6 +299,7 @@ fn nsec3_remove_hash(zone: &mut InlineZone, diff: &mut SignedDiff, hash: &[u8; 2
                 diff.push_delete(s.owner, types::T_RRSIG, s.ttl, s.rdata);
             }
         }
+        sign_queue::unqueue(zone, &sk, types::T_NSEC3);
     }
     if zone.store.nsec3s_is_empty()? {
         return Ok(());
@@ -335,6 +330,7 @@ pub fn nsec3_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
     };
     zone.store.clear_nsec3s()?;
     zone.store.retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC3)?;
+    sign_queue::clear(zone);
 
     let p = params(zone)?.clone();
     let oo = opt_out(zone);
@@ -411,6 +407,7 @@ pub fn nsec3_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
     for o in owners {
         crate::inline::nsec_incr::resign_owner_data(zone, &mut diff, &o)?;
     }
+    sign_queue::flush_signatures(zone, &mut diff)?;
     let _ = sign_types_for;
     Ok(diff)
 }

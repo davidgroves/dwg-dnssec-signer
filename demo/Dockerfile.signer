@@ -1,0 +1,42 @@
+# Lab image: offline signer + inline daemon (not the release distroless image).
+# Build context = repository root:
+#   docker compose -f demo/docker-compose.yml build signer
+
+FROM rust:1.89-bookworm AS builder
+
+WORKDIR /src
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY src ./src
+COPY benches ./benches
+COPY examples ./examples
+
+ARG DWG_DNSSEC_SIGNER_VERSION=0.0.0+demo
+ENV DWG_DNSSEC_SIGNER_VERSION=${DWG_DNSSEC_SIGNER_VERSION}
+
+# Single cargo invocation builds all bins (avoids a second full LTO of the lib).
+RUN cargo build --release --locked \
+    --bin dwg-dnssec-signer \
+    --bin dwg-dnssec-signer-inline \
+    --bin dwg-dnssec-parent-agent
+
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        dnsutils \
+        libssl3 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/target/release/dwg-dnssec-signer /usr/local/bin/
+COPY --from=builder /src/target/release/dwg-dnssec-signer-inline /usr/local/bin/
+COPY --from=builder /src/target/release/dwg-dnssec-parent-agent /usr/local/bin/
+
+WORKDIR /lab
+EXPOSE 53/tcp 53/udp 9100/tcp
+ENTRYPOINT ["/usr/local/bin/dwg-dnssec-signer-inline"]
+CMD ["serve", "--config", "/config/inline.toml", "--listen", "0.0.0.0:53"]

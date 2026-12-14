@@ -47,6 +47,18 @@ pub trait ZoneStore: Send + Sync {
     fn data_len(&self) -> Result<usize>;
     fn clear_data(&mut self) -> Result<()>;
     fn iter_data(&self) -> Result<Vec<(SortKey, OwnerData)>>;
+    /// Walk all owner data without collecting; stop early by returning `false` from `f`.
+    fn for_each_data(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
+    ) -> Result<()> {
+        for (k, v) in self.iter_data()? {
+            if !f(&k, &v)? {
+                break;
+            }
+        }
+        Ok(())
+    }
     /// True if any owner under `key` (strict descendants) exists.
     fn has_descendants(&self, key: &SortKey) -> Result<bool>;
     /// Walk descendants under `key` (prefix range); stop early by returning false from `f`.
@@ -64,6 +76,17 @@ pub trait ZoneStore: Send + Sync {
     fn nsecs_len(&self) -> Result<usize>;
     fn clear_nsecs(&mut self) -> Result<()>;
     fn iter_nsecs(&self) -> Result<Vec<(SortKey, NsecNode)>>;
+    fn for_each_nsec(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>,
+    ) -> Result<()> {
+        for (k, v) in self.iter_nsecs()? {
+            if !f(&k, &v)? {
+                break;
+            }
+        }
+        Ok(())
+    }
     fn nsec_predecessor(&self, key: &SortKey) -> Result<Option<SortKey>>;
     fn nsec_last_key(&self) -> Result<Option<SortKey>>;
     fn nsec_first_key(&self) -> Result<Option<SortKey>>;
@@ -76,6 +99,17 @@ pub trait ZoneStore: Send + Sync {
     fn nsec3s_len(&self) -> Result<usize>;
     fn clear_nsec3s(&mut self) -> Result<()>;
     fn iter_nsec3s(&self) -> Result<Vec<([u8; 20], Nsec3Node)>>;
+    fn for_each_nsec3(
+        &self,
+        f: &mut dyn FnMut(&[u8; 20], &Nsec3Node) -> Result<bool>,
+    ) -> Result<()> {
+        for (h, v) in self.iter_nsec3s()? {
+            if !f(&h, &v)? {
+                break;
+            }
+        }
+        Ok(())
+    }
     fn nsec3_predecessor(&self, hash: &[u8; 20]) -> Result<Option<[u8; 20]>>;
     fn nsec3_last_hash(&self) -> Result<Option<[u8; 20]>>;
     fn nsec3_keys(&self) -> Result<Vec<[u8; 20]>>;
@@ -85,6 +119,17 @@ pub trait ZoneStore: Send + Sync {
     fn remove_rrsigs(&mut self, key: &SortKey, rtype: RrType) -> Result<Option<Vec<StoredRrsig>>>;
     fn clear_rrsigs(&mut self) -> Result<()>;
     fn iter_rrsigs(&self) -> Result<Vec<((SortKey, RrType), Vec<StoredRrsig>)>>;
+    fn for_each_rrsig(
+        &self,
+        f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
+    ) -> Result<()> {
+        for (k, v) in self.iter_rrsigs()? {
+            if !f(&k, &v)? {
+                break;
+            }
+        }
+        Ok(())
+    }
     /// Walk RRSIG index in key order starting after `after` (or from the start).
     /// Callback returns `false` to stop early. Used by sharded signature refresh.
     fn for_each_rrsig_from(
@@ -115,4 +160,33 @@ pub trait ZoneStore: Send + Sync {
 
     fn soa_serial(&self) -> Result<u32>;
     fn set_soa_serial(&mut self, serial: u32) -> Result<()>;
+
+    /// Downcast to [`RedbStore`] when the backend is durable.
+    fn as_redb(&self) -> Option<&RedbStore> {
+        None
+    }
+    fn as_redb_mut(&mut self) -> Option<&mut RedbStore> {
+        None
+    }
+}
+
+/// Deep-copy store tables into an in-RAM [`MemoryStore`] (published snapshots).
+pub fn snapshot_memory(store: &dyn ZoneStore) -> Result<MemoryStore> {
+    let mut mem = MemoryStore::new();
+    mem.begin_write()?;
+    for (k, v) in store.iter_data()? {
+        mem.insert_data(k, v)?;
+    }
+    for (k, v) in store.iter_nsecs()? {
+        mem.insert_nsec(k, v)?;
+    }
+    for (h, v) in store.iter_nsec3s()? {
+        mem.insert_nsec3(h, v)?;
+    }
+    for ((k, rtype), sigs) in store.iter_rrsigs()? {
+        mem.insert_rrsigs(k, rtype, sigs)?;
+    }
+    mem.set_soa_serial(store.soa_serial()?)?;
+    mem.commit_write()?;
+    Ok(mem)
 }

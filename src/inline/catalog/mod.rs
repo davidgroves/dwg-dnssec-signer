@@ -1,11 +1,22 @@
 //! RFC 9432 catalog zone consumer: member discovery + template application.
 
-use crate::inline::config::{ResolvedTemplate, ResolvedZone};
+mod props;
+
+pub use props::{
+    parse_xfr_bundle, resolve_member_props, CatalogXfrBundle, NotifyTarget, PrimaryEndpoint,
+    XfrProperties,
+};
+
+use crate::inline::acl::AclPolicy;
+use crate::inline::config::{
+    NotifyPeerSpec, ResolvedTemplate, ResolvedZone, TransferAcl, UpstreamEndpoint,
+};
 use crate::inline::state::InlineZone;
 use crate::name::wire::{depth_below_apex, from_wire_name, labels_of};
 use crate::rr::types::{T_PTR, T_TXT};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 /// One member listed under `zones.$CATZ`.
@@ -156,6 +167,30 @@ pub fn member_to_resolved_zone(
     keys_root: Option<&PathBuf>,
     zones_root: Option<&PathBuf>,
 ) -> Result<ResolvedZone> {
+    member_to_resolved_zone_with_props(
+        member_apex,
+        tpl,
+        data_root,
+        keys_root,
+        zones_root,
+        None,
+        false,
+    )
+}
+
+/// Like [`member_to_resolved_zone`], overlaying optional catalog XFR properties.
+///
+/// When `xfr_properties` is true and `props` is provided, catalog values replace
+/// template ingress/egress/ACL fields. Missing `allow-transfer` becomes deny-all.
+pub fn member_to_resolved_zone_with_props(
+    member_apex: &str,
+    tpl: &ResolvedTemplate,
+    data_root: Option<&PathBuf>,
+    keys_root: Option<&PathBuf>,
+    zones_root: Option<&PathBuf>,
+    props: Option<&XfrProperties>,
+    xfr_properties: bool,
+) -> Result<ResolvedZone> {
     let name = InlineZone::normalize_owner(member_apex);
     let leaf = name.trim_end_matches('.');
     let key_dir = keys_root
@@ -163,6 +198,31 @@ pub fn member_to_resolved_zone(
         .context("catalog member needs paths.keys_root (or per-catalog keys_root)")?;
     let data_dir = data_root.map(|r| r.join(leaf));
     let bootstrap = zones_root.map(|r| r.join(format!("{leaf}.zone")));
+
+    let mut upstreams = tpl.upstreams.clone();
+    let mut notify_peers = tpl.notify_peers.clone();
+    let mut allow_transfer = TransferAcl::Unrestricted;
+    let mut allow_query: Option<AclPolicy> = None;
+    let mut props_fingerprint = 0u64;
+
+    if xfr_properties {
+        if let Some(p) = props {
+            props_fingerprint = p.fingerprint();
+            if let Some(primaries) = &p.primaries {
+                upstreams = primaries_to_upstreams(primaries);
+            }
+            if let Some(notify) = &p.notify {
+                notify_peers = notify_to_peers(notify, tpl.notify_tsig.as_deref());
+            }
+            allow_transfer = match &p.allow_transfer {
+                Some(acl) => TransferAcl::Policy(acl.clone()),
+                None => TransferAcl::DenyAll,
+            };
+            allow_query = p.allow_query.clone();
+        } else {
+            allow_transfer = TransferAcl::DenyAll;
+        }
+    }
 
     Ok(ResolvedZone {
         name,
@@ -182,17 +242,60 @@ pub fn member_to_resolved_zone(
         resign_examine_budget: tpl.resign_examine_budget,
         resign_limit: tpl.resign_limit,
         resign_enabled: tpl.resign_enabled,
+        publish_mode: tpl.publish_mode,
+        publish_interval_secs: tpl.publish_interval_secs,
         listen_tsig_names: tpl.listen_tsig_names.clone(),
         tsig_required: tpl.tsig_required,
-        upstream: tpl.upstream.clone(),
-        upstream_tsig: tpl.upstream_tsig.clone(),
+        upstreams,
         refresh_secs: tpl.refresh_secs,
-        notify: tpl.notify.clone(),
+        notify_peers,
         ddns: tpl.ddns.clone(),
-        notify_tsig: tpl.notify_tsig.clone(),
         ddns_tsig: tpl.ddns_tsig.clone(),
+        allow_transfer,
+        allow_query,
+        allow_update: tpl.allow_update.clone(),
+        allow_notify: tpl.allow_notify.clone(),
+        props_fingerprint,
         from_catalog: true,
+        hooks: None,
+        parent_ds: None,
     })
+}
+
+fn primaries_to_upstreams(primaries: &[PrimaryEndpoint]) -> Vec<UpstreamEndpoint> {
+    let mut out = Vec::new();
+    for p in primaries {
+        if p.has_tlsa {
+            // Encrypted transport not implemented — skip (do not cleartext).
+            continue;
+        }
+        if p.addrs.is_empty() {
+            continue;
+        }
+        for addr in &p.addrs {
+            let sock = SocketAddr::new(*addr, 53);
+            out.push(UpstreamEndpoint {
+                addr: sock.to_string(),
+                tsig: p.tsig.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn notify_to_peers(targets: &[NotifyTarget], default_tsig: Option<&str>) -> Vec<NotifyPeerSpec> {
+    let mut out = Vec::new();
+    for t in targets {
+        let tsig = t.tsig.clone().or_else(|| default_tsig.map(|s| s.to_string()));
+        for addr in &t.addrs {
+            let sock = SocketAddr::new(*addr, 53);
+            out.push(NotifyPeerSpec {
+                addr: sock.to_string(),
+                tsig: tsig.clone(),
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]

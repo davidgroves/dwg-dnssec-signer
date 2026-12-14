@@ -73,6 +73,25 @@ fn memory_and_redb_same_chain_after_updates() {
         disk.store.data_len().unwrap()
     );
 
+    // Predecessor / first / last must match without requiring a full key dump.
+    let sample = mem.store.nsec_first_key().unwrap().expect("nsec chain");
+    assert_eq!(
+        mem.store.nsec_predecessor(&sample).unwrap(),
+        disk.store.nsec_predecessor(&sample).unwrap()
+    );
+    assert_eq!(
+        mem.store.nsec_last_key().unwrap(),
+        disk.store.nsec_last_key().unwrap()
+    );
+    let mut rrsig_n = 0usize;
+    disk.store
+        .for_each_rrsig_from(None, &mut |_, _| {
+            rrsig_n += 1;
+            Ok(rrsig_n < 3)
+        })
+        .unwrap();
+    assert!(rrsig_n >= 1);
+
     // Journal round-trip on redb
     let mut j = crate::inline::DiffJournal::new(8);
     j.push(crate::inline::diff::SignedDiff {
@@ -85,6 +104,48 @@ fn memory_and_redb_same_chain_after_updates() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded.latest_serial(), Some(2));
     assert!(!disk.store.backend_is_empty().unwrap());
+
+    // Cursor vs collect parity
+    let mut via_cursor = Vec::new();
+    disk.store
+        .for_each_data(&mut |k, v| {
+            via_cursor.push((k.clone(), v.owner.clone()));
+            Ok(true)
+        })
+        .unwrap();
+    let via_iter: Vec<_> = disk
+        .store
+        .iter_data()
+        .unwrap()
+        .into_iter()
+        .map(|(k, v)| (k, v.owner))
+        .collect();
+    assert_eq!(via_cursor, via_iter);
+
+    // Durable published generation
+    disk.store
+        .as_redb_mut()
+        .unwrap()
+        .copy_working_to_published()
+        .unwrap();
+    assert_eq!(
+        disk.store
+            .as_redb()
+            .unwrap()
+            .published_soa_serial()
+            .unwrap(),
+        Some(disk.soa_serial())
+    );
+    let mut published_owners = 0usize;
+    disk.store
+        .as_redb()
+        .unwrap()
+        .for_each_published_data(&mut |_, _| {
+            published_owners += 1;
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(published_owners, disk.store.data_len().unwrap());
     let _ = db_path;
 }
 

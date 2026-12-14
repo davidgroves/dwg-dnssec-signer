@@ -1,0 +1,18 @@
+$TTL 3600	; 1 hour
+example.com.		IN SOA	ns.example.com. admin.example.com. (
+				3309       ; serial
+				7200       ; refresh (2 hours)
+				3600       ; retry (1 hour)
+				1209600    ; expire (2 weeks)
+				3600       ; minimum (1 hour)
+				)
+			NS	ns.example.com.
+$TTL 300	; 5 minutes
+leaf.1642.ent.example.com. A	198.51.100.44
+lab-1642.example.com.	A	198.51.100.43
+$TTL 3600	; 1 hour
+ns.example.com.		A	10.66.0.10
+$TTL 300	; 5 minutes
+via-primary.example.com. A	198.51.100.60
+$TTL 3600	; 1 hour
+www.example.com.	A	192.0.2.80

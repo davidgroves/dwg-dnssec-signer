@@ -126,6 +126,30 @@ impl TsigKeyStore {
         self.keys.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &TsigKey> {
+        self.keys.values()
+    }
+
+    /// True when both stores contain the same key names, algorithms, and secrets.
+    pub fn content_eq(&self, other: &Self) -> bool {
+        if self.keys.len() != other.keys.len() {
+            return false;
+        }
+        for (name, key) in &self.keys {
+            let Some(o) = other.keys.get(name) else {
+                return false;
+            };
+            if key.algorithm != o.algorithm || key.secret != o.secret || key.fudge != o.fudge {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn load_file(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading TSIG key file {}", path.display()))?;

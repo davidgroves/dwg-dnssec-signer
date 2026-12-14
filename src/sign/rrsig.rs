@@ -1,5 +1,6 @@
 //! RRSIG construction and to-be-signed encoding.
 
+use crate::crypto::traits::Signer;
 use crate::crypto::DnssecKey;
 use crate::name::wire::to_wire_name;
 use crate::rr::types::{RrType, T_CDNSKEY, T_CDS, T_DNSKEY};
@@ -175,22 +176,71 @@ pub fn sign_rrset(
     inception: u32,
     expiration: u32,
 ) -> Result<Vec<u8>> {
-    let labels = count_labels(owner);
-    let meta = RrsigMeta {
-        type_covered: rtype,
-        algorithm: key.algorithm.number(),
-        labels,
-        original_ttl,
-        expiration,
-        inception,
-        key_tag: key.key_tag,
-        signer_name: key.name.clone(),
-    };
+    let meta = rrsig_meta(owner, rtype, original_ttl, key, inception, expiration);
     let tbs = build_tbs(&meta, owner, rdata_list)?;
     let sig = key.signer.sign(&tbs)?;
     let mut rdata = encode_rrsig_prefix(&meta)?;
     rdata.extend_from_slice(&sig);
     Ok(rdata)
+}
+
+fn rrsig_meta(
+    owner: &str,
+    rtype: RrType,
+    original_ttl: u32,
+    key: &DnssecKey,
+    inception: u32,
+    expiration: u32,
+) -> RrsigMeta {
+    RrsigMeta {
+        type_covered: rtype,
+        algorithm: key.algorithm.number(),
+        labels: count_labels(owner),
+        original_ttl,
+        expiration,
+        inception,
+        key_tag: key.key_tag,
+        signer_name: key.name.clone(),
+    }
+}
+
+/// One RRset to sign under a shared key (used by offline batches and the inline queue).
+pub struct RrsetSignRequest<'a> {
+    pub owner: &'a str,
+    pub rtype: RrType,
+    pub original_ttl: u32,
+    pub rdata_list: &'a [&'a [u8]],
+    pub inception: u32,
+    pub expiration: u32,
+}
+
+/// Sign many RRsets with one key. MTL keys share one ladder across the batch.
+pub fn sign_rrsets_with_key(
+    key: &DnssecKey,
+    requests: &[RrsetSignRequest<'_>],
+) -> Result<Vec<Vec<u8>>> {
+    ensure!(!requests.is_empty(), "sign_rrsets_with_key requires requests");
+    let metas: Vec<RrsigMeta> = requests
+        .iter()
+        .map(|r| rrsig_meta(r.owner, r.rtype, r.original_ttl, key, r.inception, r.expiration))
+        .collect();
+    let tbs: Vec<Vec<u8>> = requests
+        .iter()
+        .zip(&metas)
+        .map(|(r, meta)| build_tbs(meta, r.owner, r.rdata_list))
+        .collect::<Result<_>>()?;
+    let refs: Vec<&[u8]> = tbs.iter().map(Vec::as_slice).collect();
+    let sigs = Signer::sign_batch(key.signer.as_ref(), &refs)?;
+    ensure!(sigs.len() == requests.len(), "signer returned wrong batch size");
+    metas
+        .iter()
+        .zip(sigs)
+        .map(|(meta, sig)| {
+            let mut rdata = encode_rrsig_prefix(meta)?;
+            rdata.extend_from_slice(&sig);
+            Ok(rdata)
+        })
+        .collect()
 }
 
 pub fn encode_rrsig_prefix(meta: &RrsigMeta) -> Result<Vec<u8>> {
@@ -235,6 +285,18 @@ pub fn rrsig_expiration(rdata: &[u8]) -> Result<u32> {
 pub fn rrsig_inception(rdata: &[u8]) -> Result<u32> {
     ensure!(rdata.len() >= 16, "RRSIG rdata too short for inception");
     Ok(u32::from_be_bytes([rdata[12], rdata[13], rdata[14], rdata[15]]))
+}
+
+/// Algorithm field from RRSIG RDATA.
+pub fn rrsig_algorithm(rdata: &[u8]) -> Result<u8> {
+    ensure!(rdata.len() >= 3, "RRSIG rdata too short for algorithm");
+    Ok(rdata[2])
+}
+
+/// Key Tag field from RRSIG RDATA.
+pub fn rrsig_key_tag(rdata: &[u8]) -> Result<u16> {
+    ensure!(rdata.len() >= 18, "RRSIG rdata too short for key tag");
+    Ok(u16::from_be_bytes([rdata[16], rdata[17]]))
 }
 
 pub fn rrsig_to_presentation(owner: &str, ttl: u32, rdata: &[u8]) -> Result<String> {

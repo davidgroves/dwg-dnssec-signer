@@ -2300,8 +2300,13 @@ fn inject_apex_dnssec(
     block
         .records
         .retain(|r| !(cds && r.rtype == types::T_CDS || cdnskey && r.rtype == types::T_CDNSKEY));
+    let cds_mode = if cds {
+        crate::zone::scan::CdsMode::SepKeys { include_tags: None }
+    } else {
+        crate::zone::scan::CdsMode::None
+    };
     for (t, ttl, rd) in
-        apex_dnssec_records(&block.owner, keys, now, cds, cdnskey, dnskey_ttl, cds_ttl)?
+        apex_dnssec_records(&block.owner, keys, now, cds_mode, cdnskey, dnskey_ttl, cds_ttl)?
     {
         // Avoid dup DNSKEY if keep and already present
         if t == types::T_DNSKEY

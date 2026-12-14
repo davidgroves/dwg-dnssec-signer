@@ -1,0 +1,19 @@
+; Parent of example.com. (lab stand-in for a TLD / registrar).
+; Initial DS for example.com is seeded by 00-bootstrap.sh from the CSK.
+$TTL 3600
+example.		IN SOA	ns.example. admin.example. (
+				1          ; serial
+				7200       ; refresh
+				3600       ; retry
+				1209600    ; expire
+				3600       ; minimum
+				)
+			NS	ns.example.
+ns.example.		A	10.66.0.10
+
+; Child delegation (unsigned primary still hosts example.com itself).
+example.com.		NS	ns.example.com.
+ns.example.com.		A	10.66.0.10
+
+; DS placeholder — replaced/seeded by bootstrap with the live CSK digest.
+; example.com. IN DS …

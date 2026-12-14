@@ -223,6 +223,9 @@ pub fn verify_sig(key: &DnskeyInfo, message: &[u8], signature: &[u8]) -> Result<
             pk.verify(message, signature)
                 .map_err(|_| anyhow::anyhow!("ML-DSA-44 verify failed"))?;
         }
+        Algorithm::Mtlmldsa44 => {
+            crate::crypto::mtl::verify(&key.public_key, message, signature)?;
+        }
     }
     Ok(())
 }

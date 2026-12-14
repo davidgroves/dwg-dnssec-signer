@@ -2,8 +2,8 @@
 
 use anyhow::{Context, Result};
 use prometheus::{
-    Encoder, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Opts, Registry,
-    TextEncoder,
+    Encoder, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
+    Registry, TextEncoder,
 };
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -27,7 +27,13 @@ pub struct MetricsHandle {
     pub catalog_members: IntGaugeVec,
     pub zones: IntGaugeVec,
     pub soa_serial: IntGaugeVec,
+    pub working_soa_serial: IntGaugeVec,
+    pub publish_dirty: IntGaugeVec,
     pub journal_depth: IntGaugeVec,
+    pub publish_total: IntCounterVec,
+    pub publish_guard_warnings: IntCounterVec,
+    pub rss_bytes: IntGaugeVec,
+    pub rss_limit_bytes: IntGauge,
     pub otlp_export_errors: IntCounter,
     pub otlp_dropped: IntCounter,
 }
@@ -103,10 +109,38 @@ impl MetricsHandle {
             .set(i64::from(serial));
     }
 
+    pub fn set_working_soa_serial(&self, zone: &str, serial: u32) {
+        self.working_soa_serial
+            .with_label_values(&[zone])
+            .set(i64::from(serial));
+    }
+
+    pub fn set_publish_dirty(&self, zone: &str, dirty: bool) {
+        self.publish_dirty
+            .with_label_values(&[zone])
+            .set(if dirty { 1 } else { 0 });
+    }
+
     pub fn set_journal_depth(&self, zone: &str, depth: usize) {
         self.journal_depth
             .with_label_values(&[zone])
             .set(depth as i64);
+    }
+
+    pub fn record_publish(&self, zone: &str) {
+        self.publish_total.with_label_values(&[zone]).inc();
+    }
+
+    pub fn record_publish_guard_warning(&self, zone: &str) {
+        self.publish_guard_warnings.with_label_values(&[zone]).inc();
+    }
+
+    pub fn set_rss_bytes(&self, bytes: i64) {
+        self.rss_bytes.with_label_values(&["self"]).set(bytes);
+    }
+
+    pub fn set_rss_limit(&self, bytes: i64) {
+        self.rss_limit_bytes.set(bytes);
     }
 
     pub fn otlp_error(&self) {
@@ -194,12 +228,48 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         &["role"],
     )?;
     let soa_serial = IntGaugeVec::new(
-        Opts::new("soa_serial", "Current SOA serial per zone"),
+        Opts::new(
+            "soa_serial",
+            "Published SOA serial per zone (secondary-visible)",
+        ),
+        &["zone"],
+    )?;
+    let working_soa_serial = IntGaugeVec::new(
+        Opts::new(
+            "working_soa_serial",
+            "Working-store SOA serial per zone (may lead published in periodic mode)",
+        ),
+        &["zone"],
+    )?;
+    let publish_dirty = IntGaugeVec::new(
+        Opts::new(
+            "publish_dirty",
+            "1 when periodic mode has unpublished working changes",
+        ),
         &["zone"],
     )?;
     let journal_depth = IntGaugeVec::new(
         Opts::new("journal_depth", "IXFR journal entry count per zone"),
         &["zone"],
+    )?;
+    let publish_total = IntCounterVec::new(
+        Opts::new("publish_total", "Coalesced periodic publishes"),
+        &["zone"],
+    )?;
+    let publish_guard_warnings = IntCounterVec::new(
+        Opts::new(
+            "publish_guard_warnings_total",
+            "Stream publish attempted while publish_mode=periodic",
+        ),
+        &["zone"],
+    )?;
+    let rss_bytes = IntGaugeVec::new(
+        Opts::new("rss_bytes", "Process RSS bytes (sampled)"),
+        &["scope"],
+    )?;
+    let rss_limit_bytes = IntGauge::new(
+        "rss_limit_bytes",
+        "Configured peak RSS limit (0 = uncapped)",
     )?;
     let otlp_export_errors =
         IntCounter::new("otlp_export_errors_total", "OTLP export failures")?;
@@ -222,7 +292,13 @@ pub fn install_metrics() -> Result<MetricsHandle> {
     registry.register(Box::new(catalog_members.clone()))?;
     registry.register(Box::new(zones.clone()))?;
     registry.register(Box::new(soa_serial.clone()))?;
+    registry.register(Box::new(working_soa_serial.clone()))?;
+    registry.register(Box::new(publish_dirty.clone()))?;
     registry.register(Box::new(journal_depth.clone()))?;
+    registry.register(Box::new(publish_total.clone()))?;
+    registry.register(Box::new(publish_guard_warnings.clone()))?;
+    registry.register(Box::new(rss_bytes.clone()))?;
+    registry.register(Box::new(rss_limit_bytes.clone()))?;
     registry.register(Box::new(otlp_export_errors.clone()))?;
     registry.register(Box::new(otlp_dropped.clone()))?;
 
@@ -242,7 +318,13 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         catalog_members,
         zones,
         soa_serial,
+        working_soa_serial,
+        publish_dirty,
         journal_depth,
+        publish_total,
+        publish_guard_warnings,
+        rss_bytes,
+        rss_limit_bytes,
         otlp_export_errors,
         otlp_dropped,
     };

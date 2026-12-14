@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: dwg-inline-lab
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /otel-lgtm/grafana/conf/provisioning/dashboards/custom
+      foldersFromFilesStructure: false

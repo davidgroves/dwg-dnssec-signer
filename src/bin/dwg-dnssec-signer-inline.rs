@@ -15,9 +15,13 @@ use dwg_dnssec_signer::inline::bootstrap::bootstrap_from_zonefile;
 use dwg_dnssec_signer::inline::config::load_file;
 use dwg_dnssec_signer::inline::loader::serve_state_from_config;
 use dwg_dnssec_signer::inline::nsec_incr;
+use dwg_dnssec_signer::inline::control::serve_control;
 use dwg_dnssec_signer::inline::observe::{
     emit_lifecycle, init_observe, install_metrics, serve_metrics, LogFormat, LogLevel,
     ObserveConfig,
+};
+use dwg_dnssec_signer::inline::reload::{
+    apply_cli_overrides, spawn_sighup_watcher, BootDaemonSnapshot, CliOverrides, ReloadContext,
 };
 use dwg_dnssec_signer::inline::resign::ResignPolicy;
 use dwg_dnssec_signer::inline::serve::{
@@ -56,6 +60,8 @@ enum Commands {
     Load(LoadArgs),
     /// Load zonefile(s) and serve AXFR/IXFR / UPDATE / NOTIFY (optional TSIG)
     Serve(ServeArgs),
+    /// Talk to a running daemon's control REST API
+    Ctl(CtlArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -196,6 +202,128 @@ struct ServeArgs {
     /// OTLP/HTTP logs endpoint (e.g. http://collector:4318). Overrides config/env
     #[arg(long)]
     otlp_endpoint: Option<String>,
+
+    /// Peak RSS cap (`auto` / `8G` / …). Requires --data-dir (or config data_dir). Overrides [daemon].memory_limit
+    #[arg(long)]
+    memory_limit: Option<String>,
+
+    /// Control REST API listen (empty disables). Overrides [daemon].control_listen
+    #[arg(long)]
+    control_listen: Option<String>,
+
+    /// Bearer token for the control API (or DWG_CONTROL_TOKEN / --control-token-file)
+    #[arg(long)]
+    control_token: Option<String>,
+
+    /// File containing the control Bearer token
+    #[arg(long)]
+    control_token_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+struct CtlArgs {
+    /// Control API base URL
+    #[arg(long, default_value = "http://127.0.0.1:9101")]
+    url: String,
+
+    /// Bearer token (env DWG_CONTROL_TOKEN)
+    #[arg(long, env = "DWG_CONTROL_TOKEN")]
+    token: Option<String>,
+
+    /// File containing the Bearer token
+    #[arg(long)]
+    token_file: Option<PathBuf>,
+
+    /// Suppress JSON body on success
+    #[arg(long, default_value_t = false)]
+    quiet: bool,
+
+    #[command(subcommand)]
+    command: CtlCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum CtlCommand {
+    /// Daemon status
+    Status,
+    /// List zones
+    Zones,
+    /// Zone detail
+    Zone { apex: String },
+    /// Queue upstream refresh / transfer
+    Refresh {
+        apex: String,
+        #[arg(long, default_value_t = false)]
+        force: bool,
+        #[arg(long, default_value_t = false)]
+        axfr: bool,
+    },
+    /// Send outbound NOTIFY
+    Notify { apex: String },
+    /// Flush periodic publish
+    Publish { apex: String },
+    /// Get or set log level
+    LogLevel {
+        #[arg(value_name = "LEVEL")]
+        level: Option<String>,
+    },
+    /// List manual events
+    Events,
+    /// Trigger a manual event (e.g. key-rollover)
+    Event { apex: String, name: String },
+    /// Soft-reload TOML config (keep running state on parse failure)
+    Reload,
+    /// Reload zone keys from key_dir and sync apex DNSKEY
+    KeysReload { apex: String },
+    /// Show key + rollover status
+    RolloverStatus { apex: String },
+    /// Start a key rollover (optional method; compressed timing via flags)
+    RolloverStart {
+        apex: String,
+        #[arg(long)]
+        method: Option<String>,
+        #[arg(long)]
+        timing_ttl_dnskey: Option<u32>,
+        #[arg(long)]
+        timing_ttl_ds: Option<u32>,
+        #[arg(long)]
+        timing_propagation_delay: Option<u32>,
+        #[arg(long)]
+        timing_publish_safety: Option<u32>,
+        #[arg(long)]
+        timing_signature_validity: Option<u32>,
+        #[arg(long)]
+        timing_retire_safety: Option<u32>,
+        #[arg(long)]
+        timing_parent_registration_delay: Option<u32>,
+    },
+    /// Advance one rollover phase
+    RolloverAdvance {
+        apex: String,
+        #[arg(long, default_value_t = 100)]
+        resign_percent: u8,
+        /// Force past safety gates; non-empty reason is sent as `X-DWG-JFDI` and logged.
+        #[arg(long, value_name = "REASON")]
+        jfdi: Option<String>,
+    },
+    /// Acknowledge a parent DS / trust-anchor step of a rollover
+    RolloverAck {
+        #[arg(long)]
+        zone: String,
+        /// parent_ds_seen | parent_ds_remove_seen | trust_anchor_seen
+        #[arg(long)]
+        kind: String,
+    },
+    /// Abort the in-progress rollover
+    RolloverAbort {
+        #[arg(long)]
+        zone: String,
+    },
+    /// Show DS / CDS candidates to publish at the parent
+    RolloverDs {
+        #[arg(long)]
+        zone: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -210,6 +338,7 @@ fn main() -> Result<()> {
         Commands::Smoke(args) => run_smoke(args),
         Commands::Load(args) => run_load(args),
         Commands::Serve(args) => run_serve(args),
+        Commands::Ctl(args) => run_ctl(args),
     }
 }
 
@@ -347,40 +476,76 @@ fn run_load(args: LoadArgs) -> Result<()> {
 }
 
 fn run_serve(args: ServeArgs) -> Result<()> {
-    let (state, listen, listen_udp) = if let Some(cfg_path) = &args.config {
+    let cli_memory_limit = match &args.memory_limit {
+        Some(s) if !s.trim().is_empty() => Some(
+            dwg_dnssec_signer::mem::parse_memory_limit(s)
+                .with_context(|| format!("--memory-limit {s:?}"))?,
+        ),
+        _ => None,
+    };
+
+    let mut reload_ctx: Option<Arc<ReloadContext>> = None;
+
+    let (state, listen, listen_udp, memory_limit, max_connections, tcp_idle_secs, control_listen, control_token) =
+        if let Some(cfg_path) = &args.config {
         let mut cfg = load_file(cfg_path)?;
-        if let Some(l) = &args.listen {
-            cfg.listen = l.clone();
-        }
-        if args.no_udp {
-            cfg.listen_udp = false;
-        }
-        if let Some(m) = &args.metrics_listen {
-            cfg.metrics_listen = m.clone();
-        }
-        if let Some(e) = &args.otlp_endpoint {
-            cfg.otlp_endpoint = Some(e.clone());
-        }
-        if let Some(l) = &args.log_level {
-            cfg.log_level = l.clone();
-        }
-        if let Some(f) = &args.log_format {
-            cfg.log_format = f.clone();
-        }
+        let overrides = CliOverrides {
+            listen: args.listen.clone(),
+            no_udp: args.no_udp,
+            metrics_listen: args.metrics_listen.clone(),
+            control_listen: args.control_listen.clone(),
+            control_token: resolve_cli_control_token(&args)?,
+            otlp_endpoint: args.otlp_endpoint.clone(),
+            log_level: args.log_level.clone(),
+            log_format: args.log_format.clone(),
+            memory_limit: cli_memory_limit,
+        };
+        apply_cli_overrides(&mut cfg, &overrides)?;
         let listen = cfg.listen.clone();
         let listen_udp = cfg.listen_udp;
+        let memory_limit = cfg.memory_limit;
+        let max_connections = cfg.max_connections;
+        let tcp_idle_secs = cfg.tcp_idle_secs;
+        let control_listen = cfg.control_listen.clone();
+        let control_token = cfg.control_token.clone();
+        let metrics_listen = cfg.metrics_listen.clone();
+        let boot = BootDaemonSnapshot {
+            listen: listen.clone(),
+            listen_udp,
+            control_listen: control_listen.clone(),
+            control_token: control_token.clone(),
+            metrics_listen: metrics_listen.clone(),
+            memory_limit,
+            log_format: cfg.log_format.clone(),
+            otlp_endpoint: cfg.otlp_endpoint.clone(),
+            otlp_service_name: cfg.otlp_service_name.clone(),
+        };
         init_observe_from(
             &cfg.log_level,
             &cfg.log_format,
             cfg.otlp_endpoint.clone(),
             cfg.otlp_service_name.clone(),
         )?;
-        if !cfg.metrics_listen.trim().is_empty() {
+        if !metrics_listen.trim().is_empty() {
             let handle = install_metrics()?;
-            serve_metrics(&cfg.metrics_listen, handle)?;
+            serve_metrics(&metrics_listen, handle)?;
         }
         let state = serve_state_from_config(&cfg)?;
-        (state, listen, listen_udp)
+        reload_ctx = Some(Arc::new(ReloadContext::new(
+            cfg_path.clone(),
+            overrides,
+            boot,
+        )));
+        (
+            state,
+            listen,
+            listen_udp,
+            memory_limit,
+            max_connections,
+            tcp_idle_secs,
+            control_listen,
+            control_token,
+        )
     } else {
         let zone_name = args
             .zone
@@ -394,6 +559,9 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             .key_dir
             .as_ref()
             .context("--key-dir required without --config")?;
+        if cli_memory_limit.is_some() && args.data_dir.is_none() {
+            bail!("--memory-limit requires --data-dir (MemoryStore forbidden under a memory cap)");
+        }
 
         let keys = load_keys_from_dir(key_dir, zone_name)
             .with_context(|| format!("loading keys from {}", key_dir.display()))?;
@@ -418,6 +586,14 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             .metrics_listen
             .clone()
             .unwrap_or_else(|| "127.0.0.1:9100".into());
+        let control_listen = args.control_listen.clone().unwrap_or_default();
+        let control_token = resolve_cli_control_token(&args)?.unwrap_or_default();
+        if !control_listen.trim().is_empty() && control_token.is_empty() {
+            bail!(
+                "--control-listen is set but control token is empty \
+                 (--control-token, --control-token-file, or DWG_CONTROL_TOKEN)"
+            );
+        }
         let otlp_endpoint = args.otlp_endpoint.clone().or_else(|| {
             std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
                 .ok()
@@ -470,20 +646,46 @@ fn run_serve(args: ServeArgs) -> Result<()> {
 
         let mut state = ServeState::empty(tsig);
         state.tsig_required = tsig_required;
+        let upstreams = match &args.upstream {
+            Some(addr) => vec![dwg_dnssec_signer::inline::serve::RuntimeUpstream {
+                addr: addr.clone(),
+                tsig: upstream_tsig,
+            }],
+            None => Vec::new(),
+        };
+        let notify_peers = args
+            .notify_peers
+            .iter()
+            .map(|addr| dwg_dnssec_signer::inline::serve::RuntimeNotifyPeer {
+                addr: addr.clone(),
+                tsig: egress_tsig.clone(),
+            })
+            .collect();
         state.insert_zone(ZoneRuntime {
             zone,
+            key_dir: key_dir.clone(),
+            data_dir: args.data_dir.clone(),
+            hooks: None,
+            parent_ds: None,
             journal,
-            upstream: args.upstream.clone(),
+            upstreams,
             refresh_secs: args.refresh_secs,
-            upstream_tsig,
-            notify_peers: args.notify_peers.clone(),
+            notify_peers,
             ddns_peers: args.ddns_peers.clone(),
             egress_tsig,
+            allow_transfer: dwg_dnssec_signer::inline::config::TransferAcl::Unrestricted,
+            allow_query: None,
+            allow_update: dwg_dnssec_signer::inline::acl::PeerAcl::Any,
+            allow_notify: dwg_dnssec_signer::inline::acl::PeerAcl::Any,
             refresh_tx: None,
             role: ZoneRole::Static,
             resign: ResignPolicy::default(),
             resign_cursor: None,
+            keyset_cursor: None,
             resign_last_tick: None,
+            publish: dwg_dnssec_signer::inline::PublishPolicy::stream(),
+            published: None,
+            pending: dwg_dnssec_signer::inline::publish::PendingPublish::default(),
         })?;
         (
             state,
@@ -491,6 +693,11 @@ fn run_serve(args: ServeArgs) -> Result<()> {
                 .clone()
                 .unwrap_or_else(|| "127.0.0.1:5353".into()),
             !args.no_udp,
+            cli_memory_limit,
+            256usize,
+            60u64,
+            control_listen,
+            control_token,
         )
     };
 
@@ -498,13 +705,262 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         bail!("no zones loaded");
     }
 
+    let state = Arc::new(Mutex::new(state));
+    if let Some(ctx) = &reload_ctx {
+        spawn_sighup_watcher(Arc::clone(ctx), Arc::clone(&state));
+    }
+    if !control_listen.trim().is_empty() {
+        serve_control(
+            &control_listen,
+            &control_token,
+            &listen,
+            Arc::clone(&state),
+            reload_ctx.clone(),
+        )?;
+    }
+
     serve_tcp(
         ServeOptions {
             listen,
             listen_udp,
+            memory_limit,
+            max_connections,
+            tcp_idle: std::time::Duration::from_secs(tcp_idle_secs.max(1)),
         },
-        Arc::new(Mutex::new(state)),
+        state,
     )
+}
+
+fn resolve_cli_control_token(args: &ServeArgs) -> Result<Option<String>> {
+    if let Some(path) = &args.control_token_file {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading --control-token-file {}", path.display()))?;
+        return Ok(Some(text.trim().to_string()));
+    }
+    if let Some(t) = &args.control_token {
+        return Ok(Some(t.clone()));
+    }
+    if let Ok(t) = std::env::var("DWG_CONTROL_TOKEN") {
+        let t = t.trim().to_string();
+        if !t.is_empty() {
+            return Ok(Some(t));
+        }
+    }
+    Ok(None)
+}
+
+fn run_ctl(args: CtlArgs) -> Result<()> {
+    let token = if let Some(path) = &args.token_file {
+        std::fs::read_to_string(path)
+            .with_context(|| format!("reading --token-file {}", path.display()))?
+            .trim()
+            .to_string()
+    } else if let Some(t) = args.token.clone() {
+        t
+    } else {
+        // Optional ctl.toml: url + token
+        load_ctl_config_token().unwrap_or_default()
+    };
+    if token.is_empty() {
+        bail!("control token required (--token, --token-file, or DWG_CONTROL_TOKEN)");
+    }
+    let base = args.url.trim_end_matches('/').to_string();
+    let mut jfdi_header: Option<String> = None;
+    let (method, path, body) = match &args.command {
+        CtlCommand::Status => ("GET", "/v1/status".to_string(), None),
+        CtlCommand::Zones => ("GET", "/v1/zones".to_string(), None),
+        CtlCommand::Zone { apex } => ("GET", format!("/v1/zones/{}", enc_apex(apex)), None),
+        CtlCommand::Refresh { apex, force, axfr } => (
+            "POST",
+            format!("/v1/zones/{}/refresh", enc_apex(apex)),
+            Some(json!({"force": force, "axfr": axfr}).to_string()),
+        ),
+        CtlCommand::Notify { apex } => {
+            ("POST", format!("/v1/zones/{}/notify", enc_apex(apex)), None)
+        }
+        CtlCommand::Publish { apex } => {
+            ("POST", format!("/v1/zones/{}/publish", enc_apex(apex)), None)
+        }
+        CtlCommand::LogLevel { level: None } => ("GET", "/v1/log-level".to_string(), None),
+        CtlCommand::LogLevel { level: Some(l) } => (
+            "PUT",
+            "/v1/log-level".to_string(),
+            Some(json!({"level": l}).to_string()),
+        ),
+        CtlCommand::Events => ("GET", "/v1/events".to_string(), None),
+        CtlCommand::Event { apex, name } => (
+            "POST",
+            format!("/v1/zones/{}/events/{}", enc_apex(apex), enc_apex(name)),
+            None,
+        ),
+        CtlCommand::Reload => ("POST", "/v1/reload".to_string(), None),
+        CtlCommand::KeysReload { apex } => (
+            "POST",
+            format!("/v1/zones/{}/keys/reload", enc_apex(apex)),
+            None,
+        ),
+        CtlCommand::RolloverStatus { apex } => (
+            "GET",
+            format!("/v1/zones/{}/rollover", enc_apex(apex)),
+            None,
+        ),
+        CtlCommand::RolloverStart {
+            apex,
+            method,
+            timing_ttl_dnskey,
+            timing_ttl_ds,
+            timing_propagation_delay,
+            timing_publish_safety,
+            timing_signature_validity,
+            timing_retire_safety,
+            timing_parent_registration_delay,
+        } => {
+            let mut body = json!({});
+            if let Some(m) = method {
+                body["method"] = json!(m);
+            }
+            if let Some(v) = timing_ttl_dnskey {
+                body["timing_ttl_dnskey"] = json!(v);
+            }
+            if let Some(v) = timing_ttl_ds {
+                body["timing_ttl_ds"] = json!(v);
+            }
+            if let Some(v) = timing_propagation_delay {
+                body["timing_propagation_delay"] = json!(v);
+            }
+            if let Some(v) = timing_publish_safety {
+                body["timing_publish_safety"] = json!(v);
+            }
+            if let Some(v) = timing_signature_validity {
+                body["timing_signature_validity"] = json!(v);
+            }
+            if let Some(v) = timing_retire_safety {
+                body["timing_retire_safety"] = json!(v);
+            }
+            if let Some(v) = timing_parent_registration_delay {
+                body["timing_parent_registration_delay"] = json!(v);
+            }
+            (
+                "POST",
+                format!("/v1/zones/{}/rollover", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::RolloverAdvance {
+            apex,
+            resign_percent,
+            jfdi,
+        } => {
+            if let Some(r) = jfdi {
+                let r = r.trim();
+                if r.is_empty() {
+                    bail!("--jfdi requires a non-empty reason");
+                }
+                jfdi_header = Some(r.to_string());
+            }
+            (
+                "POST",
+                format!("/v1/zones/{}/rollover/advance", enc_apex(apex)),
+                Some(json!({"resign_percent": resign_percent}).to_string()),
+            )
+        }
+        CtlCommand::RolloverAck { zone, kind } => (
+            "POST",
+            format!("/v1/zones/{}/rollover/ack", enc_apex(zone)),
+            Some(json!({"kind": kind}).to_string()),
+        ),
+        CtlCommand::RolloverAbort { zone } => (
+            "POST",
+            format!("/v1/zones/{}/rollover/abort", enc_apex(zone)),
+            None,
+        ),
+        CtlCommand::RolloverDs { zone } => (
+            "GET",
+            format!("/v1/zones/{}/rollover/ds", enc_apex(zone)),
+            None,
+        ),
+    };
+    let url = format!("{base}{path}");
+    let auth = format!("Bearer {token}");
+    let result = match (method, body) {
+        ("GET", _) => ureq::get(&url).header("Authorization", &auth).call(),
+        ("PUT", Some(b)) => ureq::put(&url)
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .send(b),
+        ("PUT", None) => ureq::put(&url)
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .send("{}"),
+        (_, b) => {
+            let mut req = ureq::post(&url)
+                .header("Authorization", &auth)
+                .header("Content-Type", "application/json");
+            if let Some(j) = &jfdi_header {
+                req = req.header("X-DWG-JFDI", j);
+            }
+            req.send(b.unwrap_or_else(|| "{}".to_string()))
+        }
+    };
+    match result {
+        Ok(mut r) => {
+            let status = r.status();
+            let text = r
+                .body_mut()
+                .read_to_string()
+                .unwrap_or_else(|_| String::new());
+            if !args.quiet {
+                if text.is_empty() {
+                    println!("{}", status.as_u16());
+                } else {
+                    println!("{text}");
+                }
+            }
+            if status.as_u16() >= 400 {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            // ureq 3: HTTP error responses are Ok with status; transport errors are Err.
+            eprintln!("{e}");
+            Err(e.into())
+        }
+    }
+}
+
+fn enc_apex(s: &str) -> String {
+    // Percent-encode for path segments (dots are fine unencoded).
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn load_ctl_config_token() -> Option<String> {
+    let home = std::env::var_os("HOME")?;
+    let path = PathBuf::from(home).join(".config/dwg-dnssec-signer/ctl.toml");
+    let text = std::fs::read_to_string(path).ok()?;
+    // Minimal parse: token = "..."
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("token") {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let v = rest.trim().trim_matches('"').trim_matches('\'').to_string();
+                if !v.is_empty() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn init_observe_from(

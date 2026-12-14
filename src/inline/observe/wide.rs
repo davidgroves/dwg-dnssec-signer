@@ -13,8 +13,12 @@ use time::OffsetDateTime;
 pub const EVENT_DNS_REQUEST: &str = "dns.request";
 pub const EVENT_ZONE_REFRESH: &str = "zone.refresh";
 pub const EVENT_ZONE_RESIGN: &str = "zone.resign";
+pub const EVENT_ZONE_PUBLISH: &str = "zone.publish";
 pub const EVENT_CATALOG_SYNC: &str = "catalog.sync";
 pub const EVENT_DAEMON_START: &str = "daemon.start";
+pub const EVENT_KEYS_RELOADED: &str = "keys.reloaded";
+pub const EVENT_KEYS_SWEEP: &str = "keys.sweep_progress";
+pub const EVENT_ROLLOVER: &str = "rollover.phase";
 
 #[derive(Clone, Debug)]
 pub struct ObserveConfig {
@@ -45,7 +49,7 @@ pub fn init_observe(cfg: ObserveConfig) -> anyhow::Result<()> {
         )?));
     }
     set_global(Arc::new(ObserveState {
-        level: cfg.level,
+        level: std::sync::atomic::AtomicU8::new(cfg.level as u8),
         service: cfg.service,
         version: cfg.version,
         sinks: Mutex::new(sinks),
@@ -61,12 +65,15 @@ pub fn level_allows(level: LogLevel) -> bool {
 }
 
 fn global_level() -> Option<LogLevel> {
-    GLOBAL.get().map(|s| s.level)
+    GLOBAL.get().map(|s| {
+        LogLevel::from_u8(s.level.load(std::sync::atomic::Ordering::Relaxed))
+    })
 }
 
 fn emit_finished(event: FinishedEvent) {
     if let Some(state) = GLOBAL.get() {
-        if event.level > state.level {
+        let min = LogLevel::from_u8(state.level.load(std::sync::atomic::Ordering::Relaxed));
+        if event.level > min {
             return;
         }
         if let Ok(sinks) = state.sinks.lock() {

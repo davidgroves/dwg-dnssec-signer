@@ -1,0 +1,14 @@
+$TTL 3600	; 1 hour
+member.example.		IN SOA	ns.member.example. admin.member.example. (
+				3287       ; serial
+				7200       ; refresh (2 hours)
+				3600       ; retry (1 hour)
+				1209600    ; expire (2 weeks)
+				3600       ; minimum (1 hour)
+				)
+			NS	ns.member.example.
+app.member.example.	A	192.0.2.90
+$TTL 300	; 5 minutes
+lab-1632.member.example. A	203.0.113.35
+$TTL 3600	; 1 hour
+ns.member.example.	A	10.66.0.10

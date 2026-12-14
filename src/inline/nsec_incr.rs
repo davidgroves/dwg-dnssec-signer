@@ -3,10 +3,10 @@
 use crate::denial::nsec::NsecRecord;
 use crate::inline::classify::{classify_owner, in_nsec_chain, owner_data_as_block};
 use crate::inline::diff::SignedDiff;
-use crate::inline::state::{InlineZone, NsecNode, OwnerData, StoredRrsig};
+use crate::inline::sign_queue::{self, QueuedRrset};
+use crate::inline::state::{InlineZone, NsecNode, OwnerData};
 use crate::name::SortKey;
 use crate::rr::types;
-use crate::sign::rrsig::sign_rrset;
 use crate::zone::{bitmap_for_block, sign_types_for, OwnerClass};
 use anyhow::{bail, Context, Result};
 
@@ -86,27 +86,18 @@ pub(crate) fn resign_nsec(zone: &mut InlineZone, diff: &mut SignedDiff, key: &So
             diff.push_delete(s.owner, types::T_RRSIG, s.ttl, s.rdata);
         }
     }
-    let mut new_sigs = Vec::new();
-    for key_mat in zone.plan.keys(&zone.keys, types::T_NSEC) {
-        let sig = sign_rrset(
-            &owner,
-            types::T_NSEC,
-            node.ttl,
-            &[&rdata],
-            key_mat,
-            zone.cfg.inception,
-            zone.cfg.expiration,
-        )?;
-        diff.push_add(owner.clone(), types::T_RRSIG, node.ttl, sig.clone());
-        new_sigs.push(StoredRrsig {
-            owner: owner.clone(),
-            type_covered: types::T_NSEC,
+    sign_queue::unqueue(zone, key, types::T_NSEC);
+    sign_queue::queue_rrset(
+        zone,
+        diff,
+        QueuedRrset {
+            key: key.clone(),
+            owner,
+            rtype: types::T_NSEC,
             ttl: node.ttl,
-            rdata: sig,
-        });
-    }
-    zone.store
-        .insert_rrsigs(key.clone(), types::T_NSEC, new_sigs)?;
+            rdatas: vec![rdata],
+        },
+    )?;
     Ok(())
 }
 
@@ -202,6 +193,7 @@ pub fn nsec_remove(zone: &mut InlineZone, diff: &mut SignedDiff, owner: &str) ->
             diff.push_delete(s.owner, types::T_RRSIG, s.ttl, s.rdata);
         }
     }
+    sign_queue::unqueue(zone, &key, types::T_NSEC);
 
     if zone.store.nsecs_is_empty()? {
         return Ok(());
@@ -239,7 +231,9 @@ pub fn resign_owner_data(zone: &mut InlineZone, diff: &mut SignedDiff, owner: &s
                     diff.push_delete(s.owner, types::T_RRSIG, s.ttl, s.rdata);
                 }
             }
+            sign_queue::unqueue(zone, &k, t);
         }
+        sign_queue::unqueue_owner_data(zone, &key);
         return Ok(());
     };
     let class = classify_owner(zone, &data);
@@ -257,15 +251,16 @@ pub fn resign_owner_data(zone: &mut InlineZone, diff: &mut SignedDiff, owner: &s
             }
         }
     }
+    sign_queue::unqueue_owner_data(zone, &key);
 
     for rtype in sign_types {
-        let members: Vec<&[u8]> = data
+        let rdatas: Vec<Vec<u8>> = data
             .records
             .iter()
             .filter(|r| r.rtype == rtype)
-            .map(|r| r.rdata.as_slice())
+            .map(|r| r.rdata.clone())
             .collect();
-        if members.is_empty() {
+        if rdatas.is_empty() {
             continue;
         }
         let ttl = data
@@ -275,26 +270,17 @@ pub fn resign_owner_data(zone: &mut InlineZone, diff: &mut SignedDiff, owner: &s
             .map(|r| r.ttl)
             .min()
             .unwrap_or(3600);
-        let mut new_sigs = Vec::new();
-        for key_mat in zone.plan.keys(&zone.keys, rtype) {
-            let sig = sign_rrset(
-                &owner,
+        sign_queue::queue_rrset(
+            zone,
+            diff,
+            QueuedRrset {
+                key: key.clone(),
+                owner: owner.clone(),
                 rtype,
                 ttl,
-                &members,
-                key_mat,
-                zone.cfg.inception,
-                zone.cfg.expiration,
-            )?;
-            diff.push_add(owner.clone(), types::T_RRSIG, ttl, sig.clone());
-            new_sigs.push(StoredRrsig {
-                owner: owner.clone(),
-                type_covered: rtype,
-                ttl,
-                rdata: sig,
-            });
-        }
-        zone.store.insert_rrsigs(key.clone(), rtype, new_sigs)?;
+                rdatas,
+            },
+        )?;
     }
     Ok(())
 }
@@ -310,6 +296,7 @@ pub fn nsec_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
     zone.store.clear_nsecs()?;
     zone.store
         .retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC && *t != types::T_NSEC3)?;
+    sign_queue::clear(zone);
 
     let mut keys: Vec<SortKey> = Vec::new();
     for (key, data) in zone.store.iter_data()? {
@@ -353,6 +340,7 @@ pub fn nsec_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
         let owner = owner_of(zone, &key)?;
         resign_owner_data(zone, &mut diff, &owner)?;
     }
+    sign_queue::flush_signatures(zone, &mut diff)?;
     Ok(diff)
 }
 

@@ -2,6 +2,7 @@
 
 use crate::crypto::DnssecKey;
 use crate::denial::nsec3::Nsec3Params;
+use crate::inline::sign_queue::{self, SignQueue};
 use crate::inline::store::{MemoryStore, RedbStore, ZoneStore};
 use crate::name::{encode_sort_key, SortKey};
 use crate::rr::types::RrType;
@@ -103,6 +104,8 @@ pub struct InlineZone {
     pub keys: Vec<DnssecKey>,
     pub plan: SigningPlan,
     pub store: Box<dyn ZoneStore>,
+    /// Deferred RRSIG work for batch-signed algorithms (and limit-1 passthrough).
+    pub(crate) sign_queue: SignQueue,
 }
 
 impl InlineZone {
@@ -142,6 +145,7 @@ impl InlineZone {
             keys,
             plan,
             store,
+            sign_queue: SignQueue::default(),
         })
     }
 
@@ -158,10 +162,12 @@ impl InlineZone {
     }
 
     pub fn commit_write(&mut self) -> Result<()> {
+        sign_queue::ensure_empty(self)?;
         self.store.commit_write()
     }
 
     pub fn abort_write(&mut self) {
+        sign_queue::clear(self);
         self.store.abort_write();
     }
 

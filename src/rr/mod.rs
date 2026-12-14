@@ -1,5 +1,6 @@
 //! Resource record types, owner blocks, TTL dictionary, type bitmaps.
 
+pub mod apl;
 mod bitmap;
 mod owner_block;
 mod ttl;

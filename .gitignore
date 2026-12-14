@@ -5,7 +5,27 @@
 *.signed.*
 /keys/
 /tmp/
+# Explicit: release PDFs / Markdown under tmp/release-reports/ (also covered by /tmp/).
+# Never commit release performance reports.
+/tmp/release-reports/
+*release-performance-compliance.pdf
+*release-performance-compliance.md
+*release-performance-compliance.html
 /spill/
+# Demo lab generated artefacts
+/demo/secrets/xfer.b64
+/demo/secrets/xfer.key
+/demo/secrets/xfer.private
+/demo/secrets/control.token
+/demo/secrets/hook.secret
+/demo/keys/
+/demo/tmp/
+/demo/.env
+**/__pycache__/
+*.pyc
+/demo/config/validator/trust-anchors/example.com.keys
+/demo/zones/alg18.example.signed
+/demo/zones/primary/*.jnl
 *.profraw
 *.profdata
 .cargo-ok

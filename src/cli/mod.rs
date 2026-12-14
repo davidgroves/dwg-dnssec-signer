@@ -2,7 +2,10 @@
 
 pub mod complete;
 pub mod ds;
+pub mod genzone;
 pub mod keygen;
+pub mod rollover;
+pub mod settime;
 pub mod sign;
 pub mod stats;
 pub mod verify;
@@ -84,6 +87,146 @@ pub enum Commands {
     Keygen(KeygenArgs),
     /// Print DS / CDS / CDNSKEY for a key
     Ds(DsArgs),
+    /// Set BIND Publish/Activate/Inactive/Delete times on a key
+    Settime(SettimeArgs),
+    /// DNSSEC key rollover orchestration (status / start / advance / ack)
+    Rollover(RolloverArgs),
+    /// Generate a synthetic com-like unsigned zone (SIMD emit)
+    Genzone(GenzoneArgs),
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct GenzoneArgs {
+    /// Number of delegation owners (excluding apex / glue)
+    #[arg(long, default_value_t = 10_000)]
+    pub owners: u64,
+
+    /// Fraction of owners that receive a DS (secure); ~0.025 matches sampled .com
+    #[arg(long = "secure-frac", default_value_t = 0.025)]
+    pub secure_frac: f64,
+
+    /// Zone apex (trailing dot optional)
+    #[arg(long, default_value = "example.")]
+    pub apex: String,
+
+    /// Output path for the unsigned zone file
+    #[arg(short = 'o', long)]
+    pub output: PathBuf,
+
+    /// Print timing / secure count to stderr
+    #[arg(long, default_value_t = false)]
+    pub progress: bool,
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct SettimeArgs {
+    /// Key base path (without .key/.private suffix)
+    #[arg(long)]
+    pub key: PathBuf,
+
+    /// Publish time (YYYYMMDDHHMMSS or unix)
+    #[arg(long)]
+    pub publish: Option<String>,
+
+    /// Activate time
+    #[arg(long)]
+    pub activate: Option<String>,
+
+    /// Inactive time (`none` to clear)
+    #[arg(long)]
+    pub inactive: Option<String>,
+
+    /// Delete time (`none` to clear)
+    #[arg(long)]
+    pub delete: Option<String>,
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct RolloverArgs {
+    /// Override "now" for timing gates (YYYYMMDDHHMMSS, unixtime, or relative to wall clock)
+    #[arg(long, global = true)]
+    pub now: Option<String>,
+
+    #[command(subcommand)]
+    pub cmd: RolloverCmd,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum RolloverCmd {
+    /// Show keys + active roll status as JSON
+    Status {
+        #[arg(long)]
+        zone: String,
+        #[arg(long)]
+        key_dir: PathBuf,
+    },
+    /// Show durable roll state only
+    Show {
+        #[arg(long)]
+        key_dir: PathBuf,
+    },
+    /// Start a rollover (writes timings + `.dwg-rollover.json`)
+    Start {
+        #[arg(long)]
+        zone: String,
+        #[arg(long)]
+        key_dir: PathBuf,
+        /// zsk_pre_publication | zsk_double_signature | ksk_double_ds | ksk_double_ksk | csk | algorithm | …
+        #[arg(long)]
+        method: Option<String>,
+        #[arg(long)]
+        successor: Option<PathBuf>,
+        #[arg(long)]
+        algorithm: Option<String>,
+        /// DNSKEY RRset TTL used for Ipublication / Iretire (seconds)
+        #[arg(long)]
+        timing_ttl_dnskey: Option<u32>,
+        /// Parent DS TTL estimate (seconds)
+        #[arg(long)]
+        timing_ttl_ds: Option<u32>,
+        /// Longest RRSIG validity used for Iretire (seconds)
+        #[arg(long)]
+        timing_signature_validity: Option<u32>,
+        /// Propagation delay to secondaries / anycast (seconds)
+        #[arg(long)]
+        timing_propagation_delay: Option<u32>,
+        /// Extra margin after publish before activation (seconds)
+        #[arg(long)]
+        timing_publish_safety: Option<u32>,
+        /// Extra margin after last signature before delete (seconds)
+        #[arg(long)]
+        timing_retire_safety: Option<u32>,
+        /// Optional parent registration delay when CDS is not used (seconds)
+        #[arg(long)]
+        timing_parent_registration_delay: Option<u32>,
+    },
+    /// Advance one phase when local gates pass
+    Advance {
+        #[arg(long)]
+        key_dir: PathBuf,
+        #[arg(long, default_value_t = 100)]
+        resign_percent: u8,
+        /// Break-glass: force the single next phase ignoring all gates (requires reason)
+        #[arg(long, value_name = "REASON")]
+        jfdi: Option<String>,
+    },
+    /// Acknowledge an external gate (parent_ds_seen, parent_ds_remove_seen, trust_anchor_seen)
+    Ack {
+        #[arg(long)]
+        key_dir: PathBuf,
+        #[arg(long)]
+        kind: String,
+    },
+    /// Abort the active rollover
+    Abort {
+        #[arg(long)]
+        key_dir: PathBuf,
+    },
+    /// Print suggested DS/CDS for the roll's new key(s)
+    Ds {
+        #[arg(long)]
+        key_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Parser)]

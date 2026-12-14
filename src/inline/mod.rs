@@ -3,24 +3,33 @@
 //! Ordered indexes via [`store::ZoneStore`] (memory or redb). ZONEMD is not
 //! supported on this path.
 
+pub mod acl;
 pub mod apply;
 pub mod bootstrap;
 pub mod catalog;
 pub mod classify;
 pub mod client;
 pub mod config;
+pub mod control;
 pub mod diff;
 pub mod dnsmsg;
 pub mod egress;
 pub mod ingress;
 pub mod journal;
+pub mod keys;
 pub mod loader;
+pub mod rollover_api;
 pub mod notify;
+pub mod parent_agent;
+pub mod parent_ds;
 pub mod nsec_incr;
 pub mod nsec3_incr;
 pub mod observe;
+pub mod publish;
+pub mod reload;
 pub mod resign;
 pub mod serve;
+pub mod sign_queue;
 pub mod state;
 pub mod store;
 pub mod tsig;
@@ -29,18 +38,30 @@ pub mod view;
 
 #[cfg(test)]
 mod oracle_tests;
+#[cfg(test)]
+mod mtl_tests;
 
-pub use apply::{apply_rr_delta, UnsignedDelta};
+pub use apply::{apply_rr_delta, ApplyOpts, UnsignedDelta};
 pub use bootstrap::bootstrap_from_zonefile;
 pub use catalog::{parse_members, CatalogMember};
 pub use config::{
-    load_file as load_config, ResolvedCatalog, ResolvedConfig, ResolvedTemplate, ResolvedZone,
+    load_file as load_config, PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedTemplate,
+    ResolvedZone,
 };
 pub use diff::{RrChange, SignedDiff};
+pub use ingress::RefreshOutcome;
 pub use journal::DiffJournal;
+pub use keys::{reload_keys, sync_apex_dnssec, ApexDnssecPolicy};
 pub use loader::serve_state_from_config;
-pub use resign::{resign_shard, ResignPolicy};
-pub use serve::{serve_tcp, ServeOptions, ServeState, ZoneRole, ZoneRuntime};
+pub use publish::{PublishPolicy, PublishedView};
+pub use reload::{
+    apply_cli_overrides, reload_from_context, spawn_sighup_watcher, BootDaemonSnapshot,
+    CliOverrides, ReloadContext, ReloadReport, SkipClass, SkippedChange,
+};
+pub use resign::{resign_shard, resign_shard_for_keyset, ResignPolicy};
+pub use serve::{
+    serve_tcp, RuntimeNotifyPeer, RuntimeUpstream, ServeOptions, ServeState, ZoneRole, ZoneRuntime,
+};
 pub use state::{DenialMode, InlineConfig, InlineZone};
 pub use store::{MemoryStore, RedbStore, ZoneStore};
 pub use verify_chain::{assert_matches_rebuild, verify_denial_chain};

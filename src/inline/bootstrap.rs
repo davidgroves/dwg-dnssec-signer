@@ -1,10 +1,10 @@
 //! Load an unsigned zonefile into an [`InlineZone`] and build denial chains.
 
+use crate::inline::keys::{sync_apex_dnssec, ApexDnssecPolicy};
 use crate::inline::nsec3_incr;
 use crate::inline::nsec_incr;
 use crate::inline::state::{InlineZone, OwnerData};
 use crate::rr::types;
-use crate::zone::scan::apex_dnssec_records;
 use crate::zonefile::{ZoneReader, ZoneReaderConfig};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
@@ -43,7 +43,14 @@ pub fn bootstrap_from_zonefile(
         zone.store.insert_data(key, entry)?;
     }
 
-    inject_apex_dnskeys(zone, now, dnskey_ttl)?;
+    sync_apex_dnssec(
+        zone,
+        now,
+        &ApexDnssecPolicy {
+            dnskey_ttl,
+            ..ApexDnssecPolicy::default()
+        },
+    )?;
 
     let apex_key = zone.apex_key()?;
     let Some(apex_data) = zone.store.get_data(&apex_key)? else {
@@ -61,31 +68,6 @@ pub fn bootstrap_from_zonefile(
         }
     }
     zone.commit_write()?;
-    Ok(())
-}
-
-fn inject_apex_dnskeys(zone: &mut InlineZone, now: i64, dnskey_ttl: u32) -> Result<()> {
-    let apex_key = zone.apex_key()?;
-    let mut entry = zone.store.get_data(&apex_key)?.unwrap_or_else(|| OwnerData {
-        owner: zone.cfg.apex.clone(),
-        records: Vec::new(),
-    });
-    entry
-        .records
-        .retain(|r| !matches!(r.rtype, types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY));
-    let extra = apex_dnssec_records(
-        &zone.cfg.apex,
-        &zone.keys,
-        now,
-        /*cds*/ false,
-        /*cdnskey*/ false,
-        dnskey_ttl,
-        dnskey_ttl,
-    )?;
-    for (rtype, ttl, rdata) in extra {
-        entry.upsert_rr(rtype, ttl, rdata);
-    }
-    zone.store.insert_data(apex_key, entry)?;
     Ok(())
 }
 

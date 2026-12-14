@@ -14,6 +14,7 @@ pub const T_AAAA: RrType = 28;
 pub const T_SRV: RrType = 33;
 pub const T_NAPTR: RrType = 35;
 pub const T_DNAME: RrType = 39;
+pub const T_APL: RrType = 42;
 pub const T_DS: RrType = 43;
 pub const T_SSHFP: RrType = 44;
 pub const T_RRSIG: RrType = 46;
@@ -70,6 +71,7 @@ pub fn rr_type_from_str(s: &str) -> Option<RrType> {
         "SRV" => T_SRV,
         "NAPTR" => T_NAPTR,
         "DNAME" => T_DNAME,
+        "APL" => T_APL,
         "DS" => T_DS,
         "SSHFP" => T_SSHFP,
         "RRSIG" => T_RRSIG,
@@ -109,6 +111,7 @@ pub fn rr_type_to_str(t: RrType) -> String {
         T_SRV => "SRV".into(),
         T_NAPTR => "NAPTR".into(),
         T_DNAME => "DNAME".into(),
+        T_APL => "APL".into(),
         T_DS => "DS".into(),
         T_SSHFP => "SSHFP".into(),
         T_RRSIG => "RRSIG".into(),

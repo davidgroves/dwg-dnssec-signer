@@ -18,6 +18,8 @@ mod sigs;
 mod store;
 mod text;
 
+pub use sigs::{verify_sig, DnskeyInfo};
+
 use crate::mem::MemoryBudget;
 use crate::name::encode_sort_key;
 use crate::sort::{merge_runs_bounded, SortArena};

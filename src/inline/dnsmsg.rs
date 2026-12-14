@@ -1,7 +1,11 @@
 //! Minimal DNS message codec for TCP AXFR / UPDATE (no compression on output).
+//!
+//! On input, domain names in RDATA are expanded to uncompressed wire form so
+//! BIND (and other servers) that use message compression in SOA/NS/etc. work.
 
 use crate::inline::view::WireRr;
 use crate::name::wire::to_wire_name;
+use crate::rr::types;
 use anyhow::{bail, ensure, Context, Result};
 
 pub const CLASS_IN: u16 = 1;
@@ -177,7 +181,7 @@ fn read_rr(buf: &[u8], i: usize) -> Result<(ParsedRr, usize)> {
     let rdlen = u16::from_be_bytes([buf[j + 8], buf[j + 9]]) as usize;
     j += 10;
     ensure!(j + rdlen <= buf.len(), "RDATA truncated");
-    let rdata = buf[j..j + rdlen].to_vec();
+    let rdata = expand_rdata(buf, rtype, j, rdlen)?;
     j += rdlen;
     Ok((
         ParsedRr {
@@ -189,6 +193,59 @@ fn read_rr(buf: &[u8], i: usize) -> Result<(ParsedRr, usize)> {
         },
         j,
     ))
+}
+
+/// Expand compression pointers in name-bearing RDATA to uncompressed wire names.
+fn expand_rdata(buf: &[u8], rtype: u16, rdstart: usize, rdlen: usize) -> Result<Vec<u8>> {
+    let end = rdstart + rdlen;
+    match rtype {
+        types::T_NS | types::T_CNAME | types::T_PTR | types::T_DNAME => {
+            let (wire, pos) = name_to_uncompressed_wire(buf, rdstart)?;
+            ensure!(pos <= end, "name past RDATA");
+            Ok(wire)
+        }
+        types::T_MX => {
+            ensure!(rdstart + 2 <= end, "short MX");
+            let mut out = buf[rdstart..rdstart + 2].to_vec();
+            let (wire, pos) = name_to_uncompressed_wire(buf, rdstart + 2)?;
+            ensure!(pos <= end, "MX name past RDATA");
+            out.extend_from_slice(&wire);
+            Ok(out)
+        }
+        types::T_SRV => {
+            ensure!(rdstart + 6 <= end, "short SRV");
+            let mut out = buf[rdstart..rdstart + 6].to_vec();
+            let (wire, pos) = name_to_uncompressed_wire(buf, rdstart + 6)?;
+            ensure!(pos <= end, "SRV name past RDATA");
+            out.extend_from_slice(&wire);
+            Ok(out)
+        }
+        types::T_SOA => {
+            let (mname, after_m) = name_to_uncompressed_wire(buf, rdstart)?;
+            let (rname, after_r) = name_to_uncompressed_wire(buf, after_m)?;
+            ensure!(after_r + 20 <= end, "short SOA timers");
+            let mut out = mname;
+            out.extend_from_slice(&rname);
+            out.extend_from_slice(&buf[after_r..after_r + 20]);
+            Ok(out)
+        }
+        types::T_NSEC => {
+            let (next, after) = name_to_uncompressed_wire(buf, rdstart)?;
+            ensure!(after <= end, "NSEC next past RDATA");
+            let mut out = next;
+            out.extend_from_slice(&buf[after..end]);
+            Ok(out)
+        }
+        _ => Ok(buf[rdstart..end].to_vec()),
+    }
+}
+
+/// Decode a (possibly compressed) name at `i` into uncompressed wire bytes.
+/// Returns `(wire, next_offset)` where `next_offset` is past this name occurrence
+/// in the message (2 bytes if it was a pointer).
+fn name_to_uncompressed_wire(buf: &[u8], i: usize) -> Result<(Vec<u8>, usize)> {
+    let (name, end) = read_name(buf, i)?;
+    Ok((to_wire_name(&name)?, end))
 }
 
 pub fn encode_rr(rr: &WireRr) -> Result<Vec<u8>> {
@@ -248,6 +305,8 @@ pub fn build_error(id: u16, opcode: u8, rcode: u8, question: Option<&Question>) 
     build_response(id, opcode, rcode, question, &[])
 }
 
+const AXFR_MSG_MAX: usize = 12_000;
+
 /// AXFR: SOA + `rest` (no SOA) + SOA, split across TCP DNS messages.
 pub fn axfr_messages(
     id: u16,
@@ -255,50 +314,88 @@ pub fn axfr_messages(
     soa: &WireRr,
     rest: &[WireRr],
 ) -> Result<Vec<Vec<u8>>> {
-    const MAX: usize = 12_000;
-    let mut msgs = Vec::new();
-    let mut batch = vec![soa.clone()];
-    let mut size = encode_rr(soa)?.len();
-
+    let mut out = Vec::new();
+    let mut batcher = AxfrBatcher::new(id, question, soa)?;
     for rr in rest {
-        let enc = encode_rr(rr)?;
-        if size + enc.len() > MAX && batch.len() > 1 {
-            msgs.push(build_response(
-                id,
-                OPCODE_QUERY,
-                RCODE_NOERROR,
-                Some(question),
-                &batch,
-            )?);
-            batch.clear();
-            size = 0;
+        if let Some(msg) = batcher.push(rr)? {
+            out.push(msg);
         }
-        size += enc.len();
-        batch.push(rr.clone());
     }
-    let enc = encode_rr(soa)?;
-    if size + enc.len() > MAX && !batch.is_empty() {
-        msgs.push(build_response(
-            id,
-            OPCODE_QUERY,
-            RCODE_NOERROR,
-            Some(question),
-            &batch,
-        )?);
-        batch.clear();
-    }
-    batch.push(soa.clone());
-    msgs.push(build_response(
-        id,
-        OPCODE_QUERY,
-        RCODE_NOERROR,
-        Some(question),
-        &batch,
-    )?);
-    if msgs.is_empty() {
+    out.extend(batcher.finish()?);
+    if out.is_empty() {
         bail!("empty AXFR");
     }
-    Ok(msgs)
+    Ok(out)
+}
+
+/// Incremental AXFR message builder (streaming; does not require a full RR vec).
+pub struct AxfrBatcher<'a> {
+    id: u16,
+    question: &'a Question,
+    soa: &'a WireRr,
+    batch: Vec<WireRr>,
+    size: usize,
+    started: bool,
+}
+
+impl<'a> AxfrBatcher<'a> {
+    pub fn new(id: u16, question: &'a Question, soa: &'a WireRr) -> Result<Self> {
+        let size = encode_rr(soa)?.len();
+        Ok(Self {
+            id,
+            question,
+            soa,
+            batch: vec![soa.clone()],
+            size,
+            started: true,
+        })
+    }
+
+    /// Push one non-SOA RR. Returns a completed TCP DNS message when a batch fills.
+    pub fn push(&mut self, rr: &WireRr) -> Result<Option<Vec<u8>>> {
+        let enc = encode_rr(rr)?;
+        let mut flushed = None;
+        if self.size + enc.len() > AXFR_MSG_MAX && self.batch.len() > 1 {
+            flushed = Some(build_response(
+                self.id,
+                OPCODE_QUERY,
+                RCODE_NOERROR,
+                Some(self.question),
+                &self.batch,
+            )?);
+            self.batch.clear();
+            self.size = 0;
+        }
+        self.size += enc.len();
+        self.batch.push(rr.clone());
+        Ok(flushed)
+    }
+
+    /// Emit trailing SOA and any remaining batch.
+    pub fn finish(mut self) -> Result<Vec<Vec<u8>>> {
+        let mut msgs = Vec::new();
+        let enc = encode_rr(self.soa)?;
+        if self.size + enc.len() > AXFR_MSG_MAX && !self.batch.is_empty() {
+            msgs.push(build_response(
+                self.id,
+                OPCODE_QUERY,
+                RCODE_NOERROR,
+                Some(self.question),
+                &self.batch,
+            )?);
+            self.batch.clear();
+        }
+        self.batch.push(self.soa.clone());
+        msgs.push(build_response(
+            self.id,
+            OPCODE_QUERY,
+            RCODE_NOERROR,
+            Some(self.question),
+            &self.batch,
+        )?);
+        let _ = self.started;
+        Ok(msgs)
+    }
 }
 
 /// RFC 1995 IXFR answer: new SOA, then per-diff (old SOA, deletes, new SOA, adds), final new SOA.
@@ -384,6 +481,7 @@ pub fn ixfr_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inline::client::soa_serial_from_rdata;
 
     #[test]
     fn round_trip_question() {
@@ -397,5 +495,43 @@ mod tests {
         assert_eq!(p.id, 0x1234);
         assert_eq!(p.questions[0].name, "example.com.");
         assert_eq!(p.questions[0].qtype, QTYPE_AXFR);
+    }
+
+    #[test]
+    fn expands_compressed_soa_rdata() {
+        // Hand-built answer: question example.com. + SOA with MNAME/RNAME
+        // compressed to the QNAME (offset 12).
+        let mut msg = Vec::new();
+        msg.extend_from_slice(&0xabcd_u16.to_be_bytes()); // id
+        msg.extend_from_slice(&0x8400_u16.to_be_bytes()); // QR AA
+        msg.extend_from_slice(&1u16.to_be_bytes()); // qd
+        msg.extend_from_slice(&1u16.to_be_bytes()); // an
+        msg.extend_from_slice(&0u16.to_be_bytes());
+        msg.extend_from_slice(&0u16.to_be_bytes());
+        // QNAME example.com.
+        msg.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
+        msg.extend_from_slice(&types::T_SOA.to_be_bytes());
+        msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+        // owner pointer to QNAME
+        msg.extend_from_slice(&[0xc0, 0x0c]);
+        msg.extend_from_slice(&types::T_SOA.to_be_bytes());
+        msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+        msg.extend_from_slice(&3600u32.to_be_bytes());
+        // RDATA: ptr, ptr, serial=42, rest timers
+        let mut rdata = vec![0xc0, 0x0c, 0xc0, 0x0c];
+        rdata.extend_from_slice(&42u32.to_be_bytes());
+        rdata.extend_from_slice(&7200u32.to_be_bytes());
+        rdata.extend_from_slice(&3600u32.to_be_bytes());
+        rdata.extend_from_slice(&1_209_600u32.to_be_bytes());
+        rdata.extend_from_slice(&3600u32.to_be_bytes());
+        msg.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        msg.extend_from_slice(&rdata);
+
+        let p = parse_message(&msg).unwrap();
+        let soa = &p.answers[0];
+        assert_eq!(soa.rtype, types::T_SOA);
+        assert_eq!(soa_serial_from_rdata(&soa.rdata).unwrap(), 42);
+        // Uncompressed: example.com. + example.com. + 20 bytes
+        assert_eq!(soa.rdata.len(), 13 + 13 + 20);
     }
 }

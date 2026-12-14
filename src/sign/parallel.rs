@@ -7,11 +7,11 @@
 
 use crate::crypto::DnssecKey;
 use crate::rr::types::{rdata_has_dname, RrType, T_RRSIG, T_TXT};
-use crate::sign::rrsig::{rrsig_to_presentation, sign_rrset};
+use crate::sign::rrsig::{rrsig_to_presentation, sign_rrset, sign_rrsets_with_key, RrsetSignRequest};
 use anyhow::{ensure, Result};
 use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError};
 use rayon::prelude::*;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::mem::size_of;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -87,8 +87,8 @@ impl SignTask {
             bytes.saturating_add(self.owner.len() + 2 + 10 + rd.len())
         });
         // RSA signatures are modulus-sized; DNSKEY also includes the
-        // exponent. Other algorithms have a fixed registry length.
-        let sig = match key.algorithm.signature_len() {
+        // exponent. MTL signatures are variable; charge the batch max.
+        let sig = match key.algorithm.max_signature_len() {
             0 => key.public_key.len(),
             n => n,
         };
@@ -220,39 +220,7 @@ fn complete(mut job: SignJob) -> Result<CompletedJob> {
     } else {
         job.unsigned.iter_mut().try_for_each(render)?;
     }
-    let sign_one = |t: &SignTask| -> Result<WireRr> {
-        let refs: Vec<&[u8]> = t.rdatas.iter().map(Vec::as_slice).collect();
-        let rdata = sign_rrset(
-            &t.owner,
-            t.rtype,
-            t.ttl,
-            &refs,
-            &t.key,
-            t.inception,
-            t.expiration,
-        )?;
-        let prefix = 18 + crate::name::wire::to_wire_name(&t.key.name)?.len();
-        let expected = t.key.algorithm.signature_len();
-        ensure!(
-            rdata.len() > prefix && (expected == 0 || rdata.len() - prefix == expected),
-            "missing or incorrect length signature for {} type {}",
-            t.owner,
-            t.rtype
-        );
-        let line = rrsig_to_presentation(&t.owner, t.ttl, &rdata)?;
-        Ok(WireRr {
-            owner: t.owner.clone(),
-            ttl: t.ttl,
-            rtype: T_RRSIG,
-            rdata,
-            line,
-        })
-    };
-    let rrsigs: Vec<_> = if job.tasks.len() >= 8 {
-        job.tasks.par_iter().map(sign_one).collect::<Result<_>>()?
-    } else {
-        job.tasks.iter().map(sign_one).collect::<Result<_>>()?
-    };
+    let rrsigs = sign_tasks(&job.tasks)?;
     ensure!(rrsigs.len() == signatures, "missing RRSIGs");
     Ok(CompletedJob {
         seq: job.seq,
@@ -261,6 +229,109 @@ fn complete(mut job: SignJob) -> Result<CompletedJob> {
         rrsigs,
         est_bytes: job.est_bytes,
     })
+}
+
+fn wire_from_task(task: &SignTask, rdata: Vec<u8>) -> Result<WireRr> {
+    let prefix = 18 + crate::name::wire::to_wire_name(&task.key.name)?.len();
+    let expected = task.key.algorithm.signature_len();
+    ensure!(
+        rdata.len() > prefix && (expected == 0 || rdata.len() - prefix == expected),
+        "missing or incorrect length signature for {} type {}",
+        task.owner,
+        task.rtype
+    );
+    let line = rrsig_to_presentation(&task.owner, task.ttl, &rdata)?;
+    Ok(WireRr {
+        owner: task.owner.clone(),
+        ttl: task.ttl,
+        rtype: T_RRSIG,
+        rdata,
+        line,
+    })
+}
+
+fn sign_one_task(t: &SignTask) -> Result<WireRr> {
+    let refs: Vec<&[u8]> = t.rdatas.iter().map(Vec::as_slice).collect();
+    let rdata = sign_rrset(
+        &t.owner,
+        t.rtype,
+        t.ttl,
+        &refs,
+        &t.key,
+        t.inception,
+        t.expiration,
+    )?;
+    wire_from_task(t, rdata)
+}
+
+/// Conventional keys sign in parallel per task; batch-signed keys (MTL) group by key.
+fn sign_tasks(tasks: &[SignTask]) -> Result<Vec<WireRr>> {
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !tasks.iter().any(|t| t.key.algorithm.is_batch_signed()) {
+        return if tasks.len() >= 8 {
+            tasks.par_iter().map(sign_one_task).collect()
+        } else {
+            tasks.iter().map(sign_one_task).collect()
+        };
+    }
+
+    // Preserve task order. Batch-signed keys share one ladder per distinct key.
+    let mut out: Vec<Option<WireRr>> = vec![None; tasks.len()];
+    let mut conventional: Vec<usize> = Vec::new();
+    let mut by_key: BTreeMap<(u8, u16), Vec<usize>> = BTreeMap::new();
+    for (i, t) in tasks.iter().enumerate() {
+        if t.key.algorithm.is_batch_signed() {
+            by_key
+                .entry((t.key.algorithm.number(), t.key.key_tag))
+                .or_default()
+                .push(i);
+        } else {
+            conventional.push(i);
+        }
+    }
+    if conventional.len() >= 8 {
+        let signed: Vec<(usize, WireRr)> = conventional
+            .par_iter()
+            .map(|&i| Ok((i, sign_one_task(&tasks[i])?)))
+            .collect::<Result<_>>()?;
+        for (i, rr) in signed {
+            out[i] = Some(rr);
+        }
+    } else {
+        for i in conventional {
+            out[i] = Some(sign_one_task(&tasks[i])?);
+        }
+    }
+    for indexes in by_key.values() {
+        let key = &tasks[indexes[0]].key;
+        // Hold RDATA slices for the batch lifetime.
+        let rdata_lists: Vec<Vec<&[u8]>> = indexes
+            .iter()
+            .map(|&i| tasks[i].rdatas.iter().map(Vec::as_slice).collect())
+            .collect();
+        let requests: Vec<RrsetSignRequest<'_>> = indexes
+            .iter()
+            .zip(&rdata_lists)
+            .map(|(&i, rdatas)| RrsetSignRequest {
+                owner: &tasks[i].owner,
+                rtype: tasks[i].rtype,
+                original_ttl: tasks[i].ttl,
+                rdata_list: rdatas.as_slice(),
+                inception: tasks[i].inception,
+                expiration: tasks[i].expiration,
+            })
+            .collect();
+        let signed = sign_rrsets_with_key(key, &requests)?;
+        for (&i, rdata) in indexes.iter().zip(signed) {
+            out[i] = Some(wire_from_task(&tasks[i], rdata)?);
+        }
+    }
+    out.into_iter()
+        .enumerate()
+        .map(|(i, rr)| rr.ok_or_else(|| anyhow::anyhow!("missing RRSIG for task {i}")))
+        .collect()
 }
 
 struct Workers {

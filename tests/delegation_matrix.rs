@@ -8,7 +8,7 @@
 //!
 //! 1. our own `verify` subcommand (independent re-derivation of the chain),
 //! 2. a hand-written expectation table of NSEC/NSEC3 owners + bitmaps,
-//! 3. BIND `dnssec-verify` when installed.
+//! 3. ISC BIND 9.21 container `dnssec-verify -z` (always; requires Docker/Podman).
 //!
 //! Negative tests then corrupt good output and require `verify` to notice.
 
@@ -19,6 +19,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use tempfile::tempdir;
+
+#[path = "inline_common/bind_container.rs"]
+#[allow(dead_code)] // shared helper; this suite only needs verify
+mod bind_container;
 
 const ZONE: &str = "example.com.";
 const DS_A: &str = "DS 12345 13 2 AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899";
@@ -395,20 +399,22 @@ fn assert_verify_ok(path: &Path, what: &str) {
 }
 
 fn bind_verify(path: &Path, what: &str) {
-    let Ok(out) = StdCommand::new("dnssec-verify")
-        .args(["-z", "-o", "example.com"])
-        .arg(path)
-        .output()
-    else {
-        eprintln!("skipping BIND dnssec-verify: not installed");
+    let Some(tools) = bind_container::bind_tools() else {
+        // Soft-skip only when the operator asked; otherwise this suite always
+        // needs the ISC BIND 9.21 image so dnssec-verify is present.
+        let skip = matches!(
+            std::env::var("DWG_SKIP_BIND_CONTAINER").as_deref(),
+            Ok("1") | Ok("true") | Ok("yes")
+        );
+        assert!(
+            skip,
+            "delegation_matrix requires ISC BIND 9.21 container \
+             (docker/podman + internetsystemsconsortium/bind9:9.21); \
+             set DWG_SKIP_BIND_CONTAINER=1 to skip intentionally [{what}]"
+        );
         return;
     };
-    assert!(
-        out.status.success(),
-        "dnssec-verify rejected [{what}]:\n{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    bind_container::bind_verify_zonefile(tools, ZONE, path);
 }
 
 /// Independent ZONEMD check via dnspython (skipped when not installed).

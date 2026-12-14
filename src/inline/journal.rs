@@ -51,6 +51,14 @@ impl DiffJournal {
         self.capacity
     }
 
+    /// Update capacity without wiping history; trims oldest entries if over the new cap.
+    pub fn set_capacity(&mut self, capacity: usize) {
+        self.capacity = capacity.max(1);
+        while self.entries.len() > self.capacity {
+            self.entries.pop_front();
+        }
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
     }

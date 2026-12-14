@@ -3,12 +3,20 @@
 set -euo pipefail
 umask 077
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ZONE_FILE="${ZONE_FILE:-$ROOT/comzone/com.txt}"
+# Prefer zones/com.unsigned (release snapshot); fall back to comzone/com.txt.
+if [[ -z "${ZONE_FILE:-}" ]]; then
+  if [[ -f "$ROOT/zones/com.unsigned" ]]; then
+    ZONE_FILE="$ROOT/zones/com.unsigned"
+  else
+    ZONE_FILE="$ROOT/comzone/com.txt"
+  fi
+fi
 OUT_DIR="${OUT_DIR:-$ROOT/tmp/bench}"
 
 usage() {
   echo "usage: $0 [--progress-lines|--tui|--quiet]"
-  echo "  ZONE_FILE: .com snapshot; OUT_DIR: parent for new run (allow 4x input bytes free)"
+  echo "  ZONE_FILE: .com snapshot (default zones/com.unsigned, else comzone/com.txt)"
+  echo "  OUT_DIR: parent for new run (allow 4x input bytes free)"
   echo "  Fixed: alg 13 CSK, NSEC3 opt-out, 16 threads, 8 GiB peak RSS"
 }
 

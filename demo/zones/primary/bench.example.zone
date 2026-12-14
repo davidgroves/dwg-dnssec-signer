@@ -1,0 +1,12 @@
+$TTL 3600
+@	IN SOA	ns.bench.example. admin.bench.example. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.bench.example.
+ns	A	192.0.2.53
+; Stub for casual compose. Replace with ~100k owners via:
+;   ./demo/scripts/bench-00-genzone.sh

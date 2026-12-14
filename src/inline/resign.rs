@@ -11,11 +11,13 @@ use crate::inline::nsec_incr;
 use crate::inline::state::{InlineZone, StoredRrsig};
 use crate::name::SortKey;
 use crate::rr::types::{self, RrType};
-use crate::sign::rrsig::{rrsig_expiration, sign_rrset};
+use crate::inline::sign_queue::{self, QueuedRrset};
+use crate::sign::rrsig::{rrsig_algorithm, rrsig_expiration, rrsig_key_tag};
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeSet;
 
 /// Per-zone resign policy (from TOML `signing.*` / daemon defaults).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResignPolicy {
     pub enabled: bool,
     /// Seconds between resign ticks for this zone.
@@ -80,11 +82,15 @@ fn refresh_signing_clock(zone: &mut InlineZone, now: i64, policy: &ResignPolicy)
 }
 
 /// Run one sharded resign pass. Returns a signed diff when anything was resigned.
+///
+/// When `bump_serial` is false (periodic publish), RRSIG refreshes accumulate without
+/// advancing SOA; the publish tick bumps once.
 pub fn resign_shard(
     zone: &mut InlineZone,
     policy: &ResignPolicy,
     cursor: &mut Option<(SortKey, RrType)>,
     now: i64,
+    bump_serial: bool,
 ) -> Result<(Option<SignedDiff>, ResignTickStats)> {
     if !policy.enabled || policy.examine_budget == 0 {
         return Ok((None, ResignTickStats::default()));
@@ -132,7 +138,11 @@ pub fn resign_shard(
     }
 
     let from = zone.soa_serial();
-    let to = from.wrapping_add(1);
+    let to = if bump_serial {
+        from.wrapping_add(1)
+    } else {
+        from
+    };
     let mut diff = SignedDiff {
         from_serial: from,
         to_serial: to,
@@ -141,12 +151,17 @@ pub fn resign_shard(
 
     zone.begin_write()?;
     match (|| -> Result<()> {
-        bump_soa_serial(zone, &mut diff, to)?;
+        if bump_serial {
+            bump_soa_serial(zone, &mut diff, to)?;
+        }
         for (key, rtype) in &to_resign {
             resign_one(zone, &mut diff, key, *rtype)?;
             stats.resigned += 1;
         }
-        zone.set_soa_serial(to)?;
+        sign_queue::flush_signatures(zone, &mut diff)?;
+        if bump_serial {
+            zone.set_soa_serial(to)?;
+        }
         Ok(())
     })() {
         Ok(()) => zone.commit_write()?,
@@ -201,6 +216,113 @@ fn nsec3_hash_for_owner(zone: &InlineZone, owner: &str) -> Result<[u8; 20]> {
     crate::denial::nsec3::hash::nsec3_hash_owner(owner, &p.salt, p.iterations)
 }
 
+/// Budgeted sweep that resigns RRsets whose RRSIG key tags/algs do not match
+/// the current [`SigningPlan`] signer set (rollover key-set handoff).
+pub fn resign_shard_for_keyset(
+    zone: &mut InlineZone,
+    cursor: &mut Option<(SortKey, RrType)>,
+    examine_budget: usize,
+    resign_limit: usize,
+    now: i64,
+    bump_serial: bool,
+) -> Result<(Option<SignedDiff>, crate::inline::keys::KeysetSweepStats)> {
+    use crate::inline::keys::KeysetSweepStats;
+    if examine_budget == 0 {
+        return Ok((None, KeysetSweepStats::default()));
+    }
+    // Keep signature validity window coherent with wall clock.
+    zone.cfg.inception = now.saturating_sub(3600) as u32;
+    zone.cfg.expiration = (now + 14 * 86400) as u32;
+
+    let mut stats = KeysetSweepStats::default();
+    let mut to_resign: Vec<(SortKey, RrType)> = Vec::new();
+    let start_cursor = cursor.clone();
+    let mut last_seen: Option<(SortKey, RrType)> = None;
+
+    zone.store.for_each_rrsig_from(cursor.as_ref(), &mut |k, sigs| {
+        stats.examined += 1;
+        last_seen = Some(k.clone());
+        if rrset_signer_mismatch(zone, sigs, k.1)? {
+            stats.mismatched += 1;
+            to_resign.push(k.clone());
+        }
+        Ok(stats.examined < examine_budget && to_resign.len() < resign_limit)
+    })?;
+
+    if stats.examined < examine_budget && to_resign.len() < resign_limit {
+        let stop = start_cursor.clone();
+        zone.store.for_each_rrsig_from(None, &mut |k, sigs| {
+            if let Some(ref s) = stop {
+                if k == s {
+                    return Ok(false);
+                }
+            }
+            stats.examined += 1;
+            last_seen = Some(k.clone());
+            if rrset_signer_mismatch(zone, sigs, k.1)? {
+                stats.mismatched += 1;
+                to_resign.push(k.clone());
+            }
+            Ok(stats.examined < examine_budget && to_resign.len() < resign_limit)
+        })?;
+    }
+
+    *cursor = last_seen.or_else(|| start_cursor.clone());
+
+    if to_resign.is_empty() {
+        return Ok((None, stats));
+    }
+
+    let from = zone.soa_serial();
+    let to = if bump_serial {
+        from.wrapping_add(1)
+    } else {
+        from
+    };
+    let mut diff = SignedDiff {
+        from_serial: from,
+        to_serial: to,
+        changes: Vec::new(),
+    };
+
+    zone.begin_write()?;
+    match (|| -> Result<()> {
+        if bump_serial {
+            bump_soa_serial(zone, &mut diff, to)?;
+        }
+        for (key, rtype) in &to_resign {
+            resign_one(zone, &mut diff, key, *rtype)?;
+            stats.resigned += 1;
+        }
+        sign_queue::flush_signatures(zone, &mut diff)?;
+        if bump_serial {
+            zone.set_soa_serial(to)?;
+        }
+        Ok(())
+    })() {
+        Ok(()) => zone.commit_write()?,
+        Err(e) => {
+            zone.abort_write();
+            return Err(e);
+        }
+    }
+
+    Ok((Some(diff), stats))
+}
+
+fn rrset_signer_mismatch(zone: &InlineZone, sigs: &[StoredRrsig], rtype: RrType) -> Result<bool> {
+    let expected: BTreeSet<(u8, u16)> = zone
+        .plan
+        .keys(&zone.keys, rtype)
+        .map(|k| (k.algorithm.number(), k.key_tag))
+        .collect();
+    let mut actual = BTreeSet::new();
+    for s in sigs {
+        actual.insert((rrsig_algorithm(&s.rdata)?, rrsig_key_tag(&s.rdata)?));
+    }
+    Ok(actual != expected)
+}
+
 fn resign_data_rrset(
     zone: &mut InlineZone,
     diff: &mut SignedDiff,
@@ -217,13 +339,14 @@ fn resign_data_rrset(
             diff.push_delete(s.owner, types::T_RRSIG, s.ttl, s.rdata);
         }
     }
-    let members: Vec<&[u8]> = data
+    sign_queue::unqueue(zone, key, rtype);
+    let rdatas: Vec<Vec<u8>> = data
         .records
         .iter()
         .filter(|r| r.rtype == rtype)
-        .map(|r| r.rdata.as_slice())
+        .map(|r| r.rdata.clone())
         .collect();
-    if members.is_empty() {
+    if rdatas.is_empty() {
         return Ok(());
     }
     let ttl = data
@@ -233,26 +356,17 @@ fn resign_data_rrset(
         .map(|r| r.ttl)
         .min()
         .unwrap_or(3600);
-    let mut new_sigs = Vec::new();
-    for key_mat in zone.plan.keys(&zone.keys, rtype) {
-        let sig = sign_rrset(
-            &owner,
+    sign_queue::queue_rrset(
+        zone,
+        diff,
+        QueuedRrset {
+            key: key.clone(),
+            owner,
             rtype,
             ttl,
-            &members,
-            key_mat,
-            zone.cfg.inception,
-            zone.cfg.expiration,
-        )?;
-        diff.push_add(owner.clone(), types::T_RRSIG, ttl, sig.clone());
-        new_sigs.push(StoredRrsig {
-            owner: owner.clone(),
-            type_covered: rtype,
-            ttl,
-            rdata: sig,
-        });
-    }
-    zone.store.insert_rrsigs(key.clone(), rtype, new_sigs)?;
+            rdatas,
+        },
+    )?;
     Ok(())
 }
 
@@ -325,7 +439,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             resign_limit: 1000,
         };
         let mut cursor = None;
-        let (diff, stats) = resign_shard(&mut zone, &policy, &mut cursor, now).unwrap();
+        let (diff, stats) = resign_shard(&mut zone, &policy, &mut cursor, now, true).unwrap();
         assert!(diff.is_some(), "expected resign diff");
         assert!(stats.resigned > 0);
         assert_eq!(zone.soa_serial(), 2);
@@ -354,11 +468,11 @@ ns.example.com. 3600 IN A 192.0.2.1
             ..ResignPolicy::default()
         };
         let mut cursor = None;
-        let (_d1, s1) = resign_shard(&mut zone, &policy, &mut cursor, now).unwrap();
+        let (_d1, s1) = resign_shard(&mut zone, &policy, &mut cursor, now, true).unwrap();
         assert_eq!(s1.examined, 1);
         assert!(cursor.is_some());
         let cur1 = cursor.clone();
-        let (_d2, s2) = resign_shard(&mut zone, &policy, &mut cursor, now).unwrap();
+        let (_d2, s2) = resign_shard(&mut zone, &policy, &mut cursor, now, true).unwrap();
         assert_eq!(s2.examined, 1);
         // Cursor should advance (or wrap).
         assert!(cursor != cur1 || s2.wrapped);

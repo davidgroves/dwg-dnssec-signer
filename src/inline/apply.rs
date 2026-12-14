@@ -71,24 +71,50 @@ impl UnsignedDelta {
     }
 }
 
+/// Options for [`apply_rr_delta_with`].
+#[derive(Clone, Copy, Debug)]
+pub struct ApplyOpts {
+    /// When true (default), bump SOA serial by 1 and include SOA in the diff.
+    pub bump_serial: bool,
+    /// Reject batches larger than this (UPDATE hot path). `None` = unlimited (ingress).
+    pub max_batch: Option<usize>,
+}
+
+impl Default for ApplyOpts {
+    fn default() -> Self {
+        Self {
+            bump_serial: true,
+            max_batch: Some(256),
+        }
+    }
+}
+
 /// Apply a small batch of unsigned RR changes. Bumps SOA serial by 1.
 ///
 /// ZONEMD is not updated (unsupported on the inline hot path).
 pub fn apply_rr_delta(zone: &mut InlineZone, deltas: &[UnsignedDelta]) -> Result<SignedDiff> {
-    apply_rr_delta_limited(zone, deltas, Some(256))
+    apply_rr_delta_with(zone, deltas, ApplyOpts::default())
 }
 
 /// Same as [`apply_rr_delta`] but allows large IXFR batches from upstream.
 pub fn apply_rr_delta_ingress(zone: &mut InlineZone, deltas: &[UnsignedDelta]) -> Result<SignedDiff> {
-    apply_rr_delta_limited(zone, deltas, None)
+    apply_rr_delta_with(
+        zone,
+        deltas,
+        ApplyOpts {
+            bump_serial: true,
+            max_batch: None,
+        },
+    )
 }
 
-fn apply_rr_delta_limited(
+/// Apply unsigned RR changes with explicit serial-bump / batch options.
+pub fn apply_rr_delta_with(
     zone: &mut InlineZone,
     deltas: &[UnsignedDelta],
-    max_batch: Option<usize>,
+    opts: ApplyOpts,
 ) -> Result<SignedDiff> {
-    if let Some(max) = max_batch {
+    if let Some(max) = opts.max_batch {
         if deltas.len() > max {
             bail!(
                 "inline hot path rejects batches larger than {max} RR changes (got {}); use full resign",
@@ -98,7 +124,7 @@ fn apply_rr_delta_limited(
     }
 
     zone.begin_write()?;
-    match apply_rr_delta_inner(zone, deltas, max_batch) {
+    match apply_rr_delta_inner(zone, deltas, opts) {
         Ok(diff) => {
             zone.commit_write()?;
             Ok(diff)
@@ -113,7 +139,7 @@ fn apply_rr_delta_limited(
 fn apply_rr_delta_inner(
     zone: &mut InlineZone,
     deltas: &[UnsignedDelta],
-    _max_batch: Option<usize>,
+    opts: ApplyOpts,
 ) -> Result<SignedDiff> {
     let need_full_denial = deltas.iter().any(|d| {
         (d.rtype == types::T_NS || d.rtype == types::T_DNAME || d.delete_name)
@@ -121,7 +147,11 @@ fn apply_rr_delta_inner(
     });
 
     let from = zone.soa_serial();
-    let to = from.wrapping_add(1);
+    let to = if opts.bump_serial {
+        from.wrapping_add(1)
+    } else {
+        from
+    };
     let mut diff = SignedDiff {
         from_serial: from,
         to_serial: to,
@@ -184,7 +214,9 @@ fn apply_rr_delta_inner(
         }
     }
 
-    bump_soa_serial(zone, &mut diff, to)?;
+    if opts.bump_serial {
+        bump_soa_serial(zone, &mut diff, to)?;
+    }
 
     if need_full_denial {
         crate::inline::observe::emit_lifecycle(
@@ -228,7 +260,10 @@ fn apply_rr_delta_inner(
         }
     }
 
-    zone.set_soa_serial(to)?;
+    if opts.bump_serial {
+        zone.set_soa_serial(to)?;
+    }
+    crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
     Ok(diff)
 }
 
