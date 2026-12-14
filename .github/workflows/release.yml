@@ -256,7 +256,7 @@ jobs:
           - Platforms: Linux x86_64 / aarch64, macOS aarch64 (Apple Silicon)
 
           ### Container
-          \`${img}:${ver}\` — distroless/cc, linux/amd64 + linux/arm64  
+          \`${img}:${ver}\` — distroless/cc-debian13, linux/amd64 + linux/arm64  
           Default entrypoint: offline signer. Override for inline:
           \`\`\`bash
           docker run --rm --entrypoint dwg-dnssec-signer-inline ${img}:${ver} --help

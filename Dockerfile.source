@@ -24,7 +24,7 @@ RUN cargo build --release --locked \
     --bin dwg-dnssec-signer-inline \
     --bin dwg-dnssec-parent-agent
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=builder --chown=nonroot:nonroot \
     /src/target/release/dwg-dnssec-signer \
     /src/target/release/dwg-dnssec-signer-inline \
