@@ -21,9 +21,9 @@ jobs:
   crates:
     name: crates.io
     runs-on: ubuntu-latest
-    # Short-lived OIDC token via crates.io Trusted Publishing (see
-    # .github/workflows/setup-trusted-publishing.yml). No long-lived
-    # CARGO_REGISTRY_TOKEN fallback — the crate is trustpub_only.
+    # Prefer crates.io Trusted Publishing (OIDC). Falls back to
+    # CARGO_REGISTRY_TOKEN until setup-trusted-publishing.yml has been
+    # run successfully; remove the fallback after that.
     permissions:
       contents: read
       id-token: write
@@ -53,13 +53,26 @@ jobs:
 
       - name: Authenticate to crates.io (Trusted Publishing)
         id: auth
+        continue-on-error: true
         uses: rust-lang/crates-io-auth-action@v1
 
       - name: Publish to crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outcome == 'success' && steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
           DWG_DNSSEC_SIGNER_VERSION: ${{ github.ref_name }}
-        run: cargo publish --locked
+          AUTH_OUTCOME: ${{ steps.auth.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "${AUTH_OUTCOME}" == "success" ]]; then
+            echo "Using Trusted Publishing OIDC token"
+          else
+            echo "::warning::Trusted Publishing auth failed; falling back to CARGO_REGISTRY_TOKEN. Run workflow 'Setup Trusted Publishing' after granting the token the trusted-publishing scope."
+          fi
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "::error::No crates.io credentials (OIDC failed and CARGO_REGISTRY_TOKEN is empty)"
+            exit 1
+          fi
+          cargo publish --locked
 
   binaries:
     name: Binary (${{ matrix.artifact }})
