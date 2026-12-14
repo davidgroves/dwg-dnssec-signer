@@ -20,31 +20,25 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" \
   "$KEYS/bench.example" \
   "$KEYS/ixfrstress.example"
 
-echo "==> TSIG secret (HMAC-SHA512)"
+echo "==> Lab secrets (committed under demo/secrets/ — not for production)"
+# TSIG / control token / hook HMAC ship in-tree so compose works without
+# inventing credentials. Regen BIND key includes from xfer.b64 every run.
 if [[ ! -f "$SECRETS/xfer.b64" ]]; then
-  # 64 random bytes → standard base64 (single line)
-  openssl rand -base64 64 | tr -d '\n' >"$SECRETS/xfer.b64"
-  echo "    wrote $SECRETS/xfer.b64"
-else
-  echo "    keep existing $SECRETS/xfer.b64"
+  echo "missing $SECRETS/xfer.b64 (expected committed lab secret)" >&2
+  exit 1
+fi
+if [[ ! -f "$SECRETS/control.token" ]]; then
+  echo "missing $SECRETS/control.token (expected committed lab secret)" >&2
+  exit 1
+fi
+if [[ ! -f "$SECRETS/hook.secret" ]]; then
+  echo "missing $SECRETS/hook.secret (expected committed lab secret)" >&2
+  exit 1
 fi
 SECRET="$(tr -d '\n' <"$SECRETS/xfer.b64")"
-
-echo "==> Control API token"
-if [[ ! -f "$SECRETS/control.token" ]]; then
-  openssl rand -hex 24 >"$SECRETS/control.token"
-  echo "    wrote $SECRETS/control.token"
-else
-  echo "    keep existing $SECRETS/control.token"
-fi
-
-echo "==> Parent-agent hook HMAC secret"
-if [[ ! -f "$SECRETS/hook.secret" ]]; then
-  openssl rand -hex 24 >"$SECRETS/hook.secret"
-  echo "    wrote $SECRETS/hook.secret"
-else
-  echo "    keep existing $SECRETS/hook.secret"
-fi
+echo "    using $SECRETS/xfer.b64"
+echo "    using $SECRETS/control.token"
+echo "    using $SECRETS/hook.secret"
 
 cat >"$SECRETS/xfer.key" <<EOF
 key "xfer.example.com." {

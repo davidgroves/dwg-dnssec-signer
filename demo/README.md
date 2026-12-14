@@ -15,14 +15,17 @@ Interactive docker-compose lab for development and demos:
 ## Prerequisites
 
 - Docker with Compose v2 (`docker compose`)
-- OpenSSL (`openssl rand`)
 - Rust toolchain (bootstrap builds `dwg-dnssec-signer` if no binary is on `PATH`)
+
+Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
+lab-only — never reuse outside this compose stack**). Bootstrap still generates
+per-zone DNSSEC keys and refreshes the BIND key includes from `xfer.b64`.
 
 ## Quick start
 
 ```bash
 # from repository root
-./demo/scripts/00-bootstrap.sh
+./demo/scripts/00-bootstrap.sh   # DNSSEC keys (+ BIND key includes)
 cd demo
 docker compose up --build -d
 
