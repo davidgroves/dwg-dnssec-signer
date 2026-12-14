@@ -4,6 +4,7 @@
 //! computed only at periodic publish (`signing.zonemd` + `publish_mode=periodic`).
 
 pub mod acl;
+pub mod apex_txt;
 pub mod apply;
 pub mod bootstrap;
 pub mod catalog;

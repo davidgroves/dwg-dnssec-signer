@@ -688,6 +688,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             pending: dwg_dnssec_signer::inline::publish::PendingPublish::default(),
             zonemd: None,
             zonemd_ttl: None,
+            apex_txt: Vec::new(),
         })?;
         (
             state,

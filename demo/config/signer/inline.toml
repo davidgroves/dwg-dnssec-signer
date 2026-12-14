@@ -74,6 +74,10 @@ refresh_secs = 15
 [templates.egress]
 notify = ["secondary:53"]
 notify_tsig = "xfer.example.com."
+# Signer-owned apex TXT: unsigned SOA serial (rewritten on IXFR/AXFR only).
+[[templates.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
 
 [[templates]]
 name = "nsec-secondary"
@@ -94,6 +98,9 @@ refresh_secs = 15
 [templates.egress]
 notify = ["secondary:53"]
 notify_tsig = "xfer.example.com."
+[[templates.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
 
 # ---------------------------------------------------------------------------
 # Catalog (members pulled from primary)
@@ -152,6 +159,10 @@ refresh_secs = 15
 [zones.egress]
 notify = ["secondary:53"]
 notify_tsig = "xfer.example.com."
+# Signer-owned apex TXT: unsigned SOA serial (rewritten on IXFR/AXFR only).
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
 # Signer-side DS observer (mirrors what the parent-agent confirms).
 [zones.parent_ds]
 servers = ["primary:53"]
@@ -185,6 +196,9 @@ refresh_secs = 15
 [zones.egress]
 notify = ["secondary:53"]
 notify_tsig = "xfer.example.com."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
 
 # Opt-in IXFR pipeline stress zone (large genzone; deep journal for overlap).
 [[zones]]
@@ -215,3 +229,6 @@ refresh_secs = 2
 [zones.egress]
 notify = ["secondary:53"]
 notify_tsig = "xfer.example.com."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"

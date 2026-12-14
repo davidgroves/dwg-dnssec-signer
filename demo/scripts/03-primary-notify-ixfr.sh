@@ -3,7 +3,21 @@
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
-signer_serial="$(dig_at signer example.com. SOA +short | awk '{print $3}')"
+ZONE="example.com."
+TOKEN_FILE="$DEMO_ROOT/secrets/control.token"
+need_secret
+if [[ ! -f "$TOKEN_FILE" ]]; then
+  echo "missing $TOKEN_FILE — run ./scripts/00-bootstrap.sh first" >&2
+  exit 1
+fi
+TOKEN="$(tr -d '\n' <"$TOKEN_FILE")"
+
+ctl() {
+  compose exec -T signer \
+    dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9101 --token "$TOKEN" "$@"
+}
+
+signer_serial="$(dig_at signer "$ZONE" SOA +short | awk '{print $3}')"
 primary_serial="$(dig_at_notsig primary example.com SOA +short | awk '{print $3}')"
 # Keep primary ahead of the signer's independent serial (UPDATE on the signer
 # in 02 can leave local serial ≥ primary).
@@ -21,18 +35,39 @@ EOF
 header "Primary SOA after UPDATE"
 dig_at_notsig primary example.com SOA +short
 
-header "Waiting for signer AXFR to include via-primary (NOTIFY or refresh_secs)"
+header "Waiting for signer working serial ≥ ${target_serial} (NOTIFY or refresh_secs)"
+# example.com is periodic+ZONEMD: dig sees the published view. Wait on working
+# serial via ctl, then force publish so AXFR/TXT checks see the ingress.
 for i in $(seq 1 60); do
-  if axfr_has signer example.com. '^via-primary\.example\.com\.' >/dev/null 2>&1; then
-    echo "    signer AXFR has via-primary.example.com"
-    axfr_has signer example.com. '^via-primary\.example\.com\.' | head -5
-    dig_at signer example.com. SOA +short
-    echo
-    echo "OK — ingress from primary → local re-sign complete."
-    exit 0
+  working="$(ctl zone "$ZONE" 2>/dev/null | sed -n 's/.*"working_serial"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1 || true)"
+  if [[ -n "${working:-}" && "$working" -ge "$target_serial" ]]; then
+    echo "    signer working_serial=$working"
+    break
+  fi
+  if [[ "$i" -eq 60 ]]; then
+    echo "timeout: signer working serial never reached ${target_serial} (was $signer_serial)" >&2
+    exit 1
   fi
   sleep 1
 done
 
-echo "timeout: signer never learned via-primary.example.com (signer serial was $signer_serial)" >&2
-exit 1
+header "Publish so secondaries / dig see ingress (periodic mode)"
+ctl publish "$ZONE"
+sleep 1
+
+header "Confirm via-primary + #Unsigned_Serial in published view"
+if ! axfr_has signer "$ZONE" '^via-primary\.example\.com\.' >/dev/null 2>&1; then
+  echo "published AXFR missing via-primary.example.com after publish" >&2
+  exit 1
+fi
+axfr_has signer "$ZONE" '^via-primary\.example\.com\.' | head -5
+dig_at signer "$ZONE" SOA +short
+txt="$(dig_at signer "$ZONE" TXT +short)"
+echo "    signer apex TXT=$txt"
+if ! echo "$txt" | grep -q "#Unsigned_Serial: ${target_serial}"; then
+  echo "expected #Unsigned_Serial: ${target_serial} after IXFR (got: $txt)" >&2
+  exit 1
+fi
+
+echo
+echo "OK — ingress from primary → local re-sign + unsigned-serial TXT update."

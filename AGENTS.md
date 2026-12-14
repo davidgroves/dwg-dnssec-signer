@@ -41,6 +41,7 @@ Settled product decisions (do not reopen without the user asking):
 | Canonical sort key | `src/name/key.rs` — update property tests if order rules change |
 | External sort / spill runs | `src/sort/` |
 | Cuts, glue, occlusion, SOA/DNSKEY apex | `src/zone/scan.rs` |
+| Signer-owned apex TXT (`{serial}`) | `src/apex_txt.rs`, `src/inline/apex_txt.rs`; offline `--apex-txt`; `[[zones.apex_txt]]` |
 | NSEC | `src/denial/nsec.rs` |
 | NSEC3 hash / tuples / chain | `src/denial/nsec3/` |
 | Algorithms, key files, DS | `src/crypto/` |

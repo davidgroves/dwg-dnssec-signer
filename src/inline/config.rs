@@ -275,6 +275,22 @@ pub struct ZoneSection {
     pub hooks: Option<HookConfig>,
     #[serde(default)]
     pub parent_ds: ParentDsSection,
+    /// Signer-owned apex TXT annotations (`[[zones.apex_txt]]`).
+    #[serde(default)]
+    pub apex_txt: Vec<ApexTxtSection>,
+}
+
+/// One signer-owned apex TXT rule (`[[zones.apex_txt]]` / `[[templates.apex_txt]]`).
+#[derive(Debug, Deserialize, Clone)]
+pub struct ApexTxtSection {
+    /// Regex matched against the full decoded TXT text to identify owned RRs.
+    #[serde(rename = "match")]
+    pub match_pat: String,
+    /// Template with `{serial}` replaced by the unsigned SOA serial.
+    pub template: String,
+    /// Optional TTL; default = SOA TTL at inject time.
+    #[serde(default)]
+    pub ttl: Option<u32>,
 }
 
 /// Per-zone peer ACLs (`[zones.acl]` / `[templates.acl]`).
@@ -448,6 +464,9 @@ pub struct TemplateSection {
     pub egress: EgressSection,
     #[serde(default)]
     pub acl: ZoneAclSection,
+    /// Signer-owned apex TXT annotations (`[[templates.apex_txt]]`).
+    #[serde(default)]
+    pub apex_txt: Vec<ApexTxtSection>,
 }
 
 /// Per-catalog draft-axu XFR property options (`[catalogs.xfr_properties]`).
@@ -555,6 +574,8 @@ pub struct ResolvedZone {
     pub hooks: Option<HookConfig>,
     /// Signer-side parent DS observer (`[zones.parent_ds]`).
     pub parent_ds: Option<ParentDsConfig>,
+    /// Signer-owned apex TXT annotation rules.
+    pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
 }
 
 impl ResolvedZone {
@@ -594,6 +615,8 @@ pub struct ResolvedTemplate {
     pub ddns_tsig: Option<String>,
     pub allow_update: PeerAcl,
     pub allow_notify: PeerAcl,
+    /// Signer-owned apex TXT annotation rules.
+    pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
 }
 
 /// One catalog zone + template selection policy.
@@ -1009,7 +1032,23 @@ fn resolve_zone(
         from_catalog,
         hooks: z.hooks.clone().or_else(|| daemon_hooks.cloned()),
         parent_ds: z.parent_ds.resolve(),
+        apex_txt: resolve_apex_txt(&z.apex_txt, &format!("zone {name}"))?,
     })
+}
+
+fn resolve_apex_txt(
+    sections: &[ApexTxtSection],
+    ctx: &str,
+) -> Result<Vec<crate::apex_txt::ApexTxtRule>> {
+    let mut out = Vec::with_capacity(sections.len());
+    for (i, s) in sections.iter().enumerate() {
+        out.push(
+            crate::apex_txt::ApexTxtRule::new(&s.match_pat, &s.template, s.ttl).with_context(
+                || format!("{ctx} apex_txt[{i}]"),
+            )?,
+        );
+    }
+    Ok(out)
 }
 
 struct ResignFields {
@@ -1157,6 +1196,7 @@ fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<
         ddns_tsig: t.egress.ddns_tsig.as_ref().map(|s| normalize_name(s)),
         allow_update,
         allow_notify,
+        apex_txt: resolve_apex_txt(&t.apex_txt, &format!("template {name}"))?,
     })
 }
 
@@ -1214,6 +1254,7 @@ fn resolve_catalog(
         acl: c.acl.clone(),
         hooks: c.hooks.clone(),
         parent_ds: c.parent_ds.clone(),
+        apex_txt: Vec::new(),
     };
     let zone = resolve_zone(
         &zs,
@@ -1403,6 +1444,43 @@ notify = ["192.0.2.54:53"]
         assert_eq!(r.log_format, "json");
         assert_eq!(r.metrics_listen, "127.0.0.1:9100");
         assert!(r.otlp_endpoint.is_none());
+    }
+
+    #[test]
+    fn parse_apex_txt_rules() {
+        let dir = TempDir::new().unwrap();
+        let secret = dir.path().join("secret");
+        fs::write(&secret, "dGVzdHNlY3JldHRlc3RzZWNyZXQ=").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r##"
+version = 1
+[daemon]
+listen = "127.0.0.1:5353"
+[[tsig.keys]]
+name = "xfer.example.com."
+secret_file = "secret"
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+ttl = 3600
+[zones.denial]
+mode = "nsec"
+"##,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones[0].apex_txt.len(), 1);
+        assert_eq!(
+            r.zones[0].apex_txt[0].render(99),
+            "#Unsigned_Serial: 99"
+        );
+        assert_eq!(r.zones[0].apex_txt[0].ttl, Some(3600));
     }
 
     #[test]

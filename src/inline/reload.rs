@@ -9,7 +9,8 @@ use crate::inline::config::{
 };
 use crate::inline::loader::{load_zone_runtime, sync_catalog_members};
 use crate::inline::observe::{emit_lifecycle, set_log_level, WideEvent, LogLevel};
-use crate::inline::publish::PublishPolicy;
+use crate::inline::diff::SignedDiff;
+use crate::inline::publish::{MutationKind, PublishPolicy};
 use crate::inline::resign::ResignPolicy;
 use crate::inline::serve::{
     arm_refresh, CatalogRuntime, RefreshRequest, RuntimeNotifyPeer, RuntimeUpstream, ServeState,
@@ -361,6 +362,9 @@ fn apply_resolved(
             }
         }
 
+        // Soft-update catalog members from current templates (e.g. apex_txt).
+        soft_update_catalog_members(&mut st, &cfg.tsig_keys, &mut report);
+
         // Insert prefetched new static zones.
         for (apex, rt) in new_static {
             let needs_arm = rt.has_upstream();
@@ -637,6 +641,16 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
         rt.zonemd_ttl = z.zonemd_ttl;
         changed = true;
     }
+    if !apex_txt_rules_eq(&rt.apex_txt, &z.apex_txt) {
+        let old_rules = rt.apex_txt.clone();
+        rt.apex_txt = z.apex_txt.clone();
+        changed = true;
+        if let Err(e) = reapply_apex_txt_after_reload(rt, &old_rules) {
+            let mut ev = WideEvent::new("daemon.reload");
+            ev.set_str("zone", rt.apex());
+            ev.warn(format!("apex_txt reapply failed: {e:#}"));
+        }
+    }
 
     if rt.journal.capacity() != z.journal.max(1) {
         rt.journal.set_capacity(z.journal);
@@ -644,6 +658,114 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
     }
 
     changed
+}
+
+/// Re-render signer-owned apex TXT after soft reload; bump SOA when RDATA changes.
+fn reapply_apex_txt_after_reload(
+    rt: &mut ZoneRuntime,
+    old_rules: &[crate::apex_txt::ApexTxtRule],
+) -> Result<()> {
+    if rt.zone.store.backend_is_empty()? {
+        return Ok(());
+    }
+    let from = rt.zone.soa_serial();
+    let serial = from; // best available; next unsigned ingest refreshes {serial}
+    let mut diff = SignedDiff {
+        from_serial: from,
+        to_serial: from,
+        changes: Vec::new(),
+    };
+    rt.zone.begin_write()?;
+    let changed = match crate::inline::apex_txt::sync_apex_txt_replacing(
+        &mut rt.zone,
+        &mut diff,
+        old_rules,
+        &rt.apex_txt,
+        serial,
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            rt.zone.abort_write();
+            return Err(e);
+        }
+    };
+    if !changed {
+        rt.zone.abort_write();
+        return Ok(());
+    }
+    let to = from.wrapping_add(1);
+    match crate::inline::apply::bump_soa_serial(&mut rt.zone, &mut diff, to).and_then(|_| {
+        crate::inline::sign_queue::flush_signatures(&mut rt.zone, &mut diff)?;
+        rt.zone.set_soa_serial(to)?;
+        Ok(())
+    }) {
+        Ok(()) => rt.zone.commit_write()?,
+        Err(e) => {
+            rt.zone.abort_write();
+            return Err(e);
+        }
+    }
+    diff.from_serial = from;
+    diff.to_serial = to;
+    rt.after_mutation(MutationKind::Diff(diff));
+    Ok(())
+}
+
+fn apex_txt_rules_eq(
+    a: &[crate::apex_txt::ApexTxtRule],
+    b: &[crate::apex_txt::ApexTxtRule],
+) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(x, y)| {
+            x.match_re.as_str() == y.match_re.as_str()
+                && x.template == y.template
+                && x.ttl == y.ttl
+        })
+}
+
+fn soft_update_catalog_members(
+    st: &mut ServeState,
+    keys: &TsigKeyStore,
+    report: &mut ReloadReport,
+) {
+    let members: Vec<(String, String, String)> = st
+        .zones
+        .iter()
+        .filter_map(|(apex, rt)| match &rt.role {
+            ZoneRole::CatalogMember { catalog } => {
+                let tpl = st
+                    .catalogs
+                    .get(catalog)
+                    .and_then(|c| c.members.get(apex))
+                    .map(|m| m.template.clone())?;
+                Some((apex.clone(), catalog.clone(), tpl))
+            }
+            _ => None,
+        })
+        .collect();
+    for (apex, _catalog, tpl_name) in members {
+        let Some(tpl) = st.templates.get(&tpl_name).cloned() else {
+            continue;
+        };
+        let Ok(rz) = crate::inline::catalog::member_to_resolved_zone(
+            &apex,
+            &tpl,
+            st.paths.data_root.as_ref(),
+            st.paths.keys_root.as_ref(),
+            st.paths.zones_root.as_ref(),
+        ) else {
+            continue;
+        };
+        let Some(rt) = st.zones.get_mut(&apex) else {
+            continue;
+        };
+        if zone_has_disruptive(rt, &rz) {
+            continue;
+        }
+        if apply_soft_zone(rt, &rz, keys) && !report.updated.iter().any(|u| u == &apex) {
+            report.updated.push(apex);
+        }
+    }
 }
 
 fn resolve_upstreams(z: &ResolvedZone, keys: &TsigKeyStore) -> Vec<RuntimeUpstream> {
@@ -904,6 +1026,7 @@ mod tests {
             pending: crate::inline::publish::PendingPublish::default(),
             zonemd: None,
             zonemd_ttl: None,
+            apex_txt: Vec::new(),
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),
@@ -942,6 +1065,7 @@ mod tests {
             from_catalog: false,
             hooks: None,
             parent_ds: None,
+            apex_txt: Vec::new(),
         };
         let mut skipped = Vec::new();
         collect_zone_skips(&rt, &z, &mut skipped);
@@ -967,5 +1091,145 @@ mod tests {
         let err = reload_from_context(&ctx, &serve).unwrap_err();
         assert!(format!("{err:#}").contains("reload_invalid") || err.root_cause().to_string().contains("parsing") || format!("{err:#}").contains("parsing") || format!("{err:#}").contains("TOML") || format!("{err:#}").contains("toml") || format!("{err:#}").contains("invalid"));
         assert!(serve.lock().unwrap().zones.is_empty());
+    }
+
+    #[test]
+    fn soft_reload_reapplies_apex_txt() {
+        init_log();
+        use crate::crypto::algorithm::Algorithm;
+        use crate::crypto::keyfile::load_keys_from_dir;
+        use crate::crypto::keygen::generate_key;
+        use crate::inline::bootstrap::bootstrap_from_zonefile;
+        use crate::rr::types;
+
+        let dir = TempDir::new().unwrap();
+        let keys_dir = dir.path().join("keys");
+        std::fs::create_dir_all(&keys_dir).unwrap();
+        generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys_dir).unwrap();
+        let zonefile = dir.path().join("example.com.zone");
+        std::fs::write(
+            &zonefile,
+            "example.com. 3600 IN SOA ns.example.com. a.example.com. 1 7200 3600 1209600 3600\n\
+             example.com. 3600 IN NS ns.example.com.\n\
+             ns.example.com. 3600 IN A 192.0.2.1\n",
+        )
+        .unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let keys = load_keys_from_dir(&keys_dir, "example.com.").unwrap();
+        let cfg = InlineConfig {
+            apex: "example.com.".into(),
+            denial: DenialMode::Nsec,
+            nsec3: None,
+            nsec_ttl: 3600,
+            inception: (now - 3600) as u32,
+            expiration: (now + 14 * 86400) as u32,
+        };
+        let mut zone = InlineZone::new(cfg, keys, now).unwrap();
+        bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();
+        let serial_before = zone.soa_serial();
+
+        let mut rt = ZoneRuntime {
+            zone,
+            key_dir: keys_dir.clone(),
+            data_dir: None,
+            hooks: None,
+            parent_ds: None,
+            journal: crate::inline::DiffJournal::new(64),
+            upstreams: Vec::new(),
+            refresh_secs: 0,
+            notify_peers: Vec::new(),
+            ddns_peers: Vec::new(),
+            egress_tsig: None,
+            allow_transfer: TransferAcl::Unrestricted,
+            allow_query: None,
+            allow_update: crate::inline::acl::PeerAcl::loopback(),
+            allow_notify: crate::inline::acl::PeerAcl::Any,
+            refresh_tx: None,
+            role: ZoneRole::Static,
+            resign: ResignPolicy::default(),
+            resign_cursor: None,
+            keyset_cursor: None,
+            resign_last_tick: None,
+            publish: PublishPolicy::stream(),
+            published: None,
+            pending: crate::inline::publish::PendingPublish::default(),
+            zonemd: None,
+            zonemd_ttl: None,
+            apex_txt: Vec::new(),
+        };
+        let mut z = ResolvedZone {
+            name: "example.com.".into(),
+            data_dir: None,
+            key_dir: keys_dir,
+            bootstrap: None,
+            rebootstrap: false,
+            denial: DenialMode::Nsec,
+            nsec3_opt_out: true,
+            nsec3_iterations: 0,
+            nsec3_salt: String::new(),
+            journal: 64,
+            inception_offset_secs: -3600,
+            expiration_offset_secs: 14 * 86400,
+            resign_window_secs: 7 * 86400,
+            resign_interval_secs: 60,
+            resign_examine_budget: 100,
+            resign_limit: 10,
+            resign_enabled: true,
+            publish_mode: PublishMode::Stream,
+            publish_interval_secs: 0,
+            zonemd: None,
+            zonemd_ttl: None,
+            listen_tsig_names: Vec::new(),
+            tsig_required: false,
+            upstreams: Vec::new(),
+            refresh_secs: 0,
+            notify_peers: Vec::new(),
+            ddns: Vec::new(),
+            ddns_tsig: None,
+            allow_transfer: TransferAcl::Unrestricted,
+            allow_query: None,
+            allow_update: crate::inline::acl::PeerAcl::loopback(),
+            allow_notify: crate::inline::acl::PeerAcl::Any,
+            props_fingerprint: 0,
+            from_catalog: false,
+            hooks: None,
+            parent_ds: None,
+            apex_txt: vec![crate::apex_txt::ApexTxtRule::new(
+                "^#Unsigned_Serial:",
+                "#Unsigned_Serial: {serial}",
+                None,
+            )
+            .unwrap()],
+        };
+
+        assert!(apply_soft_zone(&mut rt, &z, &TsigKeyStore::new()));
+        let apex = rt
+            .zone
+            .store
+            .get_data(&rt.zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
+        let texts: Vec<_> = apex
+            .rrset(types::T_TXT)
+            .iter()
+            .map(|r| crate::apex_txt::decode_txt(&r.rdata).unwrap())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == &format!("#Unsigned_Serial: {serial_before}")),
+            "texts={texts:?}"
+        );
+        assert_eq!(rt.zone.soa_serial(), serial_before.wrapping_add(1));
+        assert_eq!(rt.journal.len(), 1);
+
+        // Clearing rules strips the owned RR.
+        z.apex_txt.clear();
+        assert!(apply_soft_zone(&mut rt, &z, &TsigKeyStore::new()));
+        let apex = rt
+            .zone
+            .store
+            .get_data(&rt.zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(apex.rrset(types::T_TXT).is_empty());
     }
 }

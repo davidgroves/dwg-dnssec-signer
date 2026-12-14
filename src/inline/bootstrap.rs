@@ -16,6 +16,17 @@ pub fn bootstrap_from_zonefile(
     now: i64,
     dnskey_ttl: u32,
 ) -> Result<()> {
+    bootstrap_from_zonefile_with(zone, path, now, dnskey_ttl, &[])
+}
+
+/// Like [`bootstrap_from_zonefile`] with signer-owned apex TXT rules.
+pub fn bootstrap_from_zonefile_with(
+    zone: &mut InlineZone,
+    path: &Path,
+    now: i64,
+    dnskey_ttl: u32,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+) -> Result<()> {
     zone.begin_write()?;
     zone.store.clear_all()?;
 
@@ -56,10 +67,13 @@ pub fn bootstrap_from_zonefile(
     )?;
 
     let apex_key = zone.apex_key()?;
-    let Some(apex_data) = zone.store.get_data(&apex_key)? else {
+    let Some(mut apex_data) = zone.store.get_data(&apex_key)? else {
         bail!("zonefile has no apex records for {}", zone.cfg.apex);
     };
-    zone.set_soa_serial(read_soa_serial(&apex_data).context("reading apex SOA serial")?)?;
+    let serial = read_soa_serial(&apex_data).context("reading apex SOA serial")?;
+    crate::inline::apex_txt::inject_into_owner_data(&mut apex_data, apex_txt, serial)?;
+    zone.store.insert_data(apex_key, apex_data)?;
+    zone.set_soa_serial(serial)?;
 
     match zone.cfg.denial {
         crate::inline::state::DenialMode::Nsec => {

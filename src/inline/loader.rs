@@ -1,7 +1,6 @@
 //! Bootstrap [`ServeState`] from CLI args or resolved TOML config.
 
 use crate::crypto::keyfile::load_keys_from_dir;
-use crate::inline::bootstrap::bootstrap_from_zonefile;
 use crate::inline::catalog::{
     member_to_resolved_zone_with_props, parse_members, parse_xfr_bundle, resolve_member_props,
     select_template, CatalogMember, CatalogXfrBundle, XfrProperties,
@@ -453,8 +452,14 @@ pub fn load_zone_runtime(
     if empty || z.rebootstrap {
         if let Some(boot) = &z.bootstrap {
             if boot.exists() {
-                bootstrap_from_zonefile(&mut zone, boot, now, 3600)
-                    .with_context(|| format!("bootstrap {}", boot.display()))?;
+                crate::inline::bootstrap::bootstrap_from_zonefile_with(
+                    &mut zone,
+                    boot,
+                    now,
+                    3600,
+                    &z.apex_txt,
+                )
+                .with_context(|| format!("bootstrap {}", boot.display()))?;
             } else if z.has_upstream() {
                 bootstrap_from_upstreams(&mut zone, z, keys, now)?;
             } else if empty {
@@ -612,6 +617,7 @@ pub fn load_zone_runtime(
         pending: PendingPublish::default(),
         zonemd: z.zonemd,
         zonemd_ttl: z.zonemd_ttl,
+        apex_txt: z.apex_txt.clone(),
     })
 }
 
@@ -651,7 +657,15 @@ fn bootstrap_from_upstreams(
                 ("upstream", json!(u.addr.as_str())),
             ],
         );
-        match ingress::refresh_from_upstream(zone, u.addr.as_str(), now, true, false, tsig) {
+        match ingress::refresh_from_upstream(
+            zone,
+            u.addr.as_str(),
+            now,
+            true,
+            false,
+            tsig,
+            &z.apex_txt,
+        ) {
             Ok(_) => return Ok(()),
             Err(e) => last_err = Some(e),
         }

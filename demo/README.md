@@ -65,9 +65,9 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | Script | What you learn |
 |--------|----------------|
 | `00-bootstrap.sh` | TSIG (HMAC-SHA512), Ed25519 CSKs, validator `static-ds` |
-| `01-soa-and-axfr.sh` | SOA at each hop; signed AXFR with RRSIG/NSEC3 |
+| `01-soa-and-axfr.sh` | SOA at each hop; signed AXFR; `#Unsigned_Serial` apex TXT |
 | `02-update-via-nsupdate.sh` | TSIG UPDATE on the signer; confirm via AXFR |
-| `03-primary-notify-ixfr.sh` | Primary change → NOTIFY → signer ingress → re-sign |
+| `03-primary-notify-ixfr.sh` | Primary change → NOTIFY → IXFR → publish → TXT serial update |
 | `04-secondary-catchup.sh` | Secondary QUERY/AXFR matches signer after NOTIFY |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
 | `06-delv-trust-anchor.sh` | `delv @validator` with a real DS trust-anchor |

@@ -20,5 +20,15 @@ dig_at signer example.com. AXFR +noall +answer +onesoa \
   | awk '/RRSIG|NSEC3|NSEC3PARAM|DNSKEY|SOA|www/ {print}' \
   | head -40
 
+header "Signer-owned apex TXT (#Unsigned_Serial from unsigned primary SOA)"
+primary_serial="$(dig_at_notsig primary example.com SOA +short | awk '{print $3}')"
+txt="$(dig_at signer example.com. TXT +short)"
+echo "    primary SOA serial=$primary_serial"
+echo "    signer apex TXT=$txt"
+if ! echo "$txt" | grep -q "#Unsigned_Serial: ${primary_serial}"; then
+  echo "expected apex TXT to include #Unsigned_Serial: ${primary_serial}" >&2
+  exit 1
+fi
+
 echo
-echo "OK — signed zone is serving; denial + signatures present."
+echo "OK — signed zone is serving; denial + signatures + unsigned-serial TXT present."

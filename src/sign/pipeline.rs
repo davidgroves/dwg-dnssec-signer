@@ -44,6 +44,8 @@ pub struct SignConfig {
     pub cds: bool,
     pub cdnskey: bool,
     pub zonemd: Option<ZonemdHash>,
+    /// Signer-owned apex TXT annotation rules (optional).
+    pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
     pub order: OutputOrder,
     pub presorted: bool,
     pub direct_io: bool,
@@ -305,6 +307,16 @@ impl SignConfig {
             cds: args.cds,
             cdnskey: args.cdnskey,
             zonemd: args.zonemd,
+            apex_txt: {
+                let mut rules = Vec::with_capacity(args.apex_txt.len());
+                for (i, spec) in args.apex_txt.iter().enumerate() {
+                    rules.push(
+                        crate::apex_txt::parse_cli_spec(spec)
+                            .with_context(|| format!("--apex-txt[{i}]"))?,
+                    );
+                }
+                rules
+            },
             order,
             presorted: args.presorted,
             direct_io: args.direct_io,
@@ -564,7 +576,7 @@ impl SignPipeline {
         self.apex_ttls
             .set(ttls)
             .map_err(|_| anyhow::anyhow!("duplicate apex"))?;
-        let block = inject_apex_dnssec(
+        let mut block = inject_apex_dnssec(
             block,
             &self.cfg.keys,
             self.cfg.now,
@@ -574,6 +586,37 @@ impl SignPipeline {
             (ttls.dnskey, ttls.cds),
             nsec3param.map(|rd| (rd, ttls.nsec3param)),
         )?;
+        if !self.cfg.apex_txt.is_empty() {
+            let serial = soa_serial_from_block(&block).context("apex SOA for apex-txt")?;
+            let soa_ttl = block
+                .records
+                .iter()
+                .find(|r| r.rtype == types::T_SOA)
+                .map(|r| r.ttl)
+                .unwrap_or(3600);
+            let mut as_tuples: Vec<(u16, u32, Vec<u8>)> = block
+                .records
+                .iter()
+                .map(|r| (r.rtype, r.ttl, r.rdata.clone()))
+                .collect();
+            crate::apex_txt::strip_owned_txt(&mut as_tuples, &self.cfg.apex_txt);
+            block.records = as_tuples
+                .into_iter()
+                .map(|(rtype, ttl, rdata)| crate::rr::RecordRef { rtype, ttl, rdata })
+                .collect();
+            for (ttl, rdata) in
+                crate::apex_txt::render_owned_txt(&self.cfg.apex_txt, serial, soa_ttl)?
+            {
+                if !block
+                    .records
+                    .iter()
+                    .any(|r| r.rtype == types::T_TXT && r.rdata == rdata)
+                {
+                    block.push(types::T_TXT, ttl, rdata);
+                }
+            }
+            block.sort_records();
+        }
         self.plan.check_apex(&block)?;
         Ok(block)
     }
@@ -2271,6 +2314,29 @@ fn merge_presentation(
     }
     ensure!(inserted, "missing apex in presentation merge");
     Ok(())
+}
+
+fn soa_serial_from_block(block: &OwnerBlock) -> Result<u32> {
+    let soa = block
+        .records
+        .iter()
+        .find(|r| r.rtype == types::T_SOA)
+        .context("no SOA at apex")?;
+    let mut i = 0;
+    for _ in 0..2 {
+        while i < soa.rdata.len() {
+            let len = soa.rdata[i] as usize;
+            i += 1;
+            if len == 0 {
+                break;
+            }
+            i += len;
+        }
+    }
+    if i + 4 > soa.rdata.len() {
+        bail!("truncated SOA");
+    }
+    Ok(u32::from_be_bytes(soa.rdata[i..i + 4].try_into().unwrap()))
 }
 
 fn inject_apex_dnssec(

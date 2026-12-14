@@ -5,6 +5,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+pub mod apex_txt;
 pub mod cli;
 pub mod crypto;
 pub mod denial;

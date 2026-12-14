@@ -44,11 +44,12 @@ pub fn refresh_from_upstreams(
     now: i64,
     force: bool,
     force_axfr: bool,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
 ) -> Result<RefreshOutcome> {
     ensure!(!upstreams.is_empty(), "no upstreams configured");
     let mut last_err: Option<anyhow::Error> = None;
     for (i, u) in upstreams.iter().enumerate() {
-        match refresh_from_upstream(zone, u.addr, now, force, force_axfr, u.tsig) {
+        match refresh_from_upstream(zone, u.addr, now, force, force_axfr, u.tsig, apex_txt) {
             Ok(o) => return Ok(o),
             Err(e) => {
                 crate::inline::observe::emit_lifecycle(
@@ -78,6 +79,7 @@ pub fn refresh_from_upstream(
     force: bool,
     force_axfr: bool,
     tsig: Option<&TsigKey>,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
 ) -> Result<RefreshOutcome> {
     let apex = zone.cfg.apex.clone();
     let addrs: Vec<_> = upstream
@@ -100,7 +102,7 @@ pub fn refresh_from_upstream(
             ],
         );
         let rrs = client::axfr_pull(addr, &apex, tsig)?;
-        load_axfr_into_zone(zone, &rrs, now)?;
+        load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
         return Ok(RefreshOutcome::Replaced);
     }
     if force_axfr {
@@ -114,7 +116,7 @@ pub fn refresh_from_upstream(
             ],
         );
         let rrs = client::axfr_pull(addr, &apex, tsig)?;
-        load_axfr_into_zone(zone, &rrs, now)?;
+        load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
         return Ok(RefreshOutcome::Replaced);
     }
     if !force && remote_serial == local_serial {
@@ -147,12 +149,12 @@ pub fn refresh_from_upstream(
                     ("serial_to", serde_json::json!(remote_serial)),
                 ],
             );
-            let diff = apply_upstream_ixfr(zone, &deltas, remote_serial)?;
+            let diff = apply_upstream_ixfr(zone, &deltas, remote_serial, apex_txt)?;
             Ok(RefreshOutcome::Incremental(diff))
         }
         Ok(IxfrResult::Diffs(_)) => {
             let rrs = client::axfr_pull(addr, &apex, tsig)?;
-            load_axfr_into_zone(zone, &rrs, now)?;
+            load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
             Ok(RefreshOutcome::Replaced)
         }
         Ok(IxfrResult::Axfr(rrs)) => {
@@ -165,7 +167,7 @@ pub fn refresh_from_upstream(
                     ("reason", serde_json::json!("upstream_axfr")),
                 ],
             );
-            load_axfr_into_zone(zone, &rrs, now)?;
+            load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
             Ok(RefreshOutcome::Replaced)
         }
         Err(e) => {
@@ -180,7 +182,7 @@ pub fn refresh_from_upstream(
                 ],
             );
             let rrs = client::axfr_pull(addr, &apex, tsig)?;
-            load_axfr_into_zone(zone, &rrs, now)?;
+            load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
             Ok(RefreshOutcome::Replaced)
         }
     }
@@ -192,6 +194,7 @@ pub fn apply_upstream_ixfr(
     zone: &mut InlineZone,
     deltas: &[crate::inline::apply::UnsignedDelta],
     remote_serial: u32,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
 ) -> Result<SignedDiff> {
     let from = zone.soa_serial();
     let mut diff = apply_rr_delta_with(
@@ -204,11 +207,14 @@ pub fn apply_upstream_ixfr(
         },
     )?;
     zone.begin_write()?;
-    match bump_soa_serial(zone, &mut diff, remote_serial).and_then(|_| {
-        crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
-        zone.set_soa_serial(remote_serial)?;
-        Ok(())
-    }) {
+    match bump_soa_serial(zone, &mut diff, remote_serial)
+        .and_then(|_| {
+            crate::inline::apex_txt::sync_apex_txt(zone, &mut diff, apex_txt, remote_serial)?;
+            crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
+            zone.set_soa_serial(remote_serial)?;
+            Ok(())
+        })
+    {
         Ok(()) => zone.commit_write()?,
         Err(e) => {
             zone.abort_write();
@@ -220,7 +226,12 @@ pub fn apply_upstream_ixfr(
     Ok(diff)
 }
 
-pub fn load_axfr_into_zone(zone: &mut InlineZone, rrs: &[WireRr], now: i64) -> Result<()> {
+pub fn load_axfr_into_zone(
+    zone: &mut InlineZone,
+    rrs: &[WireRr],
+    now: i64,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+) -> Result<()> {
     zone.begin_write()?;
     zone.store.clear_all()?;
 
@@ -271,10 +282,11 @@ pub fn load_axfr_into_zone(zone: &mut InlineZone, rrs: &[WireRr], now: i64) -> R
         entry.records.retain(|r| r.rtype != types::T_NSEC3PARAM);
         entry.upsert_rr(types::T_NSEC3PARAM, zone.cfg.nsec_ttl, p.nsec3param_rdata());
     }
+    let serial = read_soa_serial(&entry)?;
+    crate::inline::apex_txt::inject_into_owner_data(&mut entry, apex_txt, serial)?;
     zone.store.insert_data(apex_key.clone(), entry)?;
 
-    let apex_data = zone.store.get_data(&apex_key)?.unwrap();
-    zone.set_soa_serial(read_soa_serial(&apex_data)?)?;
+    zone.set_soa_serial(serial)?;
 
     match zone.cfg.denial {
         DenialMode::Nsec => {
@@ -352,6 +364,7 @@ mod tests {
                 vec![198, 51, 100, 1],
             )],
             5,
+            &[],
         )
         .unwrap();
         assert_eq!(diff.from_serial, 1);
@@ -363,5 +376,46 @@ mod tests {
             .changes
             .iter()
             .any(|c| c.rtype == types::T_SOA && c.add));
+    }
+
+    #[test]
+    fn ixfr_updates_owned_apex_txt_serial() {
+        let (_dir, mut zone) = zone_with_example();
+        let rules = vec![crate::apex_txt::ApexTxtRule::new(
+            "^#Unsigned_Serial:",
+            "#Unsigned_Serial: {serial}",
+            None,
+        )
+        .unwrap()];
+        let diff = apply_upstream_ixfr(
+            &mut zone,
+            &[UnsignedDelta::add(
+                "lab.example.com.",
+                T_A,
+                300,
+                vec![198, 51, 100, 1],
+            )],
+            5,
+            &rules,
+        )
+        .unwrap();
+        let apex = zone.store.get_data(&zone.apex_key().unwrap()).unwrap().unwrap();
+        let texts: Vec<_> = apex
+            .rrset(types::T_TXT)
+            .iter()
+            .map(|r| crate::apex_txt::decode_txt(&r.rdata).unwrap())
+            .collect();
+        assert!(texts.iter().any(|t| t == "#Unsigned_Serial: 5"));
+        assert!(diff.changes.iter().any(|c| {
+            c.rtype == types::T_TXT
+                && c.add
+                && crate::apex_txt::decode_txt(&c.rdata).ok().as_deref()
+                    == Some("#Unsigned_Serial: 5")
+        }));
+        let sigs = zone
+            .store
+            .get_rrsigs(&zone.apex_key().unwrap(), types::T_TXT)
+            .unwrap();
+        assert!(sigs.map(|s| !s.is_empty()).unwrap_or(false));
     }
 }

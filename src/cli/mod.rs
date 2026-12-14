@@ -355,6 +355,11 @@ pub struct SignArgs {
     #[arg(long, value_enum)]
     pub zonemd: Option<ZonemdHash>,
 
+    /// Signer-owned apex TXT: `match=REGEX;template=TEXT` (optional `;ttl=N`).
+    /// Repeatable. `{serial}` in template is the input SOA serial.
+    #[arg(long = "apex-txt", value_name = "SPEC")]
+    pub apex_txt: Vec<String>,
+
     /// Output record order
     #[arg(long, value_enum, default_value_t = OutputOrder::Sectioned)]
     pub order: OutputOrder,

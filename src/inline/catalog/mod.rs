@@ -261,6 +261,7 @@ pub fn member_to_resolved_zone_with_props(
         from_catalog: true,
         hooks: None,
         parent_ds: None,
+        apex_txt: tpl.apex_txt.clone(),
     })
 }
 

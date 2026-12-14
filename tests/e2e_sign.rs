@@ -766,3 +766,50 @@ fn missing_input_names_the_path() {
         "stderr should name the missing input:\n{err}"
     );
 }
+
+#[test]
+fn apex_txt_annotation_is_signed() {
+    let dir = tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    let zone = dir.path().join("example.com.zone");
+    write_zone(&zone);
+    let out = dir.path().join("example.com.signed");
+    generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys).unwrap();
+
+    Command::cargo_bin("dwg-dnssec-signer")
+        .unwrap()
+        .args([
+            "sign",
+            "--zone",
+            "example.com.",
+            "--denial",
+            "nsec",
+            "--memory-limit",
+            "32M",
+            "--apex-txt",
+            "match=^#Unsigned_Serial:;template=#Unsigned_Serial: {serial}",
+        ])
+        .arg("--input")
+        .arg(&zone)
+        .arg("--output")
+        .arg(&out)
+        .arg("--key-dir")
+        .arg(&keys)
+        .arg("--tmpdir")
+        .arg(dir.path().join("tmp"))
+        .assert()
+        .success();
+
+    let signed = fs::read_to_string(&out).unwrap();
+    assert!(
+        signed.contains("#Unsigned_Serial: 1"),
+        "signed zone should include owned apex TXT:\n{signed}"
+    );
+    assert!(
+        signed
+            .lines()
+            .any(|l| l.contains("IN RRSIG TXT") && l.contains("example.com.")),
+        "apex TXT should be signed:\n{signed}"
+    );
+}

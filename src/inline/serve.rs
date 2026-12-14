@@ -145,6 +145,8 @@ pub struct ZoneRuntime {
     pub zonemd: Option<crate::cli::ZonemdHash>,
     /// Explicit ZONEMD TTL; `None` = SOA TTL at publish time.
     pub zonemd_ttl: Option<u32>,
+    /// Signer-owned apex TXT annotation rules.
+    pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
 }
 
 impl ZoneRuntime {
@@ -568,6 +570,7 @@ impl ServeState {
                 pending: PendingPublish::default(),
                 zonemd: None,
                 zonemd_ttl: None,
+                apex_txt: Vec::new(),
             },
         );
         st
@@ -1106,12 +1109,14 @@ fn do_refresh_zone(
             tsig: u.tsig.as_ref(),
         })
         .collect();
+    let apex_txt = rt.apex_txt.clone();
     let outcome = match ingress::refresh_from_upstreams(
         &mut rt.zone,
         &tries,
         now,
         req.force,
         req.axfr,
+        &apex_txt,
     ) {
         Ok(o) => o,
         Err(e) => {
@@ -2018,12 +2023,19 @@ fn handle_update(
 
     let mut deltas = Vec::new();
     for rr in &parsed.authority {
-        // Daemon owns apex DNSKEY/CDS/CDNSKEY/ZONEMD; ignore client attempts.
+        // Daemon owns apex DNSKEY/CDS/CDNSKEY/ZONEMD and configured apex TXT.
         if types::is_dnssec_meta(rr.rtype)
             || rr.rtype == types::T_SOA
             || matches!(
                 rr.rtype,
                 types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY | types::T_ZONEMD
+            )
+            || crate::inline::apex_txt::update_targets_owned(
+                rt.apex(),
+                &rr.owner,
+                rr.rtype,
+                &rr.rdata,
+                &rt.apex_txt,
             )
         {
             continue;
@@ -2567,6 +2579,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 vec![198, 51, 100, 70],
             )],
             from.wrapping_add(3),
+            &[],
         )
         .unwrap();
         assert_eq!(diff.from_serial, from);

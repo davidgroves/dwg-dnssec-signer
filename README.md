@@ -88,6 +88,7 @@ Destination must be a writable regular file or absent (not a symlink).
 | `--dnskey keep\|drop-foreign` | Zone DNSKEYs already present |
 | `--cds` / `--cdnskey` | Emit CDS / CDNSKEY for KSK/CSK |
 | `--zonemd sha384\|sha512` | Implies `--order canonical` |
+| `--apex-txt SPEC` | Signer-owned apex TXT (`match=REGEX;template=TEXT`; optional `;ttl=N`; `{serial}` = input SOA; repeatable) |
 | `--order sectioned\|canonical` | Default `sectioned` |
 | `--presorted` | Input already in canonical owner order; skip external sort |
 | `--inception` / `--expiration` / `--now` | Absolute (`YYYYMMDDHHMMSS` / unixtime) or relative (`+30d`, `now+1w`; units `s`/`mi`/`h`/`d`/`w`/`mo`/`y`). Default inception=now, expiration=now+30d |
@@ -122,6 +123,14 @@ small deltas (UPDATE, upstream IXFR/AXFR, catalog membership). It does not
 replace offline `sign` for TLD-scale from-scratch work under `--memory-limit`.
 ZONEMD is available only with periodic publish (`signing.zonemd`); it is not
 updated on the stream mutation path.
+
+Optional `[[zones.apex_txt]]` / `[[templates.apex_txt]]` injects
+**signer-owned** apex TXT RRs (separate RRset members), e.g.
+`#Unsigned_Serial: {serial}`. They are rewritten on unsigned ingest
+(AXFR/IXFR/bootstrap) using the upstream SOA serial, signed like other apex
+data, and left alone during resign-only activity. UPDATE cannot remove them.
+Soft reload that changes these rules re-applies (and bumps SOA) immediately;
+catalog members pick up template `apex_txt` changes on soft reload too.
 
 **Interactive lab:** see [`demo/README.md`](demo/README.md) (docker-compose:
 BIND primary → inline signer → BIND secondary + validating resolver + tools).

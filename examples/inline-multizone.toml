@@ -159,3 +159,8 @@ upstream_tsig = "xfer.example.com."
 refresh_secs = 60
 [zones.egress]
 notify = ["192.0.2.54:53"]
+# Signer-owned apex TXT (separate RR; rewritten on unsigned ingest only).
+# [[zones.apex_txt]]
+# match = "^#Unsigned_Serial:"
+# template = "#Unsigned_Serial: {serial}"
+# ttl = 3600
