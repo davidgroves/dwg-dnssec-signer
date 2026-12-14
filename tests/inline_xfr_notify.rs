@@ -62,6 +62,27 @@ fn outbound_axfr_multi_message() {
 }
 
 #[test]
+fn outbound_axfr_multi_message_tsig() {
+    let dir = TempDir::new().unwrap();
+    let zone = dir.path().join("example.com.zone");
+    // Enough RRs that AXFR spills across multiple TCP messages with TSIG overhead.
+    write_zone_file_large(&zone, "example.com.", 1, 800);
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    keygen(&keys, "example.com.");
+    let key = test_tsig_key();
+    let d = DaemonBuilder::new()
+        .zone("example.com.")
+        .key_dir(keys)
+        .input(zone)
+        .work_dir(dir)
+        .tsig_required()
+        .start();
+    let rrs = assert_zone_valid(&d.addr, "example.com.", Some(&key));
+    assert!(rrs.len() > 100, "expected large TSIG AXFR, got {} RRs", rrs.len());
+}
+
+#[test]
 fn outbound_ixfr_uptodate_incremental_and_journal_overflow() {
     let d = DaemonBuilder::new()
         .zone("example.com.")

@@ -87,7 +87,7 @@ pub fn send_update(
     };
     let resp = tcp_exchange(parent, &wire, timeout)?;
     let resp = match tsig_key {
-        Some(k) => tsig::verify_response(&resp, k, &mac)?.0,
+        Some(k) => tsig::verify_response(&resp, k, &mac, false)?.0,
         None => resp,
     };
     let p = parse_message(&resp)?;

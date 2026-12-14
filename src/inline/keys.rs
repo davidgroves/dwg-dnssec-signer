@@ -324,10 +324,13 @@ pub fn policy_for_roll(key_dir: &Path, base: ApexDnssecPolicy) -> Result<ApexDns
     Ok(p)
 }
 
-/// Strip client-supplied apex DNSKEY/CDS/CDNSKEY (daemon is authoritative).
+/// Strip client-supplied apex DNSKEY/CDS/CDNSKEY/ZONEMD (daemon is authoritative).
 pub fn strip_apex_dnssec_rrs(records: &mut Vec<(u16, u32, Vec<u8>)>) {
     records.retain(|(rtype, _, _)| {
-        !matches!(*rtype, types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY)
+        !matches!(
+            *rtype,
+            types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY | types::T_ZONEMD
+        )
     });
 }
 

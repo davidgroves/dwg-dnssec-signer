@@ -91,7 +91,7 @@ impl Default for ApplyOpts {
 
 /// Apply a small batch of unsigned RR changes. Bumps SOA serial by 1.
 ///
-/// ZONEMD is not updated (unsupported on the inline hot path).
+/// ZONEMD is not updated here; when enabled it is recomputed at periodic publish.
 pub fn apply_rr_delta(zone: &mut InlineZone, deltas: &[UnsignedDelta]) -> Result<SignedDiff> {
     apply_rr_delta_with(zone, deltas, ApplyOpts::default())
 }
@@ -162,6 +162,10 @@ fn apply_rr_delta_inner(
     for d in deltas {
         if !d.delete_name && types::is_dnssec_meta(d.rtype) {
             bail!("unsigned delta must not carry DNSSEC meta type {}", d.rtype);
+        }
+        if !d.delete_name && d.rtype == types::T_ZONEMD {
+            // Daemon owns apex ZONEMD; skip upstream/client digests.
+            continue;
         }
         let owner = InlineZone::normalize_owner(&d.owner);
         let key = zone.owner_key(&owner)?;

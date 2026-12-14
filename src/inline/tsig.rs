@@ -391,18 +391,32 @@ fn mac_request(key: &TsigKey, message: &[u8], time_signed: u64, fudge: u16) -> R
     Ok(key.sign(&data))
 }
 
+/// HMAC input for a signed message that follows a prior MAC (request or previous response).
+///
+/// RFC 2845 §3.4.1 / BIND / dnspython: the first message in a TCP exchange digests the full
+/// TSIG variables; continuation messages (AXFR/IXFR message 2+) digest only Time Signed and
+/// Fudge ("timers only"). RFC 8945 still requires the DNS message itself in every digest.
 fn mac_with_prior(
     key: &TsigKey,
     prior_mac: &[u8],
     message: &[u8],
     time_signed: u64,
     fudge: u16,
+    continued: bool,
 ) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     data.extend_from_slice(&(prior_mac.len() as u16).to_be_bytes());
     data.extend_from_slice(prior_mac);
     data.extend_from_slice(message);
-    data.extend(tsig_variables(key, time_signed, fudge, 0, &[])?);
+    if continued {
+        let time_hi = ((time_signed >> 32) & 0xffff) as u16;
+        let time_lo = (time_signed & 0xffff_ffff) as u32;
+        data.extend_from_slice(&time_hi.to_be_bytes());
+        data.extend_from_slice(&time_lo.to_be_bytes());
+        data.extend_from_slice(&fudge.to_be_bytes());
+    } else {
+        data.extend(tsig_variables(key, time_signed, fudge, 0, &[])?);
+    }
     Ok(key.sign(&data))
 }
 
@@ -513,11 +527,15 @@ pub fn verify_inbound(
     ))
 }
 
-/// Verify a response MAC (client side), using the request MAC we sent.
+/// Verify a response MAC (client side), using the request MAC or previous response MAC.
+///
+/// Set `continued` for the second and later messages of a TCP multi-message exchange
+/// (AXFR/IXFR); the first response uses `continued = false` with the request MAC.
 pub fn verify_response(
     msg: &[u8],
     key: &TsigKey,
     request_or_prev_mac: &[u8],
+    continued: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let tsig = find_tsig(msg)?.context("response missing TSIG")?;
     ensure!(
@@ -536,6 +554,7 @@ pub fn verify_response(
         &stripped,
         tsig.time_signed,
         tsig.fudge,
+        continued,
     )?;
     ensure!(constant_time_eq(&expect, &tsig.mac), "TSIG BADSIG");
     Ok((stripped, tsig.mac))
@@ -561,13 +580,23 @@ pub fn sign_request(mut msg: Vec<u8>, key: &TsigKey) -> Result<(Vec<u8>, Vec<u8>
     Ok((msg, mac))
 }
 
+/// Sign a response. `continued` must be false for the first message after the request
+/// and true for subsequent TCP messages in the same exchange (AXFR/IXFR).
 pub fn sign_response(
     mut msg: Vec<u8>,
     ctx: &TsigContext,
     prior_mac: &[u8],
+    continued: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let time = now_unix();
-    let mac = mac_with_prior(&ctx.key, prior_mac, &msg, time, ctx.key.fudge)?;
+    let mac = mac_with_prior(
+        &ctx.key,
+        prior_mac,
+        &msg,
+        time,
+        ctx.key.fudge,
+        continued,
+    )?;
     append_tsig_rr(
         &mut msg,
         &ctx.key,
@@ -668,9 +697,45 @@ mod tests {
             panic!();
         };
         let resp = build_response(7, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
-        let (signed_resp, resp_mac) = sign_response(resp, &ctx, &req_mac).unwrap();
-        let (stripped, got_mac) = verify_response(&signed_resp, &key, &req_mac).unwrap();
+        let (signed_resp, resp_mac) = sign_response(resp, &ctx, &req_mac, false).unwrap();
+        let (stripped, got_mac) = verify_response(&signed_resp, &key, &req_mac, false).unwrap();
         assert_eq!(got_mac, resp_mac);
         assert!(stripped.len() >= 12);
+    }
+
+    #[test]
+    fn multi_message_response_uses_timers_only() {
+        let key = TsigKey::new(
+            "test.key.",
+            TsigAlgorithm::HmacSha512,
+            b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_vec(),
+        );
+        let mut store = TsigKeyStore::new();
+        store.insert(key.clone());
+        let q = Question {
+            name: "example.com.".into(),
+            qtype: QTYPE_SOA,
+            qclass: 1,
+        };
+        let mut req = build_response(42, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        req[2] &= !0x80;
+        let (signed_req, req_mac) = sign_request(req, &key).unwrap();
+        let (_, outcome) = verify_inbound(&signed_req, &store, true).unwrap();
+        let VerifyOutcome::Signed(ctx) = outcome else {
+            panic!();
+        };
+
+        let msg1 = build_response(42, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        let msg2 = build_response(42, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        let (s1, mac1) = sign_response(msg1, &ctx, &req_mac, false).unwrap();
+        let (s2, mac2) = sign_response(msg2, &ctx, &mac1, true).unwrap();
+
+        let (_, got1) = verify_response(&s1, &key, &req_mac, false).unwrap();
+        assert_eq!(got1, mac1);
+        let (_, got2) = verify_response(&s2, &key, &mac1, true).unwrap();
+        assert_eq!(got2, mac2);
+
+        // Continuation digested with full TSIG variables must not match.
+        assert!(verify_response(&s2, &key, &mac1, false).is_err());
     }
 }

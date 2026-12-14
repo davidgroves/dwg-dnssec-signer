@@ -135,6 +135,10 @@ expiration = "now+14d"
 refresh = "7d"
 budget = 500
 resign_limit = 50
+# ZONEMD at coalesced publish only (stream + zonemd refuses to start).
+publish_mode = "periodic"
+publish_interval = "15m"
+zonemd = "sha384"
 [zones.listen]
 tsig = ["xfer.example.com."]
 tsig_required = true

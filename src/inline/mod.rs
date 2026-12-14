@@ -1,7 +1,7 @@
 //! Incremental / inline signing engine (daemon hot path).
 //!
-//! Ordered indexes via [`store::ZoneStore`] (memory or redb). ZONEMD is not
-//! supported on this path.
+//! Ordered indexes via [`store::ZoneStore`] (memory or redb). ZONEMD is
+//! computed only at periodic publish (`signing.zonemd` + `publish_mode=periodic`).
 
 pub mod acl;
 pub mod apply;
@@ -35,6 +35,7 @@ pub mod store;
 pub mod tsig;
 pub mod verify_chain;
 pub mod view;
+pub mod zonemd;
 
 #[cfg(test)]
 mod oracle_tests;

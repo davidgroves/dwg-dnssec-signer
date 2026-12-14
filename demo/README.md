@@ -73,6 +73,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `06-delv-trust-anchor.sh` | `delv @validator` with a real DS trust-anchor |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
 | `08-parent-ksk-roll.sh` | CSK roll with parent zone `com.` + `parent-agent` auto-ack |
+| `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
 | `bench-00-genzone.sh` | Generate ~100k-owner `bench.example` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
 

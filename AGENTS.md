@@ -133,7 +133,8 @@ entrypoint remains the offline signer.
 Operator docs: [README.md](README.md) § Inline signer. Layout and test notes:
 [DEVELOPMENT.md](DEVELOPMENT.md) § Inline daemon.
 
-ZONEMD is not on the hot path. Zone indexes use [`ZoneStore`](src/inline/store/):
+ZONEMD is computed only at periodic publish (`signing.zonemd`; stream+zonemd
+refuses to start). Zone indexes use [`ZoneStore`](src/inline/store/):
 `MemoryStore` by default, or `RedbStore` with `--data-dir` / config `data_dir`
 (durable data / denial / RRSIGs / IXFR journal). `serve` is multi-zone:
 [`ServeState::zones`](src/inline/serve.rs) is a `BTreeMap` demuxed by QNAME.

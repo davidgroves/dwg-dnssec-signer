@@ -141,6 +141,10 @@ pub struct ZoneRuntime {
     /// Frozen secondary view when `publish.mode == Periodic`.
     pub published: Option<PublishedView>,
     pub pending: PendingPublish,
+    /// Apex ZONEMD hash algorithm; only valid with periodic publish.
+    pub zonemd: Option<crate::cli::ZonemdHash>,
+    /// Explicit ZONEMD TTL; `None` = SOA TTL at publish time.
+    pub zonemd_ttl: Option<u32>,
 }
 
 impl ZoneRuntime {
@@ -263,6 +267,10 @@ impl ZoneRuntime {
     }
 
     /// Coalesce pending changes into one published serial (periodic mode).
+    ///
+    /// When [`Self::zonemd`] is set, hashes the working zone (single-threaded)
+    /// under the serve lock before refreshing the published view — the publish
+    /// schedule stretches for the duration.
     pub fn publish_now(&mut self) -> Result<bool> {
         if !self.publish.is_periodic() || !self.pending.dirty {
             return Ok(false);
@@ -273,6 +281,16 @@ impl ZoneRuntime {
         let start = Instant::now();
         let from = self.published_serial();
         let (mut changes, journal_reset) = self.pending.take_for_publish();
+        let restore_pending = |pending: &mut PendingPublish,
+                               changes: Vec<crate::inline::diff::RrChange>,
+                               journal_reset: bool| {
+            pending.dirty = true;
+            if pending.dirty_since.is_none() {
+                pending.dirty_since = Some(Instant::now());
+            }
+            pending.changes = changes;
+            pending.journal_reset = journal_reset;
+        };
 
         if !journal_reset && self.zone.soa_serial() == from {
             let to = from.wrapping_add(1);
@@ -290,9 +308,7 @@ impl ZoneRuntime {
                 Ok(()) => self.zone.commit_write()?,
                 Err(e) => {
                     self.zone.abort_write();
-                    self.pending.dirty = true;
-                    self.pending.changes = changes;
-                    self.pending.journal_reset = journal_reset;
+                    restore_pending(&mut self.pending, changes, journal_reset);
                     return Err(e);
                 }
             }
@@ -300,9 +316,43 @@ impl ZoneRuntime {
         }
 
         let to = self.zone.soa_serial();
+        let mut zonemd_ms = 0u64;
+        if let Some(hash) = self.zonemd {
+            let mut zdiff = SignedDiff {
+                from_serial: from,
+                to_serial: to,
+                changes: Vec::new(),
+            };
+            self.zone.begin_write()?;
+            let zonemd_ttl = self.zonemd_ttl;
+            match crate::inline::zonemd::apply_zonemd_at_publish(
+                &mut self.zone,
+                &mut zdiff,
+                hash,
+                zonemd_ttl,
+            ) {
+                Ok(elapsed) => {
+                    self.zone.commit_write()?;
+                    zonemd_ms = elapsed.as_millis() as u64;
+                    changes.extend(zdiff.changes);
+                    if let Some(m) = observe_metrics() {
+                        m.record_zonemd(self.apex(), elapsed.as_secs_f64());
+                    }
+                }
+                Err(e) => {
+                    self.zone.abort_write();
+                    restore_pending(&mut self.pending, changes, journal_reset);
+                    return Err(e);
+                }
+            }
+        }
+
         {
             let published = self.published.as_mut().unwrap();
-            refresh_published_store(published, self.zone.store.as_mut())?;
+            if let Err(e) = refresh_published_store(published, self.zone.store.as_mut()) {
+                restore_pending(&mut self.pending, changes, journal_reset);
+                return Err(e);
+            }
         }
         let published = self.published.as_mut().unwrap();
 
@@ -326,6 +376,8 @@ impl ZoneRuntime {
         }
         self.announce_notify_unchecked();
 
+        let duration_ms = start.elapsed().as_millis() as u64;
+        let interval_ms = self.publish.interval_secs.saturating_mul(1000);
         let mut ev = WideEvent::new(EVENT_ZONE_PUBLISH);
         ev.set_str("zone", self.apex());
         ev.set_str("mode", "periodic");
@@ -336,8 +388,16 @@ impl ZoneRuntime {
             diff.as_ref().map(|d| d.changes.len() as u64).unwrap_or(0),
         );
         ev.set_bool("journal_reset", journal_reset);
-        ev.set_u64("duration_ms", start.elapsed().as_millis() as u64);
-        let _ = start;
+        ev.set_u64("duration_ms", duration_ms);
+        if self.zonemd.is_some() {
+            ev.set_u64("zonemd_ms", zonemd_ms);
+        }
+        if interval_ms > 0 && duration_ms > interval_ms {
+            ev.warn(format!(
+                "publish took {duration_ms}ms (> publish_interval {interval_ms}ms); \
+                 schedule stretches — ZONEMD/publish hold the serve lock and do not overlap"
+            ));
+        }
 
         if let Some(m) = observe_metrics() {
             m.set_soa_serial(self.apex(), to);
@@ -506,6 +566,8 @@ impl ServeState {
                 publish: PublishPolicy::stream(),
                 published: None,
                 pending: PendingPublish::default(),
+                zonemd: None,
+                zonemd_ttl: None,
             },
         );
         st
@@ -1260,10 +1322,12 @@ fn stream_axfr_if_requested(
         }
 
         let mut prior = ctx.as_ref().map(|c| c.request_mac.clone());
+        let mut continued = false;
         let emit_result = full_axfr_emit(parsed.id, q, rt, &mut |msg| {
             let out = if let (Some(ctx), Some(p)) = (ctx.as_ref(), prior.as_mut()) {
-                let (signed, mac) = sign_response(msg, ctx, p)?;
+                let (signed, mac) = sign_response(msg, ctx, p, continued)?;
                 *p = mac;
+                continued = true;
                 signed
             } else {
                 msg
@@ -1496,9 +1560,11 @@ fn rcode_name(rc: u8) -> &'static str {
 fn sign_replies(replies: Vec<Vec<u8>>, ctx: &TsigContext) -> Result<Vec<Vec<u8>>> {
     let mut out = Vec::with_capacity(replies.len());
     let mut prior = ctx.request_mac.clone();
+    let mut continued = false;
     for msg in replies {
-        let (signed, mac) = sign_response(msg, ctx, &prior)?;
+        let (signed, mac) = sign_response(msg, ctx, &prior, continued)?;
         prior = mac;
+        continued = true;
         out.push(signed);
     }
     Ok(out)
@@ -1952,12 +2018,12 @@ fn handle_update(
 
     let mut deltas = Vec::new();
     for rr in &parsed.authority {
-        // Daemon owns apex DNSKEY/CDS/CDNSKEY; ignore client attempts.
+        // Daemon owns apex DNSKEY/CDS/CDNSKEY/ZONEMD; ignore client attempts.
         if types::is_dnssec_meta(rr.rtype)
             || rr.rtype == types::T_SOA
             || matches!(
                 rr.rtype,
-                types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY
+                types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY | types::T_ZONEMD
             )
         {
             continue;
@@ -2137,6 +2203,7 @@ mod tests {
         OPCODE_UPDATE, QTYPE_AXFR, QTYPE_SOA, RCODE_NOERROR,
     };
     use crate::inline::state::{DenialMode, InlineConfig};
+    use crate::inline::store::ZoneStore;
     use crate::name::wire::to_wire_name;
     use crate::rr::types::T_A;
     use std::fs;
@@ -2511,5 +2578,301 @@ ns.example.com. 3600 IN A 192.0.2.1
         // Full replace still clears.
         rt.after_mutation(MutationKind::IngressReplace);
         assert_eq!(rt.serve_journal().len(), 0);
+    }
+
+    fn enable_periodic_zonemd(state: &Arc<Mutex<ServeState>>, interval_secs: u64) {
+        enable_periodic(state, interval_secs);
+        let mut st = state.lock().unwrap();
+        let rt = st.get_mut("example.com.").unwrap();
+        rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
+        rt.zonemd_ttl = None;
+    }
+
+    fn assert_store_zonemd_consistent(
+        store: &dyn ZoneStore,
+        apex: &str,
+        denial: DenialMode,
+        nsec3: Option<&crate::denial::nsec3::Nsec3Params>,
+        hash: crate::cli::ZonemdHash,
+    ) {
+        use crate::inline::zonemd::feed_canonical_signed_rrs;
+        use crate::output::ZonemdHasher;
+        use crate::rr::types::T_ZONEMD;
+
+        let apex_key = crate::name::encode_sort_key(apex, apex).unwrap();
+        let data = store.get_data(&apex_key).unwrap().expect("apex");
+        let zonemd = data
+            .records
+            .iter()
+            .find(|r| r.rtype == T_ZONEMD)
+            .expect("apex ZONEMD missing");
+        let serial = store.soa_serial().unwrap();
+        let mut hasher = ZonemdHasher::new(hash, apex);
+        hasher.set_serial(serial);
+        feed_canonical_signed_rrs(store, apex, denial, nsec3, &mut hasher).unwrap();
+        let (_, _, _, digest) = hasher.finish();
+        let expect = ZonemdHasher::rdata(serial, hash, &digest);
+        assert_eq!(
+            zonemd.rdata, expect,
+            "stored ZONEMD digest does not match recomputed digest"
+        );
+    }
+
+    fn verify_published_zonemd(rt: &ZoneRuntime) {
+        let hash = rt.zonemd.expect("zonemd enabled");
+        let store: &dyn ZoneStore = match rt.published.as_ref().unwrap().store.as_ref() {
+            Some(mem) => mem,
+            None => panic!("expected memory published view in test"),
+        };
+        assert_store_zonemd_consistent(
+            store,
+            rt.apex(),
+            rt.zone.cfg.denial,
+            rt.zone.cfg.nsec3.as_ref(),
+            hash,
+        );
+    }
+
+    #[test]
+    fn periodic_zonemd_nsec_verifies_and_ixfr_carries_digest() {
+        let (_dir, state) = setup();
+        enable_periodic_zonemd(&state, 60);
+        let mut st = state.lock().unwrap();
+        let rt = st.get_mut("example.com.").unwrap();
+        let published0 = rt.published_serial();
+
+        let d = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "z.example.com.",
+                T_A,
+                300,
+                vec![192, 0, 2, 99],
+            )],
+            ApplyOpts {
+                bump_serial: false,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        rt.after_mutation(MutationKind::Diff(d));
+        assert!(rt.publish_now().unwrap());
+        verify_published_zonemd(rt);
+
+        let diffs = rt.serve_journal().ixfr_from(published0).unwrap();
+        assert_eq!(diffs.len(), 1);
+        let has_zonemd = diffs[0]
+            .changes
+            .iter()
+            .any(|c| c.rtype == crate::rr::types::T_ZONEMD);
+        assert!(has_zonemd, "IXFR should carry ZONEMD add/delete");
+
+        let digest1 = {
+            let store = rt.published.as_ref().unwrap().store.as_ref().unwrap();
+            let apex = store
+                .get_data(&rt.zone.apex_key().unwrap())
+                .unwrap()
+                .unwrap();
+            apex.records
+                .iter()
+                .find(|r| r.rtype == crate::rr::types::T_ZONEMD)
+                .unwrap()
+                .rdata
+                .clone()
+        };
+
+        let d2 = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "z2.example.com.",
+                T_A,
+                300,
+                vec![192, 0, 2, 100],
+            )],
+            ApplyOpts {
+                bump_serial: false,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        rt.after_mutation(MutationKind::Diff(d2));
+        assert!(rt.publish_now().unwrap());
+        verify_published_zonemd(rt);
+
+        let digest2 = {
+            let store = rt.published.as_ref().unwrap().store.as_ref().unwrap();
+            let apex = store
+                .get_data(&rt.zone.apex_key().unwrap())
+                .unwrap()
+                .unwrap();
+            apex.records
+                .iter()
+                .find(|r| r.rtype == crate::rr::types::T_ZONEMD)
+                .unwrap()
+                .rdata
+                .clone()
+        };
+        assert_ne!(digest1, digest2, "digest must change after data update");
+    }
+
+    #[test]
+    fn periodic_zonemd_nsec3_verifies() {
+        let dir = TempDir::new().unwrap();
+        let keys = dir.path().join("keys");
+        fs::create_dir_all(&keys).unwrap();
+        generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys).unwrap();
+        let keys_loaded =
+            crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let cfg = InlineConfig {
+            apex: "example.com.".into(),
+            denial: DenialMode::Nsec3,
+            nsec3: Some(crate::denial::nsec3::Nsec3Params {
+                hash_alg: 1,
+                flags: 1,
+                iterations: 0,
+                salt: Vec::new(),
+                apex: "example.com.".into(),
+            }),
+            nsec_ttl: 3600,
+            inception: (now - 3600) as u32,
+            expiration: (now + 86400) as u32,
+        };
+        let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
+        let zpath = dir.path().join("zone");
+        fs::write(
+            &zpath,
+            "\
+example.com. 3600 IN SOA ns.example.com. admin.example.com. 1 7200 3600 1209600 3600
+example.com. 3600 IN NS ns.example.com.
+ns.example.com. 3600 IN A 192.0.2.1
+child.example.com. 3600 IN NS ns.child.example.com.
+",
+        )
+        .unwrap();
+        bootstrap_from_zonefile(&mut zone, &zpath, now, 3600).unwrap();
+        let state = Arc::new(Mutex::new(ServeState::new(zone, 16)));
+        enable_periodic_zonemd(&state, 60);
+        let mut st = state.lock().unwrap();
+        let rt = st.get_mut("example.com.").unwrap();
+        let d = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "www.example.com.",
+                T_A,
+                300,
+                vec![192, 0, 2, 50],
+            )],
+            ApplyOpts {
+                bump_serial: false,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        rt.after_mutation(MutationKind::Diff(d));
+        assert!(rt.publish_now().unwrap());
+        verify_published_zonemd(rt);
+    }
+
+    #[test]
+    fn update_strips_client_zonemd() {
+        use crate::rr::types::T_ZONEMD;
+        let (_dir, state) = setup();
+        let mut st = state.lock().unwrap();
+        let rt = st.get_mut("example.com.").unwrap();
+        let before = rt.zone.soa_serial();
+        // Simulate apply path skipping ZONEMD (UPDATE handler filters type).
+        let d = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "example.com.",
+                T_ZONEMD,
+                3600,
+                vec![0u8; 54],
+            )],
+            ApplyOpts {
+                bump_serial: true,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        // apply skips ZONEMD entirely — serial still bumps via other path only if changes applied.
+        // With only ZONEMD delta skipped, no owner touch → still bumps SOA in apply.
+        let _ = d;
+        let apex = rt.zone.store.get_data(&rt.zone.apex_key().unwrap()).unwrap().unwrap();
+        assert!(
+            !apex.records.iter().any(|r| r.rtype == T_ZONEMD),
+            "client ZONEMD must not land in working store"
+        );
+        assert!(rt.zone.soa_serial() >= before);
+    }
+
+    #[test]
+    fn periodic_zonemd_durable_redb() {
+        let dir = TempDir::new().unwrap();
+        let keys = dir.path().join("keys");
+        fs::create_dir_all(&keys).unwrap();
+        generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys).unwrap();
+        let keys_loaded =
+            crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let cfg = InlineConfig {
+            apex: "example.com.".into(),
+            denial: DenialMode::Nsec,
+            nsec3: None,
+            nsec_ttl: 3600,
+            inception: (now - 3600) as u32,
+            expiration: (now + 86400) as u32,
+        };
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = crate::inline::store::RedbStore::open(&data_dir.join("zone.redb")).unwrap();
+        let mut zone = InlineZone::with_store(cfg, keys_loaded, now, Box::new(store)).unwrap();
+        let zpath = dir.path().join("zone");
+        fs::write(
+            &zpath,
+            "\
+example.com. 3600 IN SOA ns.example.com. admin.example.com. 1 7200 3600 1209600 3600
+example.com. 3600 IN NS ns.example.com.
+ns.example.com. 3600 IN A 192.0.2.1
+",
+        )
+        .unwrap();
+        bootstrap_from_zonefile(&mut zone, &zpath, now, 3600).unwrap();
+        let state = Arc::new(Mutex::new(ServeState::new(zone, 16)));
+        {
+            let mut st = state.lock().unwrap();
+            let rt = st.get_mut("example.com.").unwrap();
+            crate::inline::publish::ensure_durable_seed(rt.zone.store.as_mut()).unwrap();
+            rt.publish = PublishPolicy::periodic(60);
+            rt.published = Some(PublishedView::durable(16));
+            rt.pending = PendingPublish::default();
+            rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
+        }
+        let mut st = state.lock().unwrap();
+        let rt = st.get_mut("example.com.").unwrap();
+        let d = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "r.example.com.",
+                T_A,
+                300,
+                vec![192, 0, 2, 77],
+            )],
+            ApplyOpts {
+                bump_serial: false,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        rt.after_mutation(MutationKind::Diff(d));
+        assert!(rt.publish_now().unwrap());
+        assert_store_zonemd_consistent(
+            rt.zone.store.as_ref(),
+            rt.apex(),
+            rt.zone.cfg.denial,
+            rt.zone.cfg.nsec3.as_ref(),
+            crate::cli::ZonemdHash::Sha384,
+        );
     }
 }

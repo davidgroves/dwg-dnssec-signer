@@ -70,7 +70,11 @@ budget = 500            # RRSIG RRsets examined per tick
 resign_limit = 50       # max resigns per tick
 # publish_mode = "stream"   # default: each mutation NOTIFY/journals immediately
 # publish_mode = "periodic"
-# publish_interval = "60s"  # required when periodic; coalesce SOA/AXFR/NOTIFY
+# publish_interval = "15m"  # required when periodic; coalesce SOA/AXFR/NOTIFY
+#                           # (<15m warns: ZONEMD stretches the schedule under the serve lock)
+# zonemd = "sha384"         # requires periodic; hashes under serve lock at publish
+#                           # (too-low interval stretches the schedule; does not overlap)
+# zonemd_ttl = "3600"       # optional; default = SOA TTL
 [templates.listen]
 tsig = ["xfer.example.com."]
 tsig_required = true

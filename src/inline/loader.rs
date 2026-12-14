@@ -610,6 +610,8 @@ pub fn load_zone_runtime(
         publish,
         published,
         pending: PendingPublish::default(),
+        zonemd: z.zonemd,
+        zonemd_ttl: z.zonemd_ttl,
     })
 }
 

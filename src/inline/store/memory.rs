@@ -6,6 +6,7 @@ use crate::name::SortKey;
 use crate::rr::types::RrType;
 use anyhow::Result;
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
 #[derive(Clone, Default)]
 pub struct MemoryStore {
@@ -82,6 +83,39 @@ impl ZoneStore for MemoryStore {
             }
         }
         Ok(())
+    }
+
+    fn next_data_key(&self, after: Option<&SortKey>) -> Result<Option<SortKey>> {
+        Ok(match after {
+            None => self.data.keys().next().cloned(),
+            Some(a) => self
+                .data
+                .range((Bound::Excluded(a.clone()), Bound::Unbounded))
+                .next()
+                .map(|(k, _)| k.clone()),
+        })
+    }
+
+    fn next_nsec_key(&self, after: Option<&SortKey>) -> Result<Option<SortKey>> {
+        Ok(match after {
+            None => self.nsecs.keys().next().cloned(),
+            Some(a) => self
+                .nsecs
+                .range((Bound::Excluded(a.clone()), Bound::Unbounded))
+                .next()
+                .map(|(k, _)| k.clone()),
+        })
+    }
+
+    fn next_nsec3_hash(&self, after: Option<&[u8; 20]>) -> Result<Option<[u8; 20]>> {
+        Ok(match after {
+            None => self.nsec3s.keys().next().copied(),
+            Some(a) => self
+                .nsec3s
+                .range((Bound::Excluded(*a), Bound::Unbounded))
+                .next()
+                .map(|(h, _)| *h),
+        })
     }
 
     fn has_descendants(&self, key: &SortKey) -> Result<bool> {

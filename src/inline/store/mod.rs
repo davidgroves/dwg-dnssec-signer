@@ -59,6 +59,42 @@ pub trait ZoneStore: Send + Sync {
         }
         Ok(())
     }
+    /// Next data owner key strictly after `after` (or first when `None`). O(log n) preferred.
+    fn next_data_key(&self, after: Option<&SortKey>) -> Result<Option<SortKey>> {
+        let mut found = None;
+        self.for_each_data(&mut |k, _| {
+            if after.map(|a| k > a).unwrap_or(true) {
+                found = Some(k.clone());
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        Ok(found)
+    }
+    /// Next NSEC key strictly after `after` (or first when `None`).
+    fn next_nsec_key(&self, after: Option<&SortKey>) -> Result<Option<SortKey>> {
+        let mut found = None;
+        self.for_each_nsec(&mut |k, _| {
+            if after.map(|a| k > a).unwrap_or(true) {
+                found = Some(k.clone());
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        Ok(found)
+    }
+    /// Next NSEC3 hash strictly after `after` (or first when `None`).
+    fn next_nsec3_hash(&self, after: Option<&[u8; 20]>) -> Result<Option<[u8; 20]>> {
+        let mut found = None;
+        self.for_each_nsec3(&mut |h, _| {
+            if after.map(|a| h > a).unwrap_or(true) {
+                found = Some(*h);
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        Ok(found)
+    }
     /// True if any owner under `key` (strict descendants) exists.
     fn has_descendants(&self, key: &SortKey) -> Result<bool>;
     /// Walk descendants under `key` (prefix range); stop early by returning false from `f`.

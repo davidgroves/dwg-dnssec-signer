@@ -408,6 +408,109 @@ impl ZoneStore for RedbStore {
         Ok(())
     }
 
+    fn next_data_key(&self, after: Option<&SortKey>) -> Result<Option<SortKey>> {
+        if self.staging.is_some() {
+            // Overlay path: linear scan is fine for small batches.
+            let mut found = None;
+            self.for_each_data(&mut |k, _| {
+                if after.map(|a| k > a).unwrap_or(true) {
+                    found = Some(k.clone());
+                    return Ok(false);
+                }
+                Ok(true)
+            })?;
+            return Ok(found);
+        }
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_DATA)?;
+        let range = match after {
+            Some(a) => table.range(encode_sort_key(a)..)?,
+            None => table.range::<&[u8]>(..)?,
+        };
+        let mut skip_exact = after.is_some();
+        for item in range {
+            let (k, _) = item?;
+            let key = SortKey(k.value().to_vec());
+            if skip_exact {
+                skip_exact = false;
+                if after == Some(&key) {
+                    continue;
+                }
+            }
+            return Ok(Some(key));
+        }
+        Ok(None)
+    }
+
+    fn next_nsec_key(&self, after: Option<&SortKey>) -> Result<Option<SortKey>> {
+        if self.staging.is_some() {
+            let mut found = None;
+            self.for_each_nsec(&mut |k, _| {
+                if after.map(|a| k > a).unwrap_or(true) {
+                    found = Some(k.clone());
+                    return Ok(false);
+                }
+                Ok(true)
+            })?;
+            return Ok(found);
+        }
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSECS)?;
+        let range = match after {
+            Some(a) => table.range(encode_sort_key(a)..)?,
+            None => table.range::<&[u8]>(..)?,
+        };
+        let mut skip_exact = after.is_some();
+        for item in range {
+            let (k, _) = item?;
+            let key = SortKey(k.value().to_vec());
+            if skip_exact {
+                skip_exact = false;
+                if after == Some(&key) {
+                    continue;
+                }
+            }
+            return Ok(Some(key));
+        }
+        Ok(None)
+    }
+
+    fn next_nsec3_hash(&self, after: Option<&[u8; 20]>) -> Result<Option<[u8; 20]>> {
+        if self.staging.is_some() {
+            let mut found = None;
+            self.for_each_nsec3(&mut |h, _| {
+                if after.map(|a| h > a).unwrap_or(true) {
+                    found = Some(*h);
+                    return Ok(false);
+                }
+                Ok(true)
+            })?;
+            return Ok(found);
+        }
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSEC3S)?;
+        let range = match after {
+            Some(a) => table.range(a.as_slice()..)?,
+            None => table.range::<&[u8]>(..)?,
+        };
+        let mut skip_exact = after.is_some();
+        for item in range {
+            let (k, _) = item?;
+            let bytes = k.value();
+            ensure!(bytes.len() == 20, "bad nsec3 key len");
+            let mut hash = [0u8; 20];
+            hash.copy_from_slice(bytes);
+            if skip_exact {
+                skip_exact = false;
+                if after == Some(&hash) {
+                    continue;
+                }
+            }
+            return Ok(Some(hash));
+        }
+        Ok(None)
+    }
+
     fn has_descendants(&self, key: &SortKey) -> Result<bool> {
         let mut found = false;
         self.for_each_descendant(key, &mut |_, _| {

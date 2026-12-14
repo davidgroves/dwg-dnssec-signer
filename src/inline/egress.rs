@@ -96,7 +96,7 @@ pub fn push_update(
     let mut resp = vec![0u8; u16::from_be_bytes(lenb) as usize];
     stream.read_exact(&mut resp).context("read UPDATE reply")?;
     let resp = if let Some(key) = tsig {
-        tsig::verify_response(&resp, key, &req_mac)?.0
+        tsig::verify_response(&resp, key, &req_mac, false)?.0
     } else {
         resp
     };

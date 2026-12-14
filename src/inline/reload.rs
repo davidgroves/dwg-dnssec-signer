@@ -629,6 +629,15 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
         changed = true;
     }
 
+    if rt.zonemd != z.zonemd {
+        rt.zonemd = z.zonemd;
+        changed = true;
+    }
+    if rt.zonemd_ttl != z.zonemd_ttl {
+        rt.zonemd_ttl = z.zonemd_ttl;
+        changed = true;
+    }
+
     if rt.journal.capacity() != z.journal.max(1) {
         rt.journal.set_capacity(z.journal);
         changed = true;
@@ -893,6 +902,8 @@ mod tests {
             publish: PublishPolicy::stream(),
             published: None,
             pending: crate::inline::publish::PendingPublish::default(),
+            zonemd: None,
+            zonemd_ttl: None,
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),
@@ -914,6 +925,8 @@ mod tests {
             resign_enabled: true,
             publish_mode: PublishMode::Stream,
             publish_interval_secs: 0,
+            zonemd: None,
+            zonemd_ttl: None,
             listen_tsig_names: Vec::new(),
             tsig_required: false,
             upstreams: Vec::new(),

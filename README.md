@@ -120,7 +120,8 @@ owners, numeric TTLs.
 Separate binary `dwg-dnssec-signer-inline` for **incremental** signing of
 small deltas (UPDATE, upstream IXFR/AXFR, catalog membership). It does not
 replace offline `sign` for TLD-scale from-scratch work under `--memory-limit`.
-ZONEMD is not on the hot path.
+ZONEMD is available only with periodic publish (`signing.zonemd`); it is not
+updated on the stream mutation path.
 
 **Interactive lab:** see [`demo/README.md`](demo/README.md) (docker-compose:
 BIND primary → inline signer → BIND secondary + validating resolver + tools).
@@ -243,6 +244,16 @@ replace still clears IXFR history at publish time. Without a memory cap,
 periodic mode keeps an in-RAM published snapshot (warns with redb). With
 `memory_limit`, published content is copied into durable redb tables.
 
+Optional `signing.zonemd = "sha384"` / `"sha512"` (periodic only; stream +
+ZONEMD is a fatal config error). At each publish the daemon hashes the
+working zone under the serve lock (single-threaded SIMPLE digest), then
+publishes apex ZONEMD + RRSIG. The interval is a **minimum between publish
+starts** — while ZONEMD runs, the schedule stretches and other zones’
+publishes/UPDATEs wait on the same lock. A too-low interval does not
+parallelize hashing; Prometheus `zonemd_seconds` / `zonemd_last_milliseconds`
+and `zone.publish` field `zonemd_ms` show the cost. On `.com`-scale zones
+expect on the order of minutes per publish.
+
 ### Background RRSIG refresh
 
 A per-zone sharded sweep walks the RRSIG index. RRsets whose remaining
@@ -357,6 +368,8 @@ Prometheus names are prefixed `inline_` (registry namespace). Useful series:
 | `--journal` / `signing.journal` | Bounded signed-diff journal depth |
 | `signing.publish_mode` | `stream` (default) or `periodic` |
 | `signing.publish_interval` | Required when periodic (`60s`, `5m`, …) |
+| `signing.zonemd` | `sha384` / `sha512`; requires periodic publish |
+| `signing.zonemd_ttl` | Optional; default matches SOA TTL |
 | `signing.refresh` / `budget` / `resign_limit` | Resign window + per-tick budgets |
 | `[daemon].resign_interval_secs` | Default seconds between resign ticks |
 | `--log-level` / `[daemon].log_level` | `error\|warn\|info\|debug` |
@@ -371,9 +384,9 @@ Prometheus names are prefixed `inline_` (registry namespace). Useful series:
 ## Limits (v1)
 
 - No PKCS#8/PKCS#11, or BIND raw/compressed I/O
-- Inline daemon: experimental; ZONEMD not on the hot path; use `--data-dir`
-  and optional `--memory-limit` for large zones; not an OpenTelemetry SDK
-  integration
+- Inline daemon: experimental; ZONEMD only with periodic publish; use
+  `--data-dir` and optional `--memory-limit` for large zones; not an
+  OpenTelemetry SDK integration
 - RSA below 2048 bits rejected
 - No 32-bit ARM
 - Keep key directories private and separate from scratch/output; `keygen`

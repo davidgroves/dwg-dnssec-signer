@@ -356,6 +356,12 @@ pub struct SigningSection {
     /// Publish coalescing interval when `publish_mode = "periodic"` (`60s`, `5m`, …).
     #[serde(default)]
     pub publish_interval: String,
+    /// Apex ZONEMD hash (`sha384` / `sha512`). Requires `publish_mode = "periodic"`.
+    #[serde(default)]
+    pub zonemd: String,
+    /// ZONEMD TTL (`3600`, `1h`, …). Empty = match SOA TTL (RFC 8976 SHOULD).
+    #[serde(default)]
+    pub zonemd_ttl: String,
 }
 
 impl Default for SigningSection {
@@ -371,6 +377,8 @@ impl Default for SigningSection {
             resign: true,
             publish_mode: default_publish_mode(),
             publish_interval: String::new(),
+            zonemd: String::new(),
+            zonemd_ttl: String::new(),
         }
     }
 }
@@ -524,6 +532,10 @@ pub struct ResolvedZone {
     pub publish_mode: PublishMode,
     /// Seconds between coalesced publishes; `0` when [`PublishMode::Stream`].
     pub publish_interval_secs: u64,
+    /// Apex ZONEMD algorithm when set (periodic publish only).
+    pub zonemd: Option<crate::cli::ZonemdHash>,
+    /// Explicit ZONEMD TTL; `None` = use SOA TTL at publish time.
+    pub zonemd_ttl: Option<u32>,
     pub listen_tsig_names: Vec<String>,
     pub tsig_required: bool,
     pub upstreams: Vec<UpstreamEndpoint>,
@@ -569,6 +581,8 @@ pub struct ResolvedTemplate {
     pub resign_enabled: bool,
     pub publish_mode: PublishMode,
     pub publish_interval_secs: u64,
+    pub zonemd: Option<crate::cli::ZonemdHash>,
+    pub zonemd_ttl: Option<u32>,
     pub listen_tsig_names: Vec<String>,
     pub tsig_required: bool,
     pub upstreams: Vec<UpstreamEndpoint>,
@@ -950,6 +964,7 @@ fn resolve_zone(
     let denial = parse_denial(&z.denial.mode, name)?;
     let resign = resolve_resign_fields(&z.signing, name, daemon_resign_interval)?;
     let (publish_mode, publish_interval_secs) = resolve_publish_fields(&z.signing, name)?;
+    let (zonemd, zonemd_ttl) = resolve_zonemd_fields(&z.signing, name, publish_mode)?;
     let (allow_update, allow_notify) = resolve_zone_acls(&z.acl, &format!("zone {name}"))?;
 
     Ok(ResolvedZone {
@@ -972,6 +987,8 @@ fn resolve_zone(
         resign_enabled: resign.enabled,
         publish_mode,
         publish_interval_secs,
+        zonemd,
+        zonemd_ttl,
         listen_tsig_names: z
             .listen
             .tsig
@@ -1047,8 +1064,55 @@ fn resolve_publish_fields(s: &SigningSection, ctx: &str) -> Result<(PublishMode,
                 secs > 0,
                 "{ctx}: signing.publish_interval must be > 0 for periodic publish"
             );
+            if secs < 900 {
+                eprintln!(
+                    "warning: {ctx}: signing.publish_interval={secs}s is short; \
+                     ZONEMD (when enabled) runs inside each publish and holds the \
+                     serve lock — a too-low interval does not parallelize hashing, \
+                     it only stretches the schedule"
+                );
+            }
             Ok((PublishMode::Periodic, secs))
         }
+    }
+}
+
+fn resolve_zonemd_fields(
+    s: &SigningSection,
+    ctx: &str,
+    mode: PublishMode,
+) -> Result<(Option<crate::cli::ZonemdHash>, Option<u32>)> {
+    let hash = parse_zonemd_hash(&s.zonemd)
+        .with_context(|| format!("{ctx} signing.zonemd"))?;
+    if hash.is_some() && mode != PublishMode::Periodic {
+        bail!(
+            "{ctx}: signing.zonemd requires publish_mode=periodic \
+             (ZONEMD is computed only at coalesced publish time; stream mode refuses to start)"
+        );
+    }
+    let ttl = if s.zonemd_ttl.trim().is_empty() {
+        None
+    } else {
+        let secs = parse_duration_secs(&s.zonemd_ttl)
+            .with_context(|| format!("{ctx} signing.zonemd_ttl"))?;
+        ensure!(
+            secs > 0 && secs <= u64::from(u32::MAX),
+            "{ctx}: signing.zonemd_ttl out of range"
+        );
+        Some(secs as u32)
+    };
+    if ttl.is_some() && hash.is_none() {
+        bail!("{ctx}: signing.zonemd_ttl set without signing.zonemd");
+    }
+    Ok((hash, ttl))
+}
+
+fn parse_zonemd_hash(s: &str) -> Result<Option<crate::cli::ZonemdHash>> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "" | "none" | "off" | "false" => Ok(None),
+        "sha384" => Ok(Some(crate::cli::ZonemdHash::Sha384)),
+        "sha512" => Ok(Some(crate::cli::ZonemdHash::Sha512)),
+        other => bail!("unknown zonemd {other} (want sha384|sha512)"),
     }
 }
 
@@ -1057,6 +1121,7 @@ fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<
     let denial = parse_denial(&t.denial.mode, name)?;
     let resign = resolve_resign_fields(&t.signing, name, daemon_resign_interval)?;
     let (publish_mode, publish_interval_secs) = resolve_publish_fields(&t.signing, name)?;
+    let (zonemd, zonemd_ttl) = resolve_zonemd_fields(&t.signing, name, publish_mode)?;
     let (allow_update, allow_notify) =
         resolve_zone_acls(&t.acl, &format!("template {name}"))?;
     Ok(ResolvedTemplate {
@@ -1075,6 +1140,8 @@ fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<
         resign_enabled: resign.enabled,
         publish_mode,
         publish_interval_secs,
+        zonemd,
+        zonemd_ttl,
         listen_tsig_names: t
             .listen
             .tsig
@@ -1126,6 +1193,8 @@ fn resolve_catalog(
             resign: c.signing.resign,
             publish_mode: c.signing.publish_mode.clone(),
             publish_interval: c.signing.publish_interval.clone(),
+            zonemd: c.signing.zonemd.clone(),
+            zonemd_ttl: c.signing.zonemd_ttl.clone(),
         },
         listen: ZoneListenSection {
             tsig: c.listen.tsig.clone(),
@@ -1385,6 +1454,56 @@ publish_mode = "periodic"
         )
         .unwrap();
         assert!(load_file(&cfg_path).is_err());
+    }
+
+    #[test]
+    fn reject_stream_with_zonemd() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.signing]
+publish_mode = "stream"
+zonemd = "sha384"
+"#,
+        )
+        .unwrap();
+        let err = load_file(&cfg_path).unwrap_err().to_string();
+        assert!(
+            err.contains("zonemd") && err.contains("periodic"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_periodic_zonemd() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.signing]
+publish_mode = "periodic"
+publish_interval = "5m"
+zonemd = "sha384"
+zonemd_ttl = "3600"
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones[0].zonemd, Some(crate::cli::ZonemdHash::Sha384));
+        assert_eq!(r.zones[0].zonemd_ttl, Some(3600));
     }
 
     #[test]

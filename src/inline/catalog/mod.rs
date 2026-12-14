@@ -244,6 +244,8 @@ pub fn member_to_resolved_zone_with_props(
         resign_enabled: tpl.resign_enabled,
         publish_mode: tpl.publish_mode,
         publish_interval_secs: tpl.publish_interval_secs,
+        zonemd: tpl.zonemd,
+        zonemd_ttl: tpl.zonemd_ttl,
         listen_tsig_names: tpl.listen_tsig_names.clone(),
         tsig_required: tpl.tsig_required,
         upstreams,

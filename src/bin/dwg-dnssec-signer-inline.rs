@@ -1,7 +1,7 @@
 //! Incremental / inline DNSSEC signer daemon (experimental).
 //!
 //! Hot path: apply small unsigned RR deltas, patch NSEC/NSEC3, emit signed
-//! diffs. ZONEMD is not supported. `serve` speaks TCP AXFR/IXFR out, UPDATE in,
+//! diffs. ZONEMD requires periodic publish (`signing.zonemd`). `serve` speaks TCP AXFR/IXFR out, UPDATE in,
 //! UDP/TCP NOTIFY, optional upstream IXFR/AXFR ingress, outbound NOTIFY/DDNS,
 //! and TSIG (HMAC-SHA256/384/512). Multi-zone via `--config` TOML (catalog-ready).
 
@@ -686,6 +686,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             publish: dwg_dnssec_signer::inline::PublishPolicy::stream(),
             published: None,
             pending: dwg_dnssec_signer::inline::publish::PendingPublish::default(),
+            zonemd: None,
+            zonemd_ttl: None,
         })?;
         (
             state,

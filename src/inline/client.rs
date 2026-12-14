@@ -72,12 +72,14 @@ fn read_answer(
     stream: &mut TcpStream,
     tsig: Option<&TsigKey>,
     prior_mac: &mut Vec<u8>,
+    continued: &mut bool,
 ) -> Result<crate::inline::dnsmsg::ParsedMessage> {
     let body = read_msg(stream)?;
     let body = if let Some(key) = tsig {
         ensure!(!prior_mac.is_empty(), "missing request MAC for TSIG verify");
-        let (stripped, mac) = tsig::verify_response(&body, key, prior_mac)?;
+        let (stripped, mac) = tsig::verify_response(&body, key, prior_mac, *continued)?;
         *prior_mac = mac;
+        *continued = true;
         stripped
     } else {
         body
@@ -93,7 +95,8 @@ pub fn query_soa_serial(
 ) -> Result<(u32, WireRr)> {
     let mut stream = connect(addr)?;
     let mut prior = send_query(&mut stream, 1, zone, QTYPE_SOA, tsig)?;
-    let p = read_answer(&mut stream, tsig, &mut prior)?;
+    let mut continued = false;
+    let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
     ensure!(
         p.flags & 0x0f == RCODE_NOERROR as u16,
         "SOA query rcode {}",
@@ -119,8 +122,9 @@ pub fn axfr_pull(
 
     let mut out = Vec::new();
     let mut saw_first_soa = false;
+    let mut continued = false;
     loop {
-        let p = read_answer(&mut stream, tsig, &mut prior)?;
+        let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
         ensure!(
             p.flags & 0x0f == RCODE_NOERROR as u16,
             "AXFR rcode {}",
@@ -201,8 +205,9 @@ pub fn ixfr_pull(
     };
 
     let mut all = Vec::new();
+    let mut continued = false;
     loop {
-        let p = read_answer(&mut stream, tsig, &mut prior)?;
+        let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
         ensure!(
             p.flags & 0x0f == RCODE_NOERROR as u16,
             "IXFR rcode {}",

@@ -108,7 +108,7 @@ fn query_one(
     let mut buf = vec![0u8; n];
     stream.read_exact(&mut buf)?;
     let buf = match tsig {
-        Some(k) => crate::inline::tsig::verify_response(&buf, k, &mac)?.0,
+        Some(k) => crate::inline::tsig::verify_response(&buf, k, &mac, false)?.0,
         None => buf,
     };
     parse_ds_answers(&buf)

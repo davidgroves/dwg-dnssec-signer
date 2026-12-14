@@ -225,7 +225,7 @@ pub fn load_axfr_into_zone(zone: &mut InlineZone, rrs: &[WireRr], now: i64) -> R
     zone.store.clear_all()?;
 
     for rr in rrs {
-        if types::is_dnssec_meta(rr.rtype) {
+        if types::is_dnssec_meta(rr.rtype) || rr.rtype == types::T_ZONEMD {
             continue;
         }
         let owner = InlineZone::normalize_owner(&rr.owner);
@@ -243,9 +243,12 @@ pub fn load_axfr_into_zone(zone: &mut InlineZone, rrs: &[WireRr], now: i64) -> R
         .store
         .get_data(&apex_key)?
         .context("AXFR missing apex")?;
-    entry
-        .records
-        .retain(|r| !matches!(r.rtype, types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY));
+    entry.records.retain(|r| {
+        !matches!(
+            r.rtype,
+            types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY | types::T_ZONEMD
+        )
+    });
     for (rtype, ttl, rdata) in apex_dnssec_records(
         &zone.cfg.apex,
         &zone.keys,

@@ -32,6 +32,8 @@ pub struct MetricsHandle {
     pub journal_depth: IntGaugeVec,
     pub publish_total: IntCounterVec,
     pub publish_guard_warnings: IntCounterVec,
+    pub zonemd_duration: HistogramVec,
+    pub zonemd_last_milliseconds: IntGaugeVec,
     pub rss_bytes: IntGaugeVec,
     pub rss_limit_bytes: IntGauge,
     pub otlp_export_errors: IntCounter,
@@ -133,6 +135,15 @@ impl MetricsHandle {
 
     pub fn record_publish_guard_warning(&self, zone: &str) {
         self.publish_guard_warnings.with_label_values(&[zone]).inc();
+    }
+
+    pub fn record_zonemd(&self, zone: &str, duration_secs: f64) {
+        self.zonemd_duration
+            .with_label_values(&[zone])
+            .observe(duration_secs);
+        self.zonemd_last_milliseconds
+            .with_label_values(&[zone])
+            .set((duration_secs * 1000.0).round() as i64);
     }
 
     pub fn set_rss_bytes(&self, bytes: i64) {
@@ -263,6 +274,23 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         ),
         &["zone"],
     )?;
+    let zonemd_duration = HistogramVec::new(
+        HistogramOpts::new(
+            "zonemd_seconds",
+            "Wall time spent computing and signing ZONEMD at periodic publish",
+        )
+        .buckets(vec![
+            0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0,
+        ]),
+        &["zone"],
+    )?;
+    let zonemd_last_milliseconds = IntGaugeVec::new(
+        Opts::new(
+            "zonemd_last_milliseconds",
+            "Most recent ZONEMD compute+sign duration in milliseconds per zone",
+        ),
+        &["zone"],
+    )?;
     let rss_bytes = IntGaugeVec::new(
         Opts::new("rss_bytes", "Process RSS bytes (sampled)"),
         &["scope"],
@@ -297,6 +325,8 @@ pub fn install_metrics() -> Result<MetricsHandle> {
     registry.register(Box::new(journal_depth.clone()))?;
     registry.register(Box::new(publish_total.clone()))?;
     registry.register(Box::new(publish_guard_warnings.clone()))?;
+    registry.register(Box::new(zonemd_duration.clone()))?;
+    registry.register(Box::new(zonemd_last_milliseconds.clone()))?;
     registry.register(Box::new(rss_bytes.clone()))?;
     registry.register(Box::new(rss_limit_bytes.clone()))?;
     registry.register(Box::new(otlp_export_errors.clone()))?;
@@ -323,6 +353,8 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         journal_depth,
         publish_total,
         publish_guard_warnings,
+        zonemd_duration,
+        zonemd_last_milliseconds,
         rss_bytes,
         rss_limit_bytes,
         otlp_export_errors,
@@ -402,6 +434,7 @@ mod tests {
         let handle = install_metrics().expect("install");
         handle.record_dns("example.com.", "QUERY", "NOERROR", "ok", 0.001);
         handle.set_soa_serial("example.com.", 42);
+        handle.record_zonemd("example.com.", 1.5);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let h = handle.clone();
@@ -421,6 +454,14 @@ mod tests {
         assert!(
             buf.contains("inline_dns_requests_total"),
             "missing counter in {buf}"
+        );
+        assert!(
+            buf.contains("inline_zonemd_seconds") || buf.contains("zonemd_seconds"),
+            "missing zonemd histogram in {buf}"
+        );
+        assert!(
+            buf.contains("zonemd_last_milliseconds"),
+            "missing zonemd gauge in {buf}"
         );
         assert!(buf.contains("example.com."), "{buf}");
     }

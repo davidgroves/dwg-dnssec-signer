@@ -387,9 +387,11 @@ fn sign_replies(msgs: Vec<Vec<u8>>, ctx: Option<&tsig::TsigContext>) -> Vec<Vec<
     };
     let mut out = Vec::new();
     let mut prior = ctx.request_mac.clone();
+    let mut continued = false;
     for m in msgs {
-        let (signed, mac) = tsig::sign_response(m, ctx, &prior).unwrap();
+        let (signed, mac) = tsig::sign_response(m, ctx, &prior, continued).unwrap();
         prior = mac;
+        continued = true;
         out.push(signed);
     }
     out
