@@ -1,7 +1,6 @@
 # One-shot: register crates.io Trusted Publishing for this repo's release.yml.
 # Uses CARGO_REGISTRY_TOKEN (needs `trusted-publishing` scope, or a legacy
-# unscoped token). Run once after the crate exists on crates.io, then delete
-# this workflow if you like — release.yml does not depend on it.
+# unscoped token). Run once after the crate exists on crates.io.
 name: Setup Trusted Publishing
 
 on:
@@ -20,59 +19,98 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
-            echo "::error::CARGO_REGISTRY_TOKEN secret is missing"
-            exit 1
-          fi
+          python3 <<'PY'
+          import json, os, sys, urllib.error, urllib.parse, urllib.request
 
-          UA="dwg-dnssec-signer-trusted-publishing-setup (https://github.com/davidgroves/dwg-dnssec-signer)"
-          CRATE=dwg-dnssec-signer
-          OWNER=davidgroves
-          REPO=dwg-dnssec-signer
-          WORKFLOW=release.yml
+          token = os.environ.get("CARGO_REGISTRY_TOKEN", "")
+          if not token:
+              print("::error::CARGO_REGISTRY_TOKEN secret is missing", file=sys.stderr)
+              sys.exit(1)
 
-          echo "==> Listing existing GitHub Trusted Publishing configs"
-          list="$(curl -fsS \
-            -H "Authorization: ${CARGO_REGISTRY_TOKEN}" \
-            -H "Accept: application/json" \
-            -H "User-Agent: ${UA}" \
-            "https://crates.io/api/v1/trusted_publishing/github_configs?crate=${CRATE}")"
-          echo "$list" | python3 -m json.tool
+          crate = "dwg-dnssec-signer"
+          owner = "davidgroves"
+          repo = "dwg-dnssec-signer"
+          workflow = "release.yml"
+          ua = "dwg-dnssec-signer-trusted-publishing-setup (https://github.com/davidgroves/dwg-dnssec-signer)"
+          base = "https://crates.io/api/v1"
 
-          match="$(echo "$list" | python3 -c "
-import json,sys
-data=json.load(sys.stdin)
-for c in data.get('github_configs', []):
-    if (c.get('repository_owner')=='${OWNER}'
-        and c.get('repository_name')=='${REPO}'
-        and c.get('workflow_filename')=='${WORKFLOW}'
-        and not c.get('environment')):
-        print(c.get('id',''))
-        break
-")"
+          def call(method: str, path: str, body: dict | None = None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(
+                  f"{base}{path}",
+                  data=data,
+                  method=method,
+                  headers={
+                      "Authorization": token,
+                      "Accept": "application/json",
+                      "User-Agent": ua,
+                      **({"Content-Type": "application/json"} if body is not None else {}),
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req) as resp:
+                      raw = resp.read().decode()
+                      return resp.status, json.loads(raw) if raw else {}
+              except urllib.error.HTTPError as e:
+                  detail = e.read().decode()
+                  print(f"HTTP {e.code} {method} {path}: {detail}", file=sys.stderr)
+                  raise
 
-          if [[ -n "$match" ]]; then
-            echo "==> Already configured (id=$match); nothing to do"
-          else
-            echo "==> Creating Trusted Publishing config"
-            curl -fsS -X POST \
-              -H "Authorization: ${CARGO_REGISTRY_TOKEN}" \
-              -H "Content-Type: application/json" \
-              -H "Accept: application/json" \
-              -H "User-Agent: ${UA}" \
-              -d "{\"github_config\":{\"crate\":\"${CRATE}\",\"repository_owner\":\"${OWNER}\",\"repository_name\":\"${REPO}\",\"workflow_filename\":\"${WORKFLOW}\"}}" \
-              "https://crates.io/api/v1/trusted_publishing/github_configs" \
-              | python3 -m json.tool
-          fi
+          print("==> Listing existing GitHub Trusted Publishing configs")
+          q = urllib.parse.urlencode({"crate": crate})
+          _, listed = call("GET", f"/trusted_publishing/github_configs?{q}")
+          print(json.dumps(listed, indent=2))
 
-          echo "==> Enabling trustpub_only (require Trusted Publishing for new versions)"
-          curl -fsS -X PATCH \
-            -H "Authorization: ${CARGO_REGISTRY_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -H "Accept: application/json" \
-            -H "User-Agent: ${UA}" \
-            -d '{"crate":{"trustpub_only":true}}' \
-            "https://crates.io/api/v1/crates/${CRATE}" \
-            | python3 -m json.tool | head -40
+          configs = listed.get("github_configs") or []
+          match = next(
+              (
+                  c
+                  for c in configs
+                  if c.get("repository_owner") == owner
+                  and c.get("repository_name") == repo
+                  and c.get("workflow_filename") == workflow
+                  and not c.get("environment")
+              ),
+              None,
+          )
+          if match:
+              print(f"==> Already configured (id={match.get('id')}); nothing to create")
+          else:
+              print("==> Creating Trusted Publishing config")
+              _, created = call(
+                  "POST",
+                  "/trusted_publishing/github_configs",
+                  {
+                      "github_config": {
+                          "crate": crate,
+                          "repository_owner": owner,
+                          "repository_name": repo,
+                          "workflow_filename": workflow,
+                      }
+                  },
+              )
+              print(json.dumps(created, indent=2))
 
-          echo "OK — Trusted Publishing ready for ${OWNER}/${REPO} workflow ${WORKFLOW}"
+          print("==> Enabling trustpub_only (require Trusted Publishing for new versions)")
+          _, patched = call(
+              "PATCH",
+              f"/crates/{crate}",
+              {"crate": {"trustpub_only": True}},
+          )
+          # Response can be large; show crate flags only when present.
+          crate_obj = patched.get("crate") if isinstance(patched, dict) else None
+          if isinstance(crate_obj, dict):
+              print(
+                  json.dumps(
+                      {
+                          "name": crate_obj.get("name"),
+                          "trustpub_only": crate_obj.get("trustpub_only"),
+                      },
+                      indent=2,
+                  )
+              )
+          else:
+              print(json.dumps(patched, indent=2)[:2000])
+
+          print(f"OK — Trusted Publishing ready for {owner}/{repo} workflow {workflow}")
+          PY
