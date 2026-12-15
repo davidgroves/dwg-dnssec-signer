@@ -62,7 +62,7 @@ dwg-dnssec-signer verify \
 - Algorithms: 8 (RSASHA256), 13/14 (ECDSA), 15 (Ed25519), 16 (Ed448), 18 (ML-DSA-44), 19 (MTL-ML-DSA-44); `--algorithm` / `--digest` accept name or number
 - NSEC and NSEC3 (opt-out, salt, iterations)
 - Text masters: `$ORIGIN`, `$TTL`, `$INCLUDE`, `$GENERATE`
-- BIND `K*.key` / `K*.private` keys
+- BIND `K*.key` / `K*.private` keys; optional PKCS#8 PEM sidecar via `Engine: pkcs8` (`keygen --key-format pkcs8`)
 - Subcommands: `sign`, `verify`, `keygen`, `ds`, `settime`, `rollover`, `genzone`
 - Multi-algorithm signing, ZONEMD, CDS/CDNSKEY
 - Progress: `--progress-lines`, `--tui`, or `--quiet`
@@ -83,7 +83,7 @@ Destination must be a writable regular file or absent (not a symlink).
 | `--denial nsec\|nsec3` | Default `nsec3` |
 | `--nsec3-opt-out` | Skip insecure delegations in the NSEC3 chain |
 | `--nsec3-salt` / `--nsec3-iterations` | Hex salt; iterations default `0` |
-| `--key-dir` / `--key` | BIND key directory and/or explicit key bases |
+| `--key-dir` / `--key` | Key directory and/or explicit key bases (BIND pairs; PKCS#8 via `Engine: pkcs8`) |
 | `--serial keep\|increment\|unixtime` | SOA serial policy |
 | `--dnskey keep\|drop-foreign` | Zone DNSKEYs already present |
 | `--cds` / `--cdnskey` | Emit CDS / CDNSKEY for KSK/CSK |
@@ -323,10 +323,12 @@ plus `control_token` / `control_token_file` / `DWG_CONTROL_TOKEN`.
 **Auth (combined, first match wins):**
 
 1. Trusted reverse-proxy headers when `[daemon.proxy_auth].enabled` (`X-Auth-Request-Email` / groups → `[daemon.authz]` privileges).
-2. Per-user API key (`X-API-Key` or `Authorization: Bearer dwg_…`) stored hashed in `{paths.data_root}/control/control.redb` (or `[daemon.control_store].data_dir`).
+2. Per-user API key (`X-API-Key` or `Authorization: Bearer dwg_…`) stored hashed in `{paths.data_root}/state.redb` (or `[daemon.control_store].data_dir`). Legacy `{data_root}/control/control.redb` is migrated on open.
 3. Shared break-glass Bearer (`control_token`).
 
 Enable proxy auth **only** when control is not reachable except via a proxy that overwrites identity headers. Mint keys from the Web UI (or `POST /v1/api-keys`) while proxy-/break-glass-authenticated; minted keys cannot mint further keys.
+
+**Config layers:** GitOps TOML (declared) + catalog DNS (derived) + `state.redb` live state (strategy overrides, roll state/history/schedule, publish block/freeze, API keys). Key material stays in each zone’s `key_dir`. Zone RR/denial/RRSIG/journal stay in per-zone `zone.redb` and are omitted from backups by default.
 
 ```bash
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" status
@@ -336,12 +338,14 @@ dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" notify example.com.
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" log-level debug
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" event example.com. key-rollover
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" reload
+dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" backup -o signer.dump
+dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" restore signer.dump
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" shutdown --wait
 ```
 
-`GET /health` and `GET /ui/config` are open. Web UI is `/` (embed `ui/dist`; override with `--ui-dir` / `DWG_UI_DIR`). Demo lab: `docker compose --profile ui-auth up -d` then open `http://127.0.0.1:19180/` (user `demo` / `demo`); Grafana remains at `:13000`.
+`GET /health` and `GET /ui/config` are open. Web UI is `/` (embed `ui/dist`; override with `--ui-dir` / `DWG_UI_DIR`). Demo lab: plain `docker compose up -d` then open `http://127.0.0.1:19180/` (user `demo` / `demo`); Grafana remains at `:13000`.
 
-Extra routes: `POST …/resign/pause|resume`, `GET /v1/metrics/snapshot`, `POST /v1/shutdown`, API key CRUD under `/v1/api-keys`.
+Extra routes: `POST …/resign/pause|resume`, `GET /v1/metrics/snapshot`, `POST /v1/shutdown`, API key CRUD under `/v1/api-keys`, `GET /v1/backup` / `POST /v1/restore` (admin), `GET /v1/config/effective`, `GET|PUT …/live-config`.
 
 #### Clean shutdown vs crash recovery
 
@@ -365,17 +369,70 @@ Extra routes: `POST …/resign/pause|resume`, `GET /v1/metrics/snapshot`, `POST 
 | **redb** published (`pdata`/…) | Last successful periodic publish | Unpublished dirty window | Working SOA may be ahead of published; loader marks zone dirty (`zone.publish_recover`) so publish resumes promptly |
 | **IXFR journal** (redb) | Last `save_journal` (stream: each mutation; periodic: each publish / clean shutdown) | Unsaved journal window | Secondaries may need AXFR if journal gap |
 | **MemoryStore** | Nothing | Entire zone | Must re-bootstrap from zonefile/upstream |
-| **control.redb** API keys | Committed key rows | Uncommitted mint | Reopen; revoked/minted keys as last commit |
+| **state.redb** live state / API keys | Committed rows (gates, roll, strategy, keys) | Uncommitted mint | Reopen; migrate legacy `control.redb` once |
 | In-RAM `pending` / cursors | — | Dirty flags, resign cursors | See durable publish recover above; cursors restart from beginning |
 
 Do **not** rely on MemoryStore for anything you cannot rebuild. Prefer redb
 (`data_dir` / `paths.data_root`) for production inline. Clean shutdown
 minimizes “working ahead of published” windows and journal gaps.
 Manual event `key-rollover` reloads keys and returns roll/key status.
-Dedicated routes: `POST …/keys/reload`, `GET|POST …/rollover`,
-`POST …/rollover/advance` (optional header `X-DWG-JFDI: <reason>`),
-`POST …/rollover/ack`, `POST …/rollover/abort`, `GET …/rollover/ds`
-(also via `ctl keys-reload` / `rollover-*`).
+Dedicated routes: `POST …/keys/reload`, `POST …/keys` (mint disk/HSM key),
+`GET|POST …/rollover`, `POST …/rollover/advance` (optional header
+`X-DWG-JFDI: <reason>`), `POST …/rollover/propose`,
+`GET|POST|DELETE …/rollover/candidate` (propose / commit / discard),
+`POST …/rollover/ack`, `POST …/rollover/abort`,
+`POST …/rollover/reconcile`, `GET …/rollover/ds`,
+`GET|PUT|DELETE …/rollover/strategy` (also via `ctl keys-reload` /
+`keys-mint` / `rollover-*`). Web UI Key roll view drives the same surfaces
+(start/advance/ack/abort, strategy override, mint, reviews) and follows
+progress live.
+
+**Roll candidate (propose → AXFR → commit):** under `publish_mode = periodic`,
+`POST …/rollover/propose` (or `ctl rollover-propose`) builds a **point-in-time
+snapshot** of the zone that *would* result from the next roll step — without
+writing key timings yet. Enable `[daemon].review_listen` and AXFR that
+snapshot for external audit (`dig @… AXFR`), then `rollover-commit` to write
+timings and promote the exact reviewed bytes (or `rollover-discard`).
+
+The candidate is intentionally a frozen snapshot. Background resign, UPDATE,
+upstream XFR, and any other working-zone mutation **invalidate** it
+immediately (and commit refuses a stale fingerprint). Re-propose after the
+zone settles if you need a fresh preview. Direct `rollover-advance` and
+strategy auto-advance are blocked while a candidate is parked. Under
+`memory_limit` the candidate lives in `{data_dir}/candidate/*.redb` (streaming
+build); orphans are deleted on restart.
+
+**SSE streams** (read privilege; poll-and-diff ≈250 ms, override with
+`?interval_ms=` clamped 100–5000):
+
+- `GET /v1/zones/{apex}/stream` — `event: zone` with the same JSON as
+  `GET /v1/zones/{apex}` whenever key states, serials, or gate flags change
+  (Zones detail UI)
+- `GET /v1/zones/{apex}/rollover/stream` — `event: rollover` with the same JSON
+  body as `GET …/rollover` whenever phase / resign % / parent gates change
+- `GET /v1/rollover/stream` — `event: rollover_index` listing non-terminal
+  active rolls (for the Key roll index)
+
+```bash
+curl -N -H "Authorization: Bearer $DWG_CONTROL_TOKEN" \
+  "$CONTROL/v1/zones/child.fastroll.example./stream"
+curl -N -H "Authorization: Bearer $DWG_CONTROL_TOKEN" \
+  "$CONTROL/v1/zones/child.fastroll.example./rollover/stream"
+dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" \
+  rollover-watch --zone child.fastroll.example.
+# omit --zone to watch the active-rolls index
+```
+
+The Zones detail and Key roll UIs open these streams automatically (Live pill
+while connected).
+
+**Rollover strategies** (`[zones.rollover]` / presets `manual` |
+`supervised` | `automatic` | `lab_fast`): control auto-advance, per-gate
+manual vs auto, scheduled ZSK/KSK starts, and default timing. TOML is the
+**configured** baseline; `PUT …/rollover/strategy` writes a durable
+operator **override** in `state.redb` (survives reload; offline CLI still
+uses `{key_dir}/.dwg-strategy.json`; `DELETE` clears it). Soft reload
+refreshes configured but keeps overrides.
 
 KSK/CSK rolls that need a parent DS change emit
 `rollover.parent_ds_needed` / `rollover.parent_ds_remove_needed` hooks
@@ -386,6 +443,34 @@ with the exact ack command. HTTP 200 from a hook is **not** an ack — use
 then acks). Break-glass: `ctl rollover-advance … --jfdi '<reason>'` forces
 the **single next** phase ignoring gates and is persisted loudly on the
 roll (`jfdi_used` / wide event `rollover.jfdi`).
+
+`[zones.parent_ds]` can gate those acks with **content evidence**: with
+`require_parent_evidence = true`, every address in `servers` (or every
+discovered parent NS via `bootstrap` when `servers` is empty) must return
+the expected DS RRset. Once content matches, ack stays blocked until
+`timing.ttl_ds` has elapsed since first match (DS TTL soak). Status/UI
+polls are throttled (~5s); `GET …/rollover?refresh_ds=true` (UI **Refresh DS
+check**) forces a probe. Optional `require_aa = true` rejects non-AA
+answers (default off so insecure paths work). Optional
+`validation = "not_bogus"` plus `resolvers = [...]` asks a validating
+recursive with DO — Secure or Insecure pass; SERVFAIL fails. This is not
+a full internet vantage check (anycast can still hide a bad site).
+
+`[zones.dnskey_evidence]` gates **DNSKEY-publish** phases (`prepublish`,
+`double_sign`, `activate_new`): advance waits for both the usual
+`ipublish` timer **and** live DNSKEY observations that include every
+successor key tag. Default `require_dnskey_evidence = true`. Set
+`servers = ["host:port", …]` to probe explicit auth addresses (preferred
+for anycast / lab secondaries); when `servers` is empty, NS/glue is
+discovered via `bootstrap`. Optional `tsig` / `require_aa` as for
+parent DS. Status attaches `roll.dnskey_evidence`;
+`GET …/rollover?refresh_dnskey=true` (UI **Refresh DNSKEY check**) forces a
+probe. Observing one address does **not** prove every anycast edge has
+the new keyset — list representative vantages in `servers`.
+
+**Review hold:** `[review] mode = "hold"` (periodic publish) parks a signed
+candidate for `GET /v1/reviews` + approve/reject in the UI/`ctl` instead of
+running an external script (`mode = "script"` still supported).
 
 #### Soft config reload
 
@@ -443,7 +528,10 @@ Prometheus names are prefixed `inline_` (registry namespace). Useful series:
 | `signing.publish_interval` | Required when periodic (`60s`, `5m`, …) |
 | `signing.zonemd` | `sha384` / `sha512`; requires periodic publish |
 | `signing.zonemd_ttl` | Optional; default matches SOA TTL |
-| `[review]` / `[zones.review]` | Signed-publish gate (`mode=script`); requires periodic publish |
+| `[review]` / `[zones.review]` | Signed-publish gate (`mode=script\|hold`); requires periodic publish |
+| `[daemon].review_listen` | TCP listen for roll-candidate AXFR; empty disables |
+| `[daemon].review_allow_transfer` | Peer CIDRs for candidate AXFR (default loopback) |
+| `[zones.rollover]` | Strategy preset / schedule / timing / gates (see Control API) |
 | `signing.refresh` / `budget` / `resign_limit` | Resign window + per-tick budgets |
 | `[daemon].resign_interval_secs` | Default seconds between resign ticks |
 | `--log-level` / `[daemon].log_level` | `error\|warn\|info\|debug` |
@@ -464,7 +552,7 @@ set `Engine: pkcs11` or `Engine: kmip` instead of software key material; the pub
 ```text
 Engine: pkcs11
 Server: softhsm          # matches [[hsm.pkcs11]] id= / --hsm-config
-Label: example.com-csk
+Label: hsm.example-csk
 ```
 
 ```text
@@ -480,12 +568,19 @@ Inline TOML uses `[hsm]` / `[[hsm.pkcs11]]` / `[[hsm.kmip]]` (optional
 mints inside the token and writes Engine `.key`/`.private` pairs. Starting a
 rollover without `--successor` on an HSM-backed active key calls CreateKeyPair on
 the same `Server=`; pre-provisioned successors and file↔HSM switches use
-`--successor` only. Lab SoftHSM + Cosmian notes: `demo/config/hsm/README.md`,
-`demo/scripts/11-hsm-softhsm.sh`. PKCS#8 PEM/DER file I/O is not implemented yet.
+`--successor` only. Lab zones: `pkcs11.example` (SoftHSM PKCS#11) and `kmip.example` (Cosmian KMIP);
+see `demo/config/hsm/README.md`, `demo/scripts/11-hsm-pkcs11.sh`,
+`demo/scripts/12-hsm-kmip.sh`.
+
+**PKCS#8 file keys:** `keygen --key-format pkcs8` keeps the BIND `.key` DNSKEY
+and writes a `.private` with `Engine: pkcs8` / `Path: ….pem` plus an unencrypted
+PKCS#8 PEM sidecar (mode 0600). Discovery is still by `*.key` (no bare-PEM
+scan). Encrypted PKCS#8 is rejected. Classic BIND material fields remain the
+default (`--key-format bind`).
 
 ## Limits (v1)
 
-- No PKCS#8 file key format; no BIND raw/compressed I/O
+- No BIND raw/compressed I/O
 - Inline daemon: experimental; ZONEMD only with periodic publish; use
   `--data-dir` and optional `--memory-limit` for large zones; not an
   OpenTelemetry SDK integration

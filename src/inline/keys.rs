@@ -220,6 +220,7 @@ pub struct KeysetSweepStats {
 /// One budgeted pass that resigns RRsets whose signatures do not match the plan.
 pub fn keyset_sweep_shard(
     zone: &mut InlineZone,
+    policy: &crate::inline::resign::ResignPolicy,
     cursor: &mut Option<(crate::name::SortKey, u16)>,
     examine_budget: usize,
     resign_limit: usize,
@@ -228,6 +229,7 @@ pub fn keyset_sweep_shard(
 ) -> Result<(Option<SignedDiff>, KeysetSweepStats)> {
     crate::inline::resign::resign_shard_for_keyset(
         zone,
+        policy,
         cursor,
         examine_budget,
         resign_limit,
@@ -276,52 +278,100 @@ pub fn next_key_wake(keys: &[DnssecKey], now: i64) -> Option<i64> {
 /// - From `cds_remove_old` onward (while roll active): advertise **new SEP only**.
 /// - `cds_delete_all` on roll state forces the RFC 8078 delete sentinel.
 pub fn policy_for_roll(key_dir: &Path, base: ApexDnssecPolicy) -> Result<ApexDnssecPolicy> {
+    let state = load_roll_state(key_dir)?;
+    Ok(policy_for_roll_state(state.as_ref(), base))
+}
+
+/// Like [`policy_for_roll`], but takes an in-memory [`RollState`] (for propose/candidate).
+pub fn policy_for_roll_state(
+    state: Option<&crate::crypto::rollover::RollState>,
+    base: ApexDnssecPolicy,
+) -> ApexDnssecPolicy {
     use crate::crypto::rollover::RolloverPhase;
     let mut p = base;
-    if let Some(state) = load_roll_state(key_dir)? {
-        if state.cds_delete_all {
-            p.cds_mode = CdsMode::DeleteAll;
-            p.emit_cdnskey = true;
-            return Ok(p);
-        }
-        if !state.method.requires_parent_ds_ack()
-            || matches!(
-                state.phase,
-                RolloverPhase::Done
-                    | RolloverPhase::Aborted
-                    | RolloverPhase::Planned
-                    | RolloverPhase::Prepublish
-                    | RolloverPhase::DoubleSign
-            )
-        {
-            return Ok(p);
-        }
-        // CDS starts at cds_publish; before that Prepublish/DoubleSign return above
-        // except KskDoubleKsk visits DoubleSign before CdsPublish — handled above.
-        let after_remove = matches!(
-            state.phase,
-            RolloverPhase::CdsRemoveOld
-                | RolloverPhase::WaitParentDsRemove
-                | RolloverPhase::RetireOld
-                | RolloverPhase::RemoveOld
-                | RolloverPhase::Revoking
-                | RolloverPhase::WaitTrustAnchor
-        );
-        let tags = if after_remove {
-            state.new_key_tags.clone()
-        } else {
-            let mut t = state.old_key_tags.clone();
-            t.extend(state.new_key_tags.iter().copied());
-            t.sort_unstable();
-            t.dedup();
-            t
-        };
-        p.cds_mode = CdsMode::SepKeys {
-            include_tags: Some(tags),
-        };
+    let Some(state) = state else {
+        return p;
+    };
+    if state.cds_delete_all {
+        p.cds_mode = CdsMode::DeleteAll;
         p.emit_cdnskey = true;
+        return p;
     }
-    Ok(p)
+    if !state.method.requires_parent_ds_ack()
+        || matches!(
+            state.phase,
+            RolloverPhase::Done
+                | RolloverPhase::Aborted
+                | RolloverPhase::Planned
+                | RolloverPhase::Prepublish
+                | RolloverPhase::DoubleSign
+        )
+    {
+        return p;
+    }
+    let after_remove = matches!(
+        state.phase,
+        RolloverPhase::CdsRemoveOld
+            | RolloverPhase::WaitParentDsRemove
+            | RolloverPhase::RetireOld
+            | RolloverPhase::RemoveOld
+            | RolloverPhase::Revoking
+            | RolloverPhase::WaitTrustAnchor
+    );
+    let tags = if after_remove {
+        state.new_key_tags.clone()
+    } else {
+        let mut t = state.old_key_tags.clone();
+        t.extend(state.new_key_tags.iter().copied());
+        t.sort_unstable();
+        t.dedup();
+        t
+    };
+    p.cds_mode = CdsMode::SepKeys {
+        include_tags: Some(tags),
+    };
+    p.emit_cdnskey = true;
+    p
+}
+
+/// Install a prepared key ring + plan and sync apex DNSSEC (no disk key reload).
+pub fn install_keys(
+    zone: &mut InlineZone,
+    keys: Vec<DnssecKey>,
+    now: i64,
+    policy: &ApexDnssecPolicy,
+) -> Result<()> {
+    let plan = SigningPlan::new(
+        &keys,
+        &zone.cfg.apex,
+        now,
+        zone.cfg.inception,
+        zone.cfg.expiration,
+        0,
+    )?;
+    zone.keys = keys;
+    zone.plan = plan;
+    sync_apex_dnssec(zone, now, policy)?;
+    Ok(())
+}
+
+/// Reload key ring + plan from disk without rewriting apex RRsets.
+///
+/// Used after promoting a reviewed candidate so published bytes stay exact.
+pub fn reload_key_ring(zone: &mut InlineZone, key_dir: &Path, now: i64) -> Result<()> {
+    let keys = load_keys_from_dir(key_dir, &zone.cfg.apex)
+        .with_context(|| format!("reloading keys from {}", key_dir.display()))?;
+    let plan = SigningPlan::new(
+        &keys,
+        &zone.cfg.apex,
+        now,
+        zone.cfg.inception,
+        zone.cfg.expiration,
+        0,
+    )?;
+    zone.keys = keys;
+    zone.plan = plan;
+    Ok(())
 }
 
 /// Strip client-supplied apex DNSKEY/CDS/CDNSKEY/ZONEMD (daemon is authoritative).

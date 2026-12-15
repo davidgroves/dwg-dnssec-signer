@@ -28,6 +28,16 @@ pub const QTYPE_IXFR: u16 = 251;
 pub const QTYPE_SOA: u16 = 6;
 pub const TYPE_ANY: u16 = 255;
 pub const TYPE_NONE: u16 = 254; // UPDATE delete RRset / name
+/// EDNS0 OPT RR type (RFC 6891).
+pub const TYPE_OPT: u16 = 41;
+/// Extended DNS Error option code (RFC 8914).
+pub const EDNS_OPTION_EDE: u16 = 15;
+/// EDE INFO-CODE 18 — Prohibited (RFC 8914 §4.19).
+pub const EDE_PROHIBITED: u16 = 18;
+/// EXTRA-TEXT for block-mode XFR refusals.
+pub const EDE_ZONE_BLOCKED_TEXT: &str = "Zone Blocked By Administrator";
+/// Default UDP payload size advertised in response OPT RRs.
+pub const EDNS_UDP_PAYLOAD: u16 = 1232;
 
 #[derive(Clone, Debug)]
 pub struct Question {
@@ -305,6 +315,77 @@ pub fn build_error(id: u16, opcode: u8, rcode: u8, question: Option<&Question>) 
     build_response(id, opcode, rcode, question, &[])
 }
 
+/// True when the parsed message carries an EDNS OPT RR in additional.
+pub fn has_edns(parsed: &ParsedMessage) -> bool {
+    parsed.additional.iter().any(|rr| rr.rtype == TYPE_OPT)
+}
+
+/// Build an error response, attaching an EDE OPT when `ede` is `Some`.
+///
+/// Callers should pass `ede` only when the query had EDNS (see [`has_edns`]).
+pub fn build_error_with_ede(
+    id: u16,
+    opcode: u8,
+    rcode: u8,
+    question: Option<&Question>,
+    ede: Option<(u16, &str)>,
+) -> Result<Vec<u8>> {
+    let mut msg = build_error(id, opcode, rcode, question)?;
+    if let Some((info_code, extra_text)) = ede {
+        append_opt_ede(&mut msg, info_code, extra_text)?;
+    }
+    Ok(msg)
+}
+
+/// Append a single OPT RR carrying one Extended DNS Error option.
+pub fn append_opt_ede(msg: &mut Vec<u8>, info_code: u16, extra_text: &str) -> Result<()> {
+    ensure!(msg.len() >= 12, "DNS header truncated");
+    let extra = extra_text.as_bytes();
+    ensure!(extra.len() <= 0xffff - 2, "EDE EXTRA-TEXT too long");
+    let opt_rdata_len = 4 + 2 + extra.len(); // option hdr + INFO-CODE + text
+    ensure!(opt_rdata_len <= 0xffff, "OPT RDATA too long");
+
+    // Root name + TYPE OPT + CLASS (UDP size) + TTL (ext-rcode/version/flags) + RDLEN
+    msg.push(0); // root
+    msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
+    msg.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+    msg.extend_from_slice(&0u32.to_be_bytes()); // TTL
+    msg.extend_from_slice(&(opt_rdata_len as u16).to_be_bytes());
+    msg.extend_from_slice(&EDNS_OPTION_EDE.to_be_bytes());
+    msg.extend_from_slice(&((2 + extra.len()) as u16).to_be_bytes());
+    msg.extend_from_slice(&info_code.to_be_bytes());
+    msg.extend_from_slice(extra);
+
+    let ar = u16::from_be_bytes([msg[10], msg[11]]).saturating_add(1);
+    msg[10] = (ar >> 8) as u8;
+    msg[11] = (ar & 0xff) as u8;
+    Ok(())
+}
+
+/// Parse the first EDE option from a message's OPT RR, if present.
+pub fn parse_ede(parsed: &ParsedMessage) -> Option<(u16, String)> {
+    let opt = parsed.additional.iter().find(|rr| rr.rtype == TYPE_OPT)?;
+    let mut i = 0usize;
+    while i + 4 <= opt.rdata.len() {
+        let code = u16::from_be_bytes([opt.rdata[i], opt.rdata[i + 1]]);
+        let len = u16::from_be_bytes([opt.rdata[i + 2], opt.rdata[i + 3]]) as usize;
+        i += 4;
+        if i + len > opt.rdata.len() {
+            return None;
+        }
+        if code == EDNS_OPTION_EDE {
+            if len < 2 {
+                return None;
+            }
+            let info = u16::from_be_bytes([opt.rdata[i], opt.rdata[i + 1]]);
+            let text = String::from_utf8_lossy(&opt.rdata[i + 2..i + len]).into_owned();
+            return Some((info, text));
+        }
+        i += len;
+    }
+    None
+}
+
 const AXFR_MSG_MAX: usize = 12_000;
 
 /// AXFR: SOA + `rest` (no SOA) + SOA, split across TCP DNS messages.
@@ -495,6 +576,29 @@ mod tests {
         assert_eq!(p.id, 0x1234);
         assert_eq!(p.questions[0].name, "example.com.");
         assert_eq!(p.questions[0].qtype, QTYPE_AXFR);
+    }
+
+    #[test]
+    fn ede_opt_round_trips() {
+        let q = Question {
+            name: "example.com.".into(),
+            qtype: QTYPE_AXFR,
+            qclass: CLASS_IN,
+        };
+        let msg = build_error_with_ede(
+            0x42,
+            OPCODE_QUERY,
+            RCODE_REFUSED,
+            Some(&q),
+            Some((EDE_PROHIBITED, EDE_ZONE_BLOCKED_TEXT)),
+        )
+        .unwrap();
+        let p = parse_message(&msg).unwrap();
+        assert_eq!(p.flags & 0x0f, RCODE_REFUSED as u16);
+        assert!(has_edns(&p));
+        let (code, text) = parse_ede(&p).expect("EDE present");
+        assert_eq!(code, EDE_PROHIBITED);
+        assert_eq!(text, EDE_ZONE_BLOCKED_TEXT);
     }
 
     #[test]

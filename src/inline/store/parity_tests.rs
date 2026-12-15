@@ -105,6 +105,11 @@ fn memory_and_redb_same_chain_after_updates() {
     assert_eq!(loaded.latest_serial(), Some(2));
     assert!(!disk.store.backend_is_empty().unwrap());
 
+    disk.store.save_publish_gates(true, true).unwrap();
+    assert_eq!(disk.store.load_publish_gates().unwrap(), (true, true));
+    disk.store.save_publish_gates(false, true).unwrap();
+    assert_eq!(disk.store.load_publish_gates().unwrap(), (false, true));
+
     // Cursor vs collect parity
     let mut via_cursor = Vec::new();
     disk.store

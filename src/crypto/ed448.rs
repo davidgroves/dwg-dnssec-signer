@@ -2,8 +2,9 @@
 
 use crate::crypto::keyfile::compute_key_tag;
 use crate::crypto::traits::Signer;
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use base64::Engine;
+use ed448_goldilocks::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use ed448_goldilocks::SigningKey;
 use std::collections::BTreeMap;
 
@@ -30,6 +31,31 @@ impl Ed448Key {
             public_key: public_key.to_vec(),
             key_tag: compute_key_tag(flags, 3, 16, public_key),
         })
+    }
+
+    pub fn from_pkcs8(der: &[u8], flags: u16, public_key: &[u8]) -> Result<Self> {
+        let signing = SigningKey::from_pkcs8_der(der)
+            .map_err(|e| anyhow::anyhow!("Ed448 from_pkcs8: {e}"))?;
+        let derived = signing.verifying_key().to_bytes().to_vec();
+        ensure!(
+            derived == public_key,
+            "Ed448 PKCS#8 public key does not match DNSKEY"
+        );
+        Ok(Self {
+            signing,
+            flags,
+            public_key: public_key.to_vec(),
+            key_tag: compute_key_tag(flags, 3, 16, public_key),
+        })
+    }
+
+    /// PKCS#8 DER for the current signing key (seed form).
+    pub fn to_pkcs8_der(&self) -> Result<Vec<u8>> {
+        let doc = self
+            .signing
+            .to_pkcs8_der()
+            .map_err(|e| anyhow::anyhow!("Ed448 to_pkcs8: {e}"))?;
+        Ok(doc.as_bytes().to_vec())
     }
 
     pub fn generate(flags: u16) -> Result<(Self, Vec<u8>)> {

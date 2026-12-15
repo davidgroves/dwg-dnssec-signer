@@ -1,11 +1,11 @@
 $TTL 3600
-@	IN SOA	ns.example.com. admin.example.com. (
+@	IN SOA	ns.member. admin.member. (
 			1          ; serial
 			7200       ; refresh
 			3600       ; retry
 			1209600    ; expire
 			3600       ; minimum
 			)
-		NS	ns.example.com.
-ns.example.com.		A	10.66.0.10
-www.example.com.	A	192.0.2.80
+		NS	ns.member.
+ns.member.	A	10.66.0.10
+app.member.	A	192.0.2.90

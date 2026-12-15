@@ -1,0 +1,11 @@
+$TTL 60
+@	IN SOA	ns.manual-csk-roll. admin.manual-csk-roll. (
+			1          ; serial
+			120        ; refresh
+			60         ; retry
+			3600       ; expire
+			60         ; minimum
+			)
+		NS	ns.manual-csk-roll.
+ns.manual-csk-roll.	A	10.66.0.10
+www.manual-csk-roll.	A	192.0.2.93

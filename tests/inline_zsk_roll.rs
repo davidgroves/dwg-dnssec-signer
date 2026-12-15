@@ -122,6 +122,8 @@ resign_interval_secs = 1
 resign_window_secs = 86400
 resign_examine_budget = 500
 resign_limit = 200
+[zones.dnskey_evidence]
+require_dnskey_evidence = false
 "#
         ),
     )
@@ -147,6 +149,8 @@ fn zsk_prepublication_inline_full_roll() {
         .find(|k| !k.signer.is_sep())
         .cloned()
         .expect("zsk");
+    // Capture before remove_old purges the `.key` file.
+    let old_b64 = key_public_b64(&old_zsk);
     let ksk = loaded
         .iter()
         .find(|k| k.signer.is_sep())
@@ -248,9 +252,11 @@ fn zsk_prepublication_inline_full_roll() {
             dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir(&d.dir.path().join("keys"), ZONE)
                 .unwrap();
         let new_zsk = keys_now.iter().find(|k| k.key_tag == new_tag).unwrap();
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let old_compact: String = old_b64.chars().filter(|c| !c.is_whitespace()).collect();
         rrsig_keytags(&text, "A") == vec![new_tag]
             && zone_has_key_material(&text, new_zsk)
-            && !zone_has_key_material(&text, &old_zsk)
+            && !compact.contains(&old_compact)
     });
 
     let s = control_post(

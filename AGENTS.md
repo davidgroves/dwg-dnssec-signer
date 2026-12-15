@@ -24,7 +24,7 @@ Settled product decisions (do not reopen without the user asking):
 - Headline bench: NSEC3 **with opt-out**, alg 13; NSEC / full NSEC3 are supported but not timing targets
 - Always strip RRSIG/NSEC/NSEC3/NSEC3PARAM and re-sign from scratch
 - CLI is its own design (not `dnssec-signzone` flag-compatible)
-- Keys: BIND `K*.key` / `K*.private` by default; optional HSM via `Engine: pkcs11|kmip` in `.private` (Cargo features `hsm` / `hsm-pkcs11` / `hsm-kmip`). PKCS#8 file I/O is still deferred.
+- Keys: BIND `K*.key` / `K*.private` by default; optional PKCS#8 PEM sidecar via `Engine: pkcs8` + `Path:` (`keygen --key-format pkcs8`); optional HSM via `Engine: pkcs11|kmip` in `.private` (Cargo features `hsm` / `hsm-pkcs11` / `hsm-kmip`).
 - Crypto: `aws-lc-rs` for 8/13/14/15/18; pinned `ed448-goldilocks` for 16
 - Alg 18 is ML-DSA-44 (`draft-westerbaan-dnssec-mldsa`); alg 19 is MTL-ML-DSA-44 (`draft-kaizer-dnsop-ml-dsa-mtl-dnssec`); isolate draft churn in the algorithm registry / `src/crypto/mtl.rs`
 - Platform focus: x86_64 Linux + runtime SIMD dispatch; scalar fallback elsewhere
@@ -45,9 +45,11 @@ Settled product decisions (do not reopen without the user asking):
 | NSEC | `src/denial/nsec.rs` |
 | NSEC3 hash / tuples / chain | `src/denial/nsec3/` |
 | Algorithms, key files, DS | `src/crypto/` |
+| PKCS#8 PEM/DER sidecar (`Engine: pkcs8`) | `src/crypto/pkcs8.rs`, `keygen --key-format` |
 | HSM PKCS#11 / KMIP | `src/crypto/hsm/` (`cryptoki`, `kmip-protocol`); inline `[hsm]`; offline `--hsm-config`; demo SoftHSM + Cosmian profile |
 | MTL-ML-DSA-44 (alg 19) / inline batch queue | `src/crypto/mtl.rs`, `src/inline/sign_queue.rs` |
 | Key rollover (RFC 6781/7583) | `src/crypto/rollover/`, `src/crypto/settime.rs`, `src/inline/keys.rs`, `src/inline/rollover_api.rs` |
+| Roll propose / candidate AXFR (point-in-time; invalidate on mutation) | `src/inline/candidate.rs`, `src/inline/review_serve.rs` (`[daemon].review_listen`); control `…/rollover/propose` + `…/candidate` |
 | Parent DS hooks / observer / agent | `src/inline/parent_ds.rs`, `src/inline/parent_agent/`, `src/bin/dwg-dnssec-parent-agent.rs`, `[hooks]` / `[zones.parent_ds]` in `src/inline/config.rs` |
 | Review gates (blocking approve/reject) | `src/review/`; offline `--review-unsigned` / `--review-signed`; inline `[review]` / `[zones.review]` (periodic publish only) |
 | KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs`, `tests/inline_common/parent.rs` |
@@ -66,9 +68,13 @@ Settled product decisions (do not reopen without the user asking):
 | Inline observability (wide JSON / Prometheus / OTLP) | `src/inline/observe/` |
 | Inline control REST API (axum/tokio island) + `ctl` | `src/inline/control/`, `dwg-dnssec-signer-inline ctl` |
 | Control OpenAPI (utoipa Swagger UI / ReDoc) | `src/inline/control/openapi.rs` (`/docs`, `/redoc`, `/openapi.json`) |
-| Control Web UI (Alpine embed) + proxy auth / API keys | `ui/dist/` (`rust-embed`), `src/inline/control/{auth,store,apikeys,ui}.rs`; `[daemon.proxy_auth]` / `[daemon.authz]` / `control.redb`; demo profile `ui-auth` |
+| Control Web UI (Alpine embed) + proxy auth / API keys | `ui/dist/` (`rust-embed`), `src/inline/control/{auth,store,apikeys,ui}.rs`; `[daemon.proxy_auth]` / `[daemon.authz]` / `control.redb`; demo `ui-proxy` on `:19180` |
+| Rollover strategies (manual/auto gates, schedule, overrides) | `src/crypto/rollover/strategy.rs`, `[zones.rollover]`, `{key_dir}/.dwg-strategy.json`, control `…/rollover/strategy` |
+| Rollover SSE progress streams | `src/inline/control/rollover_stream.rs`, `GET …/rollover/stream`, `GET /v1/rollover/stream`, UI Live + `ctl rollover-watch` |
+| Review hold (human approve/reject) | `src/review/` `mode=hold`; `GET/POST /v1/reviews` |
 | Clean shutdown (SIGTERM / `POST /v1/shutdown` / `ctl shutdown`) | `serve_tcp` drain + publish flush in `src/inline/serve.rs`; recovery docs in README § Clean shutdown vs crash recovery |
 | Inline zone store (memory/redb) | `src/inline/store/` |
+| Live state (`state.redb`) / backup dump | `src/inline/live_state_store.rs`, `src/inline/backup.rs`; control `GET/POST /v1/backup|restore`, `ctl backup|restore` |
 | com.txt bench | `scripts/bench_com.sh` (default `zones/com.unsigned`) |
 | Synthetic com-like zones | `dwg-dnssec-signer genzone` (`src/simd/genzone.rs`) |
 | Inline 100k demo benches | `demo/scripts/bench-0*.sh` |
@@ -123,9 +129,8 @@ Settled product decisions (do not reopen without the user asking):
 
 ## Out of scope unless requested
 
-- PKCS#8 file format as a key store (HSM uses PKCS#11/KMIP; BIND files remain default)
 - Vendoring `cascade-hsm-bridge` or Cosmian (use as external packages/images)
-- HSM-backed keygen/rollover in the HSM (Phase 2 — sign with existing HSM keys is Phase 1)
+- SoftHSM token/slot provisioning as a product API (CreateKeyPair mint via `keygen` / `POST …/keys` / roll successor is supported)
 - BIND raw or compressed I/O
 - stdin/stdout zone streaming
 - BIND `.state` files

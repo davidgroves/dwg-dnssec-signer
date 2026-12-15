@@ -2,7 +2,7 @@
 # Shared helpers for demo bench-0*.sh (sourced after lib.sh).
 # shellcheck disable=SC2034
 
-BENCH_ZONE="${BENCH_ZONE:-bench.example.}"
+BENCH_ZONE="${BENCH_ZONE:-bench.}"
 BENCH_ZONE_BARE="${BENCH_ZONE%.}"
 METRICS_URL="${BENCH_METRICS_URL:-http://127.0.0.1:${SIGNER_METRICS_PORT:-19100}/metrics}"
 CONTROL_URL="${BENCH_CONTROL_URL:-http://127.0.0.1:${SIGNER_CONTROL_PORT:-19101}}"

@@ -15,10 +15,12 @@
 # Demo lab: TSIG/control/hook secrets are committed (lab-only, not production).
 # Zone keys and runtime artefacts stay local.
 /demo/keys/
+/demo/hsm/
 /demo/tmp/
 /demo/.env
 **/__pycache__/
 *.pyc
+/demo/config/validator/trust-anchors/demo.keys
 /demo/config/validator/trust-anchors/example.com.keys
 /demo/zones/alg18.example.signed
 # Primary zonefiles are runtime (BIND/DDNS/changer mutate them). Committed
@@ -26,6 +28,9 @@
 # (also run from 00-bootstrap.sh).
 /demo/zones/primary/**
 !/demo/zones/primary/.gitkeep
+# Fake-root zones are rewritten by bootstrap (DS/serial); journals are BIND runtime.
+/demo/zones/fake-root/**
+!/demo/zones/fake-root/.gitkeep
 *.profraw
 *.profdata
 .cargo-ok

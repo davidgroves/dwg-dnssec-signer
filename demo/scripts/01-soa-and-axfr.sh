@@ -5,24 +5,24 @@ set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
 header "SOA at primary (unsigned, no TSIG required for query)"
-dig_at_notsig primary example.com SOA +noall +answer
+dig_at_notsig primary demo SOA +noall +answer
 
 header "SOA at signer (TSIG required)"
-wait_soa signer example.com. 1 1
-dig_at signer example.com. SOA +noall +answer
+wait_soa signer demo. 1 1
+dig_at signer demo. SOA +noall +answer
 
 header "SOA at secondary (signed slave)"
-wait_soa secondary example.com 1 0
-dig_at_notsig secondary example.com SOA +noall +answer
+wait_soa secondary demo 1 0
+dig_at_notsig secondary demo SOA +noall +answer
 
 header "AXFR from signer (RRSIG / NSEC3 excerpt)"
-dig_at signer example.com. AXFR +noall +answer +onesoa \
+dig_at signer demo. AXFR +noall +answer +onesoa \
   | awk '/RRSIG|NSEC3|NSEC3PARAM|DNSKEY|SOA|www/ {print}' \
   | head -40
 
 header "Signer-owned apex TXT (#Unsigned_Serial from unsigned primary SOA)"
-primary_serial="$(dig_at_notsig primary example.com SOA +short | awk '{print $3}')"
-txt="$(dig_at signer example.com. TXT +short)"
+primary_serial="$(dig_at_notsig primary demo SOA +short | awk '{print $3}')"
+txt="$(dig_at signer demo. TXT +short)"
 echo "    primary SOA serial=$primary_serial"
 echo "    signer apex TXT=$txt"
 if ! echo "$txt" | grep -q "#Unsigned_Serial: ${primary_serial}"; then

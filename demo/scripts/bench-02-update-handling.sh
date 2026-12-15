@@ -23,7 +23,7 @@ ddns_fail=0
 for r in $(seq 1 "$DDNS_ROUNDS"); do
   body="zone ${BENCH_ZONE}"
   for j in $(seq 1 "$BATCH_SIZE"); do
-    body+=$'\n'"update add ddns-b${r}-n${j}.bench.example. 300 A 203.0.113.$(( (r + j) % 200 + 1 ))"
+    body+=$'\n'"update add ddns-b${r}-n${j}.bench. 300 A 203.0.113.$(( (r + j) % 200 + 1 ))"
   done
   start="$(date +%s%N)"
   if nsupdate_to signer <<<"$body"; then
@@ -52,7 +52,7 @@ XFR_LAT="$BENCH_RUN/xfr_ingress_ms.txt"
 : >"$XFR_LAT"
 xfr_fail=0
 for r in $(seq 1 "$XFR_BURSTS"); do
-  owner="xfr-burst-${r}.bench.example."
+  owner="xfr-burst-${r}.bench."
   start="$(date +%s%N)"
   nsupdate_to primary <<EOF
 zone ${BENCH_ZONE}
@@ -90,7 +90,7 @@ import json, sys
  bursts, xp50, xp99, xmean, xfail, ixfr_ok, axfr_ok) = sys.argv[1:]
 rep = {
   "bench": "update-handling",
-  "zone": "bench.example.",
+  "zone": "bench.",
   "ddns_rounds": int(rounds),
   "ddns_batch_size": int(batch),
   "ddns_p50_ms": int(dp50),

@@ -78,6 +78,21 @@ impl RolloverPhase {
     }
 }
 
+/// Happy-path phase sequence for a method (includes Planned … Done).
+pub fn phase_path(method: RolloverMethod) -> Vec<RolloverPhase> {
+    use RolloverPhase::*;
+    let mut out = vec![Planned];
+    let mut cur = Planned;
+    while let Some(n) = next_phase(method, cur) {
+        out.push(n);
+        cur = n;
+        if n.is_terminal() {
+            break;
+        }
+    }
+    out
+}
+
 /// Next phase in the method's happy path (ignoring blockers).
 pub fn next_phase(method: RolloverMethod, phase: RolloverPhase) -> Option<RolloverPhase> {
     use RolloverPhase::*;

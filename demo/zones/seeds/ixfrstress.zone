@@ -1,12 +1,12 @@
 $TTL 3600
-@	IN SOA	ns.ixfrstress.example. admin.ixfrstress.example. (
+@	IN SOA	ns.ixfrstress. admin.ixfrstress. (
 			1          ; serial
 			7200       ; refresh
 			3600       ; retry
 			1209600    ; expire
 			3600       ; minimum
 			)
-		NS	ns.ixfrstress.example.
+		NS	ns.ixfrstress.
 ns	A	192.0.2.54
 ; Stub for casual compose. Replace with a large com-like zone via:
 ;   ./demo/scripts/ixfr-stress-00-genzone.sh

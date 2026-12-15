@@ -5,7 +5,7 @@
 set -eu
 
 SECRET_FILE="${TSIG_SECRET_FILE:-/secrets/xfer.b64}"
-TSIG_NAME="${TSIG_NAME:-xfer.example.com.}"
+TSIG_NAME="${TSIG_NAME:-xfer.lab.}"
 INTERVAL="${CHANGER_INTERVAL_SECS:-30}"
 PRIMARY="${CHANGER_PRIMARY:-primary}"
 SIGNER="${CHANGER_SIGNER:-signer}"
@@ -162,21 +162,21 @@ EOF
 }
 
 catalog_ptr_owner() {
-  printf '%s.zones.catalog.example.' "$1"
+  printf '%s.zones.catalog.' "$1"
 }
 
 catalog_add() {
   _cat_label="$1"
   _cat_member="$2"
   _cat_ptr=$(catalog_ptr_owner "$_cat_label")
-  primary_mutate catalog.example. "update add ${_cat_ptr} 3600 PTR ${_cat_member}"
+  primary_mutate catalog. "update add ${_cat_ptr} 3600 PTR ${_cat_member}"
   log "catalog ADD ${_cat_ptr} → ${_cat_member}"
 }
 
 catalog_del() {
   _cat_label="$1"
   _cat_ptr=$(catalog_ptr_owner "$_cat_label")
-  primary_mutate catalog.example. "update delete ${_cat_ptr} PTR"
+  primary_mutate catalog. "update delete ${_cat_ptr} PTR"
   log "catalog DEL ${_cat_ptr}"
 }
 
@@ -189,12 +189,12 @@ octet() {
 
 mutate_signed_zones() {
   id="$1"
-  ex_owner="lab-${id}.example.com."
-  ex_deep="leaf.${id}.ent.example.com."
-  mem_owner="lab-${id}.member.example."
-  new_owner="lab-${id}.newmember.example."
+  ex_owner="lab-${id}.demo."
+  ex_deep="leaf.${id}.ent.demo."
+  mem_owner="lab-${id}.member."
+  new_owner="lab-${id}.newmember."
 
-  log "mutate example.com / member.example / newmember.example (id=$id)"
+  log "mutate demo / member / newmember (id=$id)"
 
   updates=""
   if [ -n "$PREV_EXAMPLE_OWNER" ]; then
@@ -204,18 +204,18 @@ update delete ${PREV_EXAMPLE_DEEP} A
   fi
   updates="${updates}update add ${ex_owner} 300 A 198.51.100.$(octet "$id" 0)
 update add ${ex_deep} 300 A 198.51.100.$(octet "$id" 1)"
-  primary_mutate example.com. "$updates"
-  wait_axfr_has "$SIGNER" example.com. "^lab-${id}\\.example\\.com\\." 90 || return 1
-  wait_axfr_has "$SIGNER" example.com. "^leaf\\.${id}\\.ent\\.example\\.com\\." 30 || return 1
-  if ! axfr_has "$SIGNER" example.com. '[[:space:]]NSEC3[[:space:]]'; then
-    log "FAIL: example.com AXFR missing NSEC3 after mutate"
+  primary_mutate demo. "$updates"
+  wait_axfr_has "$SIGNER" demo. "^lab-${id}\\.demo\\.example\\." 90 || return 1
+  wait_axfr_has "$SIGNER" demo. "^leaf\\.${id}\\.ent\\.demo\\.example\\." 30 || return 1
+  if ! axfr_has "$SIGNER" demo. '[[:space:]]NSEC3[[:space:]]'; then
+    log "FAIL: demo AXFR missing NSEC3 after mutate"
     return 1
   fi
-  if ! axfr_has "$SIGNER" example.com. '[[:space:]]RRSIG[[:space:]]+A[[:space:]]'; then
-    log "FAIL: example.com AXFR missing RRSIG A after mutate"
+  if ! axfr_has "$SIGNER" demo. '[[:space:]]RRSIG[[:space:]]+A[[:space:]]'; then
+    log "FAIL: demo AXFR missing RRSIG A after mutate"
     return 1
   fi
-  log "    OK example.com signed lab-${id} (+ ENT leaf)"
+  log "    OK demo signed lab-${id} (+ ENT leaf)"
   PREV_EXAMPLE_OWNER="$ex_owner"
   PREV_EXAMPLE_DEEP="$ex_deep"
 
@@ -225,19 +225,19 @@ update add ${ex_deep} 300 A 198.51.100.$(octet "$id" 1)"
 "
   fi
   updates="${updates}update add ${mem_owner} 300 A 203.0.113.$(octet "$id" 2)"
-  primary_mutate member.example. "$updates"
-  wait_axfr_has "$SIGNER" member.example. "^lab-${id}\\.member\\.example\\." 90 || return 1
-  if ! axfr_has "$SIGNER" member.example. '[[:space:]]NSEC3[[:space:]]'; then
-    log "FAIL: member.example AXFR missing NSEC3 after mutate"
+  primary_mutate member. "$updates"
+  wait_axfr_has "$SIGNER" member. "^lab-${id}\\.member\\.example\\." 90 || return 1
+  if ! axfr_has "$SIGNER" member. '[[:space:]]NSEC3[[:space:]]'; then
+    log "FAIL: member AXFR missing NSEC3 after mutate"
     return 1
   fi
-  log "    OK member.example signed lab-${id}"
+  log "    OK member signed lab-${id}"
   PREV_MEMBER_OWNER="$mem_owner"
 
-  nm_soa=$(soa_serial "$SIGNER" newmember.example.)
+  nm_soa=$(soa_serial "$SIGNER" newmember.)
   case "$nm_soa" in
     ''|*[!0-9]*)
-      log "    skip newmember.example (not on signer)"
+      log "    skip newmember (not on signer)"
       ;;
     *)
       updates=""
@@ -246,9 +246,9 @@ update add ${ex_deep} 300 A 198.51.100.$(octet "$id" 1)"
 "
       fi
       updates="${updates}update add ${new_owner} 300 A 203.0.113.$(octet "$id" 50)"
-      primary_mutate newmember.example. "$updates"
-      wait_axfr_has "$SIGNER" newmember.example. "^lab-${id}\\.newmember\\.example\\." 90 || return 1
-      log "    OK newmember.example signed lab-${id}"
+      primary_mutate newmember. "$updates"
+      wait_axfr_has "$SIGNER" newmember. "^lab-${id}\\.newmember\\.example\\." 90 || return 1
+      log "    OK newmember signed lab-${id}"
       PREV_NEWMEMBER_OWNER="$new_owner"
       ;;
   esac
@@ -260,10 +260,10 @@ catalog_lifecycle() {
   which=$((id % 2))
   if [ "$which" -eq 1 ]; then
     label="$CAT_LABEL_1"
-    member="churn1.example."
+    member="churn1."
   else
     label="$CAT_LABEL_2"
-    member="churn2.example."
+    member="churn2."
   fi
   leaf="${member%.}"
   # Escape dots for grep -E

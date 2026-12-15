@@ -168,6 +168,113 @@ fn keygen_all_algs_roundtrip_sign() {
 }
 
 #[test]
+fn keygen_pkcs8_all_algs_roundtrip_sign() {
+    use dwg_dnssec_signer::crypto::keygen::{generate_key_format, KeyFormat};
+    let dir = tempdir().unwrap();
+    for (alg, bits) in [
+        (Algorithm::Rsasha256, 2048u32),
+        (Algorithm::Ecdsap256sha256, 0),
+        (Algorithm::Ecdsap384sha384, 0),
+        (Algorithm::Ed25519, 0),
+        (Algorithm::Ed448, 0),
+        (Algorithm::Mldsa44, 0),
+        (Algorithm::Mtlmldsa44, 0),
+    ] {
+        let base = generate_key_format(
+            "example.com.",
+            alg,
+            true,
+            bits,
+            dir.path(),
+            KeyFormat::Pkcs8,
+        )
+        .unwrap();
+        let pem = {
+            let mut p = base.clone();
+            p.as_mut_os_string().push(".pem");
+            p
+        };
+        assert!(pem.is_file(), "missing PEM for {alg:?}");
+        let priv_txt = std::fs::read_to_string({
+            let mut p = base.clone();
+            p.as_mut_os_string().push(".private");
+            p
+        })
+        .unwrap();
+        assert!(priv_txt.contains("Engine: pkcs8"), "{priv_txt}");
+        assert!(priv_txt.contains("Path:"), "{priv_txt}");
+        let key = load_key_pair(&base).unwrap();
+        assert_eq!(key.algorithm, alg);
+        let sig = key.signer.sign(b"dnssec-rrsig-tbs-pkcs8").unwrap();
+        assert!(!sig.is_empty());
+        let ds = compute_ds(&key, DigestType::Sha256).unwrap();
+        assert!(!ds.digest.is_empty());
+    }
+}
+
+#[test]
+fn pkcs8_der_sidecar_loads() {
+    use dwg_dnssec_signer::crypto::keygen::{generate_key_format, KeyFormat};
+    use dwg_dnssec_signer::crypto::pkcs8::parse_pem_or_der;
+    let dir = tempdir().unwrap();
+    let base = generate_key_format(
+        "example.com.",
+        Algorithm::Ed25519,
+        false,
+        0,
+        dir.path(),
+        KeyFormat::Pkcs8,
+    )
+    .unwrap();
+    let mut pem_path = base.clone();
+    pem_path.as_mut_os_string().push(".pem");
+    let pem = std::fs::read(&pem_path).unwrap();
+    let der = parse_pem_or_der(&pem).unwrap();
+    // Replace PEM with raw DER; loader must still accept it.
+    std::fs::write(&pem_path, &der).unwrap();
+    let key = load_key_pair(&base).unwrap();
+    assert!(!key.signer.sign(b"der-sidecar").unwrap().is_empty());
+}
+
+#[test]
+fn pkcs8_public_mismatch_rejected() {
+    use dwg_dnssec_signer::crypto::keygen::{generate_key_format, KeyFormat};
+    let dir = tempdir().unwrap();
+    let base = generate_key_format(
+        "example.com.",
+        Algorithm::Ed25519,
+        false,
+        0,
+        dir.path(),
+        KeyFormat::Pkcs8,
+    )
+    .unwrap();
+    let other = generate_key_format(
+        "example.com.",
+        Algorithm::Ed25519,
+        false,
+        0,
+        dir.path(),
+        KeyFormat::Pkcs8,
+    )
+    .unwrap();
+    // Swap PEM so Path still points at base's name but bytes are from `other`.
+    let mut base_pem = base.clone();
+    base_pem.as_mut_os_string().push(".pem");
+    let mut other_pem = other.clone();
+    other_pem.as_mut_os_string().push(".pem");
+    std::fs::copy(&other_pem, &base_pem).unwrap();
+    let err = match load_key_pair(&base) {
+        Ok(_) => panic!("expected public key mismatch"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        err.contains("does not match DNSKEY") || err.contains("PKCS#8"),
+        "{err}"
+    );
+}
+
+#[test]
 fn nsec3_base32hex_alphabet() {
     let h = nsec3_hash_owner("example.", b"", 0).unwrap();
     let enc = base32hex_encode(&h);

@@ -57,6 +57,10 @@ pub enum ReviewMode {
     #[default]
     Off,
     Script,
+    /// Inline periodic publish only: park the signed candidate (dump on disk,
+    /// zone rolled back) until an operator approves/rejects via the control
+    /// API / UI. No external program is run.
+    Hold,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -90,13 +94,25 @@ impl Default for ReviewConfig {
 
 impl ReviewConfig {
     pub fn is_enabled(&self) -> bool {
-        matches!(self.mode, ReviewMode::Script)
+        matches!(self.mode, ReviewMode::Script | ReviewMode::Hold)
     }
 
-    /// Validate a parsed section. `Off` always ok; `Script` requires argv and discard-only.
+    /// True when publish should park for operator approval instead of running a script.
+    pub fn is_hold(&self) -> bool {
+        matches!(self.mode, ReviewMode::Hold)
+    }
+
+    /// Validate a parsed section. `Off` always ok; `Script` requires argv and discard-only;
+    /// `Hold` needs no argv (discard-only, timeout unused).
     pub fn validate(&self, ctx: &str) -> Result<()> {
         match self.mode {
             ReviewMode::Off => Ok(()),
+            ReviewMode::Hold => {
+                if !matches!(self.on_reject, RejectionPolicy::Discard) {
+                    bail!("{ctx}: review on_reject only supports \"discard\" in this release");
+                }
+                Ok(())
+            }
             ReviewMode::Script => {
                 if self.argv.is_empty() || self.argv[0].trim().is_empty() {
                     bail!("{ctx}: review mode=script requires non-empty argv");

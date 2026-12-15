@@ -1,17 +1,58 @@
 function app() {
   return {
-    view: 'dashboard',
+    view: 'zones',
     needLogin: true,
     tokenInput: '',
     token: sessionStorage.getItem('dwg_control_token') || '',
     error: '',
+    okMsg: '',
+    busyKey: '',
+    _lastOkKey: '',
+    confirm: null,
     status: null,
     metrics: null,
+    logLevel: 'info',
     zones: [],
+    zoneFilter: '',
     zoneDetail: null,
+    showDeletedKeys: false,
+    zoneLive: false,
+    _zoneAbort: null,
+    zonesFetchedAt: 0,
+    nowMs: Date.now(),
+    _tick: null,
+    _okTimer: null,
     apiKeys: [],
     privileges: [],
-    features: { api_keys: false, pause_resign: true },
+    features: {
+      api_keys: false,
+      pause_resign: true,
+      zone_block: true,
+      zone_freeze: true,
+      key_rollover: true,
+      key_mint: true,
+      review_hold: true,
+    },
+    rollStatus: null,
+    rollError: '',
+    rollApex: '',
+    rollLive: false,
+    rollMethod: '',
+    _rollAbort: null,
+    rollMethods: [
+      'zsk_pre_publication', 'zsk_double_signature', 'ksk_double_ds', 'ksk_double_ksk',
+      'ksk_double_rrset', 'csk', 'algorithm', 'emergency_revoke',
+    ],
+    jfdiReason: '',
+    strategyView: null,
+    strategyPresets: ['manual', 'supervised', 'automatic', 'lab_fast'],
+    strategyPreset: '',
+    strategyAuto: '',
+    strategyZsk: null,
+    strategyKsk: null,
+    strategyReason: '',
+    mint: { algorithm: '13', role: 'zsk', engine: 'disk', hsm_server: '', size: null },
+    reviews: [],
     user: null,
     proxyAuthEnabled: false,
     mintedSecret: '',
@@ -24,23 +65,106 @@ function app() {
       if (this.token) return 'break-glass';
       return '';
     },
+    isBusy(key) { return this.busyKey === key; },
+    btnClass(key) {
+      return {
+        busy: this.busyKey === key,
+        done: this.okMsg && this._lastOkKey === key,
+      };
+    },
+    flashOk(msg, key) {
+      this.okMsg = msg;
+      this._lastOkKey = key || '';
+      if (this._okTimer) clearTimeout(this._okTimer);
+      this._okTimer = setTimeout(() => {
+        this.okMsg = '';
+        this._lastOkKey = '';
+      }, 2500);
+    },
+    askConfirm({ title, detail, confirmLabel, danger, run }) {
+      this.confirm = {
+        title: title || 'Confirm',
+        detail: detail || '',
+        confirmLabel: confirmLabel || 'Confirm',
+        danger: !!danger,
+        run,
+      };
+    },
+    async confirmYes() {
+      const c = this.confirm;
+      this.confirm = null;
+      if (c && c.run) await c.run();
+    },
+    confirmNo() { this.confirm = null; },
+    async withBusy(key, fn, okMsg) {
+      if (this.busyKey) return;
+      this.busyKey = key;
+      this.error = '';
+      try {
+        await fn();
+        if (okMsg) this.flashOk(okMsg, key);
+      } catch (e) {
+        this.error = String(e.message || e);
+      } finally {
+        this.busyKey = '';
+      }
+    },
     async init() {
       const q = new URLSearchParams(location.search);
-      this.view = q.get('view') || 'dashboard';
+      this.view = q.get('view') || 'zones';
+      this.zoneFilter = q.get('q') || '';
       await this.loadConfig();
       if (!this.needLogin) {
-        await this.refreshDash();
-        if (this.view === 'zones') await this.loadZones();
+        if (this.view === 'dashboard' || this.view === 'daemon') await this.refreshDash();
+        if (this.view === 'zones') {
+          await this.loadZones();
+          const apex = q.get('apex') || '';
+          if (apex) await this.openZone(apex);
+        }
         if (this.view === 'apikeys') await this.loadKeys();
+        if (this.view === 'reviews') await this.loadReviews();
+        if (this.view === 'roll') {
+          await this.loadZones();
+          const apex = q.get('apex') || '';
+          if (apex) await this.openRoll(apex);
+          else this.startRollIndexWatch();
+        }
       }
+      this._tick = setInterval(() => { this.nowMs = Date.now(); }, 1000);
+    },
+    syncUrl(extra = {}) {
+      const params = { view: this.view };
+      if (this.view === 'zones' && this.zoneFilter) params.q = this.zoneFilter;
+      Object.assign(params, extra);
+      const qs = new URLSearchParams(params);
+      // Drop empty values so share links stay tidy.
+      for (const [k, v] of [...qs.entries()]) {
+        if (v === '' || v == null) qs.delete(k);
+      }
+      history.replaceState(null, '', '?' + qs.toString());
     },
     go(v) {
       this.view = v;
-      this.zoneDetail = null;
-      history.replaceState(null, '', '?view=' + v);
+      if (v !== 'zones') {
+        this.stopZoneStream();
+        this.zoneDetail = null;
+      }
+      if (v !== 'roll') this.stopRollStream();
+      // Key roll nav lands on the active-rolls index; deep links keep ?apex=.
+      if (v === 'roll') {
+        this.rollApex = '';
+        this.rollStatus = null;
+        this.strategyView = null;
+        this.rollError = '';
+      }
+      this.syncUrl();
       if (v === 'zones') this.loadZones();
       if (v === 'apikeys') this.loadKeys();
-      if (v === 'dashboard') this.refreshDash();
+      if (v === 'reviews') this.loadReviews();
+      if (v === 'roll') {
+        this.loadZones().then(() => this.startRollIndexWatch());
+      }
+      if (v === 'dashboard' || v === 'daemon') this.refreshDash();
     },
     async loadConfig() {
       try {
@@ -67,7 +191,26 @@ function app() {
       sessionStorage.setItem('dwg_control_token', this.token);
       this.needLogin = false;
       this.privileges = ['read', 'operator', 'admin'];
-      this.refreshDash();
+      if (this.view === 'dashboard' || this.view === 'daemon') this.refreshDash();
+      if (this.view === 'zones') this.loadZones();
+      if (this.view === 'roll') this.loadZones().then(() => this.startRollIndexWatch());
+      if (this.view === 'reviews') this.loadReviews();
+      if (this.view === 'apikeys') this.loadKeys();
+    },
+    filteredZones() {
+      const q = (this.zoneFilter || '').trim().toLowerCase();
+      if (!q) return this.zones || [];
+      return (this.zones || []).filter((z) => {
+        const apex = (z.apex || '').toLowerCase();
+        const catalog = (z.catalog || '').toLowerCase();
+        const template = (z.template || '').toLowerCase();
+        return apex.includes(q) || catalog.includes(q) || template.includes(q);
+      });
+    },
+    onZoneFilter() {
+      const extra = { q: this.zoneFilter };
+      if (this.zoneDetail) extra.apex = this.zoneDetail.apex;
+      this.syncUrl(extra);
     },
     headers() {
       const h = { 'Content-Type': 'application/json' };
@@ -96,39 +239,786 @@ function app() {
       try {
         this.status = await this.api('/v1/status');
         this.metrics = await this.api('/v1/metrics/snapshot');
+        if (this.status && this.status.log_level) {
+          this.logLevel = String(this.status.log_level).toLowerCase();
+        }
       } catch (e) { this.error = String(e.message || e); }
     },
     async loadZones() {
       try {
         const r = await this.api('/v1/zones');
         this.zones = (r && r.zones) || [];
+        this.zonesFetchedAt = Date.now();
       } catch (e) { this.error = String(e.message || e); }
     },
     async openZone(apex) {
       try {
+        this.stopRollStream();
         this.zoneDetail = await this.api('/v1/zones/' + encodeURIComponent(apex));
+        this.zonesFetchedAt = Date.now();
         this.view = 'zones';
+        this.syncUrl({ apex });
+        this.startZoneDetailWatch(apex);
       } catch (e) { this.error = String(e.message || e); }
+    },
+    closeZone() {
+      this.stopZoneStream();
+      this.zoneDetail = null;
+      this.view = 'zones';
+      this.syncUrl();
+    },
+    async openRoll(apex) {
+      this.stopZoneStream();
+      if (!apex) {
+        this.rollApex = '';
+        this.rollStatus = null;
+        this.strategyView = null;
+        this.rollError = '';
+        this.syncUrl();
+        this.startRollIndexWatch();
+        return;
+      }
+      this.rollApex = apex;
+      this.view = 'roll';
+      this.syncUrl({ apex });
+      if (!this.zones.length) await this.loadZones();
+      await this.loadRollover(apex);
+      this.startZoneRollWatch(apex);
+    },
+    rollPath(apex, suffix) {
+      return '/v1/zones/' + encodeURIComponent(apex) + '/rollover' + (suffix || '');
+    },
+    stopSse(abortKey, liveKey) {
+      const ac = this[abortKey];
+      if (ac) {
+        try { ac.abort(); } catch (_) {}
+        this[abortKey] = null;
+      }
+      this[liveKey] = false;
+    },
+    stopRollStream() {
+      this.stopSse('_rollAbort', 'rollLive');
+    },
+    stopZoneStream() {
+      this.stopSse('_zoneAbort', 'zoneLive');
+    },
+    /** Fetch-based SSE (supports Bearer + proxy credentials). */
+    async pumpSse(url, eventName, onData, opts = {}) {
+      const abortKey = opts.abortKey || '_rollAbort';
+      const liveKey = opts.liveKey || 'rollLive';
+      this.stopSse(abortKey, liveKey);
+      const ac = new AbortController();
+      this[abortKey] = ac;
+      this[liveKey] = true;
+      try {
+        const r = await fetch(url, {
+          credentials: 'include',
+          headers: this.headers(),
+          signal: ac.signal,
+        });
+        if (r.status === 401) {
+          this.needLogin = true;
+          this[liveKey] = false;
+          return;
+        }
+        if (!r.ok || !r.body) {
+          this[liveKey] = false;
+          return;
+        }
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let sep;
+          while ((sep = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, sep);
+            buf = buf.slice(sep + 2);
+            let ev = 'message';
+            let data = '';
+            for (const line of block.split('\n')) {
+              if (line.startsWith(':')) continue;
+              if (line.startsWith('event:')) ev = line.slice(6).trim();
+              else if (line.startsWith('data:')) data += (data ? '\n' : '') + line.slice(5).trimStart();
+            }
+            if (ev === eventName && data) {
+              try { onData(JSON.parse(data)); } catch (_) {}
+            }
+          }
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      } finally {
+        if (this[abortKey] === ac) {
+          this[abortKey] = null;
+          this[liveKey] = false;
+        }
+      }
+    },
+    startZoneDetailWatch(apex) {
+      if (!apex) return;
+      this.pumpSse(
+        '/v1/zones/' + encodeURIComponent(apex) + '/stream',
+        'zone',
+        (body) => {
+          if (!body || !body.apex) return;
+          // Keep viewing this apex only.
+          if (this.zoneDetail && this.zoneDetail.apex && body.apex !== this.zoneDetail.apex) return;
+          this.zoneDetail = body;
+          this.zonesFetchedAt = Date.now();
+        },
+        { abortKey: '_zoneAbort', liveKey: 'zoneLive' },
+      );
+    },
+    startZoneRollWatch(apex) {
+      if (!apex) return;
+      this.pumpSse(this.rollPath(apex, '/stream'), 'rollover', (body) => {
+        this.rollStatus = body;
+        this.rollError = '';
+      }, { abortKey: '_rollAbort', liveKey: 'rollLive' });
+    },
+    startRollIndexWatch() {
+      this.pumpSse('/v1/rollover/stream', 'rollover_index', (body) => {
+        this.applyRollIndex(body);
+      }, { abortKey: '_rollAbort', liveKey: 'rollLive' });
+    },
+    applyRollIndex(body) {
+      const list = (body && body.zones) || [];
+      const by = {};
+      for (const z of list) by[z.apex] = z;
+      this.zones = (this.zones || []).map((z) => {
+        const u = by[z.apex];
+        if (u) {
+          return {
+            ...z,
+            roll_phase: u.roll_phase,
+            roll_method: u.roll_method,
+            roll_strategy: u.roll_strategy || z.roll_strategy,
+            strategy_overridden: !!u.strategy_overridden,
+          };
+        }
+        if (z.roll_phase) {
+          return { ...z, roll_phase: null, roll_method: null };
+        }
+        return z;
+      });
+      // Zones that appear only in the stream (should already be in list).
+      for (const u of list) {
+        if (!(this.zones || []).some((z) => z.apex === u.apex)) {
+          this.zones.push({
+            apex: u.apex,
+            roll_phase: u.roll_phase,
+            roll_method: u.roll_method,
+            roll_strategy: u.roll_strategy,
+            strategy_overridden: !!u.strategy_overridden,
+          });
+        }
+      }
+    },
+    async loadRollover(apex) {
+      this.rollStatus = null;
+      this.strategyView = null;
+      this.rollError = '';
+      if (!this.features.key_rollover) return;
+      try {
+        this.rollStatus = await this.api(this.rollPath(apex));
+        this.strategyView = await this.api(this.rollPath(apex, '/strategy'));
+        this.suggestRollMethod();
+      } catch (e) {
+        this.rollError = String(e.message || e);
+      }
+    },
+    /** True when no roll is running (idle, or last roll finished/aborted). */
+    rollCanStart() {
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll) return true;
+      return this.rollPhaseTerminal();
+    },
+    /** Pre-select strategy method for idle CSK/ZSK zones (avoids ZSK start on CSK-only). */
+    suggestRollMethod() {
+      if (this.rollMethod) return;
+      const roll = this.rollStatus && this.rollStatus.roll;
+      // Keep method locked while a roll is in progress; allow suggest after Done/Aborted.
+      if (roll && !this.rollPhaseTerminal()) return;
+      const eff = this.strategyView && this.strategyView.effective;
+      if (!eff) return;
+      const keys = (this.rollStatus && this.rollStatus.keys) || [];
+      const active = keys.filter((k) => k.state === 'active' || k.state === 'published');
+      const hasZsk = active.some((k) => k.role === 'zsk');
+      const hasSep = active.some((k) => k.role === 'ksk' || k.role === 'csk' || k.role === 'ksk_or_csk');
+      if (!hasZsk && hasSep && eff.method_ksk) this.rollMethod = eff.method_ksk;
+      else if (hasZsk && eff.method_zsk) this.rollMethod = eff.method_zsk;
+    },
+    /** Human-readable instant in the browser's local timezone (with zone name). */
+    fmtTs(t) {
+      if (t == null) return '—';
+      const d = new Date(Number(t) * 1000);
+      if (Number.isNaN(d.getTime())) return String(t);
+      try {
+        return new Intl.DateTimeFormat(undefined, {
+          year: 'numeric',
+          month: 'short',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+          timeZoneName: 'short',
+        }).format(d);
+      } catch (_) {
+        return d.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+      }
+    },
+    fmtRelative(t) {
+      if (t == null) return '—';
+      void this.nowMs;
+      const sec = Number(t) - Math.floor(this.nowMs / 1000);
+      if (sec <= 0) return 'now (' + this.fmtTs(t) + ')';
+      return 'in ' + this.fmtDuration(sec) + ' (' + this.fmtTs(t) + ')';
+    },
+    fmtInterval(s) {
+      return s ? this.fmtDuration(s) : 'off';
+    },
+    rollBadgeTitle(z) {
+      const parts = [];
+      if (z.roll_method) parts.push(z.roll_method);
+      if (z.roll_strategy) parts.push('strategy ' + z.roll_strategy + (z.strategy_overridden ? ' (override)' : ''));
+      return parts.join(' · ');
+    },
+    /** Zones with a non-terminal roll_phase (active key roll). */
+    zonesInRoll() {
+      const done = { done: 1, aborted: 1, diverged: 1 };
+      return (this.zones || []).filter((z) => z.roll_phase && !done[z.roll_phase]);
+    },
+    rollAckKind() {
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll) return '';
+      const w = roll.waiting_on_parent;
+      if (w && w.ack_kind) return w.ack_kind;
+      const cur = (roll.timeline || []).find((s) => s.status === 'current' && s.needs_approval);
+      if (cur && cur.approval_kind && cur.approval_kind !== 'advance') return cur.approval_kind;
+      return '';
+    },
+    rollPhaseTerminal() {
+      const p = this.rollStatus && this.rollStatus.roll && this.rollStatus.roll.phase;
+      return p === 'done' || p === 'aborted' || p === 'diverged';
+    },
+    /**
+     * Mirror of RolloverStrategy::gate_for_state — 'manual' | 'auto'.
+     * When auto_advance is off, every step is manual for the operator.
+     */
+    rollCurrentGatePolicy() {
+      const eff = this.strategyView && this.strategyView.effective;
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll) return 'manual';
+      if (!eff || !eff.auto_advance) return 'manual';
+      const gates = eff.gates || {};
+      const blockers = roll.blockers || [];
+      const b = blockers.length ? String(blockers[0]) : '';
+      if (b.startsWith('propagation')) return gates.propagation || 'manual';
+      if (b.startsWith('resign_')) return gates.resign || 'manual';
+      if (b === 'waiting_parent_ds') return gates.parent_ds || 'manual';
+      if (b === 'waiting_parent_ds_remove') return gates.parent_ds_remove || 'manual';
+      if (b === 'waiting_trust_anchor') return gates.trust_anchor || 'manual';
+      if (b.startsWith('waiting_parent_ds_rollback') || b.startsWith('waiting_parent_ds_remove_rollback')) {
+        return 'manual';
+      }
+      if (b.startsWith('manual:') || b.startsWith('diverged:')) return 'manual';
+      const phase = roll.phase;
+      if (phase === 'remove_old' || phase === 'retire_old') return gates.remove_old || 'manual';
+      if (phase === 'wait_trust_anchor' || phase === 'revoking') return gates.trust_anchor || 'manual';
+      if (phase === 'wait_parent_ds') return gates.parent_ds || 'manual';
+      if (phase === 'wait_parent_ds_remove') return gates.parent_ds_remove || 'manual';
+      return 'auto';
+    },
+    /** Operator must click Advance (daemon will not auto-advance this gate). */
+    rollNeedsManualAdvance() {
+      return this.rollCurrentGatePolicy() === 'manual';
+    },
+    rollShowAdvanceButton() {
+      return !this.rollNeedsApproval()
+        && this.rollCanAdvance()
+        && this.rollNeedsManualAdvance();
+    },
+    /** Gates clear, but strategy will advance without a click. */
+    rollShowAutoAdvanceHint() {
+      return !this.rollNeedsApproval()
+        && this.rollCanAdvance()
+        && !this.rollNeedsManualAdvance();
+    },
+    /** Blocked + manual gate → show JFDI break-glass. Auto waits quietly. */
+    rollShowJfdiPanel() {
+      if (this.rollCanAdvance()) return false;
+      if (this.rollNeedsApproval()) return true; // parent ack path + optional JFDI
+      return this.rollNeedsManualAdvance();
+    },
+    rollCanAdvance() {
+      void this.nowMs;
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll || this.rollPhaseTerminal()) return false;
+      if (roll.waiting_on_parent) return false;
+      const dkev = roll.dnskey_evidence;
+      if (dkev && dkev.content_ok === false) return false;
+      const now = Math.floor(this.nowMs / 1000);
+      const at = roll.next_eligible_at != null ? Number(roll.next_eligible_at) : null;
+      if (at != null && at > now) return false;
+      const blockers = roll.blockers || [];
+      if (blockers.some((b) => String(b).startsWith('resign_'))) return false;
+      if (blockers.some((b) => String(b).startsWith('waiting_'))) return false;
+      // Server said clear, or only a propagation blocker that has now elapsed.
+      if (typeof roll.can_advance === 'boolean') {
+        if (roll.can_advance) return true;
+        // Stale can_advance=false from SSE while propagation timer has elapsed locally.
+        if (at != null && at <= now && blockers.every((b) => String(b).startsWith('propagation'))) {
+          // Still honor live DNSKEY evidence attached on the roll.
+          if (dkev && dkev.content_ok === false) return false;
+          return true;
+        }
+        return false;
+      }
+      return at == null || at <= now;
+    },
+    rollAdvanceBlockedReason() {
+      void this.nowMs;
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll) return 'Advance is not available.';
+      const now = Math.floor(this.nowMs / 1000);
+      const blockers = roll.blockers || [];
+      const at = roll.next_eligible_at != null ? Number(roll.next_eligible_at) : null;
+
+      // Live propagation / publish-safety countdown (prefer structured fields).
+      let propUntil = at;
+      for (const b of blockers) {
+        const m = String(b).match(/^propagation\(until=(\d+)\)$/);
+        if (m) propUntil = Number(m[1]);
+      }
+      if (propUntil == null && roll.advance_blocked_reason) {
+        const raw = String(roll.advance_blocked_reason);
+        const mUnix = raw.match(/until\s+(\d{9,})/);
+        if (mUnix) {
+          propUntil = Number(mUnix[1]);
+        } else {
+          const mIso = raw.match(/until\s+(\d{4}-\d{2}-\d{2}T[^\s(]+)/);
+          if (mIso) {
+            const ms = Date.parse(mIso[1]);
+            if (!Number.isNaN(ms)) propUntil = Math.floor(ms / 1000);
+          }
+        }
+      }
+      if (propUntil != null && propUntil > now) {
+        const left = propUntil - now;
+        return 'Propagation / publish-safety wait until '
+          + this.fmtTs(propUntil)
+          + ' (' + this.fmtDuration(left) + ' remaining)';
+      }
+
+      const resign = blockers.find((b) => String(b).startsWith('resign_'));
+      if (resign) {
+        const m = String(resign).match(/resign_(\d+)%/);
+        const pct = m ? m[1] : '?';
+        return 'Keyset resign incomplete (' + pct + '% reported; need 100%)';
+      }
+      if (roll.waiting_on_parent) {
+        const ev = roll.waiting_on_parent.evidence;
+        if (ev && ev.content_ok && !ev.ok && ev.eligible_at != null) {
+          const left = Math.max(0, Number(ev.eligible_at) - now);
+          return 'Parent DS matches; wait DS TTL soak ('
+            + this.fmtDuration(left) + ' remaining, TTL '
+            + (ev.ttl_ds || '?') + 's) before ack';
+        }
+        if (ev && ev.ok === false) {
+          return (ev.summary || 'DS parent checks fail.')
+            + (ev.details && ev.details.length ? ' ' + ev.details.join(' ') : '');
+        }
+        return roll.advance_blocked_reason
+          || ('Waiting on parent: ' + (roll.waiting_on_parent.action || 'ack'));
+      }
+      const dkev = roll.dnskey_evidence;
+      if (dkev && dkev.content_ok === false) {
+        return (dkev.summary || 'DNSKEY live checks fail.')
+          + (dkev.details && dkev.details.length ? ' ' + dkev.details.join(' ') : '');
+      }
+      if (roll.advance_blocked_reason) {
+        // Rewrite any leftover raw unix seconds in server text.
+        return String(roll.advance_blocked_reason)
+          .replace(/until\s+(\d{9,})/g, (_, u) => 'until ' + this.fmtTs(Number(u)))
+          .replace(/\((\d+)s remaining\)/g, (_, s) => '(' + this.fmtDuration(Number(s)) + ' remaining)');
+      }
+      if (blockers.length) return blockers.join('; ');
+      return roll.recommended_action || 'Safety gates are not clear yet.';
+    },
+    rollNeedsApproval() {
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll) return false;
+      if (roll.waiting_on_parent) return true;
+      return (roll.timeline || []).some((s) => s.status === 'current' && s.needs_approval);
+    },
+    rollApprovalLabel() {
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll) return 'Approve';
+      if (roll.waiting_on_parent && roll.waiting_on_parent.action === 'publish') {
+        return 'Approve new DS at parent';
+      }
+      if (roll.waiting_on_parent && roll.waiting_on_parent.action === 'remove') {
+        return 'Approve old DS removal';
+      }
+      if (roll.waiting_on_parent && roll.waiting_on_parent.action === 'rollback_remove_new') {
+        return 'Approve new DS removed (rollback)';
+      }
+      if (roll.waiting_on_parent && roll.waiting_on_parent.action === 'rollback_restore_old') {
+        return 'Approve old DS restored (rollback)';
+      }
+      const cur = (roll.timeline || []).find((s) => s.status === 'current' && s.needs_approval);
+      return (cur && cur.approval_label) || 'Approve';
+    },
+    rollEvidence() {
+      return this.rollStatus?.roll?.waiting_on_parent?.evidence || null;
+    },
+    rollEvidencePendingTtl() {
+      const ev = this.rollEvidence();
+      return !!(ev && ev.content_ok && !ev.ok && ev.eligible_at);
+    },
+    rollEvidenceTtlLeft() {
+      const ev = this.rollEvidence();
+      if (!ev || ev.eligible_at == null) return 0;
+      const now = Math.floor((this.nowMs || Date.now()) / 1000);
+      return Math.max(0, Number(ev.eligible_at) - now);
+    },
+    rollApproveBlockedByEvidence() {
+      const ev = this.rollEvidence();
+      // When evidence is attached, Approve requires content match + DS TTL soak.
+      return !!(ev && ev.ok === false);
+    },
+    async rollRefreshDs() {
+      const apex = this.rollApex || (this.zoneDetail && this.zoneDetail.apex);
+      if (!apex) return;
+      await this.withBusy('roll:refresh-ds', async () => {
+        this.rollStatus = await this.api(this.rollPath(apex) + '?refresh_ds=true');
+      }, 'DS check refreshed');
+    },
+    rollDnskeyEvidence() {
+      return this.rollStatus?.roll?.dnskey_evidence || null;
+    },
+    async rollRefreshDnskey() {
+      const apex = this.rollApex || (this.zoneDetail && this.zoneDetail.apex);
+      if (!apex) return;
+      await this.withBusy('roll:refresh-dnskey', async () => {
+        this.rollStatus = await this.api(this.rollPath(apex) + '?refresh_dnskey=true');
+      }, 'DNSKEY check refreshed');
+    },
+    rollApprove() {
+      if (this.rollApproveBlockedByEvidence()) return;
+      const kind = this.rollAckKind();
+      if (kind) {
+        const ev = this.rollEvidence();
+        const evDetail = (ev && ev.ok === false)
+          ? ((ev.summary || 'DS parent checks fail.')
+            + (ev.details && ev.details.length ? ' ' + ev.details.join(' ') : '')
+            + ' Approval will be rejected until parent DS matches and DS TTL has elapsed.')
+          : 'Confirms the external gate so the roll can continue.';
+        this.askConfirm({
+          title: this.rollApprovalLabel() + '?',
+          detail: evDetail,
+          confirmLabel: this.rollApprovalLabel(),
+          run: () => this.rollRun('roll:approve', '/ack', { body: JSON.stringify({ kind }) }, 'Approved'),
+        });
+        return;
+      }
+      // Manual gate → advance once.
+      this.askConfirm({
+        title: this.rollApprovalLabel() + '?',
+        detail: 'Advances the rollover past the current manual hold.',
+        confirmLabel: 'Approve',
+        run: () => this.rollRun('roll:approve', '/advance', { body: JSON.stringify({ resign_percent: 100 }) }, 'Approved'),
+      });
+    },
+    async rollRun(key, suffix, opts, okMsg) {
+      const apex = this.rollApex || (this.zoneDetail && this.zoneDetail.apex);
+      if (!apex) return;
+      await this.withBusy(key, async () => {
+        await this.api(this.rollPath(apex, suffix), { method: 'POST', ...(opts || {}) });
+        await this.openRoll(apex);
+        await this.loadZones();
+      }, okMsg);
+    },
+    rollStart() {
+      const apex = this.rollApex;
+      if (!this.rollMethod) return;
+      const body = { method: this.rollMethod };
+      this.askConfirm({
+        title: 'Start rollover for ' + (apex || '') + '?',
+        detail: 'Generates successor key(s) and begins the ' + this.rollMethod + ' roll.',
+        confirmLabel: 'Start rollover',
+        run: () => this.rollRun('roll:start', '', { body: JSON.stringify(body) }, 'Rollover started'),
+      });
+    },
+    rollAdvance() {
+      if (!this.rollShowAdvanceButton()) return;
+      this.rollRun('roll:advance', '/advance', { body: JSON.stringify({ resign_percent: 100 }) }, 'Rollover advanced');
+    },
+    rollCanRollback() {
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll || this.rollPhaseTerminal()) return false;
+      if (typeof roll.can_rollback === 'boolean') return roll.can_rollback;
+      return (roll.undo_depth || 0) > 0;
+    },
+    rollRollbackBlockedReason() {
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll) return 'Rollback is not available.';
+      return roll.rollback_blocked_reason || 'Cannot roll back this step.';
+    },
+    rollRollback() {
+      if (!this.rollCanRollback()) return;
+      this.askConfirm({
+        title: 'Roll back one step?',
+        detail: 'Restores key timings from before the last advance. If parent DS was already changed, you must reverse that at the parent (or wait for the parent-agent) before local restore finishes.',
+        confirmLabel: 'Roll back',
+        danger: true,
+        run: () => this.rollRun('roll:rollback', '/rollback', { method: 'POST' }, 'Rolled back'),
+      });
+    },
+    rollSafeAbort() {
+      this.askConfirm({
+        title: 'Safe abort?',
+        detail: 'Rolls back as far as safely possible, then aborts. Stops if a parent DS reverse is required. Does not undo irreversible steps (purge / revoke).',
+        confirmLabel: 'Safe abort',
+        danger: true,
+        run: () => this.rollRun('roll:safe-abort', '/safe-abort', { method: 'POST' }, 'Safe abort done'),
+      });
+    },
+    rollAbort() {
+      this.askConfirm({
+        title: 'Raw abort (no undo)?',
+        detail: 'Stops the roll state machine only. Key timings and parent DS changes are left as-is — this can leave a messy zone. Prefer Safe abort.',
+        confirmLabel: 'Raw abort',
+        danger: true,
+        run: () => this.rollRun('roll:abort', '/abort', {}, 'Rollover aborted'),
+      });
+    },
+    rollJfdi() {
+      const reason = this.jfdiReason.trim();
+      if (!reason) return;
+      const roll = this.rollStatus && this.rollStatus.roll;
+      const onRollbackWait = roll && roll.waiting_on_parent
+        && String(roll.waiting_on_parent.action || '').startsWith('rollback');
+      const why = onRollbackWait
+        ? this.rollRollbackBlockedReason()
+        : this.rollAdvanceBlockedReason();
+      this.askConfirm({
+        title: onRollbackWait ? 'Force rollback (JFDI)?' : 'Force advance (JFDI)?',
+        detail: 'WARNING: ' + why + ' — Forces past safety gates. Reason logged: “' + reason + '”.',
+        confirmLabel: 'Force',
+        danger: true,
+        run: async () => {
+          if (onRollbackWait) {
+            await this.rollRun('roll:jfdi', '/rollback', {
+              method: 'POST',
+              headers: { 'X-DWG-JFDI': reason },
+            }, 'Rolled back (JFDI)');
+          } else {
+            await this.rollRun('roll:jfdi', '/advance', {
+              body: JSON.stringify({ resign_percent: 100 }),
+              headers: { 'X-DWG-JFDI': reason },
+            }, 'Advanced (JFDI)');
+          }
+          this.jfdiReason = '';
+        },
+      });
+    },
+    async strategySave() {
+      const apex = this.rollApex;
+      const reason = this.strategyReason.trim();
+      if (!apex || !reason) return;
+      const body = { reason };
+      if (this.strategyPreset) body.preset = this.strategyPreset;
+      if (this.strategyAuto !== '') body.auto_advance = this.strategyAuto === 'true';
+      if (typeof this.strategyZsk === 'number') body.zsk_interval_secs = this.strategyZsk;
+      if (typeof this.strategyKsk === 'number') body.ksk_interval_secs = this.strategyKsk;
+      await this.withBusy('roll:strategy', async () => {
+        await this.api(this.rollPath(apex, '/strategy'), { method: 'PUT', body: JSON.stringify(body) });
+        this.strategyReason = '';
+        this.strategyPreset = '';
+        this.strategyAuto = '';
+        this.strategyZsk = null;
+        this.strategyKsk = null;
+        await this.openRoll(apex);
+      }, 'Strategy override set');
+    },
+    strategyClear() {
+      const apex = this.rollApex;
+      if (!apex) return;
+      this.askConfirm({
+        title: 'Clear strategy override?',
+        detail: 'Reverts ' + apex + ' to its configured rollover strategy.',
+        confirmLabel: 'Clear override',
+        run: () => this.withBusy('roll:strategy-clear', async () => {
+          await this.api(this.rollPath(apex, '/strategy'), { method: 'DELETE' });
+          await this.openRoll(apex);
+        }, 'Override cleared'),
+      });
+    },
+    mintZoneKey() {
+      const apex = this.zoneDetail && this.zoneDetail.apex;
+      if (!apex) return;
+      const m = this.mint;
+      const body = { algorithm: String(m.algorithm).trim(), role: m.role, engine: m.engine };
+      if (m.engine !== 'disk' && m.hsm_server) body.hsm_server = m.hsm_server.trim();
+      if (typeof m.size === 'number') body.size = m.size;
+      this.askConfirm({
+        title: 'Mint ' + m.role.toUpperCase() + ' for ' + apex + '?',
+        detail: 'Generates a new ' + m.engine + ' key (alg ' + body.algorithm + ') in the zone key directory and reloads keys.',
+        confirmLabel: 'Mint key',
+        run: () => this.withBusy('keys:mint', async () => {
+          await this.api('/v1/zones/' + encodeURIComponent(apex) + '/keys', {
+            method: 'POST',
+            body: JSON.stringify(body),
+          });
+          await this.openZone(apex);
+        }, 'Key minted'),
+      });
+    },
+    async loadReviews() {
+      try {
+        const r = await this.api('/v1/reviews');
+        this.reviews = (r && r.reviews) || [];
+      } catch (e) { this.error = String(e.message || e); }
+    },
+    reviewDecide(r, action) {
+      const approve = action === 'approve';
+      this.askConfirm({
+        title: (approve ? 'Approve' : 'Reject') + ' held publish for ' + r.zone + '?',
+        detail: approve
+          ? 'Publishes now with the review gate bypassed (re-signed from current state).'
+          : 'Discards the held candidate. Changes stay dirty and a new candidate is held on the next publish tick.',
+        confirmLabel: approve ? 'Approve' : 'Reject',
+        danger: !approve,
+        run: () => this.withBusy('review:' + action + ':' + r.id, async () => {
+          await this.api('/v1/reviews/' + encodeURIComponent(r.id) + '/' + action, { method: 'POST' });
+          await this.loadReviews();
+        }, approve ? 'Review approved' : 'Review rejected'),
+      });
+    },
+    zoneActionLabel(action) {
+      const map = {
+        'refresh': 'Queued refresh',
+        'publish': 'Published',
+        'notify': 'NOTIFY sent',
+        'block': 'Zone blocked',
+        'unblock': 'Zone unblocked',
+        'freeze': 'Zone frozen',
+        'unfreeze': 'Zone unfrozen',
+        'keys/reload': 'Keys reloaded',
+        'resign/pause': 'Resign paused',
+        'resign/resume': 'Resign resumed',
+      };
+      if (action === 'refresh') return 'Queued refresh';
+      return map[action] || 'Done';
     },
     async zoneAction(action, body) {
-      const apex = this.zoneDetail.apex;
-      const path = '/v1/zones/' + encodeURIComponent(apex) + '/' + action;
-      try {
+      const apex = this.zoneDetail && this.zoneDetail.apex;
+      if (!apex) return;
+      const key = 'zone:' + action;
+      const run = () => this.withBusy(key, async () => {
+        const path = '/v1/zones/' + encodeURIComponent(apex) + '/' + action;
         await this.api(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
         await this.openZone(apex);
-      } catch (e) { this.error = String(e.message || e); }
+      }, this.zoneActionLabel(action));
+
+      const big = {
+        block: {
+          title: 'Block ' + apex + '?',
+          detail: 'AXFR/IXFR will be REFUSED (EDE 18). Outbound NOTIFY and DDNS stop until unblocked.',
+          confirmLabel: 'Block zone',
+          danger: true,
+        },
+        unblock: {
+          title: 'Unblock ' + apex + '?',
+          detail: 'Transfers resume. If dirty and due (and not frozen), a publish + NOTIFY may run.',
+          confirmLabel: 'Unblock zone',
+        },
+        freeze: {
+          title: 'Freeze ' + apex + '?',
+          detail: 'Holds the current signed serial. Dirty changes accumulate; auto publish is held. Manual Publish/Notify still work.',
+          confirmLabel: 'Freeze zone',
+          danger: true,
+        },
+        unfreeze: {
+          title: 'Unfreeze ' + apex + '?',
+          detail: 'Auto publish timer resumes for dirty changes. Nothing is published immediately.',
+          confirmLabel: 'Unfreeze zone',
+        },
+        publish: {
+          title: 'Publish ' + apex + ' now?',
+          detail: 'Coalesce dirty changes into the signed view and notify peers (unless blocked).',
+          confirmLabel: 'Publish now',
+        },
+      };
+
+      if (action === 'refresh' && body && body.axfr) {
+        this.askConfirm({
+          title: 'Force AXFR for ' + apex + '?',
+          detail: 'Skip IXFR and pull a full zone transfer from upstream.',
+          confirmLabel: 'Force AXFR',
+          danger: true,
+          run,
+        });
+        return;
+      }
+      if (big[action]) {
+        this.askConfirm({ ...big[action], run });
+        return;
+      }
+      await run();
     },
-    async post(path) {
-      try { await this.api(path, { method: 'POST' }); }
-      catch (e) { this.error = String(e.message || e); }
+    async post(path, key, okMsg) {
+      await this.withBusy(key || path, async () => {
+        await this.api(path, { method: 'POST' });
+      }, okMsg || 'Done');
     },
-    async daemonReload() {
-      try { await this.api('/v1/reload', { method: 'POST' }); }
-      catch (e) { this.error = String(e.message || e); }
+    daemonReload() {
+      this.askConfirm({
+        title: 'Soft-reload config?',
+        detail: 'Re-read TOML and apply non-disruptive changes. Disruptive settings are skipped.',
+        confirmLabel: 'Reload',
+        run: () => this.withBusy('daemon:reload', async () => {
+          await this.api('/v1/reload', { method: 'POST' });
+          await this.refreshDash();
+        }, 'Config reloaded'),
+      });
+    },
+    currentLogLevel() {
+      if (this.status && this.status.log_level) {
+        return String(this.status.log_level).toLowerCase();
+      }
+      return 'info';
+    },
+    async applyLogLevel(next) {
+      await this.withBusy('daemon:log', async () => {
+        await this.api('/v1/log-level', { method: 'PUT', body: JSON.stringify({ level: next }) });
+        await this.refreshDash();
+      }, 'Log level → ' + next.toUpperCase());
+      // Snap select to server value (covers PUT failure and success).
+      this.logLevel = this.currentLogLevel();
     },
     async setLevel(level) {
-      try { await this.api('/v1/log-level', { method: 'PUT', body: JSON.stringify({ level }) }); }
-      catch (e) { this.error = String(e.message || e); }
+      const next = String(level || '').toLowerCase();
+      const prev = this.currentLogLevel();
+      // x-model already moved the select; keep UI on the server value until apply.
+      this.logLevel = prev;
+      if (!next || next === prev) return;
+      if (next === 'debug') {
+        this.askConfirm({
+          title: 'Enable DEBUG logging?',
+          detail: 'DEBUG generates a lot of log activity and can impact performance and disk use.',
+          confirmLabel: 'Enable DEBUG',
+          danger: true,
+          run: () => this.applyLogLevel('debug'),
+        });
+        return;
+      }
+      await this.applyLogLevel(next);
     },
     async loadKeys() {
       try {
@@ -140,7 +1030,7 @@ function app() {
       const privileges = [];
       if (this.newKeyRead) privileges.push('read');
       if (this.newKeyOps) privileges.push('operator');
-      try {
+      await this.withBusy('apikey:mint', async () => {
         const r = await this.api('/v1/api-keys', {
           method: 'POST',
           body: JSON.stringify({ name: this.newKeyName, privileges }),
@@ -148,16 +1038,23 @@ function app() {
         this.mintedSecret = r.secret;
         this.newKeyName = '';
         await this.loadKeys();
-      } catch (e) { this.error = String(e.message || e); }
+      }, 'API key minted');
     },
-    async revokeKey(id) {
-      try {
-        await this.api('/v1/api-keys/' + encodeURIComponent(id), { method: 'DELETE' });
-        await this.loadKeys();
-      } catch (e) { this.error = String(e.message || e); }
+    revokeKey(id) {
+      this.askConfirm({
+        title: 'Revoke API key?',
+        detail: 'This key stops working immediately and cannot be restored.',
+        confirmLabel: 'Revoke',
+        danger: true,
+        run: () => this.withBusy('apikey:revoke:' + id, async () => {
+          await this.api('/v1/api-keys/' + encodeURIComponent(id), { method: 'DELETE' });
+          await this.loadKeys();
+        }, 'API key revoked'),
+      });
     },
     copySecret() {
       navigator.clipboard.writeText(this.mintedSecret);
+      this.flashOk('Copied', 'copy');
     },
     fmtBytes(n) {
       if (n == null) return '—';
@@ -165,6 +1062,155 @@ function app() {
       let i = 0; let v = Number(n);
       while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
       return v.toFixed(i ? 1 : 0) + ' ' + u[i];
+    },
+    basename(p) {
+      if (!p) return '—';
+      const parts = String(p).split(/[/\\]/);
+      return parts[parts.length - 1] || p;
+    },
+    keyStateLabel(state) {
+      switch (state) {
+        case 'published': return 'prepublished';
+        case 'active': return 'signing';
+        case 'future': return 'future';
+        case 'retired': return 'retired';
+        case 'deleted': return 'deleted';
+        default: return state || '—';
+      }
+    },
+    zoneKeysVisible() {
+      const keys = (this.zoneDetail && this.zoneDetail.keys) || [];
+      if (this.showDeletedKeys) return keys;
+      return keys.filter((k) => k.state !== 'deleted');
+    },
+    zoneKeysDeletedCount() {
+      return ((this.zoneDetail && this.zoneDetail.keys) || [])
+        .filter((k) => k.state === 'deleted').length;
+    },
+    primaryLabel(z) {
+      const primaries = (z && z.primaries) || [];
+      if (!primaries.length) return '—';
+      if (primaries.length === 1) return primaries[0];
+      return primaries[0] + ' +' + (primaries.length - 1);
+    },
+    zoneSourceLabel(z) {
+      if (!z) return '—';
+      if (z.membership === 'catalog') {
+        return z.catalog ? ('catalog · ' + z.catalog) : 'catalog';
+      }
+      return 'config';
+    },
+    membershipLabel(z) {
+      if (!z) return '—';
+      if (z.membership === 'catalog') {
+        return z.catalog
+          ? ('Learned via catalog ' + z.catalog)
+          : 'Learned via catalog';
+      }
+      return 'Declared in config';
+    },
+    settingsLabel(z) {
+      if (!z) return '—';
+      switch (z.settings_source) {
+        case 'config':
+          return 'From [[zones]] / catalog zone stanza in config';
+        case 'template':
+          return z.template
+            ? ('From template “' + z.template + '”')
+            : 'From named template';
+        case 'template_with_catalog_props':
+          return (z.template
+            ? ('Template “' + z.template + '”')
+            : 'Template')
+            + ' plus catalog XFR properties';
+        default:
+          return z.settings_source || '—';
+      }
+    },
+    fmtDuration(secs) {
+      const s = Math.max(0, Math.floor(Number(secs) || 0));
+      if (s < 60) return s + 's';
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      if (m < 60) return r ? (m + 'm ' + r + 's') : (m + 'm');
+      const h = Math.floor(m / 60);
+      const rm = m % 60;
+      return rm ? (h + 'h ' + rm + 'm') : (h + 'h');
+    },
+    fetchElapsedSecs() {
+      if (!this.zonesFetchedAt) return 0;
+      return Math.max(0, (this.nowMs - this.zonesFetchedAt) / 1000);
+    },
+    nextPublishLeft(z) {
+      if (!z || z.next_publish_secs == null || !this.zonesFetchedAt) return null;
+      return Math.max(0, Number(z.next_publish_secs) - this.fetchElapsedSecs());
+    },
+    dirtyForSecs(z) {
+      if (!z || !z.dirty || z.dirty_for_secs == null) return null;
+      return Number(z.dirty_for_secs) + this.fetchElapsedSecs();
+    },
+    publishLabel(z) {
+      // Touch tick so Alpine re-evaluates countdowns each second.
+      void this.nowMs;
+      if (!z) return '—';
+      const gates = [];
+      if (z.blocked) gates.push('blocked');
+      if (z.frozen) gates.push('frozen');
+      const gatePrefix = gates.length ? (gates.join('+') + ' · ') : '';
+      if (z.publish_mode === 'periodic') {
+        const every = this.fmtDuration(z.publish_interval_secs || 0);
+        if (!z.dirty) return gatePrefix + 'clean · every ' + every;
+        if (z.blocked || z.frozen) {
+          const dirtyLive = this.dirtyForSecs(z);
+          const dirty = dirtyLive != null ? ('dirty ' + this.fmtDuration(dirtyLive)) : 'dirty';
+          return gatePrefix + dirty;
+        }
+        const left = this.nextPublishLeft(z);
+        if (left == null) return gatePrefix + 'dirty · every ' + every;
+        if (left <= 0) return gatePrefix + 'dirty · publish due';
+        return gatePrefix + 'dirty · in ' + this.fmtDuration(left);
+      }
+      return gatePrefix + (z.dirty ? 'dirty · stream' : 'stream');
+    },
+    publishDetailLabel(z) {
+      void this.nowMs;
+      if (!z) return '';
+      const dirtyLive = this.dirtyForSecs(z);
+      const dirtyFor = (z.dirty && dirtyLive != null)
+        ? (' Dirty for ' + this.fmtDuration(dirtyLive) + '.')
+        : (z.dirty ? ' Zone is dirty.' : '');
+      if (z.blocked || z.frozen) {
+        const parts = [];
+        if (z.blocked) {
+          parts.push('BLOCKED — no NOTIFY/DDNS; AXFR/IXFR REFUSED (EDE 18).');
+        }
+        if (z.frozen) {
+          parts.push('FROZEN at signed serial ' + z.published_serial
+            + ' — auto publish held; XFR still serves that serial; manual Publish/Notify allowed.');
+        }
+        return parts.join(' ') + dirtyFor;
+      }
+      if (z.publish_mode === 'periodic') {
+        const every = this.fmtDuration(z.publish_interval_secs || 0);
+        if (!z.dirty) {
+          return 'Periodic publish every ' + every + ' — working view matches signed/published.';
+        }
+        const left = this.nextPublishLeft(z);
+        if (left == null) {
+          return 'Periodic publish every ' + every + ' — unpublished changes in working store.' + dirtyFor;
+        }
+        if (left <= 0) {
+          return 'Periodic publish every ' + every + ' — publish is due (coalescing next tick).' + dirtyFor;
+        }
+        return 'Periodic publish every ' + every
+          + ' — next publish in ' + this.fmtDuration(left) + '.'
+          + dirtyFor
+          + ' Secondaries still see signed serial '
+          + z.published_serial + '.';
+      }
+      return z.dirty
+        ? 'Stream publish — change should be visible immediately.'
+        : 'Stream publish — each change advances the signed view immediately.';
     },
   };
 }

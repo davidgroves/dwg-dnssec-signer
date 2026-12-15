@@ -145,6 +145,8 @@ resign_window_secs = 86400
 resign_examine_budget = 500
 resign_limit = 200
 {parent_ds}
+[zones.dnskey_evidence]
+require_dnskey_evidence = false
 "#,
             interval = cfg.resign_interval_secs
         ),

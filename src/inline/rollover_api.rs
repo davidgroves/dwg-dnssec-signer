@@ -2,9 +2,13 @@
 
 use crate::crypto::keyfile::load_keys_from_dir;
 use crate::crypto::rollover::{
-    abort_rollover, ack_rollover, advance_rollover, ds_cds_for_keys, hook_payload, load_roll_state,
-    project_status, reconcile_rollover, start_rollover, suggest_ds_for_roll, AckKind, HookEvent,
-    HookPayload, RolloverMethod, RollState, StartRolloverOpts, TimingPolicy, ZoneKeyStatus,
+    abort_rollover, ack_rollover, advance_rollover, clear_strategy_override, due_scheduled_roll,
+    rollback_rollover, safe_abort_rollover,
+    ds_cds_for_keys, effective_strategy, hook_payload, load_roll_state, load_schedule_state,
+    load_strategy_override, project_status, reconcile_rollover, save_schedule_state,
+    save_strategy_override, start_rollover, suggest_ds_for_roll, AckKind, HookEvent, HookPayload,
+    RolloverMethod, RolloverStrategy, RolloverStrategyPatch, RollState, ScheduledRollKind,
+    StartRolloverOpts, StrategyOverride, TimingPolicy, ZoneKeyStatus,
 };
 use crate::crypto::settime::{set_key_timing, KeyTimingUpdate};
 use crate::crypto::{Algorithm, DnssecKey};
@@ -12,8 +16,9 @@ use crate::inline::keys::{
     keyset_sweep_shard, policy_for_roll, reload_keys, update_roll_resign_progress, ApexDnssecPolicy,
     KeysetSweepStats,
 };
+use crate::inline::observe::WideEvent;
 use crate::inline::state::InlineZone;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
 pub fn list_keys(zone: &str, key_dir: &Path, now: i64) -> Result<ZoneKeyStatus> {
@@ -61,6 +66,23 @@ pub fn rollover_abort(
     hooks: Option<&crate::crypto::rollover::HookConfig>,
 ) -> Result<RollState> {
     abort_rollover(key_dir, now, hooks)
+}
+
+pub fn rollover_rollback(
+    key_dir: &Path,
+    now: i64,
+    hooks: Option<&crate::crypto::rollover::HookConfig>,
+    jfdi_reason: Option<&str>,
+) -> Result<RollState> {
+    rollback_rollover(key_dir, now, hooks, jfdi_reason)
+}
+
+pub fn rollover_safe_abort(
+    key_dir: &Path,
+    now: i64,
+    hooks: Option<&crate::crypto::rollover::HookConfig>,
+) -> Result<RollState> {
+    safe_abort_rollover(key_dir, now, hooks)
 }
 
 pub fn rollover_reconcile(key_dir: &Path, now: i64) -> Result<Option<RollState>> {
@@ -144,6 +166,7 @@ pub fn zone_reload_keys(
 pub fn zone_keyset_sweep(
     zone: &mut InlineZone,
     key_dir: &Path,
+    policy: &crate::inline::resign::ResignPolicy,
     cursor: &mut Option<(crate::name::SortKey, u16)>,
     examine_budget: usize,
     resign_limit: usize,
@@ -152,6 +175,7 @@ pub fn zone_keyset_sweep(
 ) -> Result<(Option<crate::inline::diff::SignedDiff>, KeysetSweepStats)> {
     let out = keyset_sweep_shard(
         zone,
+        policy,
         cursor,
         examine_budget,
         resign_limit,
@@ -210,4 +234,251 @@ pub fn generate_key_in_dir(
     out_dir: &Path,
 ) -> Result<PathBuf> {
     crate::crypto::keygen::generate_key(zone, alg, sep, bits, out_dir)
+}
+
+/// Mint a key into `key_dir` (disk or HSM) and return the key base path.
+pub fn mint_zone_key(
+    zone: &str,
+    key_dir: &Path,
+    alg: Algorithm,
+    role: &str,
+    bits: u32,
+    engine: Option<&str>,
+    hsm_server: Option<&str>,
+) -> Result<PathBuf> {
+    let sep = matches!(role, "ksk" | "csk");
+    std::fs::create_dir_all(key_dir)
+        .with_context(|| format!("creating {}", key_dir.display()))?;
+    if let Some(engine) = engine {
+        if engine == "disk" {
+            return crate::crypto::keygen::generate_key(zone, alg, sep, bits, key_dir);
+        }
+        let server = hsm_server.context("hsm_server required for pkcs11|kmip")?;
+        crate::crypto::hsm::generate_hsm_key(zone, alg, sep, bits, key_dir, engine, server)
+    } else {
+        crate::crypto::keygen::generate_key(zone, alg, sep, bits, key_dir)
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct StrategyView {
+    pub configured: RolloverStrategy,
+    pub effective: RolloverStrategy,
+    pub overridden: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub override_meta: Option<StrategyOverrideMeta>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct StrategyOverrideMeta {
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<String>,
+    pub set_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_preset_at_set: Option<String>,
+}
+
+pub fn strategy_view(
+    configured: &RolloverStrategy,
+    key_dir: &Path,
+) -> Result<StrategyView> {
+    let (effective, ov) = effective_strategy(configured, key_dir)?;
+    Ok(StrategyView {
+        configured: configured.clone(),
+        effective,
+        overridden: ov.is_some(),
+        override_meta: ov.map(|o| StrategyOverrideMeta {
+            reason: o.reason,
+            set_by: o.set_by,
+            set_at: o.set_at,
+            base_preset_at_set: o.base_preset_at_set,
+        }),
+    })
+}
+
+pub fn strategy_set_override(
+    configured: &RolloverStrategy,
+    key_dir: &Path,
+    patch: &RolloverStrategyPatch,
+    reason: &str,
+    set_by: Option<&str>,
+    now: i64,
+) -> Result<StrategyView> {
+    if reason.trim().is_empty() {
+        bail!("strategy override requires a non-empty reason");
+    }
+    let mut strategy = if let Some(ref p) = patch.preset {
+        RolloverStrategy::from_preset(p)?
+    } else {
+        configured.clone()
+    };
+    // Apply remaining fields even when preset was set.
+    let mut rest = patch.clone();
+    if patch.preset.is_some() {
+        rest.preset = None;
+    }
+    strategy.merge_patch(&rest);
+    if patch.preset.is_some() {
+        strategy.preset = patch.preset.clone();
+    }
+    let o = StrategyOverride {
+        strategy,
+        reason: reason.trim().to_owned(),
+        set_by: set_by.map(|s| s.to_owned()),
+        set_at: now,
+        base_preset_at_set: configured.preset.clone(),
+    };
+    save_strategy_override(key_dir, &o)?;
+    strategy_view(configured, key_dir)
+}
+
+pub fn strategy_clear_override(
+    configured: &RolloverStrategy,
+    key_dir: &Path,
+) -> Result<StrategyView> {
+    clear_strategy_override(key_dir)?;
+    strategy_view(configured, key_dir)
+}
+
+/// Run strategy-driven auto-advance and/or scheduled start for one zone.
+/// Returns true if keys were reloaded (caller may want to refresh plans).
+///
+/// When `candidate_pending` is true, auto-advance is skipped so a parked
+/// propose/commit candidate is not raced by the strategy tick.
+pub fn zone_strategy_tick(
+    zone: &mut InlineZone,
+    key_dir: &Path,
+    configured: &RolloverStrategy,
+    hooks: Option<&crate::crypto::rollover::HookConfig>,
+    now: i64,
+    candidate_pending: bool,
+    dnskey_evidence: Option<&crate::inline::dnskey_evidence::DnskeyEvidenceConfig>,
+    dnskey_tsig: Option<&crate::inline::tsig::TsigKey>,
+) -> Result<bool> {
+    if key_dir.as_os_str().is_empty() {
+        return Ok(false);
+    }
+    let strategy = effective_strategy(configured, key_dir)?.0;
+    let mut reloaded = false;
+
+    if let Some(roll) = load_roll_state(key_dir)? {
+        if !roll.phase.is_terminal() {
+            if candidate_pending {
+                // Operator must commit/discard before auto-advance resumes.
+            } else if strategy.may_auto_advance(&roll, now) {
+                let dnskey_ok = match dnskey_evidence {
+                    Some(cfg) if cfg.require_dnskey_evidence => {
+                        crate::inline::dnskey_evidence::require_for_advance(
+                            cfg,
+                            zone.cfg.apex.as_str(),
+                            roll.phase.as_str(),
+                            &roll.new_key_tags,
+                            dnskey_tsig,
+                        )
+                        .is_ok()
+                    }
+                    _ => true,
+                };
+                if !dnskey_ok {
+                    // Timer clear but successor DNSKEY not yet observed — wait.
+                    return Ok(reloaded);
+                }
+                match advance_rollover(
+                    key_dir,
+                    now,
+                    roll.resign_percent.max(strategy.resign_percent),
+                    hooks,
+                    None,
+                ) {
+                    Ok(new_state) => {
+                        let mut ev = WideEvent::new("rollover.auto_advance");
+                        ev.set_str("zone", zone.cfg.apex.as_str());
+                        ev.set_str("phase", new_state.phase.as_str());
+                        ev.set_str("roll_id", new_state.id.as_str());
+                        ev.finish();
+                        let policy = apex_policy_from_strategy(&strategy);
+                        let _ = zone_reload_keys(zone, key_dir, now, policy)?;
+                        reloaded = true;
+                    }
+                    Err(e) => {
+                        let mut ev = WideEvent::new("rollover.auto_advance_failed");
+                        ev.set_str("zone", zone.cfg.apex.as_str());
+                        ev.set_str("detail", &e.to_string());
+                        ev.finish();
+                    }
+                }
+            }
+            return Ok(reloaded);
+        }
+    }
+
+    // Idle: maybe schedule a new roll.
+    if let Some(kind) = due_scheduled_roll(&strategy, &load_schedule_state(key_dir)?, now) {
+        let method = match kind {
+            ScheduledRollKind::Zsk => strategy
+                .method_zsk
+                .unwrap_or(RolloverMethod::ZskPrePublication),
+            ScheduledRollKind::Ksk => strategy.method_ksk.unwrap_or(RolloverMethod::KskDoubleDs),
+        };
+        let opts = StartRolloverOpts {
+            method: Some(method),
+            successor: None,
+            algorithm: None,
+            timing: strategy.timing.clone(),
+            algorithm_csk: false,
+            purge_deleted_keys: Some(strategy.purge_deleted_keys),
+            ..Default::default()
+        };
+        match rollover_start(&zone.cfg.apex, key_dir, now, opts, hooks) {
+            Ok(state) => {
+                let mut sched = load_schedule_state(key_dir)?;
+                match kind {
+                    ScheduledRollKind::Zsk => {
+                        sched.last_zsk_start = Some(now);
+                        sched.zsk_since_ksk = sched.zsk_since_ksk.saturating_add(1);
+                    }
+                    ScheduledRollKind::Ksk => {
+                        sched.last_ksk_start = Some(now);
+                        sched.zsk_since_ksk = 0;
+                    }
+                }
+                let _ = save_schedule_state(key_dir, &sched);
+                let mut ev = WideEvent::new("rollover.scheduled_start");
+                ev.set_str("zone", zone.cfg.apex.as_str());
+                ev.set_str("method", state.method.as_str());
+                ev.set_str("kind", match kind {
+                    ScheduledRollKind::Zsk => "zsk",
+                    ScheduledRollKind::Ksk => "ksk",
+                });
+                ev.finish();
+                let policy = apex_policy_from_strategy(&strategy);
+                let _ = zone_reload_keys(zone, key_dir, now, policy)?;
+                reloaded = true;
+            }
+            Err(e) => {
+                let mut ev = WideEvent::new("rollover.scheduled_start_failed");
+                ev.set_str("zone", zone.cfg.apex.as_str());
+                ev.set_str("detail", &e.to_string());
+                ev.finish();
+            }
+        }
+    }
+    Ok(reloaded)
+}
+
+pub fn load_override_for_status(key_dir: &Path) -> Result<Option<StrategyOverride>> {
+    load_strategy_override(key_dir)
+}
+
+/// Apex DNSKEY/CDS TTL from strategy timing (`ttl_dnskey`), else 3600.
+pub fn apex_policy_from_strategy(strategy: &RolloverStrategy) -> ApexDnssecPolicy {
+    ApexDnssecPolicy {
+        dnskey_ttl: strategy
+            .timing
+            .as_ref()
+            .map(|t| t.ttl_dnskey)
+            .unwrap_or(3600),
+        ..ApexDnssecPolicy::default()
+    }
 }

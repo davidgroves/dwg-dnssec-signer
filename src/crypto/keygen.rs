@@ -1,9 +1,10 @@
-//! Generate BIND-compatible key pairs.
+//! Generate BIND-compatible key pairs (optional PKCS#8 PEM sidecar).
 
 use crate::crypto::algorithm::Algorithm;
 use crate::crypto::awslc;
 use crate::crypto::ed448::Ed448Key;
 use crate::crypto::keyfile::{compute_key_tag, with_suffix};
+use crate::crypto::pkcs8;
 use crate::crypto::traits::Signer;
 use anyhow::{bail, Context, Result};
 use aws_lc_rs::encoding::AsDer;
@@ -11,8 +12,8 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa;
 use aws_lc_rs::rsa::{KeySize, PublicKeyComponents};
 use aws_lc_rs::signature::{
-    EcdsaKeyPair, Ed25519KeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING,
-    ECDSA_P384_SHA384_FIXED_SIGNING,
+    EcdsaKeyPair, Ed25519KeyPair, KeyPair, PqdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING,
+    ECDSA_P384_SHA384_FIXED_SIGNING, ML_DSA_44_SIGNING,
 };
 use base64::Engine;
 use std::io::Write;
@@ -20,12 +21,35 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 use time::OffsetDateTime;
 
+/// On-disk private key material format for [`generate_key_format`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyFormat {
+    /// Classic BIND `.private` with algorithm-specific secret fields.
+    #[default]
+    Bind,
+    /// `Engine: pkcs8` `.private` plus unencrypted PKCS#8 PEM sidecar.
+    Pkcs8,
+}
+
+/// Generate a BIND key pair (default format).
 pub fn generate_key(
     zone: &str,
     alg: Algorithm,
     sep: bool,
     bits: u32,
     out_dir: &Path,
+) -> Result<PathBuf> {
+    generate_key_format(zone, alg, sep, bits, out_dir, KeyFormat::Bind)
+}
+
+/// Generate a key pair in the requested on-disk format.
+pub fn generate_key_format(
+    zone: &str,
+    alg: Algorithm,
+    sep: bool,
+    bits: u32,
+    out_dir: &Path,
+    format: KeyFormat,
 ) -> Result<PathBuf> {
     if zone.contains(std::path::is_separator) || zone.contains(char::is_whitespace) {
         bail!("invalid zone for key file name");
@@ -37,7 +61,7 @@ pub fn generate_key(
     }
     let flags: u16 = if sep { 257 } else { 256 };
 
-    let (public_key, private_fields, key_tag) = match alg {
+    let generated = match alg {
         Algorithm::Rsasha256 => gen_rsa(&name, flags, bits)?,
         Algorithm::Ecdsap256sha256 => gen_ecdsa_p256(flags)?,
         Algorithm::Ecdsap384sha384 => gen_ecdsa_p384(flags)?,
@@ -49,8 +73,7 @@ pub fn generate_key(
 
     // BIND: for zone "example.com." file is Kexample.com.+013+tag
     let label = name.trim_end_matches('.');
-    let base_name = format!("K{label}+{:03}+{key_tag:05}", alg.number());
-
+    let base_name = format!("K{label}+{:03}+{:05}", alg.number(), generated.key_tag);
     let base = out_dir.join(&base_name);
     let now = OffsetDateTime::now_utc();
     let ts = format!(
@@ -63,26 +86,58 @@ pub fn generate_key(
         now.second()
     );
 
-    let b64pub = base64::engine::general_purpose::STANDARD.encode(&public_key);
+    let b64pub = base64::engine::general_purpose::STANDARD.encode(&generated.public_key);
     let key_body = format!(
-        "; This is a {} key, keyid {key_tag}, for {name}\n\
+        "; This is a {} key, keyid {}, for {name}\n\
          ; Created: {ts}\n\
          {name} IN DNSKEY {flags} 3 {} {b64pub}\n",
         if sep { "key-signing" } else { "zone-signing" },
+        generated.key_tag,
         alg.number()
     );
-    let mut priv_body = format!(
-        "Private-key-format: v1.3\n\
-         Algorithm: {} ({})\n",
-        alg.number(),
-        alg.mnemonic()
-    );
-    for (k, v) in &private_fields {
-        priv_body.push_str(&format!("{k}: {v}\n"));
+
+    match format {
+        KeyFormat::Bind => {
+            let mut priv_body = format!(
+                "Private-key-format: v1.3\n\
+                 Algorithm: {} ({})\n",
+                alg.number(),
+                alg.mnemonic()
+            );
+            for (k, v) in &generated.bind_fields {
+                priv_body.push_str(&format!("{k}: {v}\n"));
+            }
+            priv_body.push_str(&format!("Created: {ts}\nPublish: {ts}\nActivate: {ts}\n"));
+            write_pair(&base, key_body.as_bytes(), priv_body.as_bytes())?;
+        }
+        KeyFormat::Pkcs8 => {
+            let pem_name = format!("{base_name}.pem");
+            let priv_body = format!(
+                "Private-key-format: v1.3\n\
+                 Algorithm: {} ({})\n\
+                 Engine: pkcs8\n\
+                 Path: {pem_name}\n\
+                 Created: {ts}\nPublish: {ts}\nActivate: {ts}\n",
+                alg.number(),
+                alg.mnemonic()
+            );
+            let pem = pkcs8::encode_pem(&generated.pkcs8_der);
+            write_pkcs8_triple(
+                &base,
+                key_body.as_bytes(),
+                priv_body.as_bytes(),
+                pem.as_bytes(),
+            )?;
+        }
     }
-    priv_body.push_str(&format!("Created: {ts}\nPublish: {ts}\nActivate: {ts}\n"));
-    write_pair(&base, key_body.as_bytes(), priv_body.as_bytes())?;
     Ok(base)
+}
+
+struct Generated {
+    public_key: Vec<u8>,
+    key_tag: u16,
+    bind_fields: Vec<(String, String)>,
+    pkcs8_der: Vec<u8>,
 }
 
 fn write_pair(base: &Path, public: &[u8], private: &[u8]) -> Result<()> {
@@ -116,8 +171,37 @@ fn write_pair(base: &Path, public: &[u8], private: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn gen_rsa(name: &str, flags: u16, bits: u32) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
-    let _ = name;
+fn write_pkcs8_triple(base: &Path, public: &[u8], private: &[u8], pem: &[u8]) -> Result<()> {
+    let dir = base.parent().context("key base has no parent")?;
+    let key_path = with_suffix(base, ".key");
+    let priv_path = with_suffix(base, ".private");
+    let pem_path = with_suffix(base, ".pem");
+    let stage = |bytes: &[u8]| -> Result<NamedTempFile> {
+        let mut file = NamedTempFile::new_in(dir)?;
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        Ok(file)
+    };
+    let pem_file = stage(pem).with_context(|| format!("writing {}", pem_path.display()))?;
+    let secret = stage(private).with_context(|| format!("writing {}", priv_path.display()))?;
+    let dnskey = stage(public).with_context(|| format!("writing {}", key_path.display()))?;
+
+    pem_file
+        .persist_noclobber(&pem_path)
+        .with_context(|| format!("creating {}", pem_path.display()))?;
+    if let Err(e) = secret.persist_noclobber(&priv_path) {
+        let _ = std::fs::remove_file(&pem_path);
+        return Err(e).with_context(|| format!("creating {}", priv_path.display()));
+    }
+    if let Err(e) = dnskey.persist_noclobber(&key_path) {
+        let _ = std::fs::remove_file(&priv_path);
+        let _ = std::fs::remove_file(&pem_path);
+        return Err(e).with_context(|| format!("creating {}", key_path.display()));
+    }
+    Ok(())
+}
+
+fn gen_rsa(_name: &str, flags: u16, bits: u32) -> Result<Generated> {
     let size = match bits {
         2048 => KeySize::Rsa2048,
         3072 => KeySize::Rsa3072,
@@ -127,25 +211,18 @@ fn gen_rsa(name: &str, flags: u16, bits: u32) -> Result<(Vec<u8>, Vec<(String, S
     };
     let pair = rsa::KeyPair::generate(size).context("RSA generate")?;
     let comps: PublicKeyComponents<Vec<u8>> = pair.public_key().into();
-    let public_key = rsa_dnskey_from_components(&comps.n, &comps.e);
+    let public_key = awslc::rsa_dnskey_from_components(&comps.n, &comps.e);
     let key_tag = compute_key_tag(flags, 3, 8, &public_key);
 
     let pkcs8 = pair.as_der().context("rsa private export")?;
-    let fields = rsa_bind_fields_from_pkcs8(pkcs8.as_ref())?;
-    Ok((public_key, fields, key_tag))
-}
-
-fn rsa_dnskey_from_components(n: &[u8], e: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    if e.len() < 256 {
-        out.push(e.len() as u8);
-    } else {
-        out.push(0);
-        out.extend_from_slice(&(e.len() as u16).to_be_bytes());
-    }
-    out.extend_from_slice(e);
-    out.extend_from_slice(n);
-    out
+    let pkcs8_der = pkcs8.as_ref().to_vec();
+    let bind_fields = rsa_bind_fields_from_pkcs8(&pkcs8_der)?;
+    Ok(Generated {
+        public_key,
+        key_tag,
+        bind_fields,
+        pkcs8_der,
+    })
 }
 
 fn strip_leading_zeros(v: &[u8]) -> Vec<u8> {
@@ -240,7 +317,7 @@ fn rsa_bind_fields_from_pkcs8(der: &[u8]) -> Result<Vec<(String, String)>> {
     bail!("RSAPrivateKey not found in PKCS#8")
 }
 
-fn gen_ecdsa_p256(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
+fn gen_ecdsa_p256(flags: u16) -> Result<Generated> {
     let rng = SystemRandom::new();
     let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
         .context("P-256 generate")?;
@@ -254,14 +331,19 @@ fn gen_ecdsa_p256(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
     };
     let key_tag = compute_key_tag(flags, 3, 13, &public_key);
     let priv_scalar = extract_ec_private_scalar(doc.as_ref(), 32)?;
-    let fields = vec![(
+    let bind_fields = vec![(
         "PrivateKey".into(),
         base64::engine::general_purpose::STANDARD.encode(&priv_scalar),
     )];
-    Ok((public_key, fields, key_tag))
+    Ok(Generated {
+        public_key,
+        key_tag,
+        bind_fields,
+        pkcs8_der: doc.as_ref().to_vec(),
+    })
 }
 
-fn gen_ecdsa_p384(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
+fn gen_ecdsa_p384(flags: u16) -> Result<Generated> {
     let rng = SystemRandom::new();
     let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &rng)
         .context("P-384 generate")?;
@@ -275,11 +357,16 @@ fn gen_ecdsa_p384(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
     };
     let key_tag = compute_key_tag(flags, 3, 14, &public_key);
     let priv_scalar = extract_ec_private_scalar(doc.as_ref(), 48)?;
-    let fields = vec![(
+    let bind_fields = vec![(
         "PrivateKey".into(),
         base64::engine::general_purpose::STANDARD.encode(&priv_scalar),
     )];
-    Ok((public_key, fields, key_tag))
+    Ok(Generated {
+        public_key,
+        key_tag,
+        bind_fields,
+        pkcs8_der: doc.as_ref().to_vec(),
+    })
 }
 
 fn extract_ec_private_scalar(pkcs8: &[u8], expected: usize) -> Result<Vec<u8>> {
@@ -308,18 +395,23 @@ fn extract_ec_private_scalar(pkcs8: &[u8], expected: usize) -> Result<Vec<u8>> {
     bail!("EC private scalar not found")
 }
 
-fn gen_ed25519(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
+fn gen_ed25519(flags: u16) -> Result<Generated> {
     let rng = SystemRandom::new();
     let doc = Ed25519KeyPair::generate_pkcs8(&rng).context("Ed25519 generate")?;
     let pair = Ed25519KeyPair::from_pkcs8(doc.as_ref()).context("Ed25519 from_pkcs8")?;
     let public_key = pair.public_key().as_ref().to_vec();
     let key_tag = compute_key_tag(flags, 3, 15, &public_key);
     let seed = extract_ed25519_seed(doc.as_ref())?;
-    let fields = vec![(
+    let bind_fields = vec![(
         "PrivateKey".into(),
         base64::engine::general_purpose::STANDARD.encode(&seed),
     )];
-    Ok((public_key, fields, key_tag))
+    Ok(Generated {
+        public_key,
+        key_tag,
+        bind_fields,
+        pkcs8_der: doc.as_ref().to_vec(),
+    })
 }
 
 fn extract_ed25519_seed(pkcs8: &[u8]) -> Result<Vec<u8>> {
@@ -344,31 +436,59 @@ fn extract_ed25519_seed(pkcs8: &[u8]) -> Result<Vec<u8>> {
     bail!("Ed25519 seed not found")
 }
 
-fn gen_ed448(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
+fn gen_ed448(flags: u16) -> Result<Generated> {
     let (key, seed) = Ed448Key::generate(flags)?;
-    let fields = vec![(
+    let bind_fields = vec![(
         "PrivateKey".into(),
         base64::engine::general_purpose::STANDARD.encode(&seed),
     )];
-    Ok((key.public_key_bytes().to_vec(), fields, key.key_tag()))
+    let pkcs8_der = key.to_pkcs8_der()?;
+    Ok(Generated {
+        public_key: key.public_key_bytes().to_vec(),
+        key_tag: key.key_tag(),
+        bind_fields,
+        pkcs8_der,
+    })
 }
 
-fn gen_mldsa44(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
+fn gen_mldsa44(flags: u16) -> Result<Generated> {
     let (key, seed) = awslc::MlDsa44Key::generate(flags)?;
-    let fields = vec![(
+    let bind_fields = vec![(
         "PrivateKey".into(),
         base64::engine::general_purpose::STANDARD.encode(seed),
     )];
-    Ok((key.public_key_bytes().to_vec(), fields, key.key_tag()))
+    let pair = PqdsaKeyPair::from_seed(&ML_DSA_44_SIGNING, &seed).context("ML-DSA from_seed")?;
+    let pkcs8_der = pair
+        .to_pkcs8v1()
+        .context("ML-DSA to_pkcs8v1")?
+        .as_ref()
+        .to_vec();
+    Ok(Generated {
+        public_key: key.public_key_bytes().to_vec(),
+        key_tag: key.key_tag(),
+        bind_fields,
+        pkcs8_der,
+    })
 }
 
-fn gen_mtlmldsa44(flags: u16) -> Result<(Vec<u8>, Vec<(String, String)>, u16)> {
+fn gen_mtlmldsa44(flags: u16) -> Result<Generated> {
     let (key, seed) = crate::crypto::mtl::MtlMlDsa44Key::generate(flags)?;
-    let fields = vec![(
+    let bind_fields = vec![(
         "PrivateKey".into(),
         base64::engine::general_purpose::STANDARD.encode(seed),
     )];
-    Ok((key.public_key_bytes().to_vec(), fields, key.key_tag()))
+    let pair = PqdsaKeyPair::from_seed(&ML_DSA_44_SIGNING, &seed).context("MTL-ML-DSA from_seed")?;
+    let pkcs8_der = pair
+        .to_pkcs8v1()
+        .context("MTL-ML-DSA to_pkcs8v1")?
+        .as_ref()
+        .to_vec();
+    Ok(Generated {
+        public_key: key.public_key_bytes().to_vec(),
+        key_tag: key.key_tag(),
+        bind_fields,
+        pkcs8_der,
+    })
 }
 
 #[cfg(test)]
@@ -394,6 +514,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pkcs8_triple_collision_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Kexample.+015+12345");
+        fs::write(with_suffix(&base, ".key"), b"old").unwrap();
+        assert!(write_pkcs8_triple(&base, b"public", b"secret", b"pem").is_err());
+        assert!(!with_suffix(&base, ".private").exists());
+        assert!(!with_suffix(&base, ".pem").exists());
+        assert_eq!(fs::read(with_suffix(&base, ".key")).unwrap(), b"old");
+    }
+
     #[cfg(unix)]
     #[test]
     fn private_file_is_owner_only_and_never_follows_symlinks() {
@@ -409,6 +540,27 @@ mod tests {
         write_pair(&base, b"public", b"secret").unwrap();
         assert_eq!(
             fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pkcs8_pem_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = generate_key_format(
+            "example.com.",
+            Algorithm::Ed25519,
+            false,
+            0,
+            dir.path(),
+            KeyFormat::Pkcs8,
+        )
+        .unwrap();
+        let pem = with_suffix(&base, ".pem");
+        assert_eq!(
+            fs::metadata(pem).unwrap().permissions().mode() & 0o777,
             0o600
         );
     }

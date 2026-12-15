@@ -45,7 +45,10 @@ pub fn check_scratch_paths(tmpdir: Option<&Path>, protected: &[&Path]) -> Result
                 let entry = entry?;
                 if entry.file_type()?.is_symlink()
                     && entry.path().extension().is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("key") || ext.eq_ignore_ascii_case("private")
+                        ext.eq_ignore_ascii_case("key")
+                            || ext.eq_ignore_ascii_case("private")
+                            || ext.eq_ignore_ascii_case("pem")
+                            || ext.eq_ignore_ascii_case("p8")
                     })
                 {
                     check(&entry.path())?;

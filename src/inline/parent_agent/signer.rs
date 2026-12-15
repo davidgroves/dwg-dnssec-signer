@@ -16,6 +16,8 @@ pub fn ack_kind_str(kind: AckKind) -> &'static str {
         AckKind::ParentDsSeen => "parent_ds_seen",
         AckKind::ParentDsRemoveSeen => "parent_ds_remove_seen",
         AckKind::TrustAnchorSeen => "trust_anchor_seen",
+        AckKind::ParentDsRollbackSeen => "parent_ds_rollback_seen",
+        AckKind::ParentDsRemoveRollbackSeen => "parent_ds_remove_rollback_seen",
     }
 }
 

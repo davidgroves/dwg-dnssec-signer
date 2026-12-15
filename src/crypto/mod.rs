@@ -1,4 +1,4 @@
-//! DNSSEC algorithms, BIND key files, signing and verification.
+//! DNSSEC algorithms, BIND / PKCS#8 key files, signing and verification.
 
 pub mod algorithm;
 pub mod awslc;
@@ -8,6 +8,7 @@ pub mod hsm;
 pub mod keyfile;
 pub mod keygen;
 pub mod mtl;
+pub mod pkcs8;
 pub mod rollover;
 pub mod settime;
 pub mod traits;

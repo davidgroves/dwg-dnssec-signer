@@ -371,7 +371,7 @@ def watch_metrics(
             return
 
 
-def phase_rapid(state: RunState, tools: Tools, args) -> None:
+def phase_rapid(state: RunState, tools: Tools, args, run_id: str) -> None:
     n = 0
     while not state.stop.is_set() and n < args.rapid_count:
         n += 1
@@ -381,7 +381,7 @@ def phase_rapid(state: RunState, tools: Tools, args) -> None:
             phase="rapid",
             mode="rapid",
             batch_rr=1,
-            tag=f"r{n}",
+            tag=f"{run_id}-r{n}",
             max_inflight=args.rapid_inflight,
         ):
             break
@@ -389,7 +389,7 @@ def phase_rapid(state: RunState, tools: Tools, args) -> None:
             time.sleep(args.rapid_gap_ms / 1000.0)
 
 
-def phase_grow(state: RunState, tools: Tools, args) -> None:
+def phase_grow(state: RunState, tools: Tools, args, run_id: str) -> None:
     size = args.grow_start
     step = 0
     while not state.stop.is_set() and size <= args.grow_max:
@@ -400,7 +400,7 @@ def phase_grow(state: RunState, tools: Tools, args) -> None:
             phase="grow",
             mode="grow",
             batch_rr=size,
-            tag=f"g{step}",
+            tag=f"{run_id}-g{step}",
             max_inflight=args.grow_inflight,
         ):
             break
@@ -409,7 +409,7 @@ def phase_grow(state: RunState, tools: Tools, args) -> None:
             time.sleep(args.grow_gap_ms / 1000.0)
 
 
-def phase_mixed(state: RunState, tools: Tools, args) -> None:
+def phase_mixed(state: RunState, tools: Tools, args, run_id: str) -> None:
     """Rapid small updates on a thread; main thread injects growing large batches."""
     stop_rapid = threading.Event()
 
@@ -424,7 +424,7 @@ def phase_mixed(state: RunState, tools: Tools, args) -> None:
                     phase="mixed",
                     mode="mixed-small",
                     batch_rr=1,
-                    tag=f"m{n}",
+                    tag=f"{run_id}-m{n}",
                     max_inflight=args.mixed_inflight,
                 ):
                     break
@@ -453,7 +453,7 @@ def phase_mixed(state: RunState, tools: Tools, args) -> None:
                 phase="mixed",
                 mode="mixed-large",
                 batch_rr=size,
-                tag=f"ml{step}",
+                tag=f"{run_id}-ml{step}",
                 max_inflight=args.mixed_inflight,
             ):
                 break
@@ -534,7 +534,9 @@ def main() -> int:
     p.add_argument("--rapid-gap-ms", type=float, default=0.0)
     # grow
     p.add_argument("--grow-start", type=int, default=1)
-    p.add_argument("--grow-max", type=int, default=2048)
+    # Cap below a single UPDATE TCP message (~64 KiB). Long owner names under
+    # a 25M zone blow past that around ~1k–2k RRs; 256 stays reliable.
+    p.add_argument("--grow-max", type=int, default=256)
     p.add_argument("--grow-inflight", type=int, default=4)
     p.add_argument("--grow-gap-ms", type=float, default=50.0)
     # mixed
@@ -570,6 +572,9 @@ def main() -> int:
     out_dir = args.out_dir or (ROOT / "tmp" / "ixfr-e2e-stress" / stamp)
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    # UPDATE owners must be unique across re-runs; BIND does not bump SOA when
+    # re-adding an identical RR, which the harness would misread as nsupdate_fail.
+    run_id = stamp.lower()
 
     tools = Tools(args.demo, use_compose=not args.no_compose)
     print("==> waiting for primary/signer/secondary SOA agreement…", flush=True)
@@ -605,11 +610,11 @@ def main() -> int:
                 break
             print(f"==> phase {phase}", flush=True)
             if phase == "rapid":
-                phase_rapid(state, tools, args)
+                phase_rapid(state, tools, args, run_id)
             elif phase == "grow":
-                phase_grow(state, tools, args)
+                phase_grow(state, tools, args, run_id)
             elif phase == "mixed":
-                phase_mixed(state, tools, args)
+                phase_mixed(state, tools, args, run_id)
             else:
                 print(f"unknown phase {phase}", file=sys.stderr)
                 return 2

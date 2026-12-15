@@ -56,6 +56,9 @@ struct Cli {
     /// Max seconds for UPDATE + parent confirmation + ack per task
     #[arg(long, default_value_t = 300)]
     confirm_timeout_secs: u64,
+    /// TTL written on parent DS ADD updates (default 3600; use a low value for lab/fastroll)
+    #[arg(long, default_value_t = 3600)]
+    ds_ttl: u32,
     /// HMAC secret file for verifying `X-DWG-Signature` on hooks (required for non-loopback listen)
     #[arg(long, env = "DWG_HOOK_SECRET_FILE", hide_env_values = true)]
     hook_secret_file: Option<std::path::PathBuf>,
@@ -82,6 +85,7 @@ fn main() -> Result<()> {
     cfg.tsig = tsig.clone();
     cfg.tsig_ds_queries = cli.tsig_ds_queries;
     cfg.confirm_timeout = Duration::from_secs(cli.confirm_timeout_secs);
+    cfg.ds_ttl = cli.ds_ttl;
     cfg.hook_secret = load_hook_secret(&cli)?;
     let agent = ParentAgent::new(cfg);
 

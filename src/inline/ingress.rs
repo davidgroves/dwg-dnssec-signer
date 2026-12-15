@@ -474,7 +474,7 @@ mod tests {
         let diff = apply_upstream_ixfr(
             &mut zone,
             &[UnsignedDelta::add(
-                "lab.example.com.",
+                "demo.example.com.",
                 T_A,
                 300,
                 vec![198, 51, 100, 1],
@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(diff.to_serial, 5);
         assert_eq!(zone.soa_serial(), 5);
         assert!(!diff.changes.is_empty());
-        assert!(diff.changes.iter().any(|c| c.owner == "lab.example.com." && c.add));
+        assert!(diff.changes.iter().any(|c| c.owner == "demo.example.com." && c.add));
         assert!(diff
             .changes
             .iter()
@@ -506,7 +506,7 @@ mod tests {
         let diff = apply_upstream_ixfr(
             &mut zone,
             &[UnsignedDelta::add(
-                "lab.example.com.",
+                "demo.example.com.",
                 T_A,
                 300,
                 vec![198, 51, 100, 1],

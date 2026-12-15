@@ -269,6 +269,14 @@ enum CtlCommand {
     Notify { apex: String },
     /// Flush periodic publish
     Publish { apex: String },
+    /// Block zone (no NOTIFY/DDNS; XFR REFUSED with EDE 18)
+    Block { apex: String },
+    /// Unblock zone (may publish if due + NOTIFY)
+    Unblock { apex: String },
+    /// Freeze published serial (dirty may accumulate; XFR still served)
+    Freeze { apex: String },
+    /// Unfreeze zone (timer / manual publish decides next release)
+    Unfreeze { apex: String },
     /// Get or set log level
     LogLevel {
         #[arg(value_name = "LEVEL")]
@@ -293,11 +301,21 @@ enum CtlCommand {
     KeysReload { apex: String },
     /// Show key + rollover status
     RolloverStatus { apex: String },
-    /// Start a key rollover (optional method; compressed timing via flags)
+    /// Stream rollover progress (SSE) until Ctrl-C
+    RolloverWatch {
+        /// Zone apex; omit to watch the active-rolls index
+        #[arg(long)]
+        zone: Option<String>,
+        /// Poll interval forwarded as `?interval_ms=` (100–5000)
+        #[arg(long, default_value_t = 250)]
+        interval_ms: u64,
+    },
+    /// Start a key rollover (explicit method; compressed timing via flags)
     RolloverStart {
         apex: String,
+        /// zsk_pre_publication | zsk_double_signature | ksk_double_ds | ksk_double_ksk | csk | algorithm | …
         #[arg(long)]
-        method: Option<String>,
+        method: String,
         #[arg(long)]
         timing_ttl_dnskey: Option<u32>,
         #[arg(long)]
@@ -322,6 +340,20 @@ enum CtlCommand {
         #[arg(long, value_name = "REASON")]
         jfdi: Option<String>,
     },
+    /// Propose next roll step into an AXFR-able candidate (no key-file writes)
+    RolloverPropose {
+        apex: String,
+        #[arg(long, default_value_t = 100)]
+        resign_percent: u8,
+        #[arg(long, value_name = "REASON")]
+        jfdi: Option<String>,
+    },
+    /// Show the parked roll candidate
+    RolloverCandidate { apex: String },
+    /// Commit the parked candidate (write timings + promote exact zone bytes)
+    RolloverCommit { apex: String },
+    /// Discard the parked candidate without mutating key files
+    RolloverDiscard { apex: String },
     /// Acknowledge a parent DS / trust-anchor step of a rollover
     RolloverAck {
         #[arg(long)]
@@ -340,6 +372,91 @@ enum CtlCommand {
         #[arg(long)]
         zone: String,
     },
+    /// Reconcile roll state (drop terminal roll / clear diverge marker) and reload keys
+    RolloverReconcile {
+        #[arg(long)]
+        zone: String,
+    },
+    /// Show configured + effective rollover strategy (and override metadata)
+    RolloverStrategy {
+        #[arg(long)]
+        zone: String,
+    },
+    /// Set a sidecar operator strategy override (reason required)
+    RolloverStrategySet {
+        #[arg(long)]
+        zone: String,
+        /// manual | supervised | automatic | lab_fast
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long)]
+        auto_advance: Option<bool>,
+        /// Scheduled ZSK roll interval in seconds (0 disables)
+        #[arg(long)]
+        zsk_interval_secs: Option<u64>,
+        /// Scheduled KSK/CSK roll interval in seconds (0 disables)
+        #[arg(long)]
+        ksk_interval_secs: Option<u64>,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Clear the sidecar strategy override (fall back to configured strategy)
+    RolloverStrategyClear {
+        #[arg(long)]
+        zone: String,
+    },
+    /// Mint a new key into the zone's key_dir (disk or HSM) and reload keys
+    KeysMint {
+        apex: String,
+        /// Algorithm number or mnemonic (e.g. 13)
+        #[arg(long)]
+        algorithm: String,
+        /// zsk | ksk | csk
+        #[arg(long)]
+        role: String,
+        /// disk | pkcs11 | kmip (default disk)
+        #[arg(long)]
+        engine: Option<String>,
+        /// HSM server id (required for pkcs11 / kmip)
+        #[arg(long)]
+        hsm_server: Option<String>,
+        /// RSA modulus bits
+        #[arg(long)]
+        size: Option<u32>,
+    },
+    /// List signed publishes held for operator review (review.mode = hold)
+    Reviews,
+    /// Approve a held publish (re-runs publish with the review gate bypassed once)
+    ReviewApprove { id: String },
+    /// Reject a held publish (discard the candidate; changes stay dirty)
+    ReviewReject { id: String },
+    /// Download a signer backup dump (live state + keys; optional TOML)
+    Backup {
+        /// Output file (default: stdout)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Omit TOML from the dump
+        #[arg(long, default_value_t = false)]
+        no_toml: bool,
+        /// Omit private key material (.private / .pem)
+        #[arg(long, default_value_t = false)]
+        redact_secrets: bool,
+    },
+    /// Restore a signer backup dump
+    Restore {
+        /// Dump file path
+        file: PathBuf,
+        /// Write embedded TOML back to the daemon config path
+        #[arg(long, default_value_t = false)]
+        apply_toml: bool,
+        /// Allow restore while a rollover is active
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
+    /// Show effective resolved config summary
+    ConfigEffective,
+    /// Show per-zone live config (gates / strategy / roll)
+    LiveConfig { apex: String },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -503,8 +620,18 @@ fn run_serve(args: ServeArgs) -> Result<()> {
     let mut reload_ctx: Option<Arc<ReloadContext>> = None;
     let mut control_opts = ServeControlOpts::default();
 
-    let (state, listen, listen_udp, memory_limit, max_connections, tcp_idle_secs, control_listen, control_token) =
-        if let Some(cfg_path) = &args.config {
+    let (
+        state,
+        listen,
+        listen_udp,
+        memory_limit,
+        max_connections,
+        tcp_idle_secs,
+        control_listen,
+        control_token,
+        review_listen,
+        review_allow_transfer,
+    ) = if let Some(cfg_path) = &args.config {
         let mut cfg = load_file(cfg_path)?;
         let overrides = CliOverrides {
             listen: args.listen.clone(),
@@ -525,6 +652,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         let tcp_idle_secs = cfg.tcp_idle_secs;
         let control_listen = cfg.control_listen.clone();
         let control_token = cfg.control_token.clone();
+        let review_listen = cfg.review_listen.clone();
+        let review_allow_transfer = cfg.review_allow_transfer.clone();
         let metrics_listen = cfg.metrics_listen.clone();
         let boot = BootDaemonSnapshot {
             listen: listen.clone(),
@@ -563,6 +692,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             tcp_idle_secs,
             control_listen,
             control_token,
+            review_listen,
+            review_allow_transfer,
         )
     } else {
         let zone_name = args
@@ -686,6 +817,13 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             hooks: None,
             review: None,
             parent_ds: None,
+            // CLI-only serve has no `[zones.dnskey_evidence]`; keep evidence off
+            // (TOML path defaults require_dnskey_evidence = true).
+            dnskey_evidence: dwg_dnssec_signer::inline::dnskey_evidence::DnskeyEvidenceConfig {
+                require_dnskey_evidence: false,
+                ..Default::default()
+            },
+            configured_strategy: dwg_dnssec_signer::crypto::rollover::RolloverStrategy::default(),
             journal,
             upstreams,
             refresh_secs: args.refresh_secs,
@@ -708,7 +846,30 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             zonemd: None,
             zonemd_ttl: None,
             apex_txt: Vec::new(),
+            blocked: false,
+            frozen: false,
+            pending_review: None,
+            review_bypass_once: false,
+            pending_candidate: None,
+            working_gen: 0,
+            live_store: None,
         })?;
+        // Optional live-state DB beside the zone store (enables backup/restore).
+        if let Some(dd) = &args.data_dir {
+            let live = Arc::new(
+                dwg_dnssec_signer::inline::live_state_store::LiveStateStore::open(dd)?,
+            );
+            state.live_store = Some(Arc::clone(&live));
+            for arc in state.zones.values() {
+                let mut rt = dwg_dnssec_signer::inline::lock_zone(arc);
+                let _ = live.migrate_zone_from_sidecars(rt.apex(), &rt.key_dir, true);
+                if let Ok(Some(g)) = live.load_gates(rt.apex()) {
+                    rt.blocked = g.blocked;
+                    rt.frozen = g.frozen;
+                }
+                rt.live_store = Some(Arc::clone(&live));
+            }
+        }
         (
             state,
             args.listen
@@ -720,6 +881,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             60u64,
             control_listen,
             control_token,
+            String::new(),
+            dwg_dnssec_signer::inline::acl::PeerAcl::loopback(),
         )
     };
 
@@ -727,6 +890,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         bail!("no zones loaded");
     }
 
+    attach_control_store(&mut control_opts, &state);
     let state = Arc::new(Mutex::new(state));
     if let Some(ctx) = &reload_ctx {
         spawn_sighup_watcher(Arc::clone(ctx), Arc::clone(&state));
@@ -750,7 +914,11 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             memory_limit,
             max_connections,
             tcp_idle: std::time::Duration::from_secs(tcp_idle_secs.max(1)),
-            shutdown_drain: std::time::Duration::from_secs(tcp_idle_secs.max(1).saturating_mul(2).max(60)),
+            shutdown_drain: std::time::Duration::from_secs(
+                tcp_idle_secs.max(1).saturating_mul(2).max(60),
+            ),
+            review_listen,
+            review_allow_transfer,
         },
         state,
     )
@@ -772,15 +940,20 @@ fn serve_control_opts_from_cfg(
             admin_groups: cfg.authz.admin_groups.clone(),
         },
     };
-    let api_keys = match &cfg.control_store_dir {
-        Some(dir) => Some(Arc::new(ControlStore::open(dir)?)),
-        None => None,
-    };
     Ok(ServeControlOpts {
         auth,
-        api_keys,
+        api_keys: None, // filled from ServeState.live_store after load
         ui_dir: None,
     })
+}
+
+fn attach_control_store(
+    opts: &mut ServeControlOpts,
+    state: &dwg_dnssec_signer::inline::ServeState,
+) {
+    if let Some(live) = &state.live_store {
+        opts.api_keys = Some(Arc::new(ControlStore::from_live(Arc::clone(live))));
+    }
 }
 
 fn resolve_cli_control_token(args: &ServeArgs) -> Result<Option<String>> {
@@ -817,6 +990,32 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         bail!("control token required (--token, --token-file, or DWG_CONTROL_TOKEN)");
     }
     let base = args.url.trim_end_matches('/').to_string();
+    if let CtlCommand::RolloverWatch { zone, interval_ms } = &args.command {
+        return run_ctl_rollover_watch(&base, &token, zone.as_deref(), *interval_ms, args.quiet);
+    }
+    if let CtlCommand::Backup {
+        output,
+        no_toml,
+        redact_secrets,
+    } = &args.command
+    {
+        return run_ctl_backup(
+            &base,
+            &token,
+            output.as_deref(),
+            !*no_toml,
+            *redact_secrets,
+            args.quiet,
+        );
+    }
+    if let CtlCommand::Restore {
+        file,
+        apply_toml,
+        force,
+    } = &args.command
+    {
+        return run_ctl_restore(&base, &token, file, *apply_toml, *force, args.quiet);
+    }
     let mut jfdi_header: Option<String> = None;
     let (method, path, body) = match &args.command {
         CtlCommand::Status => ("GET", "/v1/status".to_string(), None),
@@ -832,6 +1031,18 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         }
         CtlCommand::Publish { apex } => {
             ("POST", format!("/v1/zones/{}/publish", enc_apex(apex)), None)
+        }
+        CtlCommand::Block { apex } => {
+            ("POST", format!("/v1/zones/{}/block", enc_apex(apex)), None)
+        }
+        CtlCommand::Unblock { apex } => {
+            ("POST", format!("/v1/zones/{}/unblock", enc_apex(apex)), None)
+        }
+        CtlCommand::Freeze { apex } => {
+            ("POST", format!("/v1/zones/{}/freeze", enc_apex(apex)), None)
+        }
+        CtlCommand::Unfreeze { apex } => {
+            ("POST", format!("/v1/zones/{}/unfreeze", enc_apex(apex)), None)
         }
         CtlCommand::LogLevel { level: None } => ("GET", "/v1/log-level".to_string(), None),
         CtlCommand::LogLevel { level: Some(l) } => (
@@ -875,10 +1086,7 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             timing_retire_safety,
             timing_parent_registration_delay,
         } => {
-            let mut body = json!({});
-            if let Some(m) = method {
-                body["method"] = json!(m);
-            }
+            let mut body = json!({ "method": method });
             if let Some(v) = timing_ttl_dnskey {
                 body["timing_ttl_dnskey"] = json!(v);
             }
@@ -924,6 +1132,39 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
                 Some(json!({"resign_percent": resign_percent}).to_string()),
             )
         }
+        CtlCommand::RolloverPropose {
+            apex,
+            resign_percent,
+            jfdi,
+        } => {
+            if let Some(r) = jfdi {
+                let r = r.trim();
+                if r.is_empty() {
+                    bail!("--jfdi requires a non-empty reason");
+                }
+                jfdi_header = Some(r.to_string());
+            }
+            (
+                "POST",
+                format!("/v1/zones/{}/rollover/propose", enc_apex(apex)),
+                Some(json!({"resign_percent": resign_percent}).to_string()),
+            )
+        }
+        CtlCommand::RolloverCandidate { apex } => (
+            "GET",
+            format!("/v1/zones/{}/rollover/candidate", enc_apex(apex)),
+            None,
+        ),
+        CtlCommand::RolloverCommit { apex } => (
+            "POST",
+            format!("/v1/zones/{}/rollover/candidate", enc_apex(apex)),
+            None,
+        ),
+        CtlCommand::RolloverDiscard { apex } => (
+            "DELETE",
+            format!("/v1/zones/{}/rollover/candidate", enc_apex(apex)),
+            None,
+        ),
         CtlCommand::RolloverAck { zone, kind } => (
             "POST",
             format!("/v1/zones/{}/rollover/ack", enc_apex(zone)),
@@ -939,11 +1180,102 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             format!("/v1/zones/{}/rollover/ds", enc_apex(zone)),
             None,
         ),
+        CtlCommand::RolloverReconcile { zone } => (
+            "POST",
+            format!("/v1/zones/{}/rollover/reconcile", enc_apex(zone)),
+            None,
+        ),
+        CtlCommand::RolloverStrategy { zone } => (
+            "GET",
+            format!("/v1/zones/{}/rollover/strategy", enc_apex(zone)),
+            None,
+        ),
+        CtlCommand::RolloverStrategySet {
+            zone,
+            preset,
+            auto_advance,
+            zsk_interval_secs,
+            ksk_interval_secs,
+            reason,
+        } => {
+            if reason.trim().is_empty() {
+                bail!("--reason must be non-empty");
+            }
+            let mut body = json!({"reason": reason});
+            if let Some(v) = preset {
+                body["preset"] = json!(v);
+            }
+            if let Some(v) = auto_advance {
+                body["auto_advance"] = json!(v);
+            }
+            if let Some(v) = zsk_interval_secs {
+                body["zsk_interval_secs"] = json!(v);
+            }
+            if let Some(v) = ksk_interval_secs {
+                body["ksk_interval_secs"] = json!(v);
+            }
+            (
+                "PUT",
+                format!("/v1/zones/{}/rollover/strategy", enc_apex(zone)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::RolloverStrategyClear { zone } => (
+            "DELETE",
+            format!("/v1/zones/{}/rollover/strategy", enc_apex(zone)),
+            None,
+        ),
+        CtlCommand::KeysMint {
+            apex,
+            algorithm,
+            role,
+            engine,
+            hsm_server,
+            size,
+        } => {
+            let mut body = json!({"algorithm": algorithm, "role": role});
+            if let Some(v) = engine {
+                body["engine"] = json!(v);
+            }
+            if let Some(v) = hsm_server {
+                body["hsm_server"] = json!(v);
+            }
+            if let Some(v) = size {
+                body["size"] = json!(v);
+            }
+            (
+                "POST",
+                format!("/v1/zones/{}/keys", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::Reviews => ("GET", "/v1/reviews".to_string(), None),
+        CtlCommand::ReviewApprove { id } => (
+            "POST",
+            format!("/v1/reviews/{}/approve", enc_apex(id)),
+            None,
+        ),
+        CtlCommand::ReviewReject { id } => (
+            "POST",
+            format!("/v1/reviews/{}/reject", enc_apex(id)),
+            None,
+        ),
+        CtlCommand::RolloverWatch { .. } => unreachable!("handled above"),
+        CtlCommand::Backup { .. } | CtlCommand::Restore { .. } => {
+            unreachable!("handled above")
+        }
+        CtlCommand::ConfigEffective => ("GET", "/v1/config/effective".to_string(), None),
+        CtlCommand::LiveConfig { apex } => (
+            "GET",
+            format!("/v1/zones/{}/live-config", enc_apex(apex)),
+            None,
+        ),
     };
     let url = format!("{base}{path}");
     let auth = format!("Bearer {token}");
     let result = match (method, body) {
         ("GET", _) => ureq::get(&url).header("Authorization", &auth).call(),
+        ("DELETE", _) => ureq::delete(&url).header("Authorization", &auth).call(),
         ("PUT", Some(b)) => ureq::put(&url)
             .header("Authorization", &auth)
             .header("Content-Type", "application/json")
@@ -987,6 +1319,146 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             Err(e.into())
         }
     }
+}
+
+fn run_ctl_backup(
+    base: &str,
+    token: &str,
+    output: Option<&std::path::Path>,
+    include_toml: bool,
+    redact_secrets: bool,
+    quiet: bool,
+) -> Result<()> {
+    let url = format!(
+        "{base}/v1/backup?include_toml={include_toml}&redact_secrets={redact_secrets}"
+    );
+    let auth = format!("Bearer {token}");
+    let mut resp = ureq::get(&url)
+        .header("Authorization", &auth)
+        .call()
+        .context("GET /v1/backup")?;
+    let status = resp.status();
+    let text = resp
+        .body_mut()
+        .read_to_string()
+        .unwrap_or_else(|_| String::new());
+    if status.as_u16() >= 400 {
+        eprintln!("{text}");
+        bail!("backup failed: HTTP {}", status.as_u16());
+    }
+    if let Some(path) = output {
+        std::fs::write(path, &text).with_context(|| format!("write {}", path.display()))?;
+        if !quiet {
+            eprintln!("wrote {}", path.display());
+        }
+    } else {
+        print!("{text}");
+    }
+    Ok(())
+}
+
+fn run_ctl_restore(
+    base: &str,
+    token: &str,
+    file: &std::path::Path,
+    apply_toml: bool,
+    force: bool,
+    quiet: bool,
+) -> Result<()> {
+    let body = std::fs::read_to_string(file)
+        .with_context(|| format!("reading dump {}", file.display()))?;
+    let url = format!("{base}/v1/restore?apply_toml={apply_toml}&force={force}");
+    let auth = format!("Bearer {token}");
+    let mut resp = ureq::post(&url)
+        .header("Authorization", &auth)
+        .header("Content-Type", "application/json")
+        .send(&body)
+        .context("POST /v1/restore")?;
+    let status = resp.status();
+    let text = resp
+        .body_mut()
+        .read_to_string()
+        .unwrap_or_else(|_| String::new());
+    if !quiet {
+        println!("{text}");
+    }
+    if status.as_u16() >= 400 {
+        bail!("restore failed: HTTP {}", status.as_u16());
+    }
+    Ok(())
+}
+
+fn run_ctl_rollover_watch(
+    base: &str,
+    token: &str,
+    zone: Option<&str>,
+    interval_ms: u64,
+    quiet: bool,
+) -> Result<()> {
+    let path = match zone {
+        Some(z) => format!(
+            "/v1/zones/{}/rollover/stream?interval_ms={interval_ms}",
+            enc_apex(z)
+        ),
+        None => format!("/v1/rollover/stream?interval_ms={interval_ms}"),
+    };
+    let url = format!("{base}{path}");
+    let auth = format!("Bearer {token}");
+    // No global timeout — the stream stays open until the operator hits Ctrl-C.
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(None)
+        .build()
+        .new_agent();
+    let mut resp = agent
+        .get(&url)
+        .header("Authorization", &auth)
+        .header("Accept", "text/event-stream")
+        .call()
+        .with_context(|| format!("GET {url}"))?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .unwrap_or_else(|_| String::new());
+        eprintln!("{text}");
+        bail!("HTTP {status}");
+    }
+    // Long-lived SSE: disable ureq's default body read timeout via unlimited reader.
+    let body = resp.body_mut().as_reader();
+    use std::io::{BufRead, BufReader};
+    let reader = BufReader::new(body);
+    let mut data = String::new();
+    let mut event = String::from("message");
+    for line in reader.lines() {
+        let line = line.context("reading SSE")?;
+        if line.is_empty() {
+            if !data.is_empty() && !quiet {
+                if event != "message" {
+                    println!("event: {event}");
+                }
+                println!("{data}");
+                println!();
+            }
+            data.clear();
+            event = String::from("message");
+            continue;
+        }
+        if line.starts_with(':') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("event:") {
+            event = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("data:") {
+            let piece = rest.strip_prefix(' ').unwrap_or(rest);
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(piece);
+        }
+    }
+    Ok(())
 }
 
 fn enc_apex(s: &str) -> String {

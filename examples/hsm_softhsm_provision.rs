@@ -5,7 +5,7 @@
 //!   cargo run --features hsm --example hsm_softhsm_provision -- \
 //!     --module /usr/lib/softhsm/libsofthsm2.so \
 //!     --token-label dwg-demo --pin 1234 \
-//!     --zone example.com. --out-dir demo/keys/example.com
+//!     --zone hsm.example. --out-dir demo/keys/hsm.example
 //! ```
 
 #[cfg(not(feature = "hsm-pkcs11"))]
@@ -32,11 +32,11 @@ fn main() -> anyhow::Result<()> {
         token_label: String,
         #[arg(long, default_value = "1234")]
         pin: String,
-        #[arg(long, default_value = "example.com.")]
+        #[arg(long, default_value = "hsm.example.")]
         zone: String,
         #[arg(long)]
         out_dir: PathBuf,
-        #[arg(long, default_value = "example.com-csk")]
+        #[arg(long, default_value = "hsm.example-csk")]
         label: String,
         #[arg(long, default_value = "softhsm")]
         server: String,

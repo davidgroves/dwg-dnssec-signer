@@ -169,6 +169,16 @@ fn load_for_zone(base: &Path, zone: Option<&str>) -> Result<Option<DnssecKey>> {
 
     let key_tag = compute_key_tag(flags, protocol, alg_num, &public_key);
     let signer: Arc<dyn Signer> = match fields.get("Engine").map(|s| s.to_ascii_lowercase()) {
+        Some(engine) if engine == "pkcs8" => {
+            crate::crypto::pkcs8::load_signer_from_private_fields(
+                &priv_path,
+                &fields,
+                algorithm,
+                flags,
+                &public_key,
+            )
+            .with_context(|| format!("PKCS#8 Engine in {}", priv_path.display()))?
+        }
         Some(engine) if engine == "pkcs11" || engine == "kmip" => {
             build_hsm_signer(&engine, &fields, algorithm, flags, &public_key, key_tag)
                 .with_context(|| format!("HSM Engine={engine} in {}", priv_path.display()))?
@@ -241,10 +251,49 @@ pub fn load_keys_from_dir(dir: &Path, zone: &str) -> Result<Vec<DnssecKey>> {
     Ok(keys)
 }
 
-pub(super) fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
     let mut path = base.as_os_str().to_owned();
     path.push(suffix);
     path.into()
+}
+
+/// Remove local key material for `base` (`.key`, `.private`, `.pem`, and any
+/// `Path:` PKCS#8 sidecar). Call after HSM destroy so Engine metadata is still readable.
+pub fn purge_key_files(base: &Path) -> Result<()> {
+    let priv_path = with_suffix(base, ".private");
+    let mut extras = Vec::new();
+    if priv_path.exists() {
+        if let Ok(txt) = std::fs::read_to_string(&priv_path) {
+            for line in txt.lines() {
+                let line = line.trim();
+                if let Some(rest) = line.strip_prefix("Path:") {
+                    let field = rest.trim();
+                    if field.is_empty() {
+                        continue;
+                    }
+                    match crate::crypto::pkcs8::resolve_pkcs8_path(&priv_path, field) {
+                        Ok(p) => extras.push(p),
+                        Err(e) => eprintln!(
+                            "warning: resolving Path: for {}: {e:#}",
+                            priv_path.display()
+                        ),
+                    }
+                }
+            }
+        }
+    }
+    let candidates = [
+        with_suffix(base, ".key"),
+        priv_path,
+        with_suffix(base, ".pem"),
+    ];
+    for path in candidates.into_iter().chain(extras) {
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .with_context(|| format!("removing {}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn parse_key_file(txt: &str) -> Result<(String, Option<u32>, u16, u8, u8, Vec<u8>)> {
@@ -319,6 +368,8 @@ pub fn parse_private_file(txt: &str) -> Result<BTreeMap<String, String>> {
             "Password",
             "PasswordFile",
             "TlsCa",
+            "Path",
+            "Pkcs8File",
         ]
         .into_iter()
         .find(|name| name.eq_ignore_ascii_case(k))
@@ -470,6 +521,8 @@ fn build_hsm_signer(
                         password: fields.get("Password").cloned(),
                         password_file: fields.get("PasswordFile").map(PathBuf::from),
                         tls_ca: fields.get("TlsCa").map(PathBuf::from),
+                        tls_client_cert: fields.get("TlsClientCert").map(PathBuf::from),
+                        tls_client_key: fields.get("TlsClientKey").map(PathBuf::from),
                         insecure,
                         tls_server_name: None,
                     })?)

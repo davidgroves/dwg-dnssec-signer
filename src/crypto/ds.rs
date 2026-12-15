@@ -54,8 +54,12 @@ pub struct DsRecord {
 
 impl DsRecord {
     pub fn to_presentation(&self) -> String {
+        self.to_presentation_with_ttl(3600)
+    }
+
+    pub fn to_presentation_with_ttl(&self, ttl: u32) -> String {
         format!(
-            "{} 3600 IN DS {} {} {} {}",
+            "{} {ttl} IN DS {} {} {} {}",
             self.name,
             self.key_tag,
             self.algorithm,
@@ -65,8 +69,12 @@ impl DsRecord {
     }
 
     pub fn to_cds_presentation(&self) -> String {
+        self.to_cds_presentation_with_ttl(3600)
+    }
+
+    pub fn to_cds_presentation_with_ttl(&self, ttl: u32) -> String {
         format!(
-            "{} 3600 IN CDS {} {} {} {}",
+            "{} {ttl} IN CDS {} {} {} {}",
             self.name,
             self.key_tag,
             self.algorithm,

@@ -4,18 +4,18 @@ set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
 header "Trust-anchor file on host"
-sed -n '1,8p' "$DEMO_ROOT/config/validator/trust-anchors/example.com.keys"
+sed -n '1,8p' "$DEMO_ROOT/config/validator/trust-anchors/demo.keys"
 
-header "dig @validator www.example.com +dnssec (expect AD)"
-dig_out="$(dig_at_notsig validator www.example.com A +dnssec +noall +answer +comments)"
+header "dig @validator www.demo +dnssec (expect AD)"
+dig_out="$(dig_at_notsig validator www.demo A +dnssec +noall +answer +comments)"
 echo "$dig_out"
 
 header "delv @validator (island-of-trust; may still chase parents)"
-tools delv @validator www.example.com A +rtrace 2>&1 | tee /tmp/delv-out.txt | tail -40 || true
+tools delv @validator www.demo A +rtrace 2>&1 | tee /tmp/delv-out.txt | tail -40 || true
 
 if echo "$dig_out" | grep -q ' flags:.*\bad\b'; then
   echo
-  echo "OK — validator set the AD bit for www.example.com (bootstrap DS matches CSK)."
+  echo "OK — validator set the AD bit for www.demo (bootstrap DS matches CSK)."
   exit 0
 fi
 

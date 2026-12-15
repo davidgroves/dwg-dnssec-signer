@@ -22,7 +22,25 @@ services:
       - "${PRIMARY_DNS_PORT:-15354}:53/tcp"
       - "${PRIMARY_DNS_PORT:-15354}:53/udp"
     healthcheck:
-      test: ["CMD-SHELL", "dig +time=1 +tries=1 @127.0.0.1 example.com SOA >/dev/null"]
+      test: ["CMD-SHELL", "dig +time=1 +tries=1 @127.0.0.1 demo SOA >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Fake root + parent of lab TLDs (writable . and fastroll. for parent-agent DS UPDATEs).
+  fake-root:
+    <<: *bind_image
+    hostname: fake-root
+    networks:
+      lab:
+        ipv4_address: 10.66.0.11
+    volumes:
+      - ./config/fake-root/named.conf:/etc/bind/named.conf:ro
+      - ./zones/fake-root:/var/lib/bind/zones
+      - ./secrets:/etc/bind/secrets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "dig +time=1 +tries=1 @127.0.0.1 . SOA >/dev/null"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -78,15 +96,23 @@ services:
       - ./keys:/keys
       - ./secrets:/secrets:ro
       - ./zones/signer-bootstrap:/zones:ro
+      - ./hsm:/hsm
       - signer-data:/data
+      # Live Alpine SPA (API still from the image binary).
+      - ../ui/dist:/ui:ro
     environment:
       DWG_LOG_LEVEL: info
+      DWG_UI_DIR: /ui
+      # SoftHSM token store (demo/scripts/11-hsm-softhsm.sh → demo/hsm/).
+      SOFTHSM2_CONF: /hsm/softhsm2.conf
     command:
       - serve
       - --config
       - /config/inline.toml
       - --listen
       - 0.0.0.0:53
+      - --ui-dir
+      - /ui
     ports:
       - "${SIGNER_DNS_PORT:-15353}:53/tcp"
       - "${SIGNER_DNS_PORT:-15353}:53/udp"
@@ -95,13 +121,17 @@ services:
     depends_on:
       primary:
         condition: service_healthy
+      fake-root:
+        condition: service_healthy
       lgtm:
+        condition: service_started
+      kms:
         condition: service_started
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "S=$$(tr -d '\\n' </secrets/xfer.b64) && dig +time=2 +tries=2 -y hmac-sha512:xfer.example.com.:$$S @127.0.0.1 example.com SOA >/dev/null",
+          "S=$$(tr -d '\\n' </secrets/xfer.b64) && dig +time=2 +tries=2 -y hmac-sha512:xfer.lab.:$$S @127.0.0.1 demo SOA >/dev/null",
         ]
       interval: 5s
       timeout: 5s
@@ -109,7 +139,7 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  # Receives signer [hooks] parent-DS events; UPDATEs DS in primary's `com.` zone.
+  # Receives signer [hooks] parent-DS events; UPDATEs DS in fake-root zone `.`.
   parent-agent:
     build:
       context: ..
@@ -128,18 +158,123 @@ services:
         T=$$(tr -d '\n' </secrets/control.token)
         exec /usr/local/bin/dwg-dnssec-parent-agent \
           --listen 0.0.0.0:9200 \
-          --parent primary:53 \
-          --parent-zone com. \
-          --child example.com. \
+          --parent fake-root:53 \
+          --parent-zone . \
+          --child demo. \
           --signer-url http://signer:9101 \
           --signer-token "$$T" \
           --hook-secret-file /secrets/hook.secret \
-          --tsig "xfer.example.com.:hmac-sha512:$$S" \
+          --tsig "xfer.lab.:hmac-sha512:$$S" \
           --confirm-timeout-secs 120
     ports:
       - "${PARENT_AGENT_PORT:-19200}:9200"
     depends_on:
-      primary:
+      fake-root:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Parent-agent for manual-ksk-roll → DS UPDATEs in fake-root `.`.
+  parent-agent-manual-ksk:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: parent-agent-manual-ksk
+    networks:
+      lab:
+        ipv4_address: 10.66.0.27
+    volumes:
+      - ./secrets:/secrets:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S=$$(tr -d '\n' </secrets/xfer.b64)
+        T=$$(tr -d '\n' </secrets/control.token)
+        exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --listen 0.0.0.0:9200 \
+          --parent fake-root:53 \
+          --parent-zone . \
+          --child manual-ksk-roll. \
+          --signer-url http://signer:9101 \
+          --signer-token "$$T" \
+          --hook-secret-file /secrets/hook.secret \
+          --tsig "xfer.lab.:hmac-sha512:$$S" \
+          --confirm-timeout-secs 180 \
+          --ds-ttl 10
+    depends_on:
+      fake-root:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Parent-agent for manual-csk-roll → DS UPDATEs in fake-root `.`.
+  parent-agent-manual-csk:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: parent-agent-manual-csk
+    networks:
+      lab:
+        ipv4_address: 10.66.0.28
+    volumes:
+      - ./secrets:/secrets:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S=$$(tr -d '\n' </secrets/xfer.b64)
+        T=$$(tr -d '\n' </secrets/control.token)
+        exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --listen 0.0.0.0:9200 \
+          --parent fake-root:53 \
+          --parent-zone . \
+          --child manual-csk-roll. \
+          --signer-url http://signer:9101 \
+          --signer-token "$$T" \
+          --hook-secret-file /secrets/hook.secret \
+          --tsig "xfer.lab.:hmac-sha512:$$S" \
+          --confirm-timeout-secs 180 \
+          --ds-ttl 10
+    depends_on:
+      fake-root:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Parent-agent for child.fastroll → DS UPDATEs in fake-root `fastroll.`.
+  parent-agent-fastroll:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: parent-agent-fastroll
+    networks:
+      lab:
+        ipv4_address: 10.66.0.26
+    volumes:
+      - ./secrets:/secrets:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S=$$(tr -d '\n' </secrets/xfer.b64)
+        T=$$(tr -d '\n' </secrets/control.token)
+        exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --listen 0.0.0.0:9200 \
+          --parent fake-root:53 \
+          --parent-zone fastroll. \
+          --child child.fastroll. \
+          --signer-url http://signer:9101 \
+          --signer-token "$$T" \
+          --hook-secret-file /secrets/hook.secret \
+          --tsig "xfer.lab.:hmac-sha512:$$S" \
+          --confirm-timeout-secs 60 \
+          --ds-ttl 2
+    depends_on:
+      fake-root:
         condition: service_healthy
       signer:
         condition: service_healthy
@@ -162,7 +297,7 @@ services:
       signer:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 example.com SOA >/dev/null"]
+      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 demo SOA >/dev/null"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -186,8 +321,8 @@ services:
       secondary:
         condition: service_healthy
     healthcheck:
-      # No root hints in the lab; probe local named rather than ".".
-      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 example.com SOA >/dev/null"]
+      # No internet root in the lab; probe local named rather than ".".
+      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 demo SOA >/dev/null"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -228,7 +363,7 @@ services:
     environment:
       CHANGER_INTERVAL_SECS: ${CHANGER_INTERVAL_SECS:-30}
       TSIG_SECRET_FILE: /secrets/xfer.b64
-      TSIG_NAME: xfer.example.com.
+      TSIG_NAME: xfer.lab.
     depends_on:
       primary:
         condition: service_healthy
@@ -237,11 +372,9 @@ services:
     restart: unless-stopped
 
   # Web UI auth front (Caddy basic auth → X-Auth-Request-* headers).
-  #   docker compose --profile ui-auth up -d
   # Open http://127.0.0.1:19180/ (demo / demo). Mint API keys in the UI for ctl.
   # Direct :19101 remains break-glass Bearer (control.token).
   ui-proxy:
-    profiles: ["ui-auth"]
     image: ${CADDY_IMAGE:-caddy:2.8-alpine}
     hostname: ui-proxy
     networks:
@@ -255,22 +388,24 @@ services:
       - signer
     restart: unless-stopped
 
-  # Optional KMIP face (Eviden/Cosmian). Not required for SoftHSM PKCS#11 in-signer.
-  #   docker compose --profile hsm up -d kms
+  # Cosmian/Eviden KMS — KMIP face for kmip (mTLS certs from 12-hsm-kmip.sh).
   kms:
-    profiles: ["hsm"]
     image: ${COSMIAN_KMS_IMAGE:-ghcr.io/cosmian/kms:latest}
     hostname: kms
     networks:
       lab:
         ipv4_address: 10.66.0.80
     environment:
+      COSMIAN_KMS_CONF: /etc/cosmian/kms.toml
+      # HTTP may allow unauthenticated in lab; KMIP socket still requires mTLS client certs.
       KMS_INSECURE_ALLOW_UNAUTHENTICATED: "true"
     volumes:
-      - ./config/hsm/cosmian.toml:/cosmian-kms/kms.toml:ro
-      - cosmian-data:/cosmian-kms
+      - ./config/hsm/cosmian.toml:/etc/cosmian/kms.toml:ro
+      - ./hsm/kmip:/certs:ro
+      - cosmian-data:/var/lib/cosmian-kms
     ports:
       - "${COSMIAN_HTTP_PORT:-19998}:9998"
+      - "${COSMIAN_KMIP_PORT:-15696}:5696"
     restart: unless-stopped
 
 networks:

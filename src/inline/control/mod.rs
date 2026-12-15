@@ -9,6 +9,7 @@ mod events;
 mod openapi;
 mod ops;
 mod privs;
+mod rollover_stream;
 mod routes;
 mod store;
 mod types;
@@ -342,6 +343,8 @@ mod tests {
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert!(v["features"]["pause_resign"].as_bool().unwrap());
+        assert!(v["features"]["zone_block"].as_bool().unwrap());
+        assert!(v["features"]["zone_freeze"].as_bool().unwrap());
     }
 
     #[tokio::test]
@@ -397,5 +400,63 @@ mod tests {
             .unwrap();
         let html = String::from_utf8_lossy(&bytes);
         assert!(html.contains("dwg-dnssec-signer"));
+    }
+
+    #[tokio::test]
+    async fn rollover_index_stream_headers() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/rollover/stream?interval_ms=100")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let ctype = res
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            ctype.starts_with("text/event-stream"),
+            "content-type={ctype}"
+        );
+        // Drop without reading forever-stream body (payload covered by
+        // rollover_stream::tests::index_change_stream_emits_snapshot).
+    }
+
+    #[tokio::test]
+    async fn rollover_zone_stream_requires_auth() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/zones/example.com./rollover/stream")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rollover_zone_stream_unknown_zone() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/zones/missing.example./rollover/stream")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 }

@@ -1,0 +1,11 @@
+$TTL 3600
+@	IN SOA	ns.pkcs11. admin.pkcs11. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.pkcs11.
+ns.pkcs11.		A	10.66.0.10
+www.pkcs11.	A	192.0.2.81

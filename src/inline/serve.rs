@@ -5,8 +5,9 @@ use crate::inline::axfr_snap::AxfrSnapshot;
 use crate::inline::client::{patch_soa_serial, soa_serial_from_rdata};
 use crate::inline::config::{PublishMode, ResolvedPaths, ResolvedTemplate};
 use crate::inline::dnsmsg::{
-    build_error, build_response, ixfr_messages, parse_message, Question, CLASS_IN, OPCODE_NOTIFY,
-    OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR,
+    build_error, build_error_with_ede, build_response, has_edns, ixfr_messages, parse_message,
+    ParsedMessage,     Question, CLASS_IN, EDE_PROHIBITED, EDE_ZONE_BLOCKED_TEXT, OPCODE_NOTIFY, OPCODE_QUERY,
+    OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR,
     RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_NXDOMAIN, RCODE_NXRRSET, RCODE_REFUSED, RCODE_SERVFAIL,
     RCODE_YXDOMAIN, RCODE_YXRRSET, TYPE_ANY,
 };
@@ -106,6 +107,25 @@ const CLASS_NONE: u16 = 254;
 /// UPDATE class ANY (delete RRset / name; also used in prerequisites).
 const CLASS_ANY: u16 = 255;
 
+/// A signed publish candidate parked by `[review] mode = "hold"`.
+///
+/// The working store is rolled back and the pending changes stay dirty, so the
+/// held candidate exists only as a presentation dump at [`Self::path`] for the
+/// operator to inspect. Approve sets [`ZoneRuntime::review_bypass_once`] and
+/// re-publishes (re-signing from the same dirty state; the resulting serial may
+/// differ from the held one if the zone changed meanwhile). Reject deletes the
+/// dump and clears the hold; the next publish tick will hold a fresh candidate.
+#[derive(Clone, Debug)]
+pub struct PendingReviewInfo {
+    /// Stable id: `<apex-without-trailing-dot>-<serial>`.
+    pub id: String,
+    pub serial: u32,
+    /// Presentation dump of the signed candidate.
+    pub path: PathBuf,
+    /// Unix seconds when the hold was created.
+    pub created_at: i64,
+}
+
 /// Per-zone runtime. Catalogs insert/remove [`ZoneRole::CatalogMember`] entries.
 pub struct ZoneRuntime {
     pub zone: InlineZone,
@@ -119,6 +139,10 @@ pub struct ZoneRuntime {
     pub review: Option<crate::review::ReviewConfig>,
     /// Optional signer-side parent DS observer config.
     pub parent_ds: Option<crate::inline::parent_ds::ParentDsConfig>,
+    /// Live DNSKEY evidence for publish-phase advances (`[zones.dnskey_evidence]`).
+    pub dnskey_evidence: crate::inline::dnskey_evidence::DnskeyEvidenceConfig,
+    /// Configured (TOML) rollover strategy baseline.
+    pub configured_strategy: crate::crypto::rollover::RolloverStrategy,
     /// Secondary-visible journal in stream mode; unused when [`Self::published`] is set.
     pub journal: DiffJournal,
     pub upstreams: Vec<RuntimeUpstream>,
@@ -152,6 +176,23 @@ pub struct ZoneRuntime {
     pub zonemd_ttl: Option<u32>,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
+    /// Block mode: suppress outbound NOTIFY/DDNS, skip auto publish, REFUSE
+    /// AXFR/IXFR with EDE 18. Independent of [`Self::frozen`].
+    pub blocked: bool,
+    /// Freeze mode: hold the published view; dirty may accumulate past the
+    /// publish interval. XFR still serves the frozen serial. Manual publish /
+    /// NOTIFY remain allowed. Independent of [`Self::blocked`].
+    pub frozen: bool,
+    /// Candidate parked by `review.mode = "hold"`; while set, publish is a no-op.
+    pub pending_review: Option<PendingReviewInfo>,
+    /// One-shot: the next publish skips the review gate (set by approve).
+    pub review_bypass_once: bool,
+    /// Pre-commit roll candidate (propose → AXFR → commit).
+    pub pending_candidate: Option<crate::inline::candidate::RollCandidate>,
+    /// Bumped on every working-zone mutation; used to invalidate candidates.
+    pub working_gen: u64,
+    /// Shared daemon live-state DB (`state.redb`); `None` → JSON sidecars / store meta.
+    pub live_store: Option<std::sync::Arc<crate::inline::live_state_store::LiveStateStore>>,
 }
 
 impl ZoneRuntime {
@@ -161,6 +202,49 @@ impl ZoneRuntime {
 
     pub fn apex(&self) -> &str {
         &self.zone.cfg.apex
+    }
+
+    /// Backend for rollover / strategy free functions (scoped via
+    /// [`crate::crypto::rollover::with_zone_live_state`]).
+    pub fn zone_live(&self) -> std::sync::Arc<dyn crate::crypto::rollover::ZoneLiveState> {
+        if let Some(store) = &self.live_store {
+            std::sync::Arc::new(store.for_zone(self.apex()))
+        } else {
+            std::sync::Arc::new(crate::crypto::rollover::SidecarLiveState::new(
+                self.key_dir.clone(),
+            ))
+        }
+    }
+
+    /// Run `f` with this zone's live-state backend active on this thread.
+    pub fn with_live<R>(&self, f: impl FnOnce() -> R) -> R {
+        crate::crypto::rollover::with_zone_live_state(self.zone_live(), f)
+    }
+
+    /// Effective rollover strategy (live override or configured).
+    pub fn effective_strategy(&self) -> crate::crypto::rollover::RolloverStrategy {
+        if self.key_dir.as_os_str().is_empty() {
+            return self.configured_strategy.clone();
+        }
+        self.with_live(|| {
+            crate::crypto::rollover::effective_strategy(&self.configured_strategy, &self.key_dir)
+                .map(|(s, _)| s)
+                .unwrap_or_else(|_| self.configured_strategy.clone())
+        })
+    }
+
+    /// Apex DNSKEY/CDS TTL from rollover timing (`ttl_dnskey`), else 3600.
+    pub fn apex_dnssec_policy(&self) -> crate::inline::keys::ApexDnssecPolicy {
+        let ttl = self
+            .effective_strategy()
+            .timing
+            .as_ref()
+            .map(|t| t.ttl_dnskey)
+            .unwrap_or(3600);
+        crate::inline::keys::ApexDnssecPolicy {
+            dnskey_ttl: ttl,
+            ..crate::inline::keys::ApexDnssecPolicy::default()
+        }
     }
 
     /// SOA serial visible to secondaries (published snapshot in periodic mode).
@@ -228,8 +312,14 @@ impl ZoneRuntime {
     }
 
     /// Snapshot outbound NOTIFY for execution after the zone lock is dropped.
+    /// Suppressed while blocked or frozen.
     pub fn notify_plan(&self) -> EgressPlan {
-        self.plan_notify_only()
+        self.plan_notify_only(EgressPolicy::auto())
+    }
+
+    /// Operator NOTIFY: allowed while frozen; still suppressed while blocked.
+    pub fn notify_plan_manual(&self) -> EgressPlan {
+        self.plan_notify_only(EgressPolicy::manual())
     }
 
     /// Send outbound NOTIFY to configured peers (best-effort). Prefer
@@ -238,9 +328,26 @@ impl ZoneRuntime {
         self.notify_plan().execute();
     }
 
+    /// Drop a pending roll candidate (if any) and delete its sidecar file.
+    pub fn invalidate_candidate(&mut self, reason: &str) {
+        if let Some(mut cand) = self.pending_candidate.take() {
+            crate::inline::candidate::discard_candidate(&mut cand);
+            crate::inline::observe::emit_lifecycle(
+                "zone.rollover_candidate_invalidated",
+                &[
+                    ("zone", serde_json::json!(self.apex())),
+                    ("reason", serde_json::json!(reason)),
+                    ("candidate", serde_json::json!(cand.id)),
+                ],
+            );
+        }
+    }
+
     /// Route a working-zone mutation through stream or periodic publish.
     /// Returns egress to run **after** dropping the zone mutex.
     pub fn after_mutation(&mut self, kind: MutationKind) -> EgressPlan {
+        self.working_gen = self.working_gen.wrapping_add(1);
+        self.invalidate_candidate("working_mutated");
         match self.publish.mode {
             PublishMode::Stream => match kind {
                 MutationKind::Diff(diff) => {
@@ -248,7 +355,7 @@ impl ZoneRuntime {
                         m.set_soa_serial(self.apex(), diff.to_serial);
                         m.set_rss_bytes(current_rss() as i64);
                     }
-                    let egress = self.plan_stream_egress(Some(&diff));
+                    let egress = self.plan_stream_egress(Some(&diff), EgressPolicy::auto());
                     self.journal.push(diff);
                     if let Some(m) = observe_metrics() {
                         m.set_journal_depth(self.apex(), self.journal.len());
@@ -263,7 +370,7 @@ impl ZoneRuntime {
                         m.set_soa_serial(self.apex(), self.zone.soa_serial());
                         m.set_journal_depth(self.apex(), 0);
                     }
-                    self.plan_stream_egress(None)
+                    self.plan_stream_egress(None, EgressPolicy::auto())
                 }
             },
             PublishMode::Periodic => {
@@ -288,12 +395,60 @@ impl ZoneRuntime {
     /// schedule stretches for that zone only; other zones are not blocked.
     ///
     /// Returns `(did_publish, egress)`; run [`EgressPlan::execute`] after unlock.
+    ///
+    /// Auto / timer publish: no-op while blocked or frozen.
+    /// Use [`Self::publish_now_manual`] for operator override, or
+    /// [`Self::publish_now_shutdown`] on clean shutdown.
     pub fn publish_now(&mut self) -> Result<(bool, EgressPlan)> {
+        if self.blocked || self.frozen {
+            return Ok((false, EgressPlan::none()));
+        }
+        self.publish_now_inner(EgressPolicy::auto())
+    }
+
+    /// Operator publish: allowed while frozen (egress runs); while blocked,
+    /// coalesces the published view but suppresses NOTIFY/DDNS until unblock.
+    pub fn publish_now_manual(&mut self) -> Result<(bool, EgressPlan)> {
+        self.publish_now_inner(EgressPolicy::manual())
+    }
+
+    /// Clean-shutdown flush: coalesce even when blocked/frozen; no egress while
+    /// either gate is set.
+    pub fn publish_now_shutdown(&mut self) -> Result<(bool, EgressPlan)> {
+        let (published, egress) = self.publish_now_inner(EgressPolicy::shutdown())?;
+        if self.blocked || self.frozen {
+            return Ok((published, EgressPlan::none()));
+        }
+        Ok((published, egress))
+    }
+
+    /// Persist [`Self::blocked`] / [`Self::frozen`] to live state (or zone store).
+    pub fn persist_publish_gates(&mut self) -> Result<()> {
+        if let Some(store) = &self.live_store {
+            return store.save_gates(
+                self.apex(),
+                &crate::inline::live_state_store::ZoneGates {
+                    blocked: self.blocked,
+                    frozen: self.frozen,
+                },
+            );
+        }
+        self.zone
+            .store
+            .save_publish_gates(self.blocked, self.frozen)
+    }
+
+    fn publish_now_inner(&mut self, egress: EgressPolicy) -> Result<(bool, EgressPlan)> {
         if !self.publish.is_periodic() || !self.pending.dirty {
             return Ok((false, EgressPlan::none()));
         }
         if self.published.is_none() {
             bail!("periodic publish missing published view");
+        }
+        // review.mode = hold: a candidate is already parked awaiting an operator
+        // decision; do nothing until approve/reject clears it.
+        if self.pending_review.is_some() {
+            return Ok((false, EgressPlan::none()));
         }
         let start = Instant::now();
         let from = self.published_serial();
@@ -309,10 +464,13 @@ impl ZoneRuntime {
             pending.journal_reset = journal_reset;
         };
 
+        // `review_bypass_once` is set by an operator approve: run this one publish
+        // with the review gate off (consumed whether or not the publish succeeds).
+        let bypass_review = std::mem::take(&mut self.review_bypass_once);
         let review_cfg = self
             .review
             .as_ref()
-            .filter(|r| r.is_enabled())
+            .filter(|r| r.is_enabled() && !bypass_review)
             .cloned();
         // Snapshot before SOA/ZONEMD so discard can roll the working store back.
         // Temporarily clones the zone in RAM for the review window.
@@ -381,6 +539,45 @@ impl ZoneRuntime {
         }
 
         if let Some(cfg) = &review_cfg {
+            if cfg.is_hold() {
+                // Hold: write the dump, roll the working store back, keep the
+                // changes dirty, and park a PendingReviewInfo. No cutover.
+                let dump_dir = self
+                    .data_dir
+                    .clone()
+                    .map(|d| d.join("review"))
+                    .unwrap_or_else(|| std::env::temp_dir().join("dwg-review"));
+                let apex_label = self.apex().trim_end_matches('.').to_owned();
+                let dump_path = dump_dir.join(format!("review-{apex_label}-{to}.zone"));
+                if let Err(e) = dump_signed_zonefile(
+                    self.zone.store.as_ref(),
+                    self.zone.cfg.denial,
+                    self.zone.cfg.nsec3.as_ref(),
+                    &dump_path,
+                ) {
+                    if let Some(rb) = rollback.as_ref() {
+                        let _ = restore_store_from_memory(self.zone.store.as_mut(), rb);
+                    }
+                    restore_pending(&mut self.pending, changes, journal_reset);
+                    return Err(e).context("dumping zone for review hold");
+                }
+                if let Some(rb) = rollback.as_ref() {
+                    restore_store_from_memory(self.zone.store.as_mut(), rb)
+                        .context("restoring working store after review hold")?;
+                }
+                restore_pending(&mut self.pending, changes, journal_reset);
+                self.pending_review = Some(PendingReviewInfo {
+                    id: format!("{apex_label}-{to}"),
+                    serial: to,
+                    path: dump_path,
+                    created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+                });
+                let mut ev = WideEvent::new("zone.review_held");
+                ev.set_str("zone", self.apex());
+                ev.set_u64("serial", u64::from(to));
+                ev.warn("signed publish held for operator review; previous published view kept");
+                return Ok((false, EgressPlan::none()));
+            }
             let dump_dir = self
                 .data_dir
                 .clone()
@@ -468,7 +665,7 @@ impl ZoneRuntime {
         let journal_depth = published.journal.len();
         let _ = self.zone.store.save_journal(&published.journal);
 
-        let egress = self.plan_publish_egress(diff.as_ref());
+        let egress = self.plan_publish_egress(diff.as_ref(), egress);
 
         let duration_ms = start.elapsed().as_millis() as u64;
         let interval_ms = self.publish.interval_secs.saturating_mul(1000);
@@ -517,8 +714,8 @@ impl ZoneRuntime {
         }
     }
 
-    fn plan_notify_only(&self) -> EgressPlan {
-        if self.notify_peers.is_empty() {
+    fn plan_notify_only(&self, pol: EgressPolicy) -> EgressPlan {
+        if pol.suppress(self) || self.notify_peers.is_empty() {
             return EgressPlan::none();
         }
         match self.serve_soa() {
@@ -539,7 +736,10 @@ impl ZoneRuntime {
         }
     }
 
-    fn plan_stream_egress(&self, diff: Option<&SignedDiff>) -> EgressPlan {
+    fn plan_stream_egress(&self, diff: Option<&SignedDiff>, pol: EgressPolicy) -> EgressPlan {
+        if pol.suppress(self) {
+            return EgressPlan::none();
+        }
         let soa = match self.serve_soa() {
             Ok(s) => Some(s),
             Err(e) => {
@@ -569,9 +769,43 @@ impl ZoneRuntime {
         }
     }
 
-    fn plan_publish_egress(&self, diff: Option<&SignedDiff>) -> EgressPlan {
+    fn plan_publish_egress(&self, diff: Option<&SignedDiff>, pol: EgressPolicy) -> EgressPlan {
         // Periodic publish always notifies; DDNS only when we have a coalesced diff.
-        self.plan_stream_egress(diff)
+        self.plan_stream_egress(diff, pol)
+    }
+}
+
+/// Whether NOTIFY/DDNS should be suppressed for blocked / frozen gates.
+#[derive(Clone, Copy)]
+struct EgressPolicy {
+    /// Suppress when [`ZoneRuntime::blocked`].
+    respect_block: bool,
+    /// Suppress when [`ZoneRuntime::frozen`].
+    respect_freeze: bool,
+}
+
+impl EgressPolicy {
+    fn auto() -> Self {
+        Self {
+            respect_block: true,
+            respect_freeze: true,
+        }
+    }
+
+    /// Operator override: freeze does not suppress; block still does.
+    fn manual() -> Self {
+        Self {
+            respect_block: true,
+            respect_freeze: false,
+        }
+    }
+
+    fn shutdown() -> Self {
+        Self::auto()
+    }
+
+    fn suppress(self, rt: &ZoneRuntime) -> bool {
+        (self.respect_block && rt.blocked) || (self.respect_freeze && rt.frozen)
     }
 }
 
@@ -651,8 +885,10 @@ pub struct ServeState {
     pub paths: ResolvedPaths,
     /// Peak RSS cap when set.
     pub memory_limit: Option<usize>,
+    /// Daemon-wide live state (`state.redb`); shared with control API keys.
+    pub live_store: Option<Arc<crate::inline::live_state_store::LiveStateStore>>,
     /// In-flight AXFR count (bounded under a memory limit).
-    axfr_inflight: Arc<AtomicUsize>,
+    pub(crate) axfr_inflight: Arc<AtomicUsize>,
     /// Cleared when the TCP accept loop exits; used to stop refresh threads.
     running: Option<Arc<AtomicBool>>,
     /// In-flight DNS TCP connections (decremented when handler threads exit).
@@ -671,6 +907,7 @@ impl ServeState {
             catalogs: BTreeMap::new(),
             paths: ResolvedPaths::default(),
             memory_limit: None,
+            live_store: None,
             axfr_inflight: Arc::new(AtomicUsize::new(0)),
             running: None,
             conn_count: Arc::new(AtomicUsize::new(0)),
@@ -718,6 +955,11 @@ impl ServeState {
                 hooks: None,
                 review: None,
                 parent_ds: None,
+                dnskey_evidence: crate::inline::dnskey_evidence::DnskeyEvidenceConfig {
+                    require_dnskey_evidence: false,
+                    ..Default::default()
+                },
+                configured_strategy: crate::crypto::rollover::RolloverStrategy::default(),
                 journal: DiffJournal::new(journal_cap),
                 upstreams: Vec::new(),
                 refresh_secs: 0,
@@ -740,6 +982,13 @@ impl ServeState {
                 zonemd: None,
                 zonemd_ttl: None,
                 apex_txt: Vec::new(),
+                blocked: false,
+                frozen: false,
+                pending_review: None,
+                review_bypass_once: false,
+                pending_candidate: None,
+                working_gen: 0,
+                live_store: None,
             })),
         );
         st
@@ -840,6 +1089,10 @@ pub struct ServeOptions {
     pub tcp_idle: Duration,
     /// Max time to wait for in-flight TCP connections after stop-accept.
     pub shutdown_drain: Duration,
+    /// Empty = no roll-candidate AXFR listener.
+    pub review_listen: String,
+    /// Peer ACL for the review listener.
+    pub review_allow_transfer: crate::inline::acl::PeerAcl,
 }
 
 impl Default for ServeOptions {
@@ -851,6 +1104,8 @@ impl Default for ServeOptions {
             max_connections: 256,
             tcp_idle: Duration::from_secs(60),
             shutdown_drain: Duration::from_secs(60),
+            review_listen: String::new(),
+            review_allow_transfer: crate::inline::acl::PeerAcl::loopback(),
         }
     }
 }
@@ -932,6 +1187,20 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         thread::spawn(move || {
             if let Err(e) = serve_udp(&listen, st, run) {
                 let mut ev = WideEvent::new("daemon.udp_stop");
+                ev.error(format!("{e:#}"));
+            }
+        });
+    }
+
+    if !opts.review_listen.trim().is_empty() {
+        let st = Arc::clone(&state);
+        let listen = opts.review_listen.clone();
+        let allow = opts.review_allow_transfer.clone();
+        let run = Arc::clone(&running);
+        thread::spawn(move || {
+            if let Err(e) = crate::inline::review_serve::serve_review_tcp(&listen, allow, st, run)
+            {
+                let mut ev = WideEvent::new("daemon.review_stop");
                 ev.error(format!("{e:#}"));
             }
         });
@@ -1042,7 +1311,7 @@ fn flush_periodic_on_shutdown(state: &Arc<Mutex<ServeState>>) -> (usize, usize) 
             if !rt.publish.is_periodic() || !rt.pending.dirty {
                 continue;
             }
-            match rt.publish_now() {
+            match rt.publish_now_shutdown() {
                 Ok((true, egress)) => {
                     ok += 1;
                     egress
@@ -1313,6 +1582,14 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
             None => return Ok(()),
         }
     };
+    // Resolve DNSKEY-evidence TSIG without nesting ServeState under the zone mutex.
+    let dnskey_tsig = {
+        let name = {
+            let rt = lock_zone(&arc);
+            rt.dnskey_evidence.tsig.clone()
+        };
+        name.and_then(|n| lock_state(state).tsig.get(&n).cloned())
+    };
     let mut egress = EgressPlan::none();
     {
         let mut rt = lock_zone(&arc);
@@ -1333,11 +1610,12 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
             if let Some(wake) = crate::inline::keys::next_key_wake(&rt.zone.keys, now) {
                 if wake <= now {
                     let key_dir = rt.key_dir.clone();
+                    let policy = rt.apex_dnssec_policy();
                     let _ = crate::inline::rollover_api::zone_reload_keys(
                         &mut rt.zone,
                         &key_dir,
                         now,
-                        crate::inline::keys::ApexDnssecPolicy::default(),
+                        policy,
                     );
                 }
             }
@@ -1379,22 +1657,46 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
 
         // During an active rollover, also sweep RRsets whose signer set is stale.
         if !rt_mut.key_dir.as_os_str().is_empty() {
-            if let Ok(Some(roll)) = crate::crypto::rollover::load_roll_state(&rt_mut.key_dir) {
-                if !roll.phase.is_terminal() {
-                    let key_dir = rt_mut.key_dir.clone();
-                    let sweep = crate::inline::rollover_api::zone_keyset_sweep(
-                        &mut rt_mut.zone,
-                        &key_dir,
-                        &mut rt_mut.keyset_cursor,
-                        examine_budget,
-                        resign_limit,
-                        now,
-                        bump,
-                    );
-                    let (ks_diff, ks_stats) = match sweep {
-                        Ok(v) => v,
-                        Err(e) => return Err(e),
-                    };
+            let live = rt_mut.zone_live();
+            let key_dir = rt_mut.key_dir.clone();
+            let configured = rt_mut.configured_strategy.clone();
+            let hooks = rt_mut.hooks.clone();
+            let dnskey_evidence = rt_mut.dnskey_evidence.clone();
+            let candidate_pending = rt_mut.pending_candidate.is_some();
+            let sweep_result = crate::crypto::rollover::with_zone_live_state(live, || {
+                let roll = crate::crypto::rollover::load_roll_state(&key_dir)?;
+                let ks = if let Some(roll) = roll.as_ref() {
+                    if !roll.phase.is_terminal() {
+                        Some(crate::inline::rollover_api::zone_keyset_sweep(
+                            &mut rt_mut.zone,
+                            &key_dir,
+                            &policy,
+                            &mut rt_mut.keyset_cursor,
+                            examine_budget,
+                            resign_limit,
+                            now,
+                            bump,
+                        )?)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let _ = crate::inline::rollover_api::zone_strategy_tick(
+                    &mut rt_mut.zone,
+                    &key_dir,
+                    &configured,
+                    hooks.as_ref(),
+                    now,
+                    candidate_pending,
+                    Some(&dnskey_evidence),
+                    dnskey_tsig.as_ref(),
+                );
+                Ok::<_, anyhow::Error>(ks)
+            });
+            match sweep_result {
+                Ok(Some((ks_diff, ks_stats))) => {
                     ev.set_u64("keyset_examined", ks_stats.examined as u64);
                     ev.set_u64("keyset_resigned", ks_stats.resigned as u64);
                     ev.set_u64("keyset_mismatched", ks_stats.mismatched as u64);
@@ -1407,6 +1709,8 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                         }
                     }
                 }
+                Ok(None) => {}
+                Err(e) => return Err(e),
             }
         }
     }
@@ -1740,6 +2044,18 @@ fn stream_axfr_if_requested(
                     stream,
                     &build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?,
                 )?;
+                return Ok(());
+            }
+            if rt.blocked {
+                ev.set_str("publish", "blocked");
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_out(rt.apex(), "axfr", "refused");
+                }
+                let mut reply = refuse_zone_blocked(&parsed, q)?;
+                if let Some(ctx) = &ctx {
+                    reply = sign_replies(vec![reply], ctx)?.into_iter().next().unwrap();
+                }
+                write_tcp_msg(stream, &reply)?;
                 return Ok(());
             }
             if let Some(limit) = memory_limit {
@@ -2155,6 +2471,13 @@ fn handle_query(
                         Some(q),
                     )?]);
                 }
+                if rt.blocked {
+                    ev.set_str("publish", "blocked");
+                    if let Some(m) = observe_metrics() {
+                        m.record_xfr_out(rt.apex(), "axfr", "refused");
+                    }
+                    return Ok(vec![refuse_zone_blocked(parsed, q)?]);
+                }
                 if let Some(limit) = memory_limit {
                     if let Err(e) = check_rss(limit) {
                         let mut we = WideEvent::new("memory.limit_exceeded");
@@ -2243,6 +2566,13 @@ fn handle_query(
                         Some(q),
                     )?]);
                 }
+                if rt.blocked {
+                    ev.set_str("publish", "blocked");
+                    if let Some(m) = observe_metrics() {
+                        m.record_xfr_out(rt.apex(), "ixfr", "refused");
+                    }
+                    return Ok(vec![refuse_zone_blocked(parsed, q)?]);
+                }
                 prepare_ixfr(parsed, q, &rt, ev)?
             };
             finish_ixfr(parsed, q, prepared, ev)
@@ -2254,6 +2584,16 @@ fn handle_query(
             Some(q),
         )?]),
     }
+}
+
+/// REFUSED + optional EDE 18 when the zone is blocked.
+fn refuse_zone_blocked(parsed: &ParsedMessage, q: &Question) -> Result<Vec<u8>> {
+    let ede = if has_edns(parsed) {
+        Some((EDE_PROHIBITED, EDE_ZONE_BLOCKED_TEXT))
+    } else {
+        None
+    };
+    build_error_with_ede(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q), ede)
 }
 
 fn capture_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnapshot> {
@@ -2994,6 +3334,58 @@ ns.example.com. 3600 IN A 192.0.2.1
     }
 
     #[test]
+    fn periodic_review_hold_parks_then_bypass_publishes() {
+        use crate::review::{ReviewConfig, ReviewMode};
+
+        let (dir, state) = setup();
+        enable_periodic(&state, 60);
+        let st = state.lock().unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
+        rt.review = Some(ReviewConfig {
+            mode: ReviewMode::Hold,
+            ..Default::default()
+        });
+        rt.data_dir = Some(dir.path().join("data"));
+        let published0 = rt.published_serial();
+        let d = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "hold.example.com.",
+                T_A,
+                300,
+                vec![192, 0, 2, 98],
+            )],
+            ApplyOpts {
+                bump_serial: false,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        rt.after_mutation(MutationKind::Diff(d));
+
+        let (published, _) = rt.publish_now().unwrap();
+        assert!(!published);
+        let held = rt.pending_review.clone().expect("hold parked");
+        assert!(held.path.exists());
+        assert!(rt.pending.dirty);
+        assert_eq!(rt.published_serial(), published0);
+        assert_eq!(rt.zone.soa_serial(), published0);
+
+        // While held, further publishes are no-ops.
+        let (published, _) = rt.publish_now().unwrap();
+        assert!(!published);
+
+        // Approve path: clear hold, bypass once.
+        rt.pending_review = None;
+        rt.review_bypass_once = true;
+        let (published, _) = rt.publish_now().unwrap();
+        assert!(published);
+        assert!(!rt.review_bypass_once);
+        assert_ne!(rt.published_serial(), published0);
+    }
+
+    #[test]
     fn periodic_review_approve_advances_serial() {
         use crate::review::{ReviewConfig, ReviewMode};
         use std::os::unix::fs::PermissionsExt;
@@ -3034,6 +3426,54 @@ ns.example.com. 3600 IN A 192.0.2.1
         rt.after_mutation(MutationKind::Diff(d));
         assert!(rt.publish_now().unwrap().0);
         assert_eq!(rt.published_serial(), published0.wrapping_add(1));
+    }
+
+    #[test]
+    fn block_and_freeze_suppress_auto_egress() {
+        let (_dir, state) = setup();
+        {
+            let mut st = state.lock().unwrap();
+            let arc = st.get("example.com.").unwrap();
+            let mut rt = lock_zone(&arc);
+            rt.notify_peers.push(RuntimeNotifyPeer {
+                addr: "127.0.0.1:9".into(),
+                tsig: None,
+            });
+            rt.ddns_peers.push("127.0.0.1:9".into());
+            rt.blocked = true;
+
+            let d = apply_rr_delta_with(
+                &mut rt.zone,
+                &[UnsignedDelta::add(
+                    "blocked.example.com.",
+                    T_A,
+                    300,
+                    vec![192, 0, 2, 99],
+                )],
+                ApplyOpts {
+                    bump_serial: true,
+                    max_batch: Some(256),
+                },
+            )
+            .unwrap();
+            let egress = rt.after_mutation(MutationKind::Diff(d));
+            assert!(egress.is_empty());
+            assert!(rt.notify_plan().is_empty());
+            assert!(rt.notify_plan_manual().is_empty()); // block suppresses manual too
+            rt.blocked = false;
+            rt.frozen = true;
+            assert!(rt.notify_plan().is_empty());
+            assert!(!rt.notify_plan_manual().is_empty()); // freeze allows manual
+        }
+
+        enable_periodic(&state, 60);
+        let mut st = state.lock().unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
+        rt.frozen = true;
+        rt.pending.dirty = true;
+        rt.pending.dirty_since = Some(Instant::now());
+        assert!(!rt.publish_now().unwrap().0);
     }
 
     #[test]
@@ -3514,6 +3954,11 @@ ns.other.example. 3600 IN A 192.0.2.2
                 hooks: None,
                 review: None,
                 parent_ds: None,
+                dnskey_evidence: crate::inline::dnskey_evidence::DnskeyEvidenceConfig {
+                    require_dnskey_evidence: false,
+                    ..Default::default()
+                },
+                configured_strategy: crate::crypto::rollover::RolloverStrategy::default(),
                 journal: DiffJournal::new(16),
                 upstreams: Vec::new(),
                 refresh_secs: 0,
@@ -3536,6 +3981,13 @@ ns.other.example. 3600 IN A 192.0.2.2
                 zonemd: None,
                 zonemd_ttl: None,
                 apex_txt: Vec::new(),
+                blocked: false,
+                frozen: false,
+                pending_review: None,
+                review_bypass_once: false,
+                pending_candidate: None,
+                working_gen: 0,
+                live_store: None,
             })
             .unwrap();
             // Keep TempDir alive via leak — keys already loaded into memory.

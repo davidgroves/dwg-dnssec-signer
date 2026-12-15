@@ -34,6 +34,14 @@ impl KeyTimingUpdate {
         self.delete = Some(Some(t));
         self
     }
+    pub fn clear_publish(mut self) -> Self {
+        self.publish = Some(None);
+        self
+    }
+    pub fn clear_activate(mut self) -> Self {
+        self.activate = Some(None);
+        self
+    }
     pub fn clear_inactive(mut self) -> Self {
         self.inactive = Some(None);
         self
@@ -53,6 +61,28 @@ fn apply_field(map: &mut std::collections::BTreeMap<String, String>, name: &str,
             map.remove(name);
         }
     }
+    Ok(())
+}
+
+/// Apply a timing update to an in-memory [`DnssecKey`] (no disk I/O).
+///
+/// Used by roll propose/candidate builds so timings can be previewed without
+/// rewriting `.private` files. Call [`set_key_timing`] to persist.
+pub fn apply_timing_to_key(key: &mut DnssecKey, update: &KeyTimingUpdate) -> Result<()> {
+    if let Some(v) = update.publish {
+        key.publish = v;
+    }
+    if let Some(v) = update.activate {
+        key.activate = v;
+    }
+    if let Some(v) = update.inactive {
+        key.inactive = v;
+    }
+    if let Some(v) = update.delete {
+        key.delete = v;
+    }
+    key.validate_lifecycle()
+        .with_context(|| format!("invalid timing for {}", key.private_file.display()))?;
     Ok(())
 }
 
@@ -293,6 +323,34 @@ mod tests {
         assert!(after.contains("Object: obj-1"), "{after}");
         assert!(after.contains("PrivateId: pid-1"), "{after}");
         assert!(after.contains("Publish:"), "{after}");
+    }
+
+    #[test]
+    fn settime_preserves_pkcs8_engine_path() {
+        use crate::crypto::keygen::{generate_key_format, KeyFormat};
+        let dir = tempdir().unwrap();
+        let base = generate_key_format(
+            "example.com.",
+            Algorithm::Ed25519,
+            false,
+            0,
+            dir.path(),
+            KeyFormat::Pkcs8,
+        )
+        .unwrap();
+        let priv_path = with_suffix(&base, ".private");
+        let before = std::fs::read_to_string(&priv_path).unwrap();
+        assert!(before.contains("Engine: pkcs8"), "{before}");
+        assert!(before.contains("Path:"), "{before}");
+        let t0 = 1_700_000_000_i64;
+        set_key_timing(&base, &KeyTimingUpdate::default().set_publish(t0)).unwrap();
+        let after = std::fs::read_to_string(&priv_path).unwrap();
+        assert!(after.contains("Engine: pkcs8"), "{after}");
+        assert!(after.contains("Path:"), "{after}");
+        // Still loadable after settime.
+        let key = load_key_pair(&base).unwrap();
+        assert_eq!(key.publish, Some(t0));
+        key.signer.sign(b"settime-pkcs8").unwrap();
     }
 
     #[test]

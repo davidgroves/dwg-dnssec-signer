@@ -40,7 +40,7 @@ fn check_workdir(args: &SignArgs) -> Result<()> {
     // BIND key bases contain dots; append rather than replacing an extension.
     let mut pairs = Vec::new();
     for base in &args.keys {
-        for suffix in [".key", ".private"] {
+        for suffix in [".key", ".private", ".pem", ".p8"] {
             let mut file = base.clone();
             file.as_mut_os_string().push(suffix);
             pairs.push(file);

@@ -4,7 +4,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use utoipa::OpenApi;
@@ -16,14 +16,30 @@ use super::auth::{AuthRejected, AuthType, AuthUserExtractor};
 use super::events::{EventRegistry, EventStatus};
 use super::openapi::ApiDoc;
 use super::ops;
+use super::rollover_stream;
 use super::types::{
-    ErrorBody, EventOkResponse, EventsResponse, HealthResponse, KeysReloadResponse, LogLevelBody,
-    LogLevelResponse, MetricsSnapshot, NotifyResponse, PublishResponse, RefreshBody, RefreshQueued,
-    ReloadResponse, ResignToggleResponse, RolloverAckBody, RolloverAdvanceBody, RolloverStartBody,
-    ShutdownBody, ShutdownResponse, StatusResponse, UiConfigResponse, UiFeatures, UiUser,
-    ZoneListResponse, ZoneSummary,
+    ErrorBody, EventOkResponse, EventsResponse, HealthResponse, KeysMintBody, KeysReloadResponse,
+    LogLevelBody, LogLevelResponse, MetricsSnapshot, NotifyResponse, PublishResponse, RefreshBody,
+    RefreshQueued, ReloadResponse, ResignToggleResponse, ReviewDecisionResponse,
+    ReviewListResponse, RolloverAckBody, RolloverAdvanceBody, RolloverStartBody,
+    RolloverStrategyPutBody, ShutdownBody, ShutdownResponse, StatusResponse, UiConfigResponse,
+    UiFeatures, UiUser, ZoneGateResponse, ZoneListResponse, ZoneSummary,
 };
 use super::{ui, ControlState};
+
+#[derive(Debug, Deserialize)]
+pub struct StreamQuery {
+    /// Poll interval in milliseconds (clamped 100–5000; default 250).
+    pub interval_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RolloverStatusQuery {
+    /// Bypass parent-DS evidence probe throttle and re-query now.
+    pub refresh_ds: Option<bool>,
+    /// Bypass DNSKEY evidence probe throttle and re-query now.
+    pub refresh_dnskey: Option<bool>,
+}
 
 pub fn router(state: ControlState) -> Router {
     let openapi = ApiDoc::openapi();
@@ -34,6 +50,13 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/metrics/snapshot", get(metrics_snapshot))
         .route("/v1/reload", post(reload))
         .route("/v1/shutdown", post(shutdown))
+        .route("/v1/backup", get(backup_get))
+        .route("/v1/restore", post(restore_post))
+        .route("/v1/config/effective", get(config_effective))
+        .route(
+            "/v1/zones/{apex}/live-config",
+            get(live_config_get).put(live_config_put),
+        )
         .route("/v1/resign/pause", post(resign_pause_all))
         .route("/v1/resign/resume", post(resign_resume_all))
         .route("/v1/api-keys", get(list_api_keys).post(create_api_key))
@@ -43,6 +66,10 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/zones/{apex}/refresh", post(refresh))
         .route("/v1/zones/{apex}/notify", post(notify))
         .route("/v1/zones/{apex}/publish", post(publish))
+        .route("/v1/zones/{apex}/block", post(zone_block))
+        .route("/v1/zones/{apex}/unblock", post(zone_unblock))
+        .route("/v1/zones/{apex}/freeze", post(zone_freeze))
+        .route("/v1/zones/{apex}/unfreeze", post(zone_unfreeze))
         .route("/v1/zones/{apex}/resign/pause", post(resign_pause))
         .route("/v1/zones/{apex}/resign/resume", post(resign_resume))
         .route("/v1/zones/{apex}/keys/reload", post(keys_reload))
@@ -50,10 +77,38 @@ pub fn router(state: ControlState) -> Router {
             "/v1/zones/{apex}/rollover",
             get(rollover_status).post(rollover_start),
         )
+        .route(
+            "/v1/zones/{apex}/rollover/stream",
+            get(rollover_stream_zone),
+        )
+        .route("/v1/zones/{apex}/stream", get(zone_detail_stream))
+        .route("/v1/rollover/stream", get(rollover_stream_index))
         .route("/v1/zones/{apex}/rollover/advance", post(rollover_advance))
+        .route("/v1/zones/{apex}/rollover/propose", post(rollover_propose))
+        .route(
+            "/v1/zones/{apex}/rollover/candidate",
+            get(rollover_candidate).post(rollover_commit).delete(rollover_discard),
+        )
         .route("/v1/zones/{apex}/rollover/ack", post(rollover_ack))
         .route("/v1/zones/{apex}/rollover/abort", post(rollover_abort))
+        .route("/v1/zones/{apex}/rollover/rollback", post(rollover_rollback))
+        .route(
+            "/v1/zones/{apex}/rollover/safe-abort",
+            post(rollover_safe_abort),
+        )
         .route("/v1/zones/{apex}/rollover/ds", get(rollover_ds))
+        .route(
+            "/v1/zones/{apex}/rollover/reconcile",
+            post(rollover_reconcile),
+        )
+        .route(
+            "/v1/zones/{apex}/rollover/strategy",
+            get(strategy_get).put(strategy_put).delete(strategy_delete),
+        )
+        .route("/v1/zones/{apex}/keys", post(keys_mint))
+        .route("/v1/reviews", get(list_reviews))
+        .route("/v1/reviews/{id}/approve", post(review_approve))
+        .route("/v1/reviews/{id}/reject", post(review_reject))
         .route("/v1/log-level", get(get_log_level).put(put_log_level))
         .route("/v1/events", get(list_events))
         .route("/v1/zones/{apex}/events/{name}", post(trigger_event))
@@ -132,6 +187,11 @@ pub async fn ui_config(
         features: UiFeatures {
             api_keys: state.api_keys.is_some(),
             pause_resign: true,
+            zone_block: true,
+            zone_freeze: true,
+            key_rollover: true,
+            key_mint: true,
+            review_hold: true,
         },
     })
 }
@@ -585,6 +645,122 @@ pub async fn publish(
 }
 
 #[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/block",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Zone blocked", body = ZoneGateResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn zone_block(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::set_blocked(&serve, &apex_c, true)).await {
+        Ok(Ok(r)) => (StatusCode::OK, Json(r)).into_response(),
+        Ok(Err(e)) => map_ops_err(&apex, &e.to_string()),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/unblock",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Zone unblocked", body = ZoneGateResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn zone_unblock(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::set_blocked(&serve, &apex_c, false)).await {
+        Ok(Ok(r)) => (StatusCode::OK, Json(r)).into_response(),
+        Ok(Err(e)) => map_ops_err(&apex, &e.to_string()),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/freeze",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Zone frozen", body = ZoneGateResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn zone_freeze(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::set_frozen(&serve, &apex_c, true)).await {
+        Ok(Ok(r)) => (StatusCode::OK, Json(r)).into_response(),
+        Ok(Err(e)) => map_ops_err(&apex, &e.to_string()),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/unfreeze",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Zone unfrozen", body = ZoneGateResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn zone_unfreeze(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::set_frozen(&serve, &apex_c, false)).await {
+        Ok(Ok(r)) => (StatusCode::OK, Json(r)).into_response(),
+        Ok(Err(e)) => map_ops_err(&apex, &e.to_string()),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
     get,
     path = "/v1/log-level",
     tag = "daemon",
@@ -763,10 +939,109 @@ pub async fn keys_reload(
 
 #[utoipa::path(
     get,
+    path = "/v1/zones/{apex}/stream",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("apex" = String, Path, description = "Zone apex"),
+        ("interval_ms" = Option<u64>, Query, description = "Poll interval ms (100–5000, default 250)")
+    ),
+    responses(
+        (status = 200, description = "SSE stream of ZoneSummary (`event: zone`) including key states"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn zone_detail_stream(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    Query(q): Query<StreamQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::get_zone(&serve, &apex_c)).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return map_anyhow_err(&apex, &anyhow::anyhow!("zone_not_found")),
+        Err(_) => return internal("join error"),
+    }
+    let interval = rollover_stream::clamp_interval_ms(q.interval_ms);
+    rollover_stream::zone_detail_sse(state.serve.clone(), apex, interval).into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/rollover/stream",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("apex" = String, Path, description = "Zone apex"),
+        ("interval_ms" = Option<u64>, Query, description = "Poll interval ms (100–5000, default 250)")
+    ),
+    responses(
+        (status = 200, description = "SSE stream of ZoneKeyStatus (`event: rollover`)"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn rollover_stream_zone(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    Query(q): Query<StreamQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::rollover_get(&serve, &apex_c)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => return map_anyhow_err(&apex, &e),
+        Err(_) => return internal("join error"),
+    }
+    let interval = rollover_stream::clamp_interval_ms(q.interval_ms);
+    rollover_stream::zone_rollover_sse(state.serve.clone(), apex, interval).into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/rollover/stream",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("interval_ms" = Option<u64>, Query, description = "Poll interval ms (100–5000, default 250)")
+    ),
+    responses(
+        (status = 200, description = "SSE stream of active rolls (`event: rollover_index`)"),
+        (status = 401, description = "Unauthorized", body = ErrorBody)
+    )
+)]
+pub async fn rollover_stream_index(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Query(q): Query<StreamQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let interval = rollover_stream::clamp_interval_ms(q.interval_ms);
+    rollover_stream::index_rollover_sse(state.serve.clone(), interval).into_response()
+}
+
+#[utoipa::path(
+    get,
     path = "/v1/zones/{apex}/rollover",
     tag = "zones",
     security(("bearer_auth" = [])),
-    params(("apex" = String, Path, description = "Zone apex")),
+    params(
+        ("apex" = String, Path, description = "Zone apex"),
+        ("refresh_ds" = Option<bool>, Query, description = "Force a fresh parent-DS evidence probe"),
+        ("refresh_dnskey" = Option<bool>, Query, description = "Force a fresh DNSKEY evidence probe")
+    ),
     responses(
         (status = 200, description = "Key + roll status"),
         (status = 401, description = "Unauthorized", body = ErrorBody),
@@ -777,13 +1052,20 @@ pub async fn rollover_status(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
+    Query(q): Query<RolloverStatusQuery>,
 ) -> Response {
     if let Err(e) = auth.0.require_read() {
         return e.into_response();
     }
     let serve = state.serve.clone();
     let apex_c = apex.clone();
-    match tokio::task::spawn_blocking(move || ops::rollover_get(&serve, &apex_c)).await {
+    let force_ds = q.refresh_ds.unwrap_or(false);
+    let force_dnskey = q.refresh_dnskey.unwrap_or(false);
+    match tokio::task::spawn_blocking(move || {
+        ops::rollover_get_opts(&serve, &apex_c, force_ds, force_dnskey)
+    })
+    .await
+    {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&apex, &e),
         Err(_) => internal("join error"),
@@ -877,6 +1159,141 @@ pub async fn rollover_advance(
 
 #[utoipa::path(
     post,
+    path = "/v1/zones/{apex}/rollover/propose",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("apex" = String, Path, description = "Zone apex"),
+        ("X-DWG-JFDI" = Option<String>, Header, description = "Non-empty reason forces past safety gates")
+    ),
+    request_body = RolloverAdvanceBody,
+    responses(
+        (status = 200, description = "Candidate built for review/AXFR"),
+        (status = 400, description = "Cannot propose", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn rollover_propose(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<RolloverAdvanceBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(_) => RolloverAdvanceBody::default(),
+    };
+    let jfdi_reason = headers
+        .get("x-dwg-jfdi")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || {
+        ops::rollover_propose_zone(&serve, &apex_c, body, jfdi_reason)
+    })
+    .await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/rollover/candidate",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Pending roll candidate"),
+        (status = 404, description = "No candidate", body = ErrorBody)
+    )
+)]
+pub async fn rollover_candidate(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::rollover_candidate_zone(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/rollover/candidate",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Candidate committed"),
+        (status = 400, description = "Stale or missing candidate", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn rollover_commit(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::rollover_commit_zone(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/zones/{apex}/rollover/candidate",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Candidate discarded"),
+        (status = 404, description = "No candidate", body = ErrorBody)
+    )
+)]
+pub async fn rollover_discard(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::rollover_discard_zone(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
     path = "/v1/zones/{apex}/rollover/ack",
     tag = "zones",
     security(("bearer_auth" = [])),
@@ -951,6 +1368,74 @@ pub async fn rollover_abort(
 }
 
 #[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/rollover/rollback",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Rolled back one step (or entered parent reverse wait)"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn rollover_rollback(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let jfdi = headers
+        .get("x-dwg-jfdi")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || {
+        ops::rollover_rollback_zone(&serve, &apex_c, jfdi)
+    })
+    .await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/rollover/safe-abort",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Safe abort / rewind as far as possible"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn rollover_safe_abort(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::rollover_safe_abort_zone(&serve, &apex_c)).await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
     get,
     path = "/v1/zones/{apex}/rollover/ds",
     tag = "zones",
@@ -975,6 +1460,266 @@ pub async fn rollover_ds(
     match tokio::task::spawn_blocking(move || ops::rollover_ds_zone(&serve, &apex_c)).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+fn bad_request(detail: String) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ErrorBody {
+            error: "bad_request".into(),
+            event: None,
+            detail: Some(detail),
+        }),
+    )
+        .into_response()
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/rollover/reconcile",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Roll state reconciled and keys reloaded"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody),
+        (status = 409, description = "Zone has no key_dir", body = ErrorBody)
+    )
+)]
+pub async fn rollover_reconcile(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::rollover_reconcile_zone(&serve, &apex_c)).await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/rollover/strategy",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Configured + effective strategy and override metadata"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody),
+        (status = 409, description = "Zone has no key_dir", body = ErrorBody)
+    )
+)]
+pub async fn strategy_get(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::strategy_get(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/v1/zones/{apex}/rollover/strategy",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = RolloverStrategyPutBody,
+    responses(
+        (status = 200, description = "Override written; returns the new strategy view"),
+        (status = 400, description = "Bad body, unknown preset, or empty reason", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn strategy_put(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<Json<RolloverStrategyPutBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
+    let set_by = auth.0.id.clone();
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || {
+        ops::strategy_put(&serve, &apex_c, body, Some(set_by.as_str()))
+    })
+    .await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/zones/{apex}/rollover/strategy",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Override cleared; returns the strategy view"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn strategy_delete(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::strategy_delete(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/keys",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = KeysMintBody,
+    responses(
+        (status = 200, description = "Key minted into key_dir and keys reloaded"),
+        (status = 400, description = "Bad algorithm/role/engine or keygen failure", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody),
+        (status = 409, description = "Zone has no key_dir", body = ErrorBody)
+    )
+)]
+pub async fn keys_mint(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<Json<KeysMintBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::keys_mint_zone(&serve, &apex_c, body)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/reviews",
+    tag = "reviews",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Held publish candidates across all zones", body = ReviewListResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody)
+    )
+)]
+pub async fn list_reviews(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+) -> Result<Json<ReviewListResponse>, AuthRejected> {
+    auth.0.require_read()?;
+    let serve = state.serve.clone();
+    let reviews = tokio::task::spawn_blocking(move || ops::list_reviews(&serve))
+        .await
+        .unwrap_or_default();
+    Ok(Json(ReviewListResponse { reviews }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/reviews/{id}/approve",
+    tag = "reviews",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Review id from GET /v1/reviews")),
+    responses(
+        (status = 200, description = "Hold cleared and publish re-run with review bypassed", body = ReviewDecisionResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown review", body = ErrorBody)
+    )
+)]
+pub async fn review_approve(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let id_c = id.clone();
+    match tokio::task::spawn_blocking(move || ops::review_approve(&serve, &id_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&id, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/reviews/{id}/reject",
+    tag = "reviews",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Review id from GET /v1/reviews")),
+    responses(
+        (status = 200, description = "Hold cleared; candidate discarded", body = ReviewDecisionResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown review", body = ErrorBody)
+    )
+)]
+pub async fn review_reject(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let id_c = id.clone();
+    match tokio::task::spawn_blocking(move || ops::review_reject(&serve, &id_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&id, &e),
         Err(_) => internal("join error"),
     }
 }
@@ -1038,8 +1783,52 @@ fn map_anyhow_err(apex: &str, err: &anyhow::Error) -> Response {
     if msg.contains("zone_not_found") {
         return not_found_zone(apex);
     }
+    if msg.contains("review_not_found") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "review_not_found".into(),
+                event: None,
+                detail: Some(apex.to_string()),
+            }),
+        )
+            .into_response();
+    }
+    if msg.contains("candidate_not_found") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "candidate_not_found".into(),
+                event: None,
+                detail: Some(apex.to_string()),
+            }),
+        )
+            .into_response();
+    }
     if msg.contains("no_key_dir") {
         return map_ops_err(apex, "no_key_dir");
+    }
+    if msg.contains("DS parent checks fail") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: "parent_ds_evidence_failed".into(),
+                event: None,
+                detail: Some(msg),
+            }),
+        )
+            .into_response();
+    }
+    if msg.contains("DNSKEY live checks fail") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: "dnskey_evidence_failed".into(),
+                event: None,
+                detail: Some(msg),
+            }),
+        )
+            .into_response();
     }
     (
         StatusCode::BAD_REQUEST,
@@ -1089,4 +1878,194 @@ fn internal(detail: &str) -> Response {
         }),
     )
         .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BackupQuery {
+    pub include_toml: Option<bool>,
+    pub redact_secrets: Option<bool>,
+}
+
+pub async fn backup_get(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Query(q): Query<BackupQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    let include_toml = q.include_toml.unwrap_or(true);
+    let redact_secrets = q.redact_secrets.unwrap_or(false);
+    let toml_path = state
+        .reload
+        .as_ref()
+        .map(|r| r.config_path.clone());
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || {
+        ops::backup_create(&serve, include_toml, redact_secrets, toml_path)
+    })
+    .await
+    {
+        Ok(Ok(dump)) => (StatusCode::OK, Json(dump)).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: e.to_string(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(e) => internal(&e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RestoreQuery {
+    pub apply_toml: Option<bool>,
+    pub force: Option<bool>,
+}
+
+pub async fn restore_post(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Query(q): Query<RestoreQuery>,
+    body: Bytes,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    let dump: crate::inline::backup::SignerDump = match serde_json::from_slice(&body) {
+        Ok(d) => d,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "bad_json".into(),
+                    event: None,
+                    detail: Some(e.to_string()),
+                }),
+            )
+                .into_response();
+        }
+    };
+    let apply_toml = q.apply_toml.unwrap_or(false);
+    let force = q.force.unwrap_or(false);
+    let toml_dest = state
+        .reload
+        .as_ref()
+        .map(|r| r.config_path.clone());
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || {
+        ops::backup_restore(&serve, &dump, apply_toml, toml_dest, force)
+    })
+    .await
+    {
+        Ok(Ok(report)) => (StatusCode::OK, Json(report)).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::CONFLICT,
+            Json(ErrorBody {
+                error: e.to_string(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(e) => internal(&e.to_string()),
+    }
+}
+
+pub async fn config_effective(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || ops::config_effective(&serve)).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal(&e.to_string()),
+    }
+}
+
+pub async fn live_config_get(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || ops::live_config_get(&serve, &apex)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) if e.to_string().contains("zone_not_found") => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "zone_not_found".into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: e.to_string(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(e) => internal(&e.to_string()),
+    }
+}
+
+pub async fn live_config_put(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Bytes,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    let put: crate::inline::backup::LiveConfigPut = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "bad_json".into(),
+                    event: None,
+                    detail: Some(e.to_string()),
+                }),
+            )
+                .into_response();
+        }
+    };
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || ops::live_config_put(&serve, &apex, put)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) if e.to_string().contains("zone_not_found") => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "zone_not_found".into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: e.to_string(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(e) => internal(&e.to_string()),
+    }
 }

@@ -33,12 +33,10 @@ pub fn run(args: RolloverArgs) -> Result<()> {
             timing_parent_registration_delay,
         } => {
             let keys = load_keys_from_dir(&key_dir, &zone)?;
-            let method = method
-                .as_deref()
-                .map(|s| {
-                    RolloverMethod::parse(s).with_context(|| format!("unknown method {s}"))
-                })
-                .transpose()?;
+            let method = Some(
+                RolloverMethod::parse(&method)
+                    .with_context(|| format!("unknown method {method}"))?,
+            );
             let algorithm = algorithm
                 .as_deref()
                 .map(|s| s.parse())
@@ -64,6 +62,8 @@ pub fn run(args: RolloverArgs) -> Result<()> {
                     algorithm,
                     timing: Some(timing),
                     algorithm_csk: true,
+                    purge_deleted_keys: None,
+                    ..Default::default()
                 },
                 None,
             )?;

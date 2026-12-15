@@ -2,9 +2,15 @@
 
 mod inline_common;
 
-use inline_common::DaemonBuilder;
+use dwg_dnssec_signer::inline::dnsmsg::{
+    parse_ede, parse_message, Question, CLASS_IN, EDE_PROHIBITED, EDE_ZONE_BLOCKED_TEXT,
+    OPCODE_QUERY, QTYPE_AXFR, RCODE_NOERROR, RCODE_REFUSED, TYPE_OPT,
+};
+use inline_common::{axfr_pull, query_soa, rcode_of, tcp_exchange, DaemonBuilder};
+use std::fs;
 use std::process::Command;
 use std::time::Duration;
+use tempfile::TempDir;
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
@@ -205,4 +211,312 @@ fn control_refresh_without_upstream_conflicts() {
     assert_eq!(r.status().as_u16(), 409);
     let body = read_json(&mut r);
     assert_eq!(body["error"], "no_upstream");
+}
+
+fn axfr_query_with_edns(zone: &str) -> Vec<u8> {
+    let q = Question {
+        name: zone.into(),
+        qtype: QTYPE_AXFR,
+        qclass: CLASS_IN,
+    };
+    let mut msg =
+        dwg_dnssec_signer::inline::dnsmsg::build_response(7, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[])
+            .unwrap();
+    msg[2] &= !0x80;
+    // Empty OPT so the server may attach EDE.
+    msg.push(0);
+    msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
+    msg.extend_from_slice(&1232u16.to_be_bytes());
+    msg.extend_from_slice(&0u32.to_be_bytes());
+    msg.extend_from_slice(&0u16.to_be_bytes());
+    let ar = u16::from_be_bytes([msg[10], msg[11]]) + 1;
+    msg[10] = (ar >> 8) as u8;
+    msg[11] = (ar & 0xff) as u8;
+    msg
+}
+
+#[test]
+fn control_block_refuses_xfr_with_ede_freeze_still_transfers() {
+    let d = DaemonBuilder::new()
+        .zone("example.com.")
+        .control("127.0.0.1:0", "test-token")
+        .start();
+    let url = d.control_url.as_ref().unwrap();
+    let token = d.control_token.as_ref().unwrap();
+    let auth = format!("Bearer {token}");
+    let agent = agent();
+
+    assert!(!axfr_pull(&d.addr, "example.com.", None).is_empty());
+
+    let mut freeze = agent
+        .post(&format!("{url}/v1/zones/example.com./freeze"))
+        .header("Authorization", &auth)
+        .send("")
+        .unwrap();
+    assert_eq!(freeze.status().as_u16(), 200);
+    assert_eq!(read_json(&mut freeze)["frozen"], true);
+    // Freeze still allows XFR of the frozen serial.
+    assert!(!axfr_pull(&d.addr, "example.com.", None).is_empty());
+
+    let mut block = agent
+        .post(&format!("{url}/v1/zones/example.com./block"))
+        .header("Authorization", &auth)
+        .send("")
+        .unwrap();
+    assert_eq!(block.status().as_u16(), 200);
+    let body = read_json(&mut block);
+    assert_eq!(body["blocked"], true);
+    assert_eq!(body["frozen"], true);
+
+    let mut zone = agent
+        .get(&format!("{url}/v1/zones/example.com."))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    let detail = read_json(&mut zone);
+    assert_eq!(detail["blocked"], true);
+    assert_eq!(detail["frozen"], true);
+
+    let (_soa, serial) = query_soa(&d.addr, "example.com.", None);
+    assert!(serial >= 1);
+
+    let resp = tcp_exchange(&d.addr, &axfr_query_with_edns("example.com."));
+    assert_eq!(rcode_of(&resp), RCODE_REFUSED);
+    let parsed = parse_message(&resp).unwrap();
+    let (code, text) = parse_ede(&parsed).expect("EDE on blocked AXFR");
+    assert_eq!(code, EDE_PROHIBITED);
+    assert_eq!(text, EDE_ZONE_BLOCKED_TEXT);
+
+    let bin = assert_cmd::cargo::cargo_bin("dwg-dnssec-signer-inline");
+    let out = Command::new(&bin)
+        .args(["ctl", "--url", url, "--token", token, "unblock", "example.com."])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ctl unblock failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Still frozen after unblock — XFR should work again.
+    assert!(!axfr_pull(&d.addr, "example.com.", None).is_empty());
+}
+
+/// Backup → mutate live state → restore → confirm we are back to (1).
+#[test]
+fn control_backup_mutate_restore_roundtrip() {
+    let work = TempDir::new().unwrap();
+    let data = work.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    let d = DaemonBuilder::new()
+        .zone("example.com.")
+        .data_dir(data)
+        .work_dir(work)
+        .control("127.0.0.1:0", "backup-token")
+        .start();
+    let url = d.control_url.as_ref().unwrap();
+    let token = d.control_token.as_ref().unwrap();
+    let auth = format!("Bearer {token}");
+    let agent = agent();
+
+    // (1) Establish live state: block + freeze + strategy override.
+    assert_eq!(
+        agent
+            .post(&format!("{url}/v1/zones/example.com./block"))
+            .header("Authorization", &auth)
+            .send("")
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    assert_eq!(
+        agent
+            .post(&format!("{url}/v1/zones/example.com./freeze"))
+            .header("Authorization", &auth)
+            .send("")
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    let mut strat = agent
+        .put(&format!("{url}/v1/zones/example.com./rollover/strategy"))
+        .header("Authorization", &auth)
+        .header("Content-Type", "application/json")
+        .send(
+            r#"{"preset":"lab_fast","reason":"backup-baseline","auto_advance":true}"#,
+        )
+        .unwrap();
+    assert_eq!(strat.status().as_u16(), 200, "{}", read_json(&mut strat));
+    let baseline_strategy = read_json(&mut strat);
+    assert_eq!(baseline_strategy["overridden"], true);
+
+    let mut live1 = agent
+        .get(&format!("{url}/v1/zones/example.com./live-config"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(live1.status().as_u16(), 200);
+    let live1 = read_json(&mut live1);
+    assert_eq!(live1["blocked"], true);
+    assert_eq!(live1["frozen"], true);
+    assert!(live1["strategy_override"].is_object());
+
+    let mut dump_resp = agent
+        .get(&format!("{url}/v1/backup?include_toml=false&redact_secrets=false"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(dump_resp.status().as_u16(), 200, "{}", {
+        let t = dump_resp.body_mut().read_to_string().unwrap_or_default();
+        t
+    });
+    let dump_text = dump_resp.body_mut().read_to_string().unwrap();
+    let dump: serde_json::Value = serde_json::from_str(&dump_text).unwrap();
+    assert_eq!(dump["version"], 1);
+    assert!(dump["keys"]["example.com."].is_object());
+    assert!(!dump["keys"]["example.com."]
+        .as_object()
+        .unwrap()
+        .is_empty());
+
+    // (2) Mutate away from the dump.
+    assert_eq!(
+        agent
+            .post(&format!("{url}/v1/zones/example.com./unblock"))
+            .header("Authorization", &auth)
+            .send("")
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    assert_eq!(
+        agent
+            .post(&format!("{url}/v1/zones/example.com./unfreeze"))
+            .header("Authorization", &auth)
+            .send("")
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    let mut clear = agent
+        .delete(&format!("{url}/v1/zones/example.com./rollover/strategy"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(clear.status().as_u16(), 200, "{}", read_json(&mut clear));
+
+    let mut live2 = agent
+        .get(&format!("{url}/v1/zones/example.com./live-config"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    let live2 = read_json(&mut live2);
+    assert_eq!(live2["blocked"], false);
+    assert_eq!(live2["frozen"], false);
+    assert!(live2["strategy_override"].is_null());
+
+    // (3) Restore dump from (1).
+    let mut restore = agent
+        .post(&format!("{url}/v1/restore?force=false"))
+        .header("Authorization", &auth)
+        .header("Content-Type", "application/json")
+        .send(&dump_text)
+        .unwrap();
+    assert_eq!(
+        restore.status().as_u16(),
+        200,
+        "{}",
+        read_json(&mut restore)
+    );
+    let report = read_json(&mut restore);
+    assert!(report["keys_written"].as_u64().unwrap() >= 1);
+
+    // (4) Confirm we match state at (1).
+    let mut live3 = agent
+        .get(&format!("{url}/v1/zones/example.com./live-config"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    let live3 = read_json(&mut live3);
+    assert_eq!(live3["blocked"], true);
+    assert_eq!(live3["frozen"], true);
+    assert_eq!(
+        live3["strategy_override"]["reason"],
+        live1["strategy_override"]["reason"]
+    );
+
+    let mut zone = agent
+        .get(&format!("{url}/v1/zones/example.com."))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    let detail = read_json(&mut zone);
+    assert_eq!(detail["blocked"], true);
+    assert_eq!(detail["frozen"], true);
+
+    // ctl backup/restore path as well (file round-trip).
+    let dump_path = d.dir.path().join("ctl-roundtrip.dump");
+    let bin = assert_cmd::cargo::cargo_bin("dwg-dnssec-signer-inline");
+    let out = Command::new(&bin)
+        .args([
+            "ctl",
+            "--url",
+            url,
+            "--token",
+            token,
+            "backup",
+            "-o",
+            dump_path.to_str().unwrap(),
+            "--no-toml",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ctl backup: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dump_path.exists());
+
+    // Mutate again, then ctl restore.
+    assert_eq!(
+        agent
+            .post(&format!("{url}/v1/zones/example.com./unblock"))
+            .header("Authorization", &auth)
+            .send("")
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    let out = Command::new(&bin)
+        .args([
+            "ctl",
+            "--url",
+            url,
+            "--token",
+            token,
+            "restore",
+            dump_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ctl restore: {} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut live4 = agent
+        .get(&format!("{url}/v1/zones/example.com./live-config"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    let live4 = read_json(&mut live4);
+    assert_eq!(live4["blocked"], true);
+    assert_eq!(live4["frozen"], true);
 }

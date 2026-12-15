@@ -173,7 +173,7 @@ pub enum RolloverCmd {
         key_dir: PathBuf,
         /// zsk_pre_publication | zsk_double_signature | ksk_double_ds | ksk_double_ksk | csk | algorithm | …
         #[arg(long)]
-        method: Option<String>,
+        method: String,
         #[arg(long)]
         successor: Option<PathBuf>,
         #[arg(long)]
@@ -506,6 +506,10 @@ pub struct KeygenArgs {
     #[arg(long = "out-dir", visible_alias = "key-dir", default_value = ".")]
     pub out_dir: PathBuf,
 
+    /// Private key on-disk format (`bind` = classic `.private` fields; `pkcs8` = Engine pointer + PEM sidecar)
+    #[arg(long = "key-format", value_enum, default_value_t = KeyFileFormat::Bind)]
+    pub key_format: KeyFileFormat,
+
     /// HSM engine: `pkcs11` or `kmip` (requires `--features hsm` and `--hsm-server`)
     #[arg(long)]
     pub engine: Option<String>,
@@ -567,6 +571,21 @@ pub enum OutputOrder {
 pub enum ZonemdHash {
     Sha384,
     Sha512,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KeyFileFormat {
+    Bind,
+    Pkcs8,
+}
+
+impl From<KeyFileFormat> for crate::crypto::keygen::KeyFormat {
+    fn from(v: KeyFileFormat) -> Self {
+        match v {
+            KeyFileFormat::Bind => crate::crypto::keygen::KeyFormat::Bind,
+            KeyFileFormat::Pkcs8 => crate::crypto::keygen::KeyFormat::Pkcs8,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

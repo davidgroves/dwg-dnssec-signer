@@ -6,20 +6,25 @@ Interactive docker-compose lab for development and demos:
 
 ```text
   tools / changer ──nsupdate/dig──► primary ──NOTIFY/XFR──► signer ──NOTIFY/XFR──► secondary
-                                              │                │
-                                              │                ├── metrics + OTLP ──► lgtm (Grafana)
-                                              │
-  tools ──delv────────────────────────────────┴──► validator (trust-anchor)
+                                      │                        │
+                                      │   parent-agent ──UPDATE DS──► fake-root (zone . / fastroll.)
+                                      │                        │
+                                      │                   parent_ds evidence ◄── fake-root
+                                      │                        ├── metrics + OTLP ──► lgtm (Grafana)
+  tools ──delv────────────────────────┴────────────────────────┴──► validator (trust-anchor)
 ```
 
 ## Prerequisites
 
 - Docker with Compose v2 (`docker compose`)
 - Rust toolchain (bootstrap builds `dwg-dnssec-signer` if no binary is on `PATH`)
+- SoftHSM2 on the host (`softhsm2-util` + `libsofthsm2.so`) for `pkcs11`
+- Docker image pull for Cosmian KMS (`kmip`; bootstrap runs `12-hsm-kmip.sh`)
 
 Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
-lab-only — never reuse outside this compose stack**). Bootstrap still generates
-per-zone DNSSEC keys and refreshes the BIND key includes from `xfer.b64`.
+lab-only — never reuse outside this compose stack**). Bootstrap generates
+file CSKs plus SoftHSM PKCS#11 (`pkcs11`) and Cosmian KMIP
+(`kmip`) keys, and refreshes BIND key includes from `xfer.b64`.
 
 ## Quick start
 
@@ -39,12 +44,8 @@ docker compose up --build -d
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
 ```
 
-Web UI (optional):
-
-```bash
-cd demo && docker compose --profile ui-auth up -d
-# http://127.0.0.1:19180/  (demo / demo) — mint API keys for ctl; :19101 stays break-glass Bearer
-```
+Web UI is part of the default stack: http://127.0.0.1:19180/ (demo / demo).
+Mint API keys there for `ctl`; direct `:19101` stays break-glass Bearer.
 
 Tear down:
 
@@ -56,16 +57,20 @@ cd demo && docker compose down -v
 
 | Service     | Role                                      | Host port (default) |
 |-------------|-------------------------------------------|---------------------|
-| `primary`   | Unsigned auth + catalog + parent `com.`     | 15354 → 53        |
+| `primary`   | Unsigned TLD / child content              | 15354 → 53        |
+| `fake-root` | Fake root + parent (writable `.` / `fastroll.`) | —            |
 | `signer`    | Inline incremental signer                 | 15353 → 53, 19100 metrics, 19101 control |
-| `ui-proxy`  | Caddy basic-auth → control Web UI (`--profile ui-auth`) | 19180 → 80 |
-| `parent-agent` | Hook → DS UPDATE on primary → auto-ack | 19200 → 9200     |
-| `secondary` | Signed slave of `example.com`             | 15355 → 53          |
+| `ui-proxy`  | Caddy basic-auth → control Web UI | 19180 → 80 |
+| `parent-agent` | Hook → DS UPDATE in fake-root `.` for `demo.` | 19200 → 9200 |
+| `parent-agent-fastroll` | Hook → DS UPDATE in `fastroll.` for `child.fastroll.` | — |
+| `parent-agent-manual-ksk` | Hook → DS UPDATE in `.` for `manual-ksk-roll.` | — |
+| `parent-agent-manual-csk` | Hook → DS UPDATE in `.` for `manual-csk-roll.` | — |
+| `secondary` | Signed slave of `demo`             | 15355 → 53          |
 | `validator` | Validating resolver (DS trust-anchor)     | 15356 → 53          |
 | `lgtm`      | Grafana LGTM (Prom/Loki/OTLP; anon Admin) | 13000 UI, 14318 OTLP/HTTP |
 | `changer`   | Continuous zone + catalog mutations       | —                   |
 | `tools`     | BIND 9.21 CLI (`dig`, `nsupdate`, `delv`) | —                   |
-| `kms`       | Cosmian/Eviden KMS (compose `--profile hsm`) | 19998 → 9998     |
+| `kms`       | Cosmian/Eviden KMS (KMIP for `kmip`) | 19998 → 9998, 15696 → 5696 |
 
 Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **inside** the compose network (`@signer`, `@primary`, …) so host BIND tools are not required.
 
@@ -82,10 +87,13 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
 | `06-delv-trust-anchor.sh` | `delv @validator` with a real DS trust-anchor |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
-| `08-parent-ksk-roll.sh` | CSK roll with parent zone `com.` + `parent-agent` auto-ack |
+| `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
-| `11-hsm-softhsm.sh` | SoftHSM PKCS#11 CSK for `example.com` (needs `--features hsm`); then `ctl rollover-start … --method csk` for HSM CreateKeyPair rolls |
-| `bench-00-genzone.sh` | Generate ~100k-owner `bench.example` (opt-in) |
+| `13-fastroll-watch.sh` | Continuous ZSK~10s / KSK~30s on `child.fastroll` → DS in `fastroll` |
+| *(UI)* | Manual rolls: `manual-zsk-roll` / `manual-ksk-roll` / `manual-csk-roll` (~30s gates; Approve/Next) |
+| `11-hsm-pkcs11.sh` | SoftHSM **PKCS#11** CSK for `pkcs11` (bootstrap); `ctl rollover-start pkcs11. --method csk` |
+| `12-hsm-kmip.sh` | Cosmian **KMIP** CSK for `kmip` (certs + `kms` + keygen); `ctl rollover-start kmip. --method csk` |
+| `bench-00-genzone.sh` | Generate ~100k-owner `bench` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
 
 Note: the inline daemon answers ordinary QUERYs only for **SOA** (plus **AXFR/IXFR**).
@@ -96,25 +104,29 @@ Interactive shell:
 ```bash
 cd demo
 docker compose exec tools bash
-# dig -y hmac-sha512:xfer.example.com.:$(cat /secrets/xfer.b64) @signer example.com SOA
+# dig -y hmac-sha512:xfer.lab.:$(cat /secrets/xfer.b64) @signer demo SOA
 ```
 
 ## Trust-anchor vs AXFR self-check
 
 - Scripts **01–05** prove transfers/UPDATE/signing via dig/AXFR.
-- Script **06** uses a **DS trust-anchor** generated at bootstrap from the example.com CSK, loaded by `validator`, so `delv` exercises a real authentication path (not only “zone is internally consistent”).
+- Script **06** uses a **DS trust-anchor** generated at bootstrap from the demo CSK, loaded by `validator`, so `delv` exercises a real authentication path (not only “zone is internally consistent”).
 
 ## Configuration map
 
 | Path | Purpose |
 |------|---------|
-| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names) |
+| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM `[hsm]` |
 | `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG |
-| `config/secondary/named.conf` | Slave of signed `example.com` from signer |
+| `config/fake-root/named.conf` | Fake root + `fastroll.` (writable parent DS) |
+| `zones/fake-root/root.zone` | Root zone: TLD NS/glue/DS (rewritten by bootstrap) |
+| `config/secondary/named.conf` | Slave of signed `demo` + `pkcs11` + `kmip` |
 | `config/validator/named.conf` | Recursor + `static-stub` + trust-anchors include |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
-| `zones/seeds/*.zone` | Committed starter unsigned zonefiles |
+| `config/hsm/` | SoftHSM / Cosmian lab notes |
+| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
+| `hsm/` | SoftHSM token + KMIP mTLS certs (gitignored; from HSM scripts) |
 | `secrets/xfer.b64` | Generated TSIG secret (gitignored) |
 
 ## Troubleshooting
@@ -123,25 +135,25 @@ docker compose exec tools bash
 Run bootstrap first so `/secrets/xfer.b64` exists. Check `docker compose logs signer`. First build compiles Rust and can take several minutes.
 
 **dig @signer returns REFUSED**  
-Listen TSIG is required when keys are configured. Use `-y hmac-sha512:xfer.example.com.:$(cat secrets/xfer.b64)` (scripts do this via `lib.sh`).
+Listen TSIG is required when keys are configured. Use `-y hmac-sha512:xfer.lab.:$(cat secrets/xfer.b64)` (scripts do this via `lib.sh`).
 
 **Secondary stuck on old serial**  
 Re-run `04-secondary-catchup.sh`, or `docker compose restart secondary`. Confirm signer `egress.notify` reaches `secondary:53`.
 
 **delv does not validate**  
-Ensure `06` runs after secondary has current data (`04`). Re-run `00-bootstrap.sh` only if you rotated the example.com CSK (then recreate the trust-anchor and restart validator).
+Ensure `06` runs after secondary has current data (`04`). Re-run `00-bootstrap.sh` only if you rotated the demo CSK (then recreate the trust-anchor and restart validator).
 
 **Catalog member missing**  
-Confirm primary catalog UPDATE succeeded (`dig @primary m2.zones.catalog.example PTR`). Signer refresh is 15s; script 05 waits and nudges.
+Confirm primary catalog UPDATE succeeded (`dig @primary m2.zones.catalog PTR`). Signer refresh is 15s; script 05 waits and nudges.
 
 ## Bench / proof (~100k owners)
 
 Opt-in harness for signing speed, update handling, and correctness under rapid
 churn on **both** DDNS and AXFR/IXFR paths. Casual `docker compose up` keeps a
-tiny `bench.example` stub; generate the working set before running benches:
+tiny `bench` stub; generate the working set before running benches:
 
 ```bash
-./scripts/00-bootstrap.sh          # includes bench.example CSK + control token
+./scripts/00-bootstrap.sh          # includes bench CSK + control token
 ./scripts/bench-00-genzone.sh      # ~100k owners (BENCH_OWNERS / BENCH_SECURE_FRAC)
 cd demo && docker compose restart primary signer
 ./scripts/bench-01-signing-speed.sh
@@ -174,7 +186,7 @@ phase). Default zone size is intentionally large (25M owners; raise with
 ```bash
 ./scripts/00-bootstrap.sh
 ./scripts/ixfr-stress-00-genzone.sh
-docker compose up --build -d   # wait for secondary SOA on ixfrstress.example
+docker compose up --build -d   # wait for secondary SOA on ixfrstress
 ./scripts/ixfr-stress-run.sh
 # Optional: after the lab is ready, fold into prep-release
 # RUN_IXFR=1 ../scripts/release_gates.sh
@@ -187,16 +199,16 @@ See [RELEASE.md](../RELEASE.md) Track B (IXFR E2E checklist and volume reset).
 The `changer` service (`scripts/changer-loop.sh`) runs after primary + signer are
 healthy and repeatedly:
 
-1. **Signed-zone churn** — `nsupdate` on primary for `example.com`,
-   `member.example`, and `newmember.example`: add unique owners (and a deep
-   ENT under `example.com`), delete the previous cycle’s names, wait for the
+1. **Signed-zone churn** — `nsupdate` on primary for `demo`,
+   `member`, and `newmember`: add unique owners (and a deep
+   ENT under `demo`), delete the previous cycle’s names, wait for the
    signer AXFR to show the new names + NSEC3/RRSIG (denial rebuild).
-2. **Catalog lifecycle** — alternate `churn1.example` / `churn2.example`:
+2. **Catalog lifecycle** — alternate `churn1` / `churn2`:
    add catalog PTR → wait for signer SOA → mutate zone → confirm signed AXFR →
    delete PTR → wait until signer stops serving the zone.
 
 Interval: `CHANGER_INTERVAL_SECS` (default 30). Logs: `docker compose logs -f changer`.
-Pre-req: bootstrap keys for `churn1.example` / `churn2.example` (included in
+Pre-req: bootstrap keys for `churn1` / `churn2` (included in
 `00-bootstrap.sh`). Primary named.conf already defines those zones.
 
 ## Observability (Grafana LGTM)
@@ -216,6 +228,6 @@ Raw scrape on the host: `http://127.0.0.1:19100/metrics` (series prefixed `inlin
 
 Explore logs in Grafana → Explore → Loki, e.g.
 `{service_name="dwg-dnssec-signer-inline"}` or
-`{service_name="dwg-dnssec-signer-inline", zone="example.com."}`.
+`{service_name="dwg-dnssec-signer-inline", zone="demo."}`.
 OTLP already promotes wide-event fields to labels — do **not** add `| json`
 (the log body is the event name only, so `| json` yields `JSONParserErr`).

@@ -1,0 +1,11 @@
+$TTL 3600
+@	IN SOA	ns.newmember. admin.newmember. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.newmember.
+ns.newmember.	A	10.66.0.10
+hello.newmember. A	192.0.2.91

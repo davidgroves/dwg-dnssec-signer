@@ -1,22 +1,37 @@
 # Notes
 
-Design rationale for memory-bounded signing. Operator docs:
+Design rationale for the two signers in this package. Operator docs:
 [README.md](README.md). Build, layout, and tests: [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Purpose
 
-`dwg-dnssec-signer` is meant as a practical replacement for tools like BIND’s
-`dnssec-signzone` when the zone is enormous and the machine is not.
+The package ships two related but independent components:
 
-Signing a TLD-scale zone is not hard because of cryptography. It is hard
-because classical signers build NSEC/NSEC3 denial-of-existence chains by
+1. **Offline signer** (`dwg-dnssec-signer`) — batch from-scratch signing of
+   text master files under an explicit peak-RSS limit. A practical
+   replacement for BIND’s `dnssec-signzone` when the zone is enormous and
+   the machine is not.
+2. **Inline signer** (`dwg-dnssec-signer-inline`, experimental) — a
+   **bump-in-the-wire** daemon. It sits between an unsigned primary and
+   signed secondaries / validators: ingest via AXFR/IXFR or UPDATE, keep
+   denial and RRSIGs current for small deltas, and serve AXFR/IXFR (plus
+   NOTIFY, catalogs, control API, and related operator plumbing).
+
+They share crypto, key formats, denial rules, and much of the DNSSEC
+vocabulary, but they are separate binaries with separate runtime models.
+Offline `sign` is the bulk / RSS path for TLD-scale resigns. Inline is for
+continuous incremental signing of live zones. The rest of this note is about
+why the offline path can stay within `--memory-limit`.
+
+Signing a TLD-scale zone offline is not hard because of cryptography. It is
+hard because classical signers build NSEC/NSEC3 denial-of-existence chains by
 holding large portions of the zone — or the whole sorted name set — in RAM.
 On a host with an 8 GiB RSS budget, that approach fails long before the first
 RRSIG is written.
 
-The goal is to **sign the largest zones from scratch under an explicit
-peak-RSS limit**, with wall-clock performance good enough for operational
-use.
+The offline goal is to **sign the largest zones from scratch under an
+explicit peak-RSS limit**, with wall-clock performance good enough for
+operational use.
 
 ## How memory stays bounded
 

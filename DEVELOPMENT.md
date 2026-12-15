@@ -283,6 +283,7 @@ durable periodic zones dirty when working SOA ≠ published SOA
 |---------|------|
 | Binary / CLI | `src/bin/dwg-dnssec-signer-inline.rs` |
 | TOML config | `src/inline/config.rs` |
+| Live state (`state.redb`) / backup | `src/inline/live_state_store.rs`, `src/inline/backup.rs` |
 | Multi-zone load / catalog sync | `src/inline/loader.rs`, `src/inline/catalog/` (incl. draft-axu XFR props) |
 | Listen / demux / DNS opcodes | `src/inline/serve.rs` |
 | Periodic publish | `src/inline/publish.rs`, `ZoneRuntime` in `serve.rs` |
@@ -365,7 +366,9 @@ Dev: `proptest`, `criterion`, `sha1` (oracle), `tempfile`, `assert_cmd`.
   prefix; opt-out and ENT rules per RFC 5155; salt/iterations supported with
   non-zero iteration warnings (RFC 9276).
 - **Keys**: BIND `K<zone>+<alg>+<tag>.key/.private` (v1.2; v1.3 seed for alg
-  18). Publish/Activate/Inactive/Delete timing honoured at `--now`.
+  18). Optional PKCS#8: same `.key`, `.private` with `Engine: pkcs8` +
+  `Path:` to a PEM sidecar (`keygen --key-format pkcs8`). Publish/Activate/
+  Inactive/Delete timing honoured at `--now`.
 - **Key rollover**: BIND timings remain the signing authority
   ([`SigningPlan`](src/sign/rrsig.rs)). Orchestration lives in
   [`src/crypto/rollover/`](src/crypto/rollover/) (RFC 6781 methods, RFC 7583
@@ -373,18 +376,29 @@ Dev: `proptest`, `criterion`, `sha1` (oracle), `tempfile`, `assert_cmd`.
   sidecar). Parental DS steps require explicit `rollover.ack parent_ds_seen` /
   `parent_ds_remove_seen` (hooks deliver `rollover.parent_ds_needed` but never
   auto-complete — the parent agent confirms via parent query, cross-checks
-  `GET …/rollover/ds`, then acks). Optional HMAC `X-DWG-Signature` via
+  `GET …/rollover/ds`, then acks). With `[zones.parent_ds]
+  require_parent_evidence = true`, the signer also re-queries every configured
+  `servers` address (or discovered parent NS via `bootstrap`) and requires a
+  matching DS RRset before accepting the ack; optional `require_aa` and
+  `validation = "not_bogus"` + `resolvers`. Optional HMAC `X-DWG-Signature` via
   endpoint `secret_file` / agent `--hook-secret-file` (required off-loopback).
   Revoked DNSKEY flags 384/385 round-trip through keyfile load. `[hooks]` TOML
   is wired through control start/advance/ack. CDS/CDNSKEY are phase-aware (drop
   old at `cds_remove_old`; optional `CDS 0 0 0 0` via `cds_delete_all`). JFDI
   (`--jfdi` / `X-DWG-JFDI`) forces one phase past gates with a loud audit
-  trail; `--force-reason` is gone. Domain helpers:
+  trail; `--force-reason` is gone.   Domain helpers:
   [`src/inline/rollover_api.rs`](src/inline/rollover_api.rs),
   [`src/inline/keys.rs`](src/inline/keys.rs),
+  [`src/inline/candidate.rs`](src/inline/candidate.rs) (propose → review AXFR →
+  commit; point-in-time snapshot invalidated on working mutation),
+  [`src/inline/review_serve.rs`](src/inline/review_serve.rs) (`review_listen`),
   [`src/inline/parent_ds.rs`](src/inline/parent_ds.rs),
+  [`src/inline/dnskey_evidence.rs`](src/inline/dnskey_evidence.rs)
+  (`[zones.dnskey_evidence]`, default-on live DNSKEY gate for publish phases;
+  anycast caveat in README),
   [`src/inline/parent_agent/`](src/inline/parent_agent/).
   CLI: `settime`, `rollover status|start|advance|ack|abort|ds|show`.
+  Inline ctl: `rollover-propose|candidate|commit|discard`.
   Cargo E2E: `cargo test --test inline_parent_roll` (in-process parent;
   BIND container only for optional verify).
 - **Output**: sectioned (default) or canonical. ZONEMD uses a canonical

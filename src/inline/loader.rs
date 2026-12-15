@@ -12,6 +12,7 @@ use crate::inline::publish::{
     ensure_durable_seed, published_serial, PendingPublish, PublishPolicy, PublishedView,
 };
 use crate::inline::resign::ResignPolicy;
+use crate::inline::live_state_store::LiveStateStore;
 use crate::inline::serve::{
     lock_zone, CatalogRuntime, MemberInfo, RuntimeNotifyPeer, RuntimeUpstream, ServeState,
     ZoneRole, ZoneRuntime,
@@ -22,6 +23,7 @@ use crate::inline::verify_chain::verify_denial_chain;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Load every enabled zone + catalog members from config into a multi-zone [`ServeState`].
 pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
@@ -35,6 +37,9 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
     state.paths = cfg.paths.clone();
     state.memory_limit = cfg.memory_limit;
 
+    let live_store = open_live_store(cfg)?;
+    state.live_store = live_store.clone();
+
     for z in &cfg.zones {
         let rt = load_zone_runtime(
             z,
@@ -42,6 +47,7 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
             now,
             ZoneRole::Static,
             cfg.memory_limit.is_some(),
+            live_store.clone(),
         )?;
         emit_lifecycle(
             "zone.loaded",
@@ -108,7 +114,14 @@ fn load_catalog(
 ) -> Result<()> {
     let apex = cat.zone.name.clone();
     let memory_capped = state.memory_limit.is_some();
-    let rt = load_zone_runtime(&cat.zone, keys, now, ZoneRole::Catalog, memory_capped)?;
+    let rt = load_zone_runtime(
+        &cat.zone,
+        keys,
+        now,
+        ZoneRole::Catalog,
+        memory_capped,
+        state.live_store.clone(),
+    )?;
     emit_lifecycle(
         "catalog.loaded",
         &[
@@ -232,6 +245,7 @@ fn add_catalog_member(
             catalog: catalog_apex.to_string(),
         },
         memory_capped,
+        state.live_store.clone(),
     )?;
     emit_lifecycle(
         "catalog.member_add",
@@ -435,12 +449,43 @@ pub fn sync_catalog_members(
     Ok(added)
 }
 
+fn open_live_store(cfg: &ResolvedConfig) -> Result<Option<Arc<LiveStateStore>>> {
+    let Some(dir) = &cfg.control_store_dir else {
+        return Ok(None);
+    };
+    let store = Arc::new(LiveStateStore::open(dir)?);
+    // Legacy API keys lived in `{data_root}/control/control.redb`.
+    if let Some(root) = &cfg.paths.data_root {
+        let legacy = root.join("control");
+        match store.migrate_api_keys_from_control_dir(&legacy) {
+            Ok(n) if n > 0 => {
+                emit_lifecycle(
+                    "daemon.live_state_migrated",
+                    &[
+                        ("api_keys", json!(n)),
+                        ("from", json!(legacy.display().to_string())),
+                    ],
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                emit_lifecycle(
+                    "daemon.live_state_migrate_error",
+                    &[("detail", json!(format!("{e:#}")))],
+                );
+            }
+        }
+    }
+    Ok(Some(store))
+}
+
 pub fn load_zone_runtime(
     z: &ResolvedZone,
     keys: &crate::inline::tsig::TsigKeyStore,
     now: i64,
     role: ZoneRole,
     memory_capped: bool,
+    live_store: Option<Arc<LiveStateStore>>,
 ) -> Result<ZoneRuntime> {
     let dns_keys = load_keys_from_dir(&z.key_dir, &z.name)
         .with_context(|| format!("loading keys for {} from {}", z.name, z.key_dir.display()))?;
@@ -448,6 +493,8 @@ pub fn load_zone_runtime(
     let mut zone = if let Some(dir) = &z.data_dir {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("create data_dir {}", dir.display()))?;
+        // Orphan candidate DBs are never auto-resumed across restart.
+        let _ = crate::inline::store::purge_candidate_dir(dir);
         InlineZone::open_redb(icfg, dns_keys, now, dir.join("zone.redb"))?
     } else {
         InlineZone::new(icfg, dns_keys, now)?
@@ -617,6 +664,19 @@ pub fn load_zone_runtime(
         }
     }
 
+    let (meta_blocked, meta_frozen) =
+        zone.store.load_publish_gates().unwrap_or((false, false));
+    let (blocked, frozen) = if let Some(store) = &live_store {
+        let _ = store.migrate_zone_from_sidecars(&z.name, &z.key_dir, true);
+        let _ = store.migrate_gates_if_absent(&z.name, meta_blocked, meta_frozen);
+        match store.load_gates(&z.name)? {
+            Some(g) => (g.blocked, g.frozen),
+            None => (meta_blocked, meta_frozen),
+        }
+    } else {
+        (meta_blocked, meta_frozen)
+    };
+
     Ok(ZoneRuntime {
         zone,
         key_dir: z.key_dir.clone(),
@@ -624,6 +684,8 @@ pub fn load_zone_runtime(
         hooks: z.hooks.clone(),
         review: z.review.clone(),
         parent_ds: z.parent_ds.clone(),
+        dnskey_evidence: z.dnskey_evidence.clone(),
+        configured_strategy: z.rollover_strategy.clone(),
         journal,
         upstreams,
         refresh_secs: z.refresh_secs,
@@ -654,6 +716,13 @@ pub fn load_zone_runtime(
         zonemd: z.zonemd,
         zonemd_ttl: z.zonemd_ttl,
         apex_txt: z.apex_txt.clone(),
+        blocked,
+        frozen,
+        pending_review: None,
+        review_bypass_once: false,
+        pending_candidate: None,
+        working_gen: 0,
+        live_store,
     })
 }
 

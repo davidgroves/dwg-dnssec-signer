@@ -11,6 +11,10 @@ pub enum ParentAction {
     Publish,
     /// Remove old DS at the parent; ack `parent_ds_remove_seen`.
     Remove,
+    /// Compensating rollback: remove new DS; ack `parent_ds_rollback_seen`.
+    RollbackRemoveNew,
+    /// Compensating rollback: restore old DS; ack `parent_ds_remove_rollback_seen`.
+    RollbackRestoreOld,
 }
 
 impl ParentAction {
@@ -18,6 +22,8 @@ impl ParentAction {
         match self {
             Self::Publish => "publish",
             Self::Remove => "remove",
+            Self::RollbackRemoveNew => "rollback_remove_new",
+            Self::RollbackRestoreOld => "rollback_restore_old",
         }
     }
 
@@ -25,6 +31,8 @@ impl ParentAction {
         match self {
             Self::Publish => AckKind::ParentDsSeen,
             Self::Remove => AckKind::ParentDsRemoveSeen,
+            Self::RollbackRemoveNew => AckKind::ParentDsRollbackSeen,
+            Self::RollbackRestoreOld => AckKind::ParentDsRemoveRollbackSeen,
         }
     }
 }
@@ -71,6 +79,8 @@ pub fn task_from_payload(p: &HookPayload) -> Result<Option<ParentTask>> {
     let action = match HookEvent::parse(&p.event) {
         Some(HookEvent::RolloverParentDsNeeded) => ParentAction::Publish,
         Some(HookEvent::RolloverParentDsRemoveNeeded) => ParentAction::Remove,
+        Some(HookEvent::RolloverParentDsRollbackNeeded) => ParentAction::RollbackRemoveNew,
+        Some(HookEvent::RolloverParentDsRemoveRollbackNeeded) => ParentAction::RollbackRestoreOld,
         _ => return Ok(None),
     };
     if let Some(a) = p.extra.get("action").and_then(Value::as_str) {
@@ -82,15 +92,15 @@ pub fn task_from_payload(p: &HookPayload) -> Result<Option<ParentTask>> {
         }
     }
     let key = match action {
-        ParentAction::Publish => "ds_to_apply",
-        ParentAction::Remove => "ds_to_remove",
+        ParentAction::Publish | ParentAction::RollbackRestoreOld => "ds_to_apply",
+        ParentAction::Remove | ParentAction::RollbackRemoveNew => "ds_to_remove",
     };
     let mut lines = str_list(p.extra.get(key));
     if lines.is_empty() {
         // Fall back to ds_candidates filtered by the relevant key tags.
         let tags = tag_list(p.extra.get(match action {
-            ParentAction::Publish => "new_key_tags",
-            ParentAction::Remove => "old_key_tags",
+            ParentAction::Publish | ParentAction::RollbackRemoveNew => "new_key_tags",
+            ParentAction::Remove | ParentAction::RollbackRestoreOld => "old_key_tags",
         }));
         for line in &p.ds_candidates {
             if let Ok(ds) = DsSpec::parse_line(line) {
@@ -128,53 +138,59 @@ pub fn verify_task_against_signer(task: &ParentTask, signer: &HookPayload) -> Re
             None => bail!("signer /rollover/ds has no roll_id"),
         }
     }
-    let expect_phase = match task.action {
-        ParentAction::Publish => "wait_parent_ds",
-        ParentAction::Remove => "wait_parent_ds_remove",
-    };
-    match signer.phase.as_deref() {
-        Some(p) if p == expect_phase => {}
-        Some(p) => bail!(
-            "signer phase {p} does not match expected {expect_phase} for {}",
-            task.action.as_str()
-        ),
-        None => bail!("signer /rollover/ds has no phase"),
-    }
-    let key = match task.action {
-        ParentAction::Publish => "ds_to_apply",
-        ParentAction::Remove => "ds_to_remove",
-    };
-    let mut allowed = str_list(signer.extra.get(key));
-    if allowed.is_empty() {
-        // Fall back to ds_candidates when extra is sparse (older signers).
-        allowed = signer.ds_candidates.clone();
-    }
-    let allowed_specs: Vec<DsSpec> = allowed
-        .iter()
-        .filter_map(|l| DsSpec::parse_line(l).ok())
-        .collect();
-    for ds in &task.ds {
-        if !allowed_specs.contains(ds) {
-            bail!(
-                "hook DS {} not in signer {key} set",
-                ds.presentation(".")
-            );
-        }
-    }
-    // Refuse deleting a DS the signer still wants published.
-    if task.action == ParentAction::Remove {
-        let apply: Vec<DsSpec> = str_list(signer.extra.get("ds_to_apply"))
-            .iter()
-            .filter_map(|l| DsSpec::parse_line(l).ok())
-            .collect();
-        for ds in &task.ds {
-            if apply.contains(ds) {
-                bail!(
-                    "refusing to remove DS still listed in signer ds_to_apply: {}",
-                    ds.presentation(".")
-                );
+    match task.action {
+        ParentAction::Publish | ParentAction::Remove => {
+            let expect_phase = match task.action {
+                ParentAction::Publish => "wait_parent_ds",
+                ParentAction::Remove => "wait_parent_ds_remove",
+                _ => unreachable!(),
+            };
+            match signer.phase.as_deref() {
+                Some(p) if p == expect_phase => {}
+                Some(p) => bail!(
+                    "signer phase {p} does not match expected {expect_phase} for {}",
+                    task.action.as_str()
+                ),
+                None => bail!("signer /rollover/ds has no phase"),
+            }
+            let key = match task.action {
+                ParentAction::Publish => "ds_to_apply",
+                ParentAction::Remove => "ds_to_remove",
+                _ => unreachable!(),
+            };
+            let mut allowed = str_list(signer.extra.get(key));
+            if allowed.is_empty() {
+                allowed = signer.ds_candidates.clone();
+            }
+            let allowed_specs: Vec<DsSpec> = allowed
+                .iter()
+                .filter_map(|l| DsSpec::parse_line(l).ok())
+                .collect();
+            for ds in &task.ds {
+                if !allowed_specs.contains(ds) {
+                    bail!(
+                        "hook DS {} not in signer {key} set",
+                        ds.presentation(".")
+                    );
+                }
+            }
+            if task.action == ParentAction::Remove {
+                let apply: Vec<DsSpec> = str_list(signer.extra.get("ds_to_apply"))
+                    .iter()
+                    .filter_map(|l| DsSpec::parse_line(l).ok())
+                    .collect();
+                for ds in &task.ds {
+                    if apply.contains(ds) {
+                        bail!(
+                            "refusing to remove DS still listed in signer ds_to_apply: {}",
+                            ds.presentation(".")
+                        );
+                    }
+                }
             }
         }
+        // Rollback compensating actions: phase stays on the forward step; trust hook DS lists.
+        ParentAction::RollbackRemoveNew | ParentAction::RollbackRestoreOld => {}
     }
     Ok(())
 }
@@ -199,6 +215,18 @@ mod tests {
             idempotency_key: "k".into(),
             extra,
         }
+    }
+
+    #[test]
+    fn rollback_remove_new_from_hook() {
+        let p = payload(
+            "rollover.parent_ds_rollback_needed",
+            json!({"action":"rollback_remove_new","ds_to_remove":["example.com. 3600 IN DS 10 13 2 AABB"]}),
+            vec![],
+        );
+        let t = task_from_payload(&p).unwrap().expect("task");
+        assert_eq!(t.action, ParentAction::RollbackRemoveNew);
+        assert_eq!(t.action.ack_kind(), AckKind::ParentDsRollbackSeen);
     }
 
     #[test]

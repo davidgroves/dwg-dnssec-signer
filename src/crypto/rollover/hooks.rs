@@ -18,8 +18,13 @@ pub enum HookEvent {
     RolloverBlocked,
     RolloverParentDsNeeded,
     RolloverParentDsRemoveNeeded,
+    /// Compensating: remove new DS during rollback.
+    RolloverParentDsRollbackNeeded,
+    /// Compensating: restore old DS during rollback.
+    RolloverParentDsRemoveRollbackNeeded,
     RolloverCompleted,
     RolloverAborted,
+    RolloverRolledBack,
     KeysReloaded,
     KeysSweepProgress,
 }
@@ -34,8 +39,13 @@ impl HookEvent {
             Self::RolloverBlocked => "rollover.blocked",
             Self::RolloverParentDsNeeded => "rollover.parent_ds_needed",
             Self::RolloverParentDsRemoveNeeded => "rollover.parent_ds_remove_needed",
+            Self::RolloverParentDsRollbackNeeded => "rollover.parent_ds_rollback_needed",
+            Self::RolloverParentDsRemoveRollbackNeeded => {
+                "rollover.parent_ds_remove_rollback_needed"
+            }
             Self::RolloverCompleted => "rollover.completed",
             Self::RolloverAborted => "rollover.aborted",
+            Self::RolloverRolledBack => "rollover.rolled_back",
             Self::KeysReloaded => "keys.reloaded",
             Self::KeysSweepProgress => "keys.sweep_progress",
         }
@@ -50,8 +60,13 @@ impl HookEvent {
             "rollover.blocked" => Self::RolloverBlocked,
             "rollover.parent_ds_needed" => Self::RolloverParentDsNeeded,
             "rollover.parent_ds_remove_needed" => Self::RolloverParentDsRemoveNeeded,
+            "rollover.parent_ds_rollback_needed" => Self::RolloverParentDsRollbackNeeded,
+            "rollover.parent_ds_remove_rollback_needed" => {
+                Self::RolloverParentDsRemoveRollbackNeeded
+            }
             "rollover.completed" => Self::RolloverCompleted,
             "rollover.aborted" => Self::RolloverAborted,
+            "rollover.rolled_back" => Self::RolloverRolledBack,
             "keys.reloaded" => Self::KeysReloaded,
             "keys.sweep_progress" => Self::KeysSweepProgress,
             _ => return None,
@@ -65,6 +80,8 @@ pub enum AckKind {
     ParentDsSeen,
     ParentDsRemoveSeen,
     TrustAnchorSeen,
+    ParentDsRollbackSeen,
+    ParentDsRemoveRollbackSeen,
 }
 
 impl AckKind {
@@ -73,6 +90,10 @@ impl AckKind {
             "parent_ds_seen" | "parent-ds-seen" => Self::ParentDsSeen,
             "parent_ds_remove_seen" | "parent-ds-remove-seen" => Self::ParentDsRemoveSeen,
             "trust_anchor_seen" | "trust-anchor-seen" => Self::TrustAnchorSeen,
+            "parent_ds_rollback_seen" | "parent-ds-rollback-seen" => Self::ParentDsRollbackSeen,
+            "parent_ds_remove_rollback_seen" | "parent-ds-remove-rollback-seen" => {
+                Self::ParentDsRemoveRollbackSeen
+            }
             _ => return None,
         })
     }

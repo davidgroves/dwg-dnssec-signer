@@ -2,6 +2,7 @@
 
 use crate::crypto::rollover::HookConfig;
 use crate::inline::acl::{AclPolicy, PeerAcl};
+use crate::inline::dnskey_evidence::DnskeyEvidenceConfig;
 use crate::inline::parent_ds::ParentDsConfig;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
 use crate::inline::tsig::{TsigAlgorithm, TsigKey, TsigKeyStore};
@@ -100,7 +101,7 @@ pub struct FileConfig {
 /// Per-zone signer-side parent DS observation (`[zones.parent_ds]`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ParentDsSection {
-    /// Parent authoritative addresses (`host:port`). Empty = disabled.
+    /// Parent authoritative addresses (`host:port`). Non-empty skips NS discovery.
     #[serde(default)]
     pub servers: Vec<String>,
     /// TSIG key name from `[[tsig.keys]]` for parent queries.
@@ -111,23 +112,113 @@ pub struct ParentDsSection {
     /// Reject control `ack` unless parent DS evidence matches.
     #[serde(default)]
     pub require_parent_evidence: bool,
+    /// Apex whose NS set is walked when `servers` is empty.
+    #[serde(default)]
+    pub parent_zone: Option<String>,
+    /// Where to ask for parent NS / glue when `servers` is empty.
+    #[serde(default)]
+    pub bootstrap: Vec<String>,
+    /// When true, reject DS answers without AA (default false).
+    #[serde(default)]
+    pub require_aa: bool,
+    /// `off` | `not_bogus` — optional validating-recursive path check.
+    #[serde(default)]
+    pub validation: Option<String>,
+    /// Validating recursive addresses for `validation = "not_bogus"`.
+    #[serde(default)]
+    pub resolvers: Vec<String>,
 }
 
 fn default_parent_ds_timeout_ms() -> u64 {
     5_000
 }
 
-impl ParentDsSection {
-    fn resolve(&self) -> Option<ParentDsConfig> {
-        if self.servers.is_empty() {
-            return None;
+/// Per-zone DNSKEY live observation (`[zones.dnskey_evidence]`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct DnskeyEvidenceSection {
+    /// Authoritative addresses (`host:port`). Non-empty skips NS discovery.
+    #[serde(default)]
+    pub servers: Vec<String>,
+    #[serde(default)]
+    pub tsig: Option<String>,
+    #[serde(default = "default_parent_ds_timeout_ms")]
+    pub timeout_ms: u64,
+    /// Default true: publish-phase advance waits for live DNSKEY evidence.
+    #[serde(default = "default_true")]
+    pub require_dnskey_evidence: bool,
+    /// Where to ask for the zone's NS / glue when `servers` is empty.
+    #[serde(default)]
+    pub bootstrap: Vec<String>,
+    #[serde(default)]
+    pub require_aa: bool,
+}
+
+impl Default for DnskeyEvidenceSection {
+    fn default() -> Self {
+        Self {
+            servers: Vec::new(),
+            tsig: None,
+            timeout_ms: default_parent_ds_timeout_ms(),
+            require_dnskey_evidence: true,
+            bootstrap: Vec::new(),
+            require_aa: false,
         }
-        Some(ParentDsConfig {
+    }
+}
+
+impl DnskeyEvidenceSection {
+    fn resolve(&self) -> Result<DnskeyEvidenceConfig> {
+        // Empty servers+bootstrap is allowed at load time; probes then fail with a
+        // clear "configure servers or bootstrap" reason (default-on fail-closed).
+        Ok(DnskeyEvidenceConfig {
+            servers: self.servers.clone(),
+            tsig: self.tsig.as_ref().map(|s| normalize_name(s)),
+            timeout_ms: self.timeout_ms,
+            require_dnskey_evidence: self.require_dnskey_evidence,
+            bootstrap: self.bootstrap.clone(),
+            require_aa: self.require_aa,
+        })
+    }
+}
+
+impl ParentDsSection {
+    fn resolve(&self) -> Result<Option<ParentDsConfig>> {
+        use crate::inline::parent_ds::ParentDsValidation;
+
+        let validation = match self.validation.as_deref() {
+            None | Some("") | Some("off") => ParentDsValidation::Off,
+            Some("not_bogus") => ParentDsValidation::NotBogus,
+            Some(other) => bail!("parent_ds.validation: unknown value {other:?}"),
+        };
+        let enabled = !self.servers.is_empty()
+            || !self.bootstrap.is_empty()
+            || self.require_parent_evidence
+            || validation != ParentDsValidation::Off
+            || self.parent_zone.is_some()
+            || !self.resolvers.is_empty()
+            || self.require_aa;
+        if !enabled {
+            return Ok(None);
+        }
+        if self.require_parent_evidence && self.servers.is_empty() && self.bootstrap.is_empty() {
+            bail!(
+                "parent_ds.require_parent_evidence needs servers or bootstrap"
+            );
+        }
+        if validation == ParentDsValidation::NotBogus && self.resolvers.is_empty() {
+            bail!("parent_ds.validation=not_bogus requires resolvers");
+        }
+        Ok(Some(ParentDsConfig {
             servers: self.servers.clone(),
             tsig: self.tsig.as_ref().map(|s| normalize_name(s)),
             timeout_ms: self.timeout_ms,
             require_parent_evidence: self.require_parent_evidence,
-        })
+            parent_zone: self.parent_zone.as_ref().map(|s| normalize_name(s)),
+            bootstrap: self.bootstrap.clone(),
+            require_aa: self.require_aa,
+            validation,
+            resolvers: self.resolvers.clone(),
+        }))
     }
 }
 
@@ -174,6 +265,12 @@ pub struct DaemonSection {
     /// TCP read/write idle timeout seconds (default 60).
     #[serde(default = "default_tcp_idle_secs")]
     pub tcp_idle_secs: u64,
+    /// TCP listen for roll-candidate AXFR (Cascade-style review server). Empty = disabled.
+    #[serde(default)]
+    pub review_listen: String,
+    /// Peer ACL for candidate AXFR (CIDRs). Empty = loopback only.
+    #[serde(default)]
+    pub review_allow_transfer: Vec<String>,
     #[serde(default)]
     pub otlp: OtlpSection,
 }
@@ -204,6 +301,8 @@ impl Default for DaemonSection {
             memory_limit: String::new(),
             max_connections: default_max_connections(),
             tcp_idle_secs: default_tcp_idle_secs(),
+            review_listen: String::new(),
+            review_allow_transfer: Vec::new(),
             otlp: OtlpSection::default(),
         }
     }
@@ -243,7 +342,9 @@ pub struct AuthzSection {
 
 #[derive(Debug, Default, Deserialize, Clone)]
 pub struct ControlStoreSection {
-    /// Directory for `control.redb`. Empty = `{paths.data_root}/control` when set.
+    /// Directory for `state.redb` (live state + API keys).
+    /// Empty = `{paths.data_root}` when set (legacy: also migrates from
+    /// `{paths.data_root}/control/control.redb`).
     #[serde(default)]
     pub data_dir: Option<PathBuf>,
 }
@@ -338,9 +439,15 @@ pub struct ZoneSection {
     pub review: Option<ReviewConfig>,
     #[serde(default)]
     pub parent_ds: ParentDsSection,
+    /// Live DNSKEY checks for publish phases (`[zones.dnskey_evidence]`; default on).
+    #[serde(default)]
+    pub dnskey_evidence: DnskeyEvidenceSection,
     /// Signer-owned apex TXT annotations (`[[zones.apex_txt]]`).
     #[serde(default)]
     pub apex_txt: Vec<ApexTxtSection>,
+    /// Rollover strategy (`[zones.rollover]`). Default = manual.
+    #[serde(default)]
+    pub rollover: RolloverSection,
 }
 
 /// One signer-owned apex TXT rule (`[[zones.apex_txt]]` / `[[templates.apex_txt]]`).
@@ -377,6 +484,9 @@ pub struct DenialSection {
     pub iterations: u16,
     #[serde(default)]
     pub salt: String,
+    /// TTL for NSEC/NSEC3/NSEC3PARAM (default 3600). Use a low value for lab/fastroll.
+    #[serde(default = "default_nsec_ttl")]
+    pub ttl: u32,
 }
 
 impl Default for DenialSection {
@@ -386,8 +496,13 @@ impl Default for DenialSection {
             opt_out: true,
             iterations: 0,
             salt: String::new(),
+            ttl: default_nsec_ttl(),
         }
     }
+}
+
+fn default_nsec_ttl() -> u32 {
+    3600
 }
 
 fn default_denial_mode() -> String {
@@ -511,6 +626,57 @@ pub struct EgressSection {
     pub ddns_tsig: Option<String>,
 }
 
+/// Per-zone / template rollover strategy (`[zones.rollover]` / `[templates.rollover]`).
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct RolloverSection {
+    /// Named preset: `manual` | `supervised` | `automatic` | `lab_fast`.
+    #[serde(default)]
+    pub strategy: Option<String>,
+    #[serde(default)]
+    pub auto_advance: Option<bool>,
+    #[serde(default)]
+    pub zsk_interval_secs: Option<u64>,
+    #[serde(default)]
+    pub ksk_interval_secs: Option<u64>,
+    #[serde(default)]
+    pub method_zsk: Option<String>,
+    #[serde(default)]
+    pub method_ksk: Option<String>,
+    #[serde(default)]
+    pub resign_percent: Option<u8>,
+    /// Unlink local key files at RemoveOld (default true).
+    #[serde(default)]
+    pub purge_deleted_keys: Option<bool>,
+    #[serde(default)]
+    pub timing: Option<RolloverTimingSection>,
+    #[serde(default)]
+    pub gates: Option<RolloverGatesSection>,
+    #[serde(default)]
+    pub checks: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct RolloverTimingSection {
+    pub ttl_dnskey: Option<u32>,
+    pub ttl_ds: Option<u32>,
+    pub signature_validity: Option<u32>,
+    pub propagation_delay: Option<u32>,
+    pub publish_safety: Option<u32>,
+    pub retire_safety: Option<u32>,
+    pub parent_registration_delay: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct RolloverGatesSection {
+    pub start: Option<String>,
+    pub propagation: Option<String>,
+    pub resign: Option<String>,
+    pub parent_ds: Option<String>,
+    pub parent_ds_remove: Option<String>,
+    pub trust_anchor: Option<String>,
+    pub remove_old: Option<String>,
+}
+
 /// Named settings block applied to catalog member zones (and reusable later).
 #[derive(Debug, Deserialize)]
 pub struct TemplateSection {
@@ -530,6 +696,8 @@ pub struct TemplateSection {
     /// Signer-owned apex TXT annotations (`[[templates.apex_txt]]`).
     #[serde(default)]
     pub apex_txt: Vec<ApexTxtSection>,
+    #[serde(default)]
+    pub rollover: RolloverSection,
 }
 
 /// Per-catalog draft-axu XFR property options (`[catalogs.xfr_properties]`).
@@ -591,6 +759,8 @@ pub struct CatalogSection {
     pub review: Option<ReviewConfig>,
     #[serde(default)]
     pub parent_ds: ParentDsSection,
+    #[serde(default)]
+    pub dnskey_evidence: DnskeyEvidenceSection,
 }
 
 /// Fully resolved runtime settings for one zone.
@@ -605,6 +775,8 @@ pub struct ResolvedZone {
     pub nsec3_opt_out: bool,
     pub nsec3_iterations: u16,
     pub nsec3_salt: String,
+    /// TTL for NSEC/NSEC3/NSEC3PARAM RRsets.
+    pub nsec_ttl: u32,
     pub journal: usize,
     pub inception_offset_secs: i64,
     pub expiration_offset_secs: i64,
@@ -642,8 +814,12 @@ pub struct ResolvedZone {
     pub review: Option<ReviewConfig>,
     /// Signer-side parent DS observer (`[zones.parent_ds]`).
     pub parent_ds: Option<ParentDsConfig>,
+    /// Live DNSKEY evidence for publish phases (`[zones.dnskey_evidence]`).
+    pub dnskey_evidence: DnskeyEvidenceConfig,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
+    /// Configured rollover strategy (TOML baseline; override may sit in key_dir).
+    pub rollover_strategy: crate::crypto::rollover::RolloverStrategy,
 }
 
 impl ResolvedZone {
@@ -660,6 +836,7 @@ pub struct ResolvedTemplate {
     pub nsec3_opt_out: bool,
     pub nsec3_iterations: u16,
     pub nsec3_salt: String,
+    pub nsec_ttl: u32,
     pub journal: usize,
     pub inception_offset_secs: i64,
     pub expiration_offset_secs: i64,
@@ -685,6 +862,8 @@ pub struct ResolvedTemplate {
     pub allow_notify: PeerAcl,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
+    /// Rollover strategy inherited by catalog members from this template.
+    pub rollover_strategy: crate::crypto::rollover::RolloverStrategy,
 }
 
 /// One catalog zone + template selection policy.
@@ -721,7 +900,7 @@ pub struct ResolvedConfig {
     pub control_token: String,
     pub proxy_auth: ProxyAuthSection,
     pub authz: AuthzSection,
-    /// Directory for control.redb (API keys); None = disabled.
+    /// Directory for `state.redb` (live state + API keys); None = disabled.
     pub control_store_dir: Option<PathBuf>,
     pub resign_interval_secs: u64,
     /// Peak RSS bytes; `None` = uncapped.
@@ -730,6 +909,10 @@ pub struct ResolvedConfig {
     pub max_connections: usize,
     /// TCP idle timeout seconds.
     pub tcp_idle_secs: u64,
+    /// Empty = roll-candidate AXFR listener disabled.
+    pub review_listen: String,
+    /// Peer ACL for candidate AXFR (default loopback).
+    pub review_allow_transfer: PeerAcl,
     pub otlp_endpoint: Option<String>,
     pub otlp_service_name: Option<String>,
     /// Top-level `[hooks]` (inherited by zones without an override).
@@ -910,6 +1093,13 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         base,
     );
 
+    let review_allow_transfer = if raw.daemon.review_allow_transfer.is_empty() {
+        PeerAcl::loopback()
+    } else {
+        PeerAcl::parse_list(&raw.daemon.review_allow_transfer)
+            .context("daemon.review_allow_transfer")?
+    };
+
     Ok(ResolvedConfig {
         listen: raw.daemon.listen,
         listen_udp: raw.daemon.listen_udp,
@@ -925,6 +1115,8 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         memory_limit,
         max_connections: raw.daemon.max_connections,
         tcp_idle_secs: raw.daemon.tcp_idle_secs.max(1),
+        review_listen: raw.daemon.review_listen,
+        review_allow_transfer,
         otlp_endpoint,
         otlp_service_name,
         hooks: raw.hooks,
@@ -963,7 +1155,9 @@ fn resolve_control_store_dir(
         }
         return Some(abs(base, p.clone()));
     }
-    data_root.map(|root| root.join("control"))
+    // Prefer data_root itself (`state.redb`); legacy control.redb was under
+    // `{data_root}/control/` and is migrated on open.
+    data_root.cloned()
 }
 
 fn resolve_control_token(
@@ -1021,6 +1215,9 @@ fn validate_tsig_refs(
         if let Some(n) = z.parent_ds.as_ref().and_then(|p| p.tsig.clone()) {
             names.push(n);
         }
+        if let Some(n) = z.dnskey_evidence.tsig.clone() {
+            names.push(n);
+        }
         check(&format!("zone {}", z.name), &names)?;
     }
     for t in templates.values() {
@@ -1059,7 +1256,7 @@ fn resolve_review(
     cfg.validate(ctx)?;
     if cfg.is_enabled() && publish_mode != PublishMode::Periodic {
         bail!(
-            "{ctx}: [review] mode=script requires publish_mode=periodic \
+            "{ctx}: [review] mode=script|hold requires publish_mode=periodic \
              (review is incompatible with streaming publish)"
         );
     }
@@ -1132,6 +1329,11 @@ fn resolve_zone(
         nsec3_opt_out: z.denial.opt_out,
         nsec3_iterations: z.denial.iterations,
         nsec3_salt: z.denial.salt.clone(),
+        nsec_ttl: if z.denial.ttl == 0 {
+            default_nsec_ttl()
+        } else {
+            z.denial.ttl
+        },
         journal: z.signing.journal.max(1),
         inception_offset_secs: resign.inception_offset_secs,
         expiration_offset_secs: resign.expiration_offset_secs,
@@ -1164,9 +1366,128 @@ fn resolve_zone(
         from_catalog,
         hooks: z.hooks.clone().or_else(|| daemon_hooks.cloned()),
         review,
-        parent_ds: z.parent_ds.resolve(),
+        parent_ds: z
+            .parent_ds
+            .resolve()
+            .with_context(|| format!("zone {name}: parent_ds"))?,
+        dnskey_evidence: z
+            .dnskey_evidence
+            .resolve()
+            .with_context(|| format!("zone {name}: dnskey_evidence"))?,
         apex_txt: resolve_apex_txt(&z.apex_txt, &format!("zone {name}"))?,
+        rollover_strategy: resolve_rollover_section(&z.rollover, &format!("zone {name}"))?,
     })
+}
+
+fn resolve_rollover_section(
+    sec: &RolloverSection,
+    ctx: &str,
+) -> Result<crate::crypto::rollover::RolloverStrategy> {
+    use crate::crypto::rollover::{
+        GatePoliciesPatch, GatePolicy, RollCheck, RolloverMethod, RolloverStrategy,
+        RolloverStrategyPatch,
+    };
+
+    let preset = sec.strategy.as_deref().unwrap_or("manual");
+    let mut strategy = RolloverStrategy::from_preset(preset)
+        .with_context(|| format!("{ctx}: rollover.strategy"))?;
+
+    let mut patch = RolloverStrategyPatch {
+        preset: None,
+        auto_advance: sec.auto_advance,
+        timing: None,
+        zsk_interval_secs: sec.zsk_interval_secs,
+        ksk_interval_secs: sec.ksk_interval_secs,
+        method_zsk: None,
+        method_ksk: None,
+        gates: None,
+        checks: None,
+        resign_percent: sec.resign_percent,
+        purge_deleted_keys: sec.purge_deleted_keys,
+    };
+
+    if let Some(ref m) = sec.method_zsk {
+        patch.method_zsk = Some(RolloverMethod::parse(m).ok_or_else(|| {
+            anyhow::anyhow!("{ctx}: unknown rollover.method_zsk={m}")
+        })?);
+    }
+    if let Some(ref m) = sec.method_ksk {
+        patch.method_ksk = Some(RolloverMethod::parse(m).ok_or_else(|| {
+            anyhow::anyhow!("{ctx}: unknown rollover.method_ksk={m}")
+        })?);
+    }
+    if let Some(ref t) = sec.timing {
+        let mut base = strategy.timing.clone().unwrap_or_default();
+        if let Some(v) = t.ttl_dnskey {
+            base.ttl_dnskey = v;
+        }
+        if let Some(v) = t.ttl_ds {
+            base.ttl_ds = v;
+        }
+        if let Some(v) = t.signature_validity {
+            base.signature_validity = v;
+        }
+        if let Some(v) = t.propagation_delay {
+            base.propagation_delay = v;
+        }
+        if let Some(v) = t.publish_safety {
+            base.publish_safety = v;
+        }
+        if let Some(v) = t.retire_safety {
+            base.retire_safety = v;
+        }
+        if let Some(v) = t.parent_registration_delay {
+            base.parent_registration_delay = v;
+        }
+        patch.timing = Some(base);
+    }
+    if let Some(ref g) = sec.gates {
+        let parse_gate = |label: &str, v: &Option<String>| -> Result<Option<GatePolicy>> {
+            match v {
+                None => Ok(None),
+                Some(s) => GatePolicy::parse(s)
+                    .map(Some)
+                    .ok_or_else(|| anyhow::anyhow!("{ctx}: rollover.gates.{label}={s}")),
+            }
+        };
+        patch.gates = Some(GatePoliciesPatch {
+            start: parse_gate("start", &g.start)?,
+            propagation: parse_gate("propagation", &g.propagation)?,
+            resign: parse_gate("resign", &g.resign)?,
+            parent_ds: parse_gate("parent_ds", &g.parent_ds)?,
+            parent_ds_remove: parse_gate("parent_ds_remove", &g.parent_ds_remove)?,
+            trust_anchor: parse_gate("trust_anchor", &g.trust_anchor)?,
+            remove_old: parse_gate("remove_old", &g.remove_old)?,
+        });
+    }
+    if let Some(ref checks) = sec.checks {
+        let mut out = Vec::new();
+        for c in checks {
+            out.push(RollCheck::parse(c).ok_or_else(|| {
+                anyhow::anyhow!("{ctx}: unknown rollover.checks entry {c}")
+            })?);
+        }
+        patch.checks = Some(out);
+    }
+
+    let has_patch = patch.auto_advance.is_some()
+        || patch.timing.is_some()
+        || patch.zsk_interval_secs.is_some()
+        || patch.ksk_interval_secs.is_some()
+        || patch.method_zsk.is_some()
+        || patch.method_ksk.is_some()
+        || patch.gates.is_some()
+        || patch.checks.is_some()
+        || patch.resign_percent.is_some()
+        || patch.purge_deleted_keys.is_some();
+    if has_patch {
+        strategy.merge_patch(&patch);
+        // Keep the preset name when only intervals/timing were overlaid on a named preset.
+        if sec.strategy.is_some() {
+            strategy.preset = sec.strategy.clone();
+        }
+    }
+    Ok(strategy)
 }
 
 fn resolve_apex_txt(
@@ -1303,6 +1624,11 @@ fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<
         nsec3_opt_out: t.denial.opt_out,
         nsec3_iterations: t.denial.iterations,
         nsec3_salt: t.denial.salt.clone(),
+        nsec_ttl: if t.denial.ttl == 0 {
+            default_nsec_ttl()
+        } else {
+            t.denial.ttl
+        },
         journal: t.signing.journal.max(1),
         inception_offset_secs: resign.inception_offset_secs,
         expiration_offset_secs: resign.expiration_offset_secs,
@@ -1331,6 +1657,7 @@ fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<
         allow_update,
         allow_notify,
         apex_txt: resolve_apex_txt(&t.apex_txt, &format!("template {name}"))?,
+        rollover_strategy: resolve_rollover_section(&t.rollover, &format!("template {name}"))?,
     })
 }
 
@@ -1356,6 +1683,7 @@ fn resolve_catalog(
             opt_out: c.denial.opt_out,
             iterations: c.denial.iterations,
             salt: c.denial.salt.clone(),
+            ttl: c.denial.ttl,
         },
         signing: SigningSection {
             journal: c.signing.journal,
@@ -1390,7 +1718,9 @@ fn resolve_catalog(
         hooks: c.hooks.clone(),
         review: c.review.clone(),
         parent_ds: c.parent_ds.clone(),
+        dnskey_evidence: c.dnskey_evidence.clone(),
         apex_txt: Vec::new(),
+        rollover: RolloverSection::default(),
     };
     let zone = resolve_zone(
         &zs,
@@ -1459,6 +1789,12 @@ fn install_hsm_registry(hsm: &crate::crypto::hsm::HsmSection, base: &Path) -> Re
         }
         if let Some(p) = s.tls_ca.take() {
             s.tls_ca = Some(abs(base, p));
+        }
+        if let Some(p) = s.tls_client_cert.take() {
+            s.tls_client_cert = Some(abs(base, p));
+        }
+        if let Some(p) = s.tls_client_key.take() {
+            s.tls_client_key = Some(abs(base, p));
         }
     }
     if cfg.pkcs11.is_empty() && cfg.kmip.is_empty() {
@@ -1556,7 +1892,11 @@ impl ResolvedZone {
             apex,
             denial: self.denial,
             nsec3,
-            nsec_ttl: 3600,
+            nsec_ttl: if self.nsec_ttl == 0 {
+                default_nsec_ttl()
+            } else {
+                self.nsec_ttl
+            },
             inception: (now + self.inception_offset_secs) as u32,
             expiration: (now + self.expiration_offset_secs) as u32,
         })
@@ -1653,6 +1993,23 @@ mode = "nsec"
         assert_eq!(parse_offset("now+14d").unwrap(), 14 * 86400);
         assert_eq!(parse_duration_secs("7d").unwrap(), 7 * 86400);
         assert_eq!(parse_duration_secs("now+7d").unwrap(), 7 * 86400);
+    }
+
+    #[test]
+    fn resolve_lab_fast_rollover_section() {
+        let sec = RolloverSection {
+            strategy: Some("lab_fast".into()),
+            zsk_interval_secs: Some(10),
+            ksk_interval_secs: Some(30),
+            method_zsk: Some("zsk_pre_publication".into()),
+            method_ksk: Some("ksk_double_ds".into()),
+            ..Default::default()
+        };
+        let s = resolve_rollover_section(&sec, "test").unwrap();
+        assert!(s.auto_advance);
+        assert_eq!(s.zsk_interval_secs, Some(10));
+        assert_eq!(s.ksk_interval_secs, Some(30));
+        assert_eq!(s.preset.as_deref(), Some("lab_fast"));
     }
 
     #[test]
@@ -1981,5 +2338,181 @@ mode = "nsec"
         let r = load_file(&cfg_path).unwrap();
         assert!(r.catalogs[0].xfr_properties);
         assert!(!r.catalogs[0].allow_xfr_override);
+    }
+
+    #[test]
+    fn parent_ds_evidence_requires_servers_or_bootstrap() {
+        let dir = TempDir::new().unwrap();
+        let zone = dir.path().join("example.com.zone");
+        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[paths]
+keys_root = "keys"
+zones_root = "{}"
+[[zones]]
+name = "example.com."
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.parent_ds]
+require_parent_evidence = true
+"#,
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let err = format!("{:#}", load_file(&cfg_path).unwrap_err());
+        assert!(
+            err.contains("servers or bootstrap"),
+            "unexpected err: {err}"
+        );
+    }
+
+    #[test]
+    fn parent_ds_not_bogus_requires_resolvers() {
+        let dir = TempDir::new().unwrap();
+        let zone = dir.path().join("example.com.zone");
+        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[paths]
+keys_root = "keys"
+zones_root = "{}"
+[[zones]]
+name = "example.com."
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.parent_ds]
+servers = ["192.0.2.53:53"]
+validation = "not_bogus"
+"#,
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let err = format!("{:#}", load_file(&cfg_path).unwrap_err());
+        assert!(err.contains("requires resolvers"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn parent_ds_full_section_loads() {
+        use crate::inline::parent_ds::ParentDsValidation;
+        let dir = TempDir::new().unwrap();
+        let zone = dir.path().join("example.com.zone");
+        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[paths]
+keys_root = "keys"
+zones_root = "{}"
+[[zones]]
+name = "example.com."
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.parent_ds]
+servers = ["192.0.2.53:53"]
+bootstrap = ["192.0.2.1:53"]
+parent_zone = "com."
+require_parent_evidence = true
+require_aa = false
+validation = "not_bogus"
+resolvers = ["192.0.2.53:53"]
+"#,
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        let p = r.zones[0].parent_ds.as_ref().unwrap();
+        assert!(p.require_parent_evidence);
+        assert!(!p.require_aa);
+        assert_eq!(p.validation, ParentDsValidation::NotBogus);
+        assert_eq!(p.resolvers, vec!["192.0.2.53:53".to_string()]);
+        assert_eq!(p.parent_zone.as_deref(), Some("com."));
+    }
+
+    #[test]
+    fn dnskey_evidence_defaults_require_on() {
+        let dir = TempDir::new().unwrap();
+        let zone = dir.path().join("example.com.zone");
+        fs::write(&zone, "example.com. 3600 SOA ns.example.com. a.example.com. 1 2 3 4 5\n").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:5353"
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "{}"
+[zones.denial]
+mode = "nsec"
+"#,
+                zone.display()
+            ),
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        let d = &r.zones[0].dnskey_evidence;
+        assert!(d.require_dnskey_evidence);
+        assert!(d.servers.is_empty());
+        assert!(d.bootstrap.is_empty());
+    }
+
+    #[test]
+    fn dnskey_evidence_section_loads() {
+        let dir = TempDir::new().unwrap();
+        let zone = dir.path().join("example.com.zone");
+        fs::write(&zone, "example.com. 3600 SOA ns.example.com. a.example.com. 1 2 3 4 5\n").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:5353"
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "{}"
+[zones.denial]
+mode = "nsec"
+[zones.dnskey_evidence]
+servers = ["192.0.2.53:53"]
+bootstrap = ["192.0.2.1:53"]
+require_dnskey_evidence = true
+require_aa = true
+timeout_ms = 2500
+"#,
+                zone.display()
+            ),
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        let d = &r.zones[0].dnskey_evidence;
+        assert!(d.require_dnskey_evidence);
+        assert!(d.require_aa);
+        assert_eq!(d.timeout_ms, 2500);
+        assert_eq!(d.servers, vec!["192.0.2.53:53".to_string()]);
+        assert_eq!(d.bootstrap, vec!["192.0.2.1:53".to_string()]);
     }
 }

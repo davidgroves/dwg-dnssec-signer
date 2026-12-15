@@ -24,14 +24,90 @@ pub struct ZoneSummary {
     pub role: String,
     pub published_serial: u32,
     pub working_serial: u32,
+    /// Last observed unsigned/upstream SOA serial (0 if unknown).
+    pub unsigned_serial: u32,
     pub dirty: bool,
+    /// `stream` | `periodic`
+    pub publish_mode: String,
+    /// Coalesce interval when `publish_mode` is `periodic`; 0 for stream.
+    pub publish_interval_secs: u64,
+    /// Seconds the zone has been dirty (unpublished); omitted when clean.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dirty_for_secs: Option<u64>,
+    /// Seconds until the next periodic publish may run; omitted when not dirty
+    /// or not in periodic mode. `0` means due now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_publish_secs: Option<u64>,
     pub has_upstream: bool,
+    /// Upstream primary addresses (ingress), in config order.
+    pub primaries: Vec<String>,
     pub notify_peers: usize,
     pub journal_depth: usize,
     /// Whether background resign is enabled for this zone.
     pub resign_enabled: bool,
     /// Convenience inverse of `resign_enabled`.
     pub resign_paused: bool,
+    /// Block mode: no NOTIFY/DDNS; AXFR/IXFR REFUSED (EDE 18).
+    pub blocked: bool,
+    /// Freeze mode: hold published serial; dirty may accumulate; XFR still served.
+    pub frozen: bool,
+    /// Where this zone came from (`config` or `catalog`).
+    pub membership: String,
+    /// Catalog apex when `role` is `catalog_member`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<String>,
+    /// Named `[[templates]]` entry when this is a catalog member.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// How zone settings were assembled.
+    /// `config` | `template` | `template_with_catalog_props`
+    pub settings_source: String,
+    /// BIND key directory for this zone.
+    pub key_dir: String,
+    pub keys: Vec<ZoneKeySummary>,
+    /// Active rollover phase (`roll.phase`), omitted when no roll state exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roll_phase: Option<String>,
+    /// Active rollover method, omitted when no roll state exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roll_method: Option<String>,
+    /// Effective rollover strategy display name (preset or `custom`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roll_strategy: Option<String>,
+    /// True when a sidecar operator override is active for the strategy.
+    #[serde(default)]
+    pub strategy_overridden: bool,
+    /// True when a signed publish is parked by `[review] mode = "hold"`.
+    #[serde(default)]
+    pub review_pending: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ZoneKeySummary {
+    pub key_tag: u16,
+    pub algorithm: u8,
+    pub algorithm_name: String,
+    pub flags: u16,
+    /// `zsk` | `ksk` | `csk` | `revoked_*` (SEP/REVOKE bits).
+    pub role: String,
+    /// Effective timing state: `future` | `published` | `active` | `retired` | `deleted`.
+    /// UI maps published→prepublished, active→signing.
+    pub state: String,
+    /// Optional Publish/Activate/Inactive/Delete unix times from the `.private` file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publish: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activate: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inactive: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete: Option<i64>,
+    /// `disk` | `pkcs11` | `kmip` | `unknown`
+    pub storage: String,
+    /// Optional HSM server id from `Server=` in the `.private` file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hsm_server: Option<String>,
+    pub key_file: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -39,6 +115,13 @@ pub struct ResignToggleResponse {
     pub apex: String,
     pub resign_enabled: bool,
     pub resign_paused: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ZoneGateResponse {
+    pub apex: String,
+    pub blocked: bool,
+    pub frozen: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -89,6 +172,11 @@ pub struct UiUser {
 pub struct UiFeatures {
     pub api_keys: bool,
     pub pause_resign: bool,
+    pub zone_block: bool,
+    pub zone_freeze: bool,
+    pub key_rollover: bool,
+    pub key_mint: bool,
+    pub review_hold: bool,
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -201,9 +289,8 @@ pub struct KeysReloadResponse {
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
 pub struct RolloverStartBody {
-    /// Rollover method (default: inferred from active keys).
-    #[serde(default)]
-    pub method: Option<String>,
+    /// Rollover method (required for hand-started rolls).
+    pub method: String,
     /// Optional successor key base path (without .key/.private).
     #[serde(default)]
     pub successor: Option<String>,
@@ -236,7 +323,8 @@ pub struct RolloverAdvanceBody {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RolloverAckBody {
-    /// `parent_ds_seen` | `parent_ds_remove_seen` | `trust_anchor_seen`
+    /// `parent_ds_seen` | `parent_ds_remove_seen` | `trust_anchor_seen` |
+    /// `parent_ds_rollback_seen` | `parent_ds_remove_rollback_seen`
     pub kind: String,
 }
 
@@ -250,6 +338,69 @@ impl Default for RolloverAdvanceBody {
             resign_percent: 100,
         }
     }
+}
+
+/// Body for `PUT /v1/zones/{apex}/rollover/strategy` (sidecar operator override).
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RolloverStrategyPutBody {
+    /// Preset to start from: `manual` | `supervised` | `automatic` | `lab_fast`.
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Daemon may auto-advance rolls when gates/checks clear.
+    #[serde(default)]
+    pub auto_advance: Option<bool>,
+    /// Scheduled ZSK roll interval (seconds); 0 disables.
+    #[serde(default)]
+    pub zsk_interval_secs: Option<u64>,
+    /// Scheduled KSK/CSK roll interval (seconds); 0 disables.
+    #[serde(default)]
+    pub ksk_interval_secs: Option<u64>,
+    /// Required, non-empty justification recorded with the override.
+    pub reason: String,
+}
+
+/// Body for `POST /v1/zones/{apex}/keys` (mint a new key into `key_dir`).
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct KeysMintBody {
+    /// Algorithm number or mnemonic (e.g. `13`, `ECDSAP256SHA256`).
+    pub algorithm: String,
+    /// `zsk` | `ksk` | `csk`
+    pub role: String,
+    /// `disk` (default) | `pkcs11` | `kmip`
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// HSM server id; required for `pkcs11` / `kmip`.
+    #[serde(default)]
+    pub hsm_server: Option<String>,
+    /// Key size in bits (RSA only; ignored otherwise).
+    #[serde(default)]
+    pub size: Option<u32>,
+}
+
+/// A signed publish candidate parked by `review.mode = "hold"`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReviewSummary {
+    pub id: String,
+    pub zone: String,
+    pub serial: u32,
+    /// Presentation dump of the held signed zone (server-side path).
+    pub path: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReviewListResponse {
+    pub reviews: Vec<ReviewSummary>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReviewDecisionResponse {
+    pub id: String,
+    pub zone: String,
+    /// `approved` | `rejected`
+    pub decision: String,
+    /// For approve: whether the follow-up publish advanced the published view.
+    pub published: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

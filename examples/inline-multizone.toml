@@ -27,6 +27,13 @@ metrics_listen = "127.0.0.1:9100"
 # control_listen = "127.0.0.1:9101"
 # control_token = "change-me"
 # control_token_file = "secrets/control.token"
+# Roll-candidate AXFR (Cascade-style review listener). Empty disables.
+# After `ctl rollover-propose`, dig @review_listen AXFR the zone for audit,
+# then `ctl rollover-commit` (or discard). The candidate is a point-in-time
+# snapshot: resign / UPDATE / XFR invalidate it — re-propose if needed.
+# Requires publish_mode = periodic. Under memory_limit uses data_dir/candidate/.
+# review_listen = "127.0.0.1:4541"
+# review_allow_transfer = ["127.0.0.0/8", "::1/128"]
 # [daemon.proxy_auth]  # enable only behind a header-rewriting proxy
 # enabled = false
 # [daemon.authz]
@@ -45,7 +52,7 @@ keys_root = "keys"
 zones_root = "zones"
 
 [[tsig.keys]]
-name = "xfer.example.com."
+name = "xfer.example."
 algorithm = "hmac-sha256"
 secret_file = "secrets/xfer.b64"
 
@@ -90,11 +97,11 @@ resign_limit = 50       # max resigns per tick
 #                           #  stretches this zone's schedule)
 # zonemd_ttl = "3600"       # optional; default = SOA TTL
 [templates.listen]
-tsig = ["xfer.example.com."]
+tsig = ["xfer.example."]
 tsig_required = true
 [templates.ingress]
 upstream = "192.0.2.53:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.example."
 refresh_secs = 60
 [templates.egress]
 notify = ["192.0.2.54:53"]
@@ -106,7 +113,7 @@ name = "unsigned-secondary"
 mode = "nsec"
 [templates.ingress]
 upstream = "192.0.2.53:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.example."
 refresh_secs = 120
 
 # ---------------------------------------------------------------------------
@@ -129,7 +136,7 @@ allow_override = true
 mode = "nsec"
 [catalogs.ingress]
 upstream = "192.0.2.1:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.example."
 refresh_secs = 30
 
 [[catalogs]]
@@ -148,8 +155,8 @@ refresh_secs = 30
 # ---------------------------------------------------------------------------
 
 [[zones]]
-name = "example.com."
-bootstrap = "zones/example.com.zone"
+name = "demo.example."
+bootstrap = "zones/demo.example.zone"
 [zones.denial]
 mode = "nsec3"
 opt_out = true
@@ -161,7 +168,7 @@ refresh = "7d"
 budget = 500
 resign_limit = 50
 [zones.listen]
-tsig = ["xfer.example.com."]
+tsig = ["xfer.example."]
 tsig_required = true
 # Peer IP ACLs (default allow_update = loopback; allow_notify = any)
 # [zones.acl]
@@ -169,7 +176,7 @@ tsig_required = true
 # allow_notify = ["192.0.2.53"]
 [zones.ingress]
 upstream = "192.0.2.53:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.example."
 refresh_secs = 60
 [zones.egress]
 notify = ["192.0.2.54:53"]

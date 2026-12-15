@@ -138,6 +138,7 @@ impl ParentAgent {
             tsig: self.cfg.tsig.as_ref().map(|k| k.name.clone()),
             timeout_ms: self.cfg.io_timeout.as_millis().min(u128::from(u64::MAX)) as u64,
             require_parent_evidence: false,
+            ..Default::default()
         }
     }
 
@@ -228,12 +229,12 @@ impl ParentAgent {
 
         let deadline = Instant::now() + self.cfg.confirm_timeout;
         let (ops, present, absent): (Vec<_>, Vec<_>, Vec<_>) = match task.action {
-            ParentAction::Publish => (
+            ParentAction::Publish | ParentAction::RollbackRestoreOld => (
                 task.ds.iter().cloned().map(DsUpdateOp::Add).collect(),
                 task.ds.clone(),
                 Vec::new(),
             ),
-            ParentAction::Remove => (
+            ParentAction::Remove | ParentAction::RollbackRemoveNew => (
                 task.ds
                     .iter()
                     .cloned()

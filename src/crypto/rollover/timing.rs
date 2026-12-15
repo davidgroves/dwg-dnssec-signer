@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// Operator-supplied timing inputs (seconds). Defaults match common small-zone
 /// practice; large zones should raise `propagation_delay` and TTLs explicitly.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimingPolicy {
     /// DNSKEY RRset TTL (child).
     pub ttl_dnskey: u32,

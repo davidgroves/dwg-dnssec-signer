@@ -883,14 +883,6 @@ impl<'a> Checker<'a> {
             ));
             return Ok(());
         }
-        for &t in present {
-            if !matches!(t, types::T_NSEC3 | types::T_RRSIG) {
-                self.report.error(format!(
-                    "{owner}: NSEC3 owner also has {} records",
-                    rr_type_to_str(t)
-                ));
-            }
-        }
         let recs = rdatas_of(b, types::T_NSEC3);
         if recs.len() != 1 {
             self.report.error(format!(
@@ -915,6 +907,21 @@ impl<'a> Checker<'a> {
             self.report.error(format!("{owner}: malformed NSEC3"));
             return Ok(());
         };
+        // Real owner names can collide with NSEC3 hash labels on large TLDs
+        // (.com has at least one). Other types are allowed when the NSEC3
+        // type bitmap covers them (RFC 5155); reject only uncovered types.
+        let bm = TypeBitmap(w.bitmap.to_vec());
+        for &t in present {
+            if matches!(t, types::T_NSEC3 | types::T_RRSIG) {
+                continue;
+            }
+            if !bm.contains(t) {
+                self.report.error(format!(
+                    "{owner}: NSEC3 owner has {} records not covered by type bitmap",
+                    rr_type_to_str(t)
+                ));
+            }
+        }
         let Some(n3) = self.n3.as_mut() else {
             return Ok(());
         };

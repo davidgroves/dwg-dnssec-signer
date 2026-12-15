@@ -2,10 +2,11 @@
 
 use crate::crypto::keyfile::compute_key_tag;
 use crate::crypto::traits::Signer;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa;
+use aws_lc_rs::rsa::PublicKeyComponents;
 use aws_lc_rs::signature::{
     self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, PqdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING,
     ECDSA_P384_SHA384_FIXED_SIGNING, ED25519, ML_DSA_44, ML_DSA_44_SIGNING,
@@ -61,6 +62,36 @@ impl RsaSha256Key {
             key_tag,
         })
     }
+
+    pub fn from_pkcs8(der: &[u8], flags: u16, public_key: &[u8]) -> Result<Self> {
+        let pair = rsa::KeyPair::from_pkcs8(der).context("RSA from_pkcs8")?;
+        let comps: PublicKeyComponents<Vec<u8>> = pair.public_key().into();
+        let derived = rsa_dnskey_from_components(&comps.n, &comps.e);
+        ensure!(
+            derived == public_key,
+            "RSA PKCS#8 public key does not match DNSKEY"
+        );
+        Ok(Self {
+            pair,
+            flags,
+            public_key: public_key.to_vec(),
+            key_tag: compute_key_tag(flags, 3, 8, public_key),
+        })
+    }
+}
+
+/// DNSKEY RDATA public key bytes from RSA modulus/exponent (RFC 3110).
+pub fn rsa_dnskey_from_components(n: &[u8], e: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    if e.len() < 256 {
+        out.push(e.len() as u8);
+    } else {
+        out.push(0);
+        out.extend_from_slice(&(e.len() as u16).to_be_bytes());
+    }
+    out.extend_from_slice(e);
+    out.extend_from_slice(n);
+    out
 }
 
 impl Signer for RsaSha256Key {
@@ -194,6 +225,18 @@ impl EcdsaP256Key {
             key_tag: compute_key_tag(flags, 3, 13, public_key),
         })
     }
+
+    pub fn from_pkcs8(der: &[u8], flags: u16, public_key: &[u8]) -> Result<Self> {
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der)
+            .context("ECDSA P-256 from_pkcs8")?;
+        ensure_ecdsa_dnskey_matches(pair.public_key().as_ref(), public_key, 64)?;
+        Ok(Self {
+            pair,
+            flags,
+            public_key: public_key.to_vec(),
+            key_tag: compute_key_tag(flags, 3, 13, public_key),
+        })
+    }
 }
 
 impl Signer for EcdsaP256Key {
@@ -248,6 +291,31 @@ impl EcdsaP384Key {
             key_tag: compute_key_tag(flags, 3, 14, public_key),
         })
     }
+
+    pub fn from_pkcs8(der: &[u8], flags: u16, public_key: &[u8]) -> Result<Self> {
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, der)
+            .context("ECDSA P-384 from_pkcs8")?;
+        ensure_ecdsa_dnskey_matches(pair.public_key().as_ref(), public_key, 96)?;
+        Ok(Self {
+            pair,
+            flags,
+            public_key: public_key.to_vec(),
+            key_tag: compute_key_tag(flags, 3, 14, public_key),
+        })
+    }
+}
+
+fn ensure_ecdsa_dnskey_matches(lib_pub: &[u8], dnskey: &[u8], xy_len: usize) -> Result<()> {
+    let derived = if lib_pub.first() == Some(&0x04) && lib_pub.len() == xy_len + 1 {
+        &lib_pub[1..]
+    } else {
+        lib_pub
+    };
+    ensure!(
+        derived == dnskey,
+        "ECDSA PKCS#8 public key does not match DNSKEY"
+    );
+    Ok(())
 }
 
 impl Signer for EcdsaP384Key {
@@ -288,6 +356,20 @@ impl Ed25519Key {
         let seed = b64(fields, "PrivateKey")?;
         let pair =
             Ed25519KeyPair::from_seed_and_public_key(&seed, public_key).context("Ed25519 key")?;
+        Ok(Self {
+            pair,
+            flags,
+            public_key: public_key.to_vec(),
+            key_tag: compute_key_tag(flags, 3, 15, public_key),
+        })
+    }
+
+    pub fn from_pkcs8(der: &[u8], flags: u16, public_key: &[u8]) -> Result<Self> {
+        let pair = Ed25519KeyPair::from_pkcs8(der).context("Ed25519 from_pkcs8")?;
+        ensure!(
+            pair.public_key().as_ref() == public_key,
+            "Ed25519 PKCS#8 public key does not match DNSKEY"
+        );
         Ok(Self {
             pair,
             flags,
@@ -368,6 +450,32 @@ impl MlDsa44Key {
             algorithm,
             flags,
             public_key: pub_bytes,
+            key_tag: compute_key_tag(flags, 3, algorithm, public_key),
+        })
+    }
+
+    pub fn from_pkcs8(der: &[u8], flags: u16, public_key: &[u8]) -> Result<Self> {
+        Self::from_pkcs8_alg(der, flags, public_key, 18)
+    }
+
+    pub fn from_pkcs8_alg(
+        der: &[u8],
+        flags: u16,
+        public_key: &[u8],
+        algorithm: u8,
+    ) -> Result<Self> {
+        let pair = PqdsaKeyPair::from_pkcs8(&ML_DSA_44_SIGNING, der)
+            .context("ML-DSA-44 from_pkcs8")?;
+        let derived = extract_mldsa_raw_public(pair.public_key())?;
+        ensure!(
+            derived == public_key,
+            "ML-DSA PKCS#8 public key does not match DNSKEY"
+        );
+        Ok(Self {
+            pair,
+            algorithm,
+            flags,
+            public_key: public_key.to_vec(),
             key_tag: compute_key_tag(flags, 3, algorithm, public_key),
         })
     }

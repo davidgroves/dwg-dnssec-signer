@@ -159,6 +159,12 @@ pub struct KmipServerConfig {
     /// PEM CA / server cert path for TLS verification.
     #[serde(default)]
     pub tls_ca: Option<PathBuf>,
+    /// Client certificate PEM (mTLS; required by Cosmian KMIP socket).
+    #[serde(default)]
+    pub tls_client_cert: Option<PathBuf>,
+    /// Client private key PEM (pairs with `tls_client_cert`).
+    #[serde(default)]
+    pub tls_client_key: Option<PathBuf>,
     /// Skip TLS server verify (lab only).
     #[serde(default)]
     pub insecure: bool,

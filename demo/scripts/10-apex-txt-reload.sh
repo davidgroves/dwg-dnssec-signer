@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Soft-reload smoke: change [[zones.apex_txt]] template → ctl reload → publish → dig TXT.
-# example.com is periodic+ZONEMD, so dig sees the published view until ctl publish.
+# demo is periodic+ZONEMD, so dig sees the published view until ctl publish.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 
 need_secret
-ZONE="example.com."
+ZONE="demo."
 CFG="$DEMO_ROOT/config/signer/inline.toml"
 TOKEN_FILE="$DEMO_ROOT/secrets/control.token"
 if [[ ! -f "$TOKEN_FILE" ]]; then
@@ -42,27 +42,27 @@ if [[ -z "$serial" ]]; then
 fi
 echo "    unsigned serial from TXT=$serial (ctl working_serial=${unsigned:-?})"
 
-header "Patch example.com apex_txt template on host config"
-# Insert a unique marker into the first example.com [[zones.apex_txt]] template only.
+header "Patch demo apex_txt template on host config"
+# Insert a unique marker into the first demo [[zones.apex_txt]] template only.
 python3 - "$CFG" "$marker" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 marker = sys.argv[2]
 text = path.read_text()
-needle = 'name = "example.com."'
+needle = 'name = "demo."'
 i = text.find(needle)
 if i < 0:
-    sys.exit("example.com. zone missing from inline.toml")
+    sys.exit("demo. zone missing from inline.toml")
 # Find the apex_txt template for this zone (next match after the zone name).
 rest = text[i:]
 old = 'template = "#Unsigned_Serial: {serial}"'
 j = rest.find(old)
 if j < 0:
-    sys.exit("example.com apex_txt template not found")
+    sys.exit("demo apex_txt template not found")
 # Bound search to this zone: stop at next [[zones]] if present before template.
 next_zone = rest.find("\n[[zones]]", 1)
 if next_zone != -1 and next_zone < j:
-    sys.exit("apex_txt template is not under example.com.")
+    sys.exit("apex_txt template is not under demo.")
 new = f'template = "#Unsigned_Serial: {{serial}} ({marker})"'
 path.write_text(text[: i + j] + new + text[i + j + len(old) :])
 print(f"    patched template with marker={marker}")

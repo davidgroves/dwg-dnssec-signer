@@ -16,7 +16,7 @@ control_listen = "0.0.0.0:9101"
 control_token_file = "/secrets/control.token"
 # API keys persist under {paths.data_root}/control/control.redb
 
-# Lab: accept X-Auth-Request-* from compose profile `ui-auth` (oauth2-proxy).
+# Lab: accept X-Auth-Request-* from compose `ui-proxy` (Caddy basic auth).
 # Do not expose control_listen beyond a trusted proxy in production.
 [daemon.proxy_auth]
 enabled = true
@@ -39,8 +39,26 @@ data_root = "/data"
 keys_root = "/keys"
 zones_root = "/zones"
 
+# HSM backends: PKCS#11 (SoftHSM) + KMIP (Cosmian). Zone names encode the protocol.
+# SoftHSM: demo/scripts/11-hsm-pkcs11.sh → pkcs11
+# Cosmian: demo/scripts/12-hsm-kmip.sh → kmip (compose service `kms`)
+[hsm]
+[[hsm.pkcs11]]
+id = "softhsm"
+module = "/usr/lib/softhsm/libsofthsm2.so"
+token_label = "dwg-demo"
+pin = "1234"
+
+[[hsm.kmip]]
+id = "cosmian"
+endpoint = "kms:5696"
+tls_ca = "/hsm/kmip/ca.crt"
+tls_client_cert = "/hsm/kmip/client.crt"
+tls_client_key = "/hsm/kmip/client.key"
+tls_server_name = "kms"
+
 [[tsig.keys]]
-name = "xfer.example.com."
+name = "xfer.lab."
 algorithm = "hmac-sha512"
 secret_file = "/secrets/xfer.b64"
 
@@ -55,6 +73,8 @@ secret_file = "/secrets/hook.secret"
 events = [
   "rollover.parent_ds_needed",
   "rollover.parent_ds_remove_needed",
+  "rollover.parent_ds_rollback_needed",
+  "rollover.parent_ds_remove_rollback_needed",
   "rollover.blocked",
   "rollover.completed",
 ]
@@ -76,7 +96,7 @@ refresh = "7d"
 budget = 500
 resign_limit = 50
 [templates.listen]
-tsig = ["xfer.example.com."]
+tsig = ["xfer.lab."]
 tsig_required = true
 # Compose lab: allow UPDATE/NOTIFY from the docker network (default UPDATE is loopback-only).
 [templates.acl]
@@ -84,11 +104,11 @@ allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [templates.ingress]
 upstream = "primary:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [templates.egress]
 notify = ["secondary:53"]
-notify_tsig = "xfer.example.com."
+notify_tsig = "xfer.lab."
 # Signer-owned apex TXT: unsigned SOA serial (rewritten on IXFR/AXFR only).
 [[templates.apex_txt]]
 match = "^#Unsigned_Serial:"
@@ -101,18 +121,18 @@ mode = "nsec"
 [templates.signing]
 journal = 32
 [templates.listen]
-tsig = ["xfer.example.com."]
+tsig = ["xfer.lab."]
 [templates.acl]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 tsig_required = true
 [templates.ingress]
 upstream = "primary:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [templates.egress]
 notify = ["secondary:53"]
-notify_tsig = "xfer.example.com."
+notify_tsig = "xfer.lab."
 [[templates.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
@@ -122,7 +142,7 @@ template = "#Unsigned_Serial: {serial}"
 # ---------------------------------------------------------------------------
 
 [[catalogs]]
-name = "catalog.example."
+name = "catalog."
 template = "signed-secondary"
 # No local bootstrap file — AXFR from primary on empty store.
 [catalogs.groups]
@@ -130,22 +150,22 @@ template = "signed-secondary"
 [catalogs.denial]
 mode = "nsec"
 [catalogs.listen]
-tsig = ["xfer.example.com."]
+tsig = ["xfer.lab."]
 tsig_required = true
 [catalogs.ingress]
 upstream = "primary:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [catalogs.egress]
 notify = ["secondary:53"]
-notify_tsig = "xfer.example.com."
+notify_tsig = "xfer.lab."
 
 # ---------------------------------------------------------------------------
 # Static demo zone
 # ---------------------------------------------------------------------------
 
 [[zones]]
-name = "example.com."
+name = "demo."
 # Empty store → AXFR from primary (no local bootstrap required).
 [zones.denial]
 mode = "nsec3"
@@ -162,32 +182,288 @@ publish_mode = "periodic"
 publish_interval = "15m"
 zonemd = "sha384"
 [zones.listen]
-tsig = ["xfer.example.com."]
+tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
 upstream = "primary:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [zones.egress]
 notify = ["secondary:53"]
-notify_tsig = "xfer.example.com."
+notify_tsig = "xfer.lab."
 # Signer-owned apex TXT: unsigned SOA serial (rewritten on IXFR/AXFR only).
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
-# Signer-side DS observer (mirrors what the parent-agent confirms).
+# Parent DS for TLD demo. lives in fake-root zone ".".
 [zones.parent_ds]
-servers = ["primary:53"]
-tsig = "xfer.example.com."
+servers = ["fake-root:53"]
+parent_zone = "."
+tsig = "xfer.lab."
 timeout_ms = 5000
-require_parent_evidence = false
+require_parent_evidence = true
 
-# Opt-in bench zone (~100k owners after bench-00-genzone.sh).
+[zones.dnskey_evidence]
+servers = ["secondary:53"]
+tsig = "xfer.lab."
+
+# Continuous lab rolls: ~2–3 ZSKs (~12s) then a KSK (~40s). Low TTLs + short RRSIGs.
+# parent-agent-fastroll UPDATEs DS in fastroll with --ds-ttl 2.
 [[zones]]
-name = "bench.example."
+name = "child.fastroll."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+ttl = 2
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+20s"
+refresh = "8s"
+resign_interval_secs = 2
+budget = 200
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "5s"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 5
+[zones.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.lab."
+[zones.rollover]
+strategy = "lab_fast"
+zsk_interval_secs = 12
+ksk_interval_secs = 40
+method_zsk = "zsk_pre_publication"
+method_ksk = "ksk_double_ds"
+[zones.rollover.timing]
+ttl_dnskey = 2
+ttl_ds = 2
+propagation_delay = 2
+publish_safety = 1
+signature_validity = 8
+retire_safety = 1
+parent_registration_delay = 0
+# Zone-local hooks so only the fastroll parent-agent sees these events.
+[zones.hooks]
+retries = 2
+[[zones.hooks.endpoints]]
+type = "http"
+url = "http://parent-agent-fastroll:9200/hook"
+timeout_ms = 5000
+secret_file = "/secrets/hook.secret"
+events = [
+  "rollover.parent_ds_needed",
+  "rollover.parent_ds_remove_needed",
+  "rollover.parent_ds_rollback_needed",
+  "rollover.parent_ds_remove_rollback_needed",
+  "rollover.blocked",
+  "rollover.completed",
+]
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "fastroll."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+
+[zones.dnskey_evidence]
+servers = ["secondary:53"]
+tsig = "xfer.lab."
+
+# Manual roll demos: ~30s timing gates; strategy=manual (UI Approve/Next to advance).
+# Parent DS for KSK/CSK TLDs lives in fake-root zone ".".
+
+[[zones]]
+name = "manual-zsk-roll."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+ttl = 10
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+2m"
+refresh = "45s"
+resign_interval_secs = 30
+budget = 200
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "10s"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 30
+[zones.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.lab."
+[zones.rollover]
+strategy = "manual"
+method_zsk = "zsk_pre_publication"
+[zones.rollover.timing]
+ttl_dnskey = 10
+ttl_ds = 10
+propagation_delay = 10
+publish_safety = 10
+signature_validity = 10
+retire_safety = 10
+parent_registration_delay = 0
+[zones.dnskey_evidence]
+servers = ["secondary:53"]
+tsig = "xfer.lab."
+
+[[zones]]
+name = "manual-ksk-roll."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+ttl = 10
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+2m"
+refresh = "45s"
+resign_interval_secs = 30
+budget = 200
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "10s"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 30
+[zones.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.lab."
+[zones.rollover]
+strategy = "manual"
+method_ksk = "ksk_double_ds"
+[zones.rollover.timing]
+ttl_dnskey = 10
+ttl_ds = 10
+propagation_delay = 10
+publish_safety = 10
+signature_validity = 10
+retire_safety = 10
+parent_registration_delay = 0
+[zones.hooks]
+retries = 2
+[[zones.hooks.endpoints]]
+type = "http"
+url = "http://parent-agent-manual-ksk:9200/hook"
+timeout_ms = 5000
+secret_file = "/secrets/hook.secret"
+events = [
+  "rollover.parent_ds_needed",
+  "rollover.parent_ds_remove_needed",
+  "rollover.parent_ds_rollback_needed",
+  "rollover.parent_ds_remove_rollback_needed",
+  "rollover.blocked",
+  "rollover.completed",
+]
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+
+[zones.dnskey_evidence]
+servers = ["secondary:53"]
+tsig = "xfer.lab."
+
+[[zones]]
+name = "manual-csk-roll."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+ttl = 10
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+2m"
+refresh = "45s"
+resign_interval_secs = 30
+budget = 200
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "10s"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 30
+[zones.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.lab."
+[zones.rollover]
+strategy = "manual"
+method_ksk = "csk"
+[zones.rollover.timing]
+ttl_dnskey = 10
+ttl_ds = 10
+propagation_delay = 10
+publish_safety = 10
+signature_validity = 10
+retire_safety = 10
+parent_registration_delay = 0
+[zones.hooks]
+retries = 2
+[[zones.hooks.endpoints]]
+type = "http"
+url = "http://parent-agent-manual-csk:9200/hook"
+timeout_ms = 5000
+secret_file = "/secrets/hook.secret"
+events = [
+  "rollover.parent_ds_needed",
+  "rollover.parent_ds_remove_needed",
+  "rollover.parent_ds_rollback_needed",
+  "rollover.parent_ds_remove_rollback_needed",
+  "rollover.blocked",
+  "rollover.completed",
+]
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+
+[zones.dnskey_evidence]
+servers = ["secondary:53"]
+tsig = "xfer.lab."
+
+# SoftHSM PKCS#11 CSK (alg 13). Keys: 11-hsm-pkcs11.sh → /keys/pkcs11
+[[zones]]
+name = "pkcs11."
 [zones.denial]
 mode = "nsec3"
 opt_out = true
@@ -199,25 +475,85 @@ refresh = "7d"
 budget = 500
 resign_limit = 50
 [zones.listen]
-tsig = ["xfer.example.com."]
+tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
 upstream = "primary:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [zones.egress]
 notify = ["secondary:53"]
-notify_tsig = "xfer.example.com."
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+
+# Cosmian KMIP CSK (alg 13). Keys: 12-hsm-kmip.sh → /keys/kmip
+[[zones]]
+name = "kmip."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+
+# Opt-in bench zone (~100k owners after bench-00-genzone.sh).
+[[zones]]
+name = "bench."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["secondary:53"]
+notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
 
 # Opt-in IXFR pipeline stress zone (large genzone; deep journal for overlap).
 [[zones]]
-name = "ixfrstress.example."
+name = "ixfrstress."
 [zones.denial]
 mode = "nsec3"
 opt_out = true
@@ -231,19 +567,19 @@ refresh = "7d"
 budget = 500
 resign_limit = 50
 [zones.listen]
-tsig = ["xfer.example.com."]
+tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
 upstream = "primary:53"
-upstream_tsig = "xfer.example.com."
+upstream_tsig = "xfer.lab."
 # NOTIFY-driven; keep poll fallback short for stress.
 refresh_secs = 2
 [zones.egress]
 notify = ["secondary:53"]
-notify_tsig = "xfer.example.com."
+notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"

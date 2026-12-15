@@ -17,8 +17,8 @@ cycles_ok=0
 for c in $(seq 1 "$CYCLES"); do
   header "Cycle $c / $CYCLES"
   id="c${c}-$(date +%s)"
-  ddns_owner="rapid-ddns-${id}.bench.example."
-  xfr_owner="rapid-xfr-${id}.bench.example."
+  ddns_owner="rapid-ddns-${id}.bench."
+  xfr_owner="rapid-xfr-${id}.bench."
 
   # Overlap: DDNS to signer and UPDATE on primary nearly together.
   nsupdate_to signer <<EOF &
@@ -73,7 +73,7 @@ import json, sys
 path, cycles, ok, vfail, pfail = sys.argv[1:]
 rep = {
   "bench": "rapid-correctness",
-  "zone": "bench.example.",
+  "zone": "bench.",
   "cycles": int(cycles),
   "cycles_ok": int(ok),
   "verify_fails": int(vfail),

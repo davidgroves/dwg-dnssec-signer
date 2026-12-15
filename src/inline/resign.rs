@@ -218,8 +218,12 @@ fn nsec3_hash_for_owner(zone: &InlineZone, owner: &str) -> Result<[u8; 20]> {
 
 /// Budgeted sweep that resigns RRsets whose RRSIG key tags/algs do not match
 /// the current [`SigningPlan`] signer set (rollover key-set handoff).
+///
+/// Uses the same inception/expiration offsets as [`resign_shard`] so lab zones
+/// with short `signing.expiration` keep short RRSIGs during keyset handoff.
 pub fn resign_shard_for_keyset(
     zone: &mut InlineZone,
+    policy: &ResignPolicy,
     cursor: &mut Option<(SortKey, RrType)>,
     examine_budget: usize,
     resign_limit: usize,
@@ -230,9 +234,7 @@ pub fn resign_shard_for_keyset(
     if examine_budget == 0 {
         return Ok((None, KeysetSweepStats::default()));
     }
-    // Keep signature validity window coherent with wall clock.
-    zone.cfg.inception = now.saturating_sub(3600) as u32;
-    zone.cfg.expiration = (now + 14 * 86400) as u32;
+    refresh_signing_clock(zone, now, policy);
 
     let mut stats = KeysetSweepStats::default();
     let mut to_resign: Vec<(SortKey, RrType)> = Vec::new();

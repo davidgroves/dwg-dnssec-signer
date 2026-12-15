@@ -34,6 +34,8 @@ const META_SOA: &[u8] = b"soa_serial";
 const META_UNSIGNED_SOA: &[u8] = b"unsigned_soa_serial";
 const META_PUBLISHED_SOA: &[u8] = b"published_soa";
 const META_JOURNAL_CAP: &[u8] = b"journal_cap";
+const META_BLOCKED: &[u8] = b"publish_blocked";
+const META_FROZEN: &[u8] = b"publish_frozen";
 
 /// Staging overlay for an open write batch.
 #[derive(Default)]
@@ -1223,6 +1225,14 @@ impl ZoneStore for RedbStore {
         Ok(())
     }
 
+    fn load_publish_gates(&self) -> Result<(bool, bool)> {
+        RedbStore::load_publish_gates(self)
+    }
+
+    fn save_publish_gates(&mut self, blocked: bool, frozen: bool) -> Result<()> {
+        RedbStore::save_publish_gates(self, blocked, frozen)
+    }
+
     fn as_redb(&self) -> Option<&RedbStore> {
         Some(self)
     }
@@ -1665,6 +1675,33 @@ impl RedbStore {
             }
             None => Ok(None),
         }
+    }
+
+    fn db_meta_flag(&self, key: &[u8]) -> Result<bool> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_META)?;
+        match table.get(key)? {
+            Some(v) => Ok(!v.value().is_empty() && v.value()[0] != 0),
+            None => Ok(false),
+        }
+    }
+
+    pub fn load_publish_gates(&self) -> Result<(bool, bool)> {
+        Ok((
+            self.db_meta_flag(META_BLOCKED)?,
+            self.db_meta_flag(META_FROZEN)?,
+        ))
+    }
+
+    pub fn save_publish_gates(&self, blocked: bool, frozen: bool) -> Result<()> {
+        let txn = self.db.begin_write()?;
+        {
+            let mut meta = txn.open_table(T_META)?;
+            meta.insert(META_BLOCKED, [u8::from(blocked)].as_slice())?;
+            meta.insert(META_FROZEN, [u8::from(frozen)].as_slice())?;
+        }
+        txn.commit()?;
+        Ok(())
     }
 
     pub fn for_each_published_data(

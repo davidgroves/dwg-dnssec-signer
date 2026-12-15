@@ -497,6 +497,12 @@ impl MtlMlDsa44Key {
         })
     }
 
+    pub fn from_pkcs8(der: &[u8], flags: u16, public_key: &[u8]) -> Result<Self> {
+        Ok(Self {
+            inner: MlDsa44Key::from_pkcs8_alg(der, flags, public_key, ALG)?,
+        })
+    }
+
     pub fn generate(flags: u16) -> Result<(Self, [u8; 32])> {
         let (inner, seed) = MlDsa44Key::generate_alg(flags, ALG)?;
         Ok((Self { inner }, seed))

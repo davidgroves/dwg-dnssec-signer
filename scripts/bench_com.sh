@@ -97,8 +97,13 @@ SKIP_VERIFY="${SKIP_VERIFY:-0}"
 SAMPLE_COUNT="${SAMPLE_COUNT:-64}"
 if [[ "$SKIP_VERIFY" != "1" ]]; then
   echo "==> in-tree verify --publication (8 GiB RSS)"
-  ANCHOR=$(echo "$RUN"/keys/Kcom.+*.key)
-  [[ -f "$ANCHOR" ]] || unverified "missing trust-anchor key in $RUN/keys"
+  # BIND key filenames are K{owner}+{alg}+{tag}.key (no trailing dot on owner).
+  shopt -s nullglob
+  anchors=("$RUN"/keys/Kcom+*.key)
+  shopt -u nullglob
+  [[ ${#anchors[@]} -eq 1 && -f "${anchors[0]}" ]] ||
+    unverified "missing trust-anchor key in $RUN/keys"
+  ANCHOR="${anchors[0]}"
   VERIFY_ARGS=(
     python3 "$ROOT/scripts/measure_rss.py" --limit-gib 8 --report "$RUN/verify_measurement.log"
     "$BIN" verify

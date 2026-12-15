@@ -234,6 +234,7 @@ pub fn member_to_resolved_zone_with_props(
         nsec3_opt_out: tpl.nsec3_opt_out,
         nsec3_iterations: tpl.nsec3_iterations,
         nsec3_salt: tpl.nsec3_salt.clone(),
+        nsec_ttl: tpl.nsec_ttl,
         journal: tpl.journal,
         inception_offset_secs: tpl.inception_offset_secs,
         expiration_offset_secs: tpl.expiration_offset_secs,
@@ -262,7 +263,14 @@ pub fn member_to_resolved_zone_with_props(
         hooks: None,
         review: None,
         parent_ds: None,
+        // Catalog members have no per-member TOML; keep DNSKEY evidence off
+        // unless/until templates grow a dnskey_evidence section.
+        dnskey_evidence: crate::inline::dnskey_evidence::DnskeyEvidenceConfig {
+            require_dnskey_evidence: false,
+            ..Default::default()
+        },
         apex_txt: tpl.apex_txt.clone(),
+        rollover_strategy: tpl.rollover_strategy.clone(),
     })
 }
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Watched CSK parent-DS roll against the lab parent zone (com.).
-# Requires: compose up (primary, signer, parent-agent), bootstrap keys/DS.
+# Watched CSK parent-DS roll for TLD demo. (DS in fake-root zone ".").
+# Requires: compose up (primary, fake-root, signer, parent-agent), bootstrap keys/DS.
+#
+# Signer [zones.parent_ds] uses servers=["fake-root:53"] with require_parent_evidence.
 #
 # Timing uses compressed gates (~10–30s) so the lab is watchable.
 set -euo pipefail
@@ -10,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 
 need_secret
-ZONE="example.com."
+ZONE="demo."
 TOKEN="$(tr -d '\n' <"$DEMO_ROOT/secrets/control.token")"
 
 ctl() {
@@ -109,8 +111,8 @@ echo "==> Final status"
 ctl rollover-status "$ZONE"
 final="$(phase_of || true)"
 echo
-echo "Parent DS RRset (AXFR com. at primary — dig example.com DS hits the child zone):"
-dig_at primary com. AXFR +tcp 2>/dev/null | grep -E '[[:space:]]DS[[:space:]]' || true
+echo "Parent DS RRset (DS for demo. at fake-root):"
+dig_at fake-root demo. DS +tcp 2>/dev/null || true
 echo
 if [[ "$final" != "done" ]]; then
   echo "ERROR: expected phase=done, got phase=${final:-unknown}" >&2

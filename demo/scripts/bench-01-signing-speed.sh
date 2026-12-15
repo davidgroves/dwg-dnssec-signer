@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove signing speed on bench.example: forced AXFR rebuild + DDNS update latency.
+# Prove signing speed on bench: forced AXFR rebuild + DDNS update latency.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/bench-lib.sh"
@@ -42,7 +42,7 @@ header "DDNS UPDATE latency (50 single-RR updates to signer)"
 LAT_FILE="$BENCH_RUN/update_latencies_ms.txt"
 : >"$LAT_FILE"
 for i in $(seq 1 50); do
-  owner="speed-${i}.bench.example."
+  owner="speed-${i}.bench."
   start="$(date +%s%N)"
   nsupdate_to signer <<EOF
 zone ${BENCH_ZONE}
@@ -85,7 +85,7 @@ import json, sys
 path, axfr_ms, axfr_ok, p50, p99, mean, pp50, pp99 = sys.argv[1:9]
 rep = {
     "bench": "signing-speed",
-    "zone": "bench.example.",
+    "zone": "bench.",
     "force_axfr_wall_ms": int(axfr_ms),
     "force_axfr_ok": axfr_ok.lower() == "true",
     "update_samples": 50,

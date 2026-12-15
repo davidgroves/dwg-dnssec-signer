@@ -13,6 +13,7 @@ COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY benches ./benches
 COPY examples ./examples
+COPY ui/dist ./ui/dist
 
 ARG DWG_DNSSEC_SIGNER_VERSION=0.0.0+demo
 ENV DWG_DNSSEC_SIGNER_VERSION=${DWG_DNSSEC_SIGNER_VERSION}

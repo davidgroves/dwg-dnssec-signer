@@ -13,7 +13,7 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 
 SECRET_FILE="$DEMO_ROOT/secrets/xfer.b64"
-TSIG_NAME="xfer.example.com."
+TSIG_NAME="xfer.lab."
 
 need_secret() {
   if [[ ! -f "$SECRET_FILE" ]]; then

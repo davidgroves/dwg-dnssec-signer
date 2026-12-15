@@ -4,25 +4,32 @@ use crate::crypto::Algorithm;
 use crate::crypto::rollover::{
     StartRolloverOpts, TimingPolicy,
 };
-use crate::inline::keys::ApexDnssecPolicy;
 use crate::inline::observe::{self, get_log_level, set_log_level, LogLevel};
 use crate::inline::reload::{reload_from_context, ReloadContext};
 use crate::inline::rollover_api::{
-    ds_suggest_payload, list_keys, parse_ack, parse_method, rollover_abort, rollover_ack,
-    rollover_advance, rollover_start, zone_reload_keys,
+    ds_suggest_payload, list_keys, mint_zone_key, parse_ack, parse_method, rollover_abort,
+    rollover_ack, rollover_advance, rollover_reconcile, rollover_rollback, rollover_safe_abort,
+    rollover_start, strategy_clear_override, strategy_set_override, strategy_view,
+    zone_reload_keys,
 };
-use crate::inline::serve::{lock_state, lock_zone, RefreshRequest, ServeState, ZoneRole};
+use crate::crypto::rollover::{load_roll_state, RolloverStrategyPatch};
+use crate::crypto::keyfile::parse_private_file;
+use crate::inline::serve::{
+    lock_state, lock_zone, CatalogRuntime, RefreshRequest, ServeState, ZoneRole, ZoneRuntime,
+};
 use crate::inline::state::InlineZone;
 use crate::mem::current_rss;
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use super::types::{
-    KeysReloadResponse, LogLevelResponse, MetricsSnapshot, NotifyResponse, PublishResponse,
-    RefreshQueued, ReloadResponse, ReloadSkipped, ResignToggleResponse, RolloverAckBody,
-    RolloverAdvanceBody, RolloverStartBody, ShutdownBody, ShutdownResponse, StatusResponse,
-    ZoneMetricSnap, ZoneSummary,
+    KeysMintBody, KeysReloadResponse, LogLevelResponse, MetricsSnapshot, NotifyResponse,
+    PublishResponse, RefreshQueued, ReloadResponse, ReloadSkipped, ResignToggleResponse,
+    ReviewDecisionResponse, ReviewSummary, RolloverAckBody, RolloverAdvanceBody,
+    RolloverStartBody, RolloverStrategyPutBody, ShutdownBody, ShutdownResponse, StatusResponse,
+    ZoneGateResponse, ZoneKeySummary, ZoneMetricSnap, ZoneSummary,
 };
 
 pub fn normalize_apex(apex: &str) -> String {
@@ -52,25 +59,51 @@ pub fn status(state: &Arc<Mutex<ServeState>>, listen: &str) -> StatusResponse {
 }
 
 pub fn list_zones(state: &Arc<Mutex<ServeState>>) -> Vec<ZoneSummary> {
-    let arcs: Vec<_> = {
+    let (arcs, catalogs) = {
         let st = lock_state(state);
-        st.zones.values().map(Arc::clone).collect()
+        (
+            st.zones.values().map(Arc::clone).collect::<Vec<_>>(),
+            st.catalogs.clone(),
+        )
     };
-    arcs.iter().map(|z| zone_summary(&lock_zone(z))).collect()
+    arcs.iter()
+        .map(|z| zone_summary(&lock_zone(z), &catalogs))
+        .collect()
 }
 
 pub fn get_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Option<ZoneSummary> {
     let apex = normalize_apex(apex);
-    let arc = {
+    let (arc, catalogs) = {
         let st = lock_state(state);
-        st.zone_arc(&apex)
-    }?;
+        (st.zone_arc(&apex), st.catalogs.clone())
+    };
+    let arc = arc?;
     let rt = lock_zone(&arc);
-    Some(zone_summary(&rt))
+    Some(zone_summary(&rt, &catalogs))
 }
 
-fn zone_summary(rt: &crate::inline::serve::ZoneRuntime) -> ZoneSummary {
+fn zone_summary(rt: &ZoneRuntime, catalogs: &BTreeMap<String, CatalogRuntime>) -> ZoneSummary {
     let resign_enabled = rt.resign.enabled;
+    let (roll_phase, roll_method, roll_strategy, strategy_overridden) = roll_summary(rt);
+    let (membership, catalog, template, settings_source) = membership_and_settings(rt, catalogs);
+    let periodic = rt.publish.is_periodic();
+    let interval = rt.publish.interval_secs;
+    let (dirty_for_secs, next_publish_secs) = if rt.pending.dirty {
+        let dirty_for = rt
+            .pending
+            .dirty_since
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(0);
+        // No countdown while blocked/frozen — auto publish will not fire.
+        let next = if periodic && !rt.blocked && !rt.frozen {
+            Some(interval.saturating_sub(dirty_for))
+        } else {
+            None
+        };
+        (Some(dirty_for), next)
+    } else {
+        (None, None)
+    };
     ZoneSummary {
         apex: rt.apex().to_string(),
         role: match &rt.role {
@@ -80,13 +113,262 @@ fn zone_summary(rt: &crate::inline::serve::ZoneRuntime) -> ZoneSummary {
         },
         published_serial: rt.published_serial(),
         working_serial: rt.zone.soa_serial(),
+        unsigned_serial: rt.zone.unsigned_soa_serial(),
         dirty: rt.pending.dirty,
+        publish_mode: if periodic {
+            "periodic".into()
+        } else {
+            "stream".into()
+        },
+        publish_interval_secs: if periodic { interval } else { 0 },
+        dirty_for_secs,
+        next_publish_secs,
         has_upstream: rt.has_upstream(),
+        primaries: rt.upstreams.iter().map(|u| u.addr.clone()).collect(),
         notify_peers: rt.notify_peers.len(),
         journal_depth: rt.serve_journal_len(),
         resign_enabled,
         resign_paused: !resign_enabled,
+        blocked: rt.blocked,
+        frozen: rt.frozen,
+        membership,
+        catalog,
+        template,
+        settings_source,
+        key_dir: rt.key_dir.display().to_string(),
+        keys: zone_keys(rt),
+        roll_phase,
+        roll_method,
+        roll_strategy,
+        strategy_overridden,
+        review_pending: rt.pending_review.is_some(),
     }
+}
+
+/// (phase, method, effective strategy name, overridden) from live state / sidecars.
+fn roll_summary(rt: &ZoneRuntime) -> (Option<String>, Option<String>, Option<String>, bool) {
+    if rt.key_dir.as_os_str().is_empty() {
+        return (None, None, Some(rt.configured_strategy.display_name()), false);
+    }
+    rt.with_live(|| {
+        let roll = load_roll_state(&rt.key_dir).ok().flatten();
+        let (strategy, overridden) = match strategy_view(&rt.configured_strategy, &rt.key_dir) {
+            Ok(v) => (v.effective.display_name(), v.overridden),
+            Err(_) => (rt.configured_strategy.display_name(), false),
+        };
+        let active = roll.as_ref().filter(|r| !r.phase.is_terminal());
+        (
+            active.map(|r| r.phase.as_str().to_string()),
+            active.map(|r| r.method.as_str().to_string()),
+            Some(strategy),
+            overridden,
+        )
+    })
+}
+
+fn membership_and_settings(
+    rt: &ZoneRuntime,
+    catalogs: &BTreeMap<String, CatalogRuntime>,
+) -> (String, Option<String>, Option<String>, String) {
+    match &rt.role {
+        ZoneRole::Static => (
+            "config".into(),
+            None,
+            None,
+            "config".into(),
+        ),
+        ZoneRole::Catalog => (
+            "config".into(),
+            Some(rt.apex().to_string()),
+            None,
+            "config".into(),
+        ),
+        ZoneRole::CatalogMember { catalog } => {
+            let info = catalogs
+                .get(catalog)
+                .and_then(|c| c.members.get(rt.apex()));
+            let template = info.map(|i| i.template.clone());
+            let settings_source = if info.map(|i| i.props_fingerprint != 0).unwrap_or(false) {
+                "template_with_catalog_props".into()
+            } else {
+                "template".into()
+            };
+            (
+                "catalog".into(),
+                Some(catalog.clone()),
+                template,
+                settings_source,
+            )
+        }
+    }
+}
+
+fn zone_keys(rt: &ZoneRuntime) -> Vec<ZoneKeySummary> {
+    // Match rollover heuristic: with no dedicated ZSK, SEP keys are CSKs
+    // (single-key or CSK roll). SEP + ZSK ⇒ classic KSK/ZSK split.
+    let has_zsk = rt.zone.keys.iter().any(|k| {
+        let revoked = k.flags & 0x80 != 0;
+        let sep = k.flags & 0x01 != 0;
+        !revoked && !sep
+    });
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    rt.zone
+        .keys
+        .iter()
+        .map(|k| {
+            let (storage, hsm_server) = key_storage(&k.private_file);
+            let role = key_role_label(k.flags, has_zsk);
+            let state =
+                crate::crypto::rollover::infer_key_effective_state(k, now).as_str();
+            ZoneKeySummary {
+                key_tag: k.key_tag,
+                algorithm: k.algorithm.number(),
+                algorithm_name: k.algorithm.mnemonic().to_string(),
+                flags: k.flags,
+                role,
+                state: state.to_string(),
+                publish: k.publish,
+                activate: k.activate,
+                inactive: k.inactive,
+                delete: k.delete,
+                storage,
+                hsm_server,
+                key_file: k.key_file.display().to_string(),
+            }
+        })
+        .collect()
+}
+
+fn key_role_label(flags: u16, has_zsk: bool) -> String {
+    let revoked = flags & 0x80 != 0;
+    let sep = flags & 0x01 != 0;
+    let base = if !sep {
+        "zsk"
+    } else if has_zsk {
+        "ksk"
+    } else {
+        "csk"
+    };
+    if revoked {
+        format!("revoked_{base}")
+    } else {
+        base.into()
+    }
+}
+
+fn key_storage(private_path: &std::path::Path) -> (String, Option<String>) {
+    let Ok(txt) = std::fs::read_to_string(private_path) else {
+        return ("unknown".into(), None);
+    };
+    let Ok(fields) = parse_private_file(&txt) else {
+        return ("unknown".into(), None);
+    };
+    match fields
+        .get("Engine")
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("pkcs11") => (
+            "pkcs11".into(),
+            fields.get("Server").cloned(),
+        ),
+        Some("kmip") => ("kmip".into(), fields.get("Server").cloned()),
+        Some("pkcs8") => ("pkcs8".into(), None),
+        Some(_) => ("unknown".into(), fields.get("Server").cloned()),
+        None => ("disk".into(), None),
+    }
+}
+
+pub fn set_blocked(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    blocked: bool,
+) -> Result<ZoneGateResponse> {
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let egress = {
+        let mut rt = lock_zone(&arc);
+        rt.blocked = blocked;
+        let _ = rt.persist_publish_gates();
+        if !blocked {
+            // Unblock: publish if dirty and due (unless still frozen), then NOTIFY.
+            let mut plan = crate::inline::serve::EgressPlan::none();
+            if !rt.frozen && rt.publish.is_periodic() && rt.pending.dirty {
+                let interval = std::time::Duration::from_secs(rt.publish.interval_secs.max(1));
+                if rt.pending.publish_due(interval) {
+                    if let Ok((true, eg)) = rt.publish_now() {
+                        plan = eg;
+                    }
+                }
+            }
+            if plan.is_empty() && !rt.frozen {
+                plan = rt.notify_plan();
+            }
+            plan
+        } else {
+            crate::inline::serve::EgressPlan::none()
+        }
+    };
+    egress.execute();
+    observe::emit_lifecycle(
+        if blocked {
+            "zone.block"
+        } else {
+            "zone.unblock"
+        },
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    let (blocked, frozen) = {
+        let rt = lock_zone(&arc);
+        (rt.blocked, rt.frozen)
+    };
+    Ok(ZoneGateResponse {
+        apex,
+        blocked,
+        frozen,
+    })
+}
+
+pub fn set_frozen(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    frozen: bool,
+) -> Result<ZoneGateResponse> {
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    {
+        let mut rt = lock_zone(&arc);
+        rt.frozen = frozen;
+        let _ = rt.persist_publish_gates();
+        // Unfreeze: do not auto-publish; timer / manual publish decides.
+    }
+    observe::emit_lifecycle(
+        if frozen {
+            "zone.freeze"
+        } else {
+            "zone.unfreeze"
+        },
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    let (blocked, frozen) = {
+        let rt = lock_zone(&arc);
+        (rt.blocked, rt.frozen)
+    };
+    Ok(ZoneGateResponse {
+        apex,
+        blocked,
+        frozen,
+    })
 }
 
 pub fn set_resign_enabled(
@@ -291,8 +573,9 @@ pub fn notify_now(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<NotifyRe
     };
     let (peers, plan) = {
         let rt = lock_zone(&arc);
-        (rt.notify_peers.len(), rt.notify_plan())
+        (rt.notify_peers.len(), rt.notify_plan_manual())
     };
+    let sent = !plan.is_empty();
     plan.execute();
     observe::emit_lifecycle(
         "notify.out",
@@ -300,12 +583,10 @@ pub fn notify_now(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<NotifyRe
             ("zone", serde_json::json!(apex)),
             ("peers", serde_json::json!(peers)),
             ("source", serde_json::json!("control")),
+            ("sent", serde_json::json!(sent)),
         ],
     );
-    Ok(NotifyResponse {
-        sent: peers > 0,
-        peers,
-    })
+    Ok(NotifyResponse { sent, peers })
 }
 
 pub fn publish_now(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<PublishResponse> {
@@ -315,7 +596,7 @@ pub fn publish_now(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<Publish
     };
     let (published, egress) = {
         let mut rt = lock_zone(&arc);
-        rt.publish_now()?
+        rt.publish_now_manual()?
     };
     egress.execute();
     Ok(PublishResponse { published })
@@ -373,8 +654,9 @@ fn now_unix() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
-fn timing_from_body(body: &RolloverStartBody) -> TimingPolicy {
-    let mut t = TimingPolicy::default();
+/// Overlay request timing fields onto the zone strategy baseline (or defaults).
+fn timing_from_body(body: &RolloverStartBody, base: TimingPolicy) -> TimingPolicy {
+    let mut t = base;
     if let Some(v) = body.timing_ttl_dnskey {
         t.ttl_dnskey = v;
     }
@@ -411,7 +693,8 @@ pub fn keys_reload(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<KeysRel
         bail!("no_key_dir");
     }
     let key_dir = rt.key_dir.clone();
-    let status = zone_reload_keys(&mut rt.zone, &key_dir, now, ApexDnssecPolicy::default())?;
+    let policy = rt.apex_dnssec_policy();
+    let status = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
     let phase = status.roll.as_ref().map(|r| r.phase.clone());
     observe::emit_lifecycle(
         "zone.keys_reload",
@@ -429,19 +712,241 @@ pub fn keys_reload(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<KeysRel
     })
 }
 
+/// Min seconds between automatic parent-DS / DNSKEY probes (SSE / status polls).
+const PARENT_EVIDENCE_PROBE_MIN_SECS: i64 = 5;
+const DNSKEY_EVIDENCE_PROBE_MIN_SECS: i64 = 5;
+
+struct CachedParentEvidence {
+    probed_at: i64,
+    ack_kind: String,
+    report: crate::crypto::rollover::ParentEvidenceReport,
+}
+
+struct CachedDnskeyEvidence {
+    probed_at: i64,
+    phase: String,
+    tags: Vec<u16>,
+    report: crate::crypto::rollover::DnskeyEvidenceReport,
+}
+
+fn parent_evidence_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, CachedParentEvidence>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, CachedParentEvidence>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn dnskey_evidence_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, CachedDnskeyEvidence>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, CachedDnskeyEvidence>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn refresh_evidence_countdown(
+    report: &crate::crypto::rollover::ParentEvidenceReport,
+    now: i64,
+) -> crate::crypto::rollover::ParentEvidenceReport {
+    use crate::crypto::rollover::ParentEvidenceReport;
+    if !report.content_ok {
+        return report.clone();
+    }
+    let (Some(ttl_ds), Some(seen_at)) = (report.ttl_ds, report.seen_at) else {
+        return report.clone();
+    };
+    let eligible_at = seen_at.saturating_add(i64::from(ttl_ds));
+    if now < eligible_at {
+        ParentEvidenceReport::pending_ttl(now, ttl_ds, seen_at)
+    } else {
+        ParentEvidenceReport::passed(now, ttl_ds, seen_at)
+    }
+}
+
 /// Project key + roll status for a zone (reads key_dir + in-memory keys after optional freshness).
+///
+/// When `force_refresh_ds` / `force_refresh_dnskey` is true, bypass the matching probe throttle.
 pub fn rollover_get(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<serde_json::Value> {
+    rollover_get_opts(state, apex, false, false)
+}
+
+pub fn rollover_get_opts(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    force_refresh_ds: bool,
+    force_refresh_dnskey: bool,
+) -> Result<serde_json::Value> {
     let apex = normalize_apex(apex);
     let now = now_unix();
     let Some(arc) = zone_arc(state, &apex) else {
         bail!("zone_not_found");
     };
-    let rt = lock_zone(&arc);
-    if rt.key_dir.as_os_str().is_empty() {
-        bail!("no_key_dir");
+    let (key_dir, parent_ds, dnskey_evidence) = {
+        let rt = lock_zone(&arc);
+        if rt.key_dir.as_os_str().is_empty() {
+            bail!("no_key_dir");
+        }
+        (
+            rt.key_dir.clone(),
+            rt.parent_ds.clone(),
+            rt.dnskey_evidence.clone(),
+        )
+    };
+    let mut status = {
+        let rt = lock_zone(&arc);
+        rt.with_live(|| list_keys(&apex, &key_dir, now))?
+    };
+    // Attach live parent DS evidence when waiting on parent and evidence is required.
+    // Must run under `with_live` so roll state (and TTL soak timestamps) are visible.
+    if let Some(ref mut roll) = status.roll {
+        if let Some(ref mut wop) = roll.waiting_on_parent {
+            if let Some(ref cfg) = parent_ds {
+                if cfg.require_parent_evidence {
+                    let kind = crate::crypto::rollover::AckKind::parse(&wop.ack_kind)
+                        .unwrap_or(crate::crypto::rollover::AckKind::ParentDsSeen);
+                    let ack_kind = wop.ack_kind.clone();
+                    let tsig = {
+                        let st = lock_state(state);
+                        cfg.resolve_tsig(&st.tsig).ok().flatten()
+                    };
+                    let cached = (!force_refresh_ds)
+                        .then(|| {
+                            parent_evidence_cache().lock().ok().and_then(|c| {
+                                c.get(&apex).and_then(|e| {
+                                    if e.ack_kind == ack_kind
+                                        && now.saturating_sub(e.probed_at)
+                                            < PARENT_EVIDENCE_PROBE_MIN_SECS
+                                    {
+                                        Some(e.report.clone())
+                                    } else {
+                                        None
+                                    }
+                                })
+                            })
+                        })
+                        .flatten();
+                    let report = if let Some(cached) = cached {
+                        refresh_evidence_countdown(&cached, now)
+                    } else {
+                        let rt = lock_zone(&arc);
+                        let report = rt.with_live(|| {
+                            crate::inline::parent_ds::evaluate_parent_evidence(
+                                cfg,
+                                &apex,
+                                kind,
+                                &key_dir,
+                                tsig.as_ref(),
+                            )
+                        });
+                        if let Ok(mut cache) = parent_evidence_cache().lock() {
+                            cache.insert(
+                                apex.clone(),
+                                CachedParentEvidence {
+                                    probed_at: now,
+                                    ack_kind,
+                                    report: report.clone(),
+                                },
+                            );
+                        }
+                        report
+                    };
+                    if !report.ok {
+                        // Surface in advance_blocked_reason for older UI clients.
+                        roll.advance_blocked_reason = Some(report.display_message());
+                    } else {
+                        // Clear stale fail text once evidence is ready.
+                        if roll
+                            .advance_blocked_reason
+                            .as_deref()
+                            .is_some_and(|s| s.starts_with("DS parent checks"))
+                        {
+                            roll.advance_blocked_reason = None;
+                        }
+                    }
+                    wop.evidence = Some(report);
+                }
+            }
+        }
+
+        // Live DNSKEY evidence for publish phases (in addition to ipublish timer).
+        if dnskey_evidence.require_dnskey_evidence
+            && crate::inline::dnskey_evidence::phase_needs_dnskey_evidence(&roll.phase)
+        {
+            let phase = roll.phase.clone();
+            let tags = roll.new_key_tags.clone();
+            let tsig = {
+                let st = lock_state(state);
+                dnskey_evidence.resolve_tsig(&st.tsig).ok().flatten()
+            };
+            let cached = (!force_refresh_dnskey)
+                .then(|| {
+                    dnskey_evidence_cache().lock().ok().and_then(|c| {
+                        c.get(&apex).and_then(|e| {
+                            if e.phase == phase
+                                && e.tags == tags
+                                && now.saturating_sub(e.probed_at) < DNSKEY_EVIDENCE_PROBE_MIN_SECS
+                            {
+                                Some(e.report.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                })
+                .flatten();
+            let report = if let Some(cached) = cached {
+                cached
+            } else {
+                let report = crate::inline::dnskey_evidence::evaluate_dnskey_evidence(
+                    &dnskey_evidence,
+                    &apex,
+                    &tags,
+                    tsig.as_ref(),
+                );
+                if let Ok(mut cache) = dnskey_evidence_cache().lock() {
+                    cache.insert(
+                        apex.clone(),
+                        CachedDnskeyEvidence {
+                            probed_at: now,
+                            phase,
+                            tags,
+                            report: report.clone(),
+                        },
+                    );
+                }
+                report
+            };
+            if !report.content_ok {
+                // Timer/resign may already be clear; still block until DNSKEY is live.
+                roll.can_advance = false;
+                roll.advance_blocked_reason = Some(report.display_message());
+            }
+            roll.dnskey_evidence = Some(report);
+        }
     }
-    let status = list_keys(&apex, &rt.key_dir, now)?;
     Ok(serde_json::to_value(status)?)
+}
+
+/// Active (non-terminal) rolls across all zones — payload for `GET /v1/rollover/stream`.
+pub fn rollover_active_index(state: &Arc<Mutex<ServeState>>) -> serde_json::Value {
+    let zones: Vec<serde_json::Value> = list_zones(state)
+        .into_iter()
+        .filter(|z| z.roll_phase.is_some())
+        .map(|z| {
+            serde_json::json!({
+                "apex": z.apex,
+                "roll_phase": z.roll_phase,
+                "roll_method": z.roll_method,
+                "roll_strategy": z.roll_strategy,
+                "strategy_overridden": z.strategy_overridden,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "ts": now_unix(),
+        "zones": zones,
+    })
 }
 
 pub fn rollover_start_zone(
@@ -459,13 +964,18 @@ pub fn rollover_start_zone(
         bail!("no_key_dir");
     }
     let key_dir = rt.key_dir.clone();
-    let method = match body.method.as_deref() {
-        None => None,
-        Some(s) => Some(
-            parse_method(s).with_context(|| format!("unknown method {s}"))?,
-        ),
-    };
-    let timing = timing_from_body(&body);
+    let strategy = rt.effective_strategy();
+    if body.method.trim().is_empty() {
+        bail!("method is required (pick an explicit rollover method)");
+    }
+    let method = Some(
+        parse_method(&body.method).with_context(|| format!("unknown method {}", body.method))?,
+    );
+    // Use zone strategy timing (demo/manual short waits); body fields override.
+    let timing = timing_from_body(
+        &body,
+        strategy.timing.clone().unwrap_or_default(),
+    );
     let successor = body.successor.map(PathBuf::from);
     let algorithm = body
         .algorithm
@@ -479,10 +989,14 @@ pub fn rollover_start_zone(
         algorithm,
         timing: Some(timing),
         algorithm_csk: true,
+        purge_deleted_keys: Some(strategy.purge_deleted_keys),
+        prefer_method_zsk: strategy.method_zsk,
+        prefer_method_ksk: strategy.method_ksk,
     };
     let hooks = rt.hooks.clone();
-    let roll = rollover_start(&apex, &key_dir, now, opts, hooks.as_ref())?;
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, ApexDnssecPolicy::default())?;
+    let roll = rt.with_live(|| rollover_start(&apex, &key_dir, now, opts, hooks.as_ref()))?;
+    let policy = rt.apex_dnssec_policy();
+    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
     observe::emit_lifecycle(
         "zone.rollover_start",
         &[
@@ -507,12 +1021,43 @@ pub fn rollover_advance_zone(
     let Some(arc) = zone_arc(state, &apex) else {
         bail!("zone_not_found");
     };
-    let mut rt = lock_zone(&arc);
-    if rt.key_dir.as_os_str().is_empty() {
-        bail!("no_key_dir");
+    let (key_dir, hooks, dnskey_evidence) = {
+        let rt = lock_zone(&arc);
+        if rt.key_dir.as_os_str().is_empty() {
+            bail!("no_key_dir");
+        }
+        if rt.pending_candidate.is_some() {
+            bail!("candidate_pending: commit or discard the proposed candidate first");
+        }
+        (
+            rt.key_dir.clone(),
+            rt.hooks.clone(),
+            rt.dnskey_evidence.clone(),
+        )
+    };
+    if jfdi_reason.is_none() && dnskey_evidence.require_dnskey_evidence {
+        let phase_tags = {
+            let rt = lock_zone(&arc);
+            rt.with_live(|| -> Result<Option<(String, Vec<u16>)>> {
+                let roll = crate::crypto::rollover::load_roll_state(&key_dir)?;
+                Ok(roll.map(|r| (r.phase.as_str().to_owned(), r.new_key_tags.clone())))
+            })?
+        };
+        if let Some((phase, tags)) = phase_tags {
+            let tsig = {
+                let st = lock_state(state);
+                dnskey_evidence.resolve_tsig(&st.tsig)?
+            };
+            crate::inline::dnskey_evidence::require_for_advance(
+                &dnskey_evidence,
+                &apex,
+                &phase,
+                &tags,
+                tsig.as_ref(),
+            )?;
+        }
     }
-    let key_dir = rt.key_dir.clone();
-    let hooks = rt.hooks.clone();
+    let mut rt = lock_zone(&arc);
     if let Some(ref reason) = jfdi_reason {
         observe::emit_lifecycle(
             "rollover.jfdi",
@@ -524,14 +1069,20 @@ pub fn rollover_advance_zone(
         );
         eprintln!("*** JFDI *** control advance for zone {apex}: {reason}");
     }
-    let roll = rollover_advance(
-        &key_dir,
-        now,
-        body.resign_percent,
-        hooks.as_ref(),
-        jfdi_reason.as_deref(),
-    )?;
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, ApexDnssecPolicy::default())?;
+    let roll = rt.with_live(|| {
+        rollover_advance(
+            &key_dir,
+            now,
+            body.resign_percent,
+            hooks.as_ref(),
+            jfdi_reason.as_deref(),
+        )
+    })?;
+    if let Ok(mut cache) = dnskey_evidence_cache().lock() {
+        cache.remove(&apex);
+    }
+    let policy = rt.apex_dnssec_policy();
+    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
     observe::emit_lifecycle(
         "zone.rollover_advance",
         &[
@@ -542,6 +1093,191 @@ pub fn rollover_advance_zone(
         ],
     );
     Ok(serde_json::to_value(roll)?)
+}
+
+/// Propose the next roll step into a reviewable candidate (no key-file writes).
+pub fn rollover_propose_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: RolloverAdvanceBody,
+    jfdi_reason: Option<String>,
+) -> Result<serde_json::Value> {
+    use crate::inline::candidate::build_roll_candidate;
+    use crate::inline::config::PublishMode;
+
+    let apex = normalize_apex(apex);
+    let now = now_unix();
+    let memory_limited = {
+        let st = lock_state(state);
+        st.memory_limit.is_some()
+    };
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let mut rt = lock_zone(&arc);
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    if !matches!(rt.publish.mode, PublishMode::Periodic) {
+        bail!("candidate_requires_periodic_publish");
+    }
+    if rt.pending_candidate.is_some() {
+        bail!("candidate_already_pending");
+    }
+    let key_dir = rt.key_dir.clone();
+    let data_dir = rt.data_dir.clone();
+    let policy = rt.apex_dnssec_policy();
+    let resign = rt.resign.clone();
+    let working_gen = rt.working_gen;
+    let cand = rt.with_live(|| {
+        build_roll_candidate(
+            &rt.zone,
+            &key_dir,
+            data_dir.as_deref(),
+            memory_limited,
+            policy,
+            working_gen,
+            &resign,
+            now,
+            body.resign_percent,
+            jfdi_reason.as_deref(),
+        )
+    })?;
+    let summary = serde_json::json!({
+        "id": cand.id,
+        "serial": cand.serial,
+        "from_phase": cand.proposed.from.as_str(),
+        "next_phase": cand.proposed.next.as_str(),
+        "roll_id": cand.proposed.proposed_state.id,
+        "created_at": cand.created_at,
+        "redb": cand.redb_path.as_ref().map(|p| p.display().to_string()),
+    });
+    rt.pending_candidate = Some(cand);
+    observe::emit_lifecycle(
+        "zone.rollover_propose",
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("source", serde_json::json!("control")),
+            ("candidate", summary.get("id").cloned().unwrap_or(serde_json::json!(null))),
+        ],
+    );
+    Ok(summary)
+}
+
+/// Status of the parked roll candidate, if any.
+pub fn rollover_candidate_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let rt = lock_zone(&arc);
+    let Some(cand) = rt.pending_candidate.as_ref() else {
+        bail!("candidate_not_found");
+    };
+    Ok(serde_json::json!({
+        "id": cand.id,
+        "serial": cand.serial,
+        "from_phase": cand.proposed.from.as_str(),
+        "next_phase": cand.proposed.next.as_str(),
+        "roll_id": cand.proposed.proposed_state.id,
+        "created_at": cand.created_at,
+        "working_gen": cand.fingerprint.working_gen,
+        "base_serial": cand.fingerprint.base_serial,
+        "redb": cand.redb_path.as_ref().map(|p| p.display().to_string()),
+    }))
+}
+
+/// Commit a proposed candidate: write key timings and promote exact zone bytes.
+pub fn rollover_commit_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+) -> Result<serde_json::Value> {
+    use crate::crypto::rollover::load_roll_state;
+    use crate::inline::candidate::{commit_candidate, fingerprint_matches};
+
+    let apex = normalize_apex(apex);
+    let now = now_unix();
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let mut rt = lock_zone(&arc);
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    let Some(mut cand) = rt.pending_candidate.take() else {
+        bail!("candidate_not_found");
+    };
+    let key_dir = rt.key_dir.clone();
+    let roll = rt.with_live(|| load_roll_state(&key_dir))?;
+    let base_serial = rt.zone.soa_serial();
+    if !fingerprint_matches(&cand, roll.as_ref(), base_serial, rt.working_gen) {
+        crate::inline::candidate::discard_candidate(&mut cand);
+        bail!("candidate_stale");
+    }
+    let hooks = rt.hooks.clone();
+    let policy = rt.apex_dnssec_policy();
+    let live = rt.zone_live();
+    let state_roll = {
+        let ZoneRuntime {
+            zone,
+            published,
+            ..
+        } = &mut *rt;
+        crate::crypto::rollover::with_zone_live_state(live, || {
+            commit_candidate(
+                zone,
+                published,
+                &key_dir,
+                &mut cand,
+                hooks.as_ref(),
+                policy,
+                now,
+            )
+        })?
+    };
+    // Candidate became the published view; clear dirty publish accounting.
+    rt.pending.dirty = false;
+    rt.working_gen = rt.working_gen.wrapping_add(1);
+    observe::emit_lifecycle(
+        "zone.rollover_commit",
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("phase", serde_json::json!(state_roll.phase.as_str())),
+            ("serial", serde_json::json!(rt.published_serial())),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    rt.notify_now();
+    Ok(serde_json::to_value(state_roll)?)
+}
+
+/// Discard a parked roll candidate without mutating key files.
+pub fn rollover_discard_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let mut rt = lock_zone(&arc);
+    let Some(mut cand) = rt.pending_candidate.take() else {
+        bail!("candidate_not_found");
+    };
+    let id = cand.id.clone();
+    crate::inline::candidate::discard_candidate(&mut cand);
+    observe::emit_lifecycle(
+        "zone.rollover_discard",
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("candidate", serde_json::json!(id)),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    Ok(serde_json::json!({ "id": id, "discarded": true }))
 }
 
 pub fn rollover_ack_zone(
@@ -562,24 +1298,39 @@ pub fn rollover_ack_zone(
         (rt.key_dir.clone(), rt.hooks.clone(), rt.parent_ds.clone())
     };
     let kind = parse_ack(&body.kind).with_context(|| format!("unknown ack kind {}", body.kind))?;
+    let tsig = if parent_ds
+        .as_ref()
+        .is_some_and(|c| c.require_parent_evidence)
+    {
+        let st = lock_state(state);
+        parent_ds
+            .as_ref()
+            .unwrap()
+            .resolve_tsig(&st.tsig)?
+    } else {
+        None
+    };
+    let mut rt = lock_zone(&arc);
     if let Some(ref parent_ds) = parent_ds {
         if parent_ds.require_parent_evidence {
-            let tsig = {
-                let st = lock_state(state);
-                parent_ds.resolve_tsig(&st.tsig)?
-            };
-            crate::inline::parent_ds::require_evidence_for_ack(
-                &apex,
-                parent_ds,
-                kind,
-                &key_dir,
-                tsig.as_ref(),
-            )?;
+            // Evidence (and TTL soak) need live roll state, same as status probes.
+            rt.with_live(|| {
+                crate::inline::parent_ds::require_evidence_for_ack(
+                    &apex,
+                    parent_ds,
+                    kind,
+                    &key_dir,
+                    tsig.as_ref(),
+                )
+            })?;
         }
     }
-    let mut rt = lock_zone(&arc);
-    let roll = rollover_ack(&key_dir, kind, now, hooks.as_ref())?;
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, ApexDnssecPolicy::default())?;
+    let roll = rt.with_live(|| rollover_ack(&key_dir, kind, now, hooks.as_ref()))?;
+    if let Ok(mut cache) = parent_evidence_cache().lock() {
+        cache.remove(&apex);
+    }
+    let policy = rt.apex_dnssec_policy();
+    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
     observe::emit_lifecycle(
         "zone.rollover_ack",
         &[
@@ -605,11 +1356,360 @@ pub fn rollover_abort_zone(
     if rt.key_dir.as_os_str().is_empty() {
         bail!("no_key_dir");
     }
+    rt.invalidate_candidate("rollover_abort");
     let key_dir = rt.key_dir.clone();
     let hooks = rt.hooks.clone();
-    let roll = rollover_abort(&key_dir, now, hooks.as_ref())?;
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, ApexDnssecPolicy::default())?;
+    let roll = rt.with_live(|| rollover_abort(&key_dir, now, hooks.as_ref()))?;
+    let policy = rt.apex_dnssec_policy();
+    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
     Ok(serde_json::to_value(roll)?)
+}
+
+pub fn rollover_rollback_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    jfdi_reason: Option<String>,
+) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let now = now_unix();
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let mut rt = lock_zone(&arc);
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    rt.invalidate_candidate("rollover_rollback");
+    let key_dir = rt.key_dir.clone();
+    let hooks = rt.hooks.clone();
+    if let Some(ref reason) = jfdi_reason {
+        eprintln!("*** JFDI *** control rollback for zone {apex}: {reason}");
+    }
+    let roll = rt.with_live(|| rollover_rollback(&key_dir, now, hooks.as_ref(), jfdi_reason.as_deref()))?;
+    let policy = rt.apex_dnssec_policy();
+    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    observe::emit_lifecycle(
+        "zone.rollover_rollback",
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("phase", serde_json::json!(roll.phase.as_str())),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    Ok(serde_json::to_value(roll)?)
+}
+
+pub fn rollover_safe_abort_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let now = now_unix();
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let mut rt = lock_zone(&arc);
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    let key_dir = rt.key_dir.clone();
+    let hooks = rt.hooks.clone();
+    let roll = rt.with_live(|| rollover_safe_abort(&key_dir, now, hooks.as_ref()))?;
+    let policy = rt.apex_dnssec_policy();
+    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    observe::emit_lifecycle(
+        "zone.rollover_safe_abort",
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("phase", serde_json::json!(roll.phase.as_str())),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    Ok(serde_json::to_value(roll)?)
+}
+
+/// Reconcile roll state (drop a terminal roll, convert a diverge marker) and reload keys.
+pub fn rollover_reconcile_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let now = now_unix();
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let mut rt = lock_zone(&arc);
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    let key_dir = rt.key_dir.clone();
+    let roll = rt.with_live(|| rollover_reconcile(&key_dir, now))?;
+    let policy = rt.apex_dnssec_policy();
+    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    observe::emit_lifecycle(
+        "zone.rollover_reconcile",
+        &[
+            ("zone", serde_json::json!(apex)),
+            (
+                "phase",
+                serde_json::json!(roll.as_ref().map(|r| r.phase.as_str())),
+            ),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    Ok(serde_json::json!({ "ok": true, "zone": apex, "roll": roll }))
+}
+
+/// Effective + configured rollover strategy and override metadata.
+pub fn strategy_get(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let rt = lock_zone(&arc);
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    Ok(serde_json::to_value(rt.with_live(|| {
+        strategy_view(&rt.configured_strategy, &rt.key_dir)
+    })?)?)
+}
+
+/// Write the sidecar strategy override. `set_by` is the authenticated user id, if any.
+pub fn strategy_put(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: RolloverStrategyPutBody,
+    set_by: Option<&str>,
+) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let now = now_unix();
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let rt = lock_zone(&arc);
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    let patch = RolloverStrategyPatch {
+        preset: body.preset.clone().filter(|p| !p.trim().is_empty()),
+        auto_advance: body.auto_advance,
+        zsk_interval_secs: body.zsk_interval_secs,
+        ksk_interval_secs: body.ksk_interval_secs,
+        ..Default::default()
+    };
+    let view = rt.with_live(|| {
+        strategy_set_override(
+            &rt.configured_strategy,
+            &rt.key_dir,
+            &patch,
+            &body.reason,
+            set_by,
+            now,
+        )
+    })?;
+    observe::emit_lifecycle(
+        "zone.rollover_strategy_set",
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("preset", serde_json::json!(body.preset)),
+            ("reason", serde_json::json!(body.reason.trim())),
+            ("set_by", serde_json::json!(set_by)),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    Ok(serde_json::to_value(view)?)
+}
+
+/// Remove the sidecar override, falling back to the configured strategy.
+pub fn strategy_delete(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let rt = lock_zone(&arc);
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    let view = rt.with_live(|| strategy_clear_override(&rt.configured_strategy, &rt.key_dir))?;
+    observe::emit_lifecycle(
+        "zone.rollover_strategy_clear",
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    Ok(serde_json::to_value(view)?)
+}
+
+/// Mint a new key into the zone's `key_dir` (disk or HSM) and reload keys.
+pub fn keys_mint_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: KeysMintBody,
+) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let now = now_unix();
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let role = body.role.trim().to_ascii_lowercase();
+    if !matches!(role.as_str(), "zsk" | "ksk" | "csk") {
+        bail!("role must be zsk, ksk, or csk");
+    }
+    let alg = Algorithm::parse_cli(body.algorithm.trim()).context("parsing algorithm")?;
+    let engine = body
+        .engine
+        .as_deref()
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty());
+    if let Some(e) = engine.as_deref() {
+        if !matches!(e, "disk" | "pkcs11" | "kmip") {
+            bail!("engine must be disk, pkcs11, or kmip");
+        }
+    }
+    let hsm_server = body
+        .hsm_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut rt = lock_zone(&arc);
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    let key_dir = rt.key_dir.clone();
+    let base = mint_zone_key(
+        &apex,
+        &key_dir,
+        alg,
+        &role,
+        body.size.unwrap_or(2048),
+        engine.as_deref(),
+        hsm_server,
+    )?;
+    let policy = rt.apex_dnssec_policy();
+    let status = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    observe::emit_lifecycle(
+        "zone.key_mint",
+        &[
+            ("zone", serde_json::json!(apex)),
+            ("role", serde_json::json!(role)),
+            ("algorithm", serde_json::json!(alg.number())),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    Ok(serde_json::json!({
+        "ok": true,
+        "zone": apex,
+        "key_base": base.display().to_string(),
+        "key_count": status.keys.len(),
+    }))
+}
+
+/// All held publish candidates across zones (`review.mode = "hold"`).
+pub fn list_reviews(state: &Arc<Mutex<ServeState>>) -> Vec<ReviewSummary> {
+    let arcs: Vec<_> = {
+        let st = lock_state(state);
+        st.zones.values().map(Arc::clone).collect()
+    };
+    let mut out = Vec::new();
+    for arc in arcs {
+        let rt = lock_zone(&arc);
+        if let Some(p) = &rt.pending_review {
+            out.push(ReviewSummary {
+                id: p.id.clone(),
+                zone: rt.apex().to_string(),
+                serial: p.serial,
+                path: p.path.display().to_string(),
+                created_at: p.created_at,
+            });
+        }
+    }
+    out
+}
+
+fn find_review_zone(
+    state: &Arc<Mutex<ServeState>>,
+    id: &str,
+) -> Option<Arc<Mutex<ZoneRuntime>>> {
+    let arcs: Vec<_> = {
+        let st = lock_state(state);
+        st.zones.values().map(Arc::clone).collect()
+    };
+    arcs.into_iter().find(|arc| {
+        lock_zone(arc)
+            .pending_review
+            .as_ref()
+            .map(|p| p.id == id)
+            .unwrap_or(false)
+    })
+}
+
+/// Approve a held publish: clear the hold, then publish once with the review
+/// gate bypassed (`review_bypass_once`). The zone is re-signed from its current
+/// dirty state, so the published serial may differ from the held candidate.
+pub fn review_approve(state: &Arc<Mutex<ServeState>>, id: &str) -> Result<ReviewDecisionResponse> {
+    let Some(arc) = find_review_zone(state, id) else {
+        bail!("review_not_found");
+    };
+    let (zone, published, egress) = {
+        let mut rt = lock_zone(&arc);
+        let Some(p) = rt.pending_review.take() else {
+            bail!("review_not_found");
+        };
+        let _ = std::fs::remove_file(&p.path);
+        rt.review_bypass_once = true;
+        let res = rt.publish_now_manual();
+        // Never leave the bypass armed if the publish was a no-op or failed.
+        rt.review_bypass_once = false;
+        let (published, egress) = res?;
+        (rt.apex().to_string(), published, egress)
+    };
+    egress.execute();
+    observe::emit_lifecycle(
+        "zone.review_approved",
+        &[
+            ("zone", serde_json::json!(zone)),
+            ("review", serde_json::json!(id)),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    Ok(ReviewDecisionResponse {
+        id: id.to_string(),
+        zone,
+        decision: "approved".into(),
+        published,
+    })
+}
+
+/// Reject a held publish: drop the dump and clear the hold without publishing.
+/// Changes stay dirty, so the next publish tick parks a fresh candidate.
+pub fn review_reject(state: &Arc<Mutex<ServeState>>, id: &str) -> Result<ReviewDecisionResponse> {
+    let Some(arc) = find_review_zone(state, id) else {
+        bail!("review_not_found");
+    };
+    let zone = {
+        let mut rt = lock_zone(&arc);
+        let Some(p) = rt.pending_review.take() else {
+            bail!("review_not_found");
+        };
+        let _ = std::fs::remove_file(&p.path);
+        rt.apex().to_string()
+    };
+    observe::emit_lifecycle(
+        "zone.review_rejected",
+        &[
+            ("zone", serde_json::json!(zone)),
+            ("review", serde_json::json!(id)),
+            ("source", serde_json::json!("control")),
+        ],
+    );
+    Ok(ReviewDecisionResponse {
+        id: id.to_string(),
+        zone,
+        decision: "rejected".into(),
+        published: false,
+    })
 }
 
 pub fn rollover_ds_zone(
@@ -624,7 +1724,7 @@ pub fn rollover_ds_zone(
     if rt.key_dir.as_os_str().is_empty() {
         bail!("no_key_dir");
     }
-    let payload = ds_suggest_payload(&rt.key_dir)?;
+    let payload = rt.with_live(|| ds_suggest_payload(&rt.key_dir))?;
     Ok(serde_json::to_value(payload)?)
 }
 
@@ -636,6 +1736,59 @@ pub fn key_rollover_event(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<
         "reload": reload,
         "status": status,
     }))
+}
+
+pub fn backup_create(
+    state: &Arc<Mutex<ServeState>>,
+    include_toml: bool,
+    redact_secrets: bool,
+    toml_path: Option<PathBuf>,
+) -> Result<crate::inline::backup::SignerDump> {
+    crate::inline::backup::create_dump(
+        state,
+        &crate::inline::backup::BackupOpts {
+            include_toml,
+            redact_secrets,
+            toml_path,
+        },
+    )
+}
+
+pub fn backup_restore(
+    state: &Arc<Mutex<ServeState>>,
+    dump: &crate::inline::backup::SignerDump,
+    apply_toml: bool,
+    toml_dest: Option<PathBuf>,
+    force: bool,
+) -> Result<crate::inline::backup::RestoreReport> {
+    crate::inline::backup::restore_dump(
+        state,
+        dump,
+        &crate::inline::backup::RestoreOpts {
+            apply_toml,
+            toml_dest,
+            force,
+        },
+    )
+}
+
+pub fn live_config_get(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+) -> Result<crate::inline::backup::LiveConfigView> {
+    crate::inline::backup::get_live_config(state, apex)
+}
+
+pub fn live_config_put(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: crate::inline::backup::LiveConfigPut,
+) -> Result<crate::inline::backup::LiveConfigView> {
+    crate::inline::backup::put_live_config(state, apex, body)
+}
+
+pub fn config_effective(state: &Arc<Mutex<ServeState>>) -> serde_json::Value {
+    crate::inline::backup::effective_config_summary(state)
 }
 
 #[cfg(test)]
@@ -669,4 +1822,16 @@ mod tests {
         let state = poison_serve();
         assert!(zone_arc(&state, "example.com.").is_none());
     }
+
+    #[test]
+    fn key_role_and_storage_labels() {
+        // Sole SEP → CSK; SEP alongside a ZSK → KSK.
+        assert_eq!(key_role_label(256, false), "zsk");
+        assert_eq!(key_role_label(257, false), "csk");
+        assert_eq!(key_role_label(257, true), "ksk");
+        assert_eq!(key_role_label(385, false), "revoked_csk");
+        assert_eq!(key_role_label(385, true), "revoked_ksk");
+        assert_eq!(key_storage(std::path::Path::new("/no/such.private")).0, "unknown");
+    }
+
 }

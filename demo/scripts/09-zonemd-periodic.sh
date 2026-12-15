@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Smoke: example.com. periodic publish + ZONEMD SHA-384.
+# Smoke: demo. periodic publish + ZONEMD SHA-384.
 # Requires compose up with rebuilt signer (zonemd in binary + inline.toml).
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 
 need_secret
-ZONE="example.com."
+ZONE="demo."
 TOKEN="$(tr -d '\n' <"$DEMO_ROOT/secrets/control.token")"
 
 ctl() {
@@ -25,9 +25,9 @@ fi
 header "UPDATE on signer (working store; should stay unpublished until publish)"
 serial_before="$(dig_at signer "$ZONE" SOA +short | awk '{print $3}' | head -1)"
 echo "    published SOA before UPDATE: $serial_before"
-owner="zonemd-smoke-$(date +%s).example.com."
+owner="zonemd-smoke-$(date +%s).demo."
 nsupdate_to signer <<EOF
-zone example.com.
+zone demo.
 update add ${owner} 300 A 192.0.2.200
 EOF
 
@@ -57,14 +57,14 @@ axfr_has signer "$ZONE" '[[:space:]]IN[[:space:]]RRSIG[[:space:]]ZONEMD[[:space:
 header "Prometheus ZONEMD timing"
 metrics="$(curl -fsS "http://127.0.0.1:${SIGNER_METRICS_PORT:-19100}/metrics")"
 echo "$metrics" | grep -E 'zonemd_last_milliseconds|zonemd_seconds_count|zonemd_seconds_sum' \
-  | grep -F 'example.com' || {
-  echo "FAIL: missing zonemd metrics for example.com." >&2
+  | grep -F 'demo' || {
+  echo "FAIL: missing zonemd metrics for demo." >&2
   exit 1
 }
 
 header "Secondary catches up (NOTIFY after publish)"
-wait_soa secondary example.com "$serial_after" 0
-if ! dig_at_notsig secondary example.com AXFR +noall +answer 2>/dev/null \
+wait_soa secondary demo "$serial_after" 0
+if ! dig_at_notsig secondary demo AXFR +noall +answer 2>/dev/null \
   | grep -E '[[:space:]]IN[[:space:]]ZONEMD[[:space:]]' | head -2; then
   echo "FAIL: secondary AXFR missing ZONEMD" >&2
   exit 1

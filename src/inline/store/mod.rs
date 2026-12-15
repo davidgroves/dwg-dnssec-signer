@@ -203,6 +203,15 @@ pub trait ZoneStore: Send + Sync {
     fn unsigned_soa_serial(&self) -> Result<u32>;
     fn set_unsigned_soa_serial(&mut self, serial: u32) -> Result<()>;
 
+    /// Durable block/freeze gates (`(blocked, frozen)`). Default: not persisted.
+    fn load_publish_gates(&self) -> Result<(bool, bool)> {
+        Ok((false, false))
+    }
+    /// Persist block/freeze gates. Default: no-op (memory backend).
+    fn save_publish_gates(&mut self, _blocked: bool, _frozen: bool) -> Result<()> {
+        Ok(())
+    }
+
     /// Downcast to [`RedbStore`] when the backend is durable.
     fn as_redb(&self) -> Option<&RedbStore> {
         None
@@ -232,4 +241,287 @@ pub fn snapshot_memory(store: &dyn ZoneStore) -> Result<MemoryStore> {
     mem.set_unsigned_soa_serial(store.unsigned_soa_serial()?)?;
     mem.commit_write()?;
     Ok(mem)
+}
+
+/// Default insert batch size for [`stream_copy_zone`] under a memory cap.
+pub const STREAM_COPY_BATCH: usize = 256;
+
+/// Stream-copy all working tables from `src` into `dst`, committing every
+/// `batch` inserts so redb staging stays bounded (required under `memory_limit`).
+pub fn stream_copy_zone(
+    src: &dyn ZoneStore,
+    dst: &mut dyn ZoneStore,
+    batch: usize,
+) -> Result<()> {
+    let batch = batch.max(1);
+    dst.begin_write()?;
+    dst.clear_all()?;
+    dst.commit_write()?;
+
+    // Owner data
+    let mut after: Option<SortKey> = None;
+    loop {
+        dst.begin_write()?;
+        let mut n = 0usize;
+        let mut last = after.clone();
+        while n < batch {
+            let Some(k) = src.next_data_key(last.as_ref())? else {
+                break;
+            };
+            let Some(v) = src.get_data(&k)? else {
+                break;
+            };
+            dst.insert_data(k.clone(), v)?;
+            last = Some(k);
+            n += 1;
+        }
+        dst.commit_write()?;
+        if n == 0 {
+            break;
+        }
+        after = last;
+    }
+
+    // NSEC
+    after = None;
+    loop {
+        dst.begin_write()?;
+        let mut n = 0usize;
+        let mut last = after.clone();
+        while n < batch {
+            let Some(k) = src.next_nsec_key(last.as_ref())? else {
+                break;
+            };
+            let Some(v) = src.get_nsec(&k)? else {
+                break;
+            };
+            dst.insert_nsec(k.clone(), v)?;
+            last = Some(k);
+            n += 1;
+        }
+        dst.commit_write()?;
+        if n == 0 {
+            break;
+        }
+        after = last;
+    }
+
+    // NSEC3
+    let mut after_h: Option<[u8; 20]> = None;
+    loop {
+        dst.begin_write()?;
+        let mut n = 0usize;
+        let mut last = after_h;
+        while n < batch {
+            let Some(h) = src.next_nsec3_hash(last.as_ref())? else {
+                break;
+            };
+            let Some(v) = src.get_nsec3(&h)? else {
+                break;
+            };
+            dst.insert_nsec3(h, v)?;
+            last = Some(h);
+            n += 1;
+        }
+        dst.commit_write()?;
+        if n == 0 {
+            break;
+        }
+        after_h = last;
+    }
+
+    // RRSIGs — cursor via for_each_rrsig_from
+    let mut after_sig: Option<(SortKey, RrType)> = None;
+    loop {
+        dst.begin_write()?;
+        let mut n = 0usize;
+        let mut last = after_sig.clone();
+        let mut stopped_early = false;
+        src.for_each_rrsig_from(after_sig.as_ref(), &mut |k, sigs| {
+            dst.insert_rrsigs(k.0.clone(), k.1, sigs.to_vec())?;
+            last = Some(k.clone());
+            n += 1;
+            if n >= batch {
+                stopped_early = true;
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        dst.commit_write()?;
+        if n == 0 {
+            break;
+        }
+        after_sig = last;
+        if !stopped_early {
+            break;
+        }
+    }
+
+    dst.begin_write()?;
+    dst.set_soa_serial(src.soa_serial()?)?;
+    dst.set_unsigned_soa_serial(src.unsigned_soa_serial()?)?;
+    dst.commit_write()?;
+    Ok(())
+}
+
+/// Stream-copy committed working tables from a [`SharedRedb`] into `dst`.
+pub fn stream_copy_from_shared(
+    src: &SharedRedb,
+    dst: &mut dyn ZoneStore,
+    batch: usize,
+    soa_serial: u32,
+    unsigned_soa_serial: u32,
+) -> Result<()> {
+    let batch = batch.max(1);
+    dst.begin_write()?;
+    dst.clear_all()?;
+    dst.commit_write()?;
+
+    let mut buf_data: Vec<(SortKey, crate::inline::state::OwnerData)> = Vec::with_capacity(batch);
+    src.for_each_working_data(&mut |k, v| {
+        buf_data.push((k.clone(), v.clone()));
+        if buf_data.len() >= batch {
+            dst.begin_write()?;
+            for (k, v) in buf_data.drain(..) {
+                dst.insert_data(k, v)?;
+            }
+            dst.commit_write()?;
+        }
+        Ok(true)
+    })?;
+    if !buf_data.is_empty() {
+        dst.begin_write()?;
+        for (k, v) in buf_data.drain(..) {
+            dst.insert_data(k, v)?;
+        }
+        dst.commit_write()?;
+    }
+
+    let mut buf_nsec: Vec<(SortKey, crate::inline::state::NsecNode)> = Vec::with_capacity(batch);
+    src.for_each_working_nsec(&mut |k, v| {
+        buf_nsec.push((k.clone(), v.clone()));
+        if buf_nsec.len() >= batch {
+            dst.begin_write()?;
+            for (k, v) in buf_nsec.drain(..) {
+                dst.insert_nsec(k, v)?;
+            }
+            dst.commit_write()?;
+        }
+        Ok(true)
+    })?;
+    if !buf_nsec.is_empty() {
+        dst.begin_write()?;
+        for (k, v) in buf_nsec.drain(..) {
+            dst.insert_nsec(k, v)?;
+        }
+        dst.commit_write()?;
+    }
+
+    let mut buf_n3: Vec<([u8; 20], crate::inline::state::Nsec3Node)> = Vec::with_capacity(batch);
+    src.for_each_working_nsec3(&mut |h, v| {
+        buf_n3.push((*h, v.clone()));
+        if buf_n3.len() >= batch {
+            dst.begin_write()?;
+            for (h, v) in buf_n3.drain(..) {
+                dst.insert_nsec3(h, v)?;
+            }
+            dst.commit_write()?;
+        }
+        Ok(true)
+    })?;
+    if !buf_n3.is_empty() {
+        dst.begin_write()?;
+        for (h, v) in buf_n3.drain(..) {
+            dst.insert_nsec3(h, v)?;
+        }
+        dst.commit_write()?;
+    }
+
+    let mut buf_sig: Vec<((SortKey, RrType), Vec<crate::inline::state::StoredRrsig>)> =
+        Vec::with_capacity(batch);
+    src.for_each_working_rrsig(&mut |k, sigs| {
+        buf_sig.push((k.clone(), sigs.to_vec()));
+        if buf_sig.len() >= batch {
+            dst.begin_write()?;
+            for (k, sigs) in buf_sig.drain(..) {
+                dst.insert_rrsigs(k.0, k.1, sigs)?;
+            }
+            dst.commit_write()?;
+        }
+        Ok(true)
+    })?;
+    if !buf_sig.is_empty() {
+        dst.begin_write()?;
+        for (k, sigs) in buf_sig.drain(..) {
+            dst.insert_rrsigs(k.0, k.1, sigs)?;
+        }
+        dst.commit_write()?;
+    }
+
+    dst.begin_write()?;
+    dst.set_soa_serial(soa_serial)?;
+    dst.set_unsigned_soa_serial(unsigned_soa_serial)?;
+    dst.commit_write()?;
+    Ok(())
+}
+
+/// Candidate redb path under `data_dir` for apex `zone` (filesystem-safe label).
+pub fn candidate_redb_path(data_dir: &std::path::Path, apex: &str) -> std::path::PathBuf {
+    let label = apex.trim_end_matches('.').replace('.', "_");
+    data_dir.join("candidate").join(format!("{label}.redb"))
+}
+
+/// Remove orphan candidate DB files under `{data_dir}/candidate/` (startup cleanup).
+pub fn purge_candidate_dir(data_dir: &std::path::Path) -> Result<()> {
+    let dir = data_dir.join("candidate");
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for ent in std::fs::read_dir(&dir)? {
+        let ent = ent?;
+        let path = ent.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("redb") {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod stream_copy_tests {
+    use super::*;
+    use crate::inline::state::OwnerData;
+    use crate::name::key::encode_sort_key;
+    use tempfile::tempdir;
+
+    #[test]
+    fn stream_copy_memory_to_redb_and_back() {
+        let mut src = MemoryStore::new();
+        src.begin_write().unwrap();
+        let key = encode_sort_key("a.example.", "example.").unwrap();
+        src.insert_data(
+            key.clone(),
+            OwnerData {
+                owner: "a.example.".into(),
+                records: vec![],
+            },
+        )
+        .unwrap();
+        src.set_soa_serial(7).unwrap();
+        src.set_unsigned_soa_serial(6).unwrap();
+        src.commit_write().unwrap();
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.redb");
+        let mut dst = RedbStore::open(&path).unwrap();
+        stream_copy_zone(&src, &mut dst, 2).unwrap();
+        assert_eq!(dst.soa_serial().unwrap(), 7);
+        assert_eq!(dst.unsigned_soa_serial().unwrap(), 6);
+        assert!(dst.get_data(&key).unwrap().is_some());
+
+        let mut back = MemoryStore::new();
+        stream_copy_zone(&dst, &mut back, 2).unwrap();
+        assert_eq!(back.soa_serial().unwrap(), 7);
+        assert!(back.get_data(&key).unwrap().is_some());
+    }
 }

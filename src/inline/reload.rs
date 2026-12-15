@@ -203,6 +203,7 @@ fn apply_resolved(
                         now,
                         ZoneRole::Static,
                         memory_capped,
+                        st.live_store.clone(),
                     )
                     .with_context(|| format!("reload_invalid: loading new zone {apex}"))?;
                     new_static.insert(apex.clone(), rt);
@@ -233,6 +234,7 @@ fn apply_resolved(
                         now,
                         ZoneRole::Catalog,
                         memory_capped,
+                        st.live_store.clone(),
                     )
                     .with_context(|| format!("reload_invalid: loading new catalog {apex}"))?;
                     new_catalog_apex.insert(apex.clone(), (cat.clone(), rt));
@@ -614,10 +616,14 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
         changed = true;
     }
 
-    // Hooks / review / parent_ds apply without disruptive restart.
+    // Hooks / review / parent_ds / dnskey_evidence / configured strategy apply
+    // without disruptive restart. Operator strategy overrides in key_dir are
+    // preserved across reload.
     rt.hooks = z.hooks.clone();
     rt.review = z.review.clone();
     rt.parent_ds = z.parent_ds.clone();
+    rt.dnskey_evidence = z.dnskey_evidence.clone();
+    rt.configured_strategy = z.rollover_strategy.clone();
 
     let resign = ResignPolicy {
         enabled: z.resign_enabled,
@@ -978,6 +984,8 @@ mod tests {
             memory_limit: None,
             max_connections: 256,
             tcp_idle_secs: 60,
+            review_listen: String::new(),
+            review_allow_transfer: crate::inline::acl::PeerAcl::loopback(),
             otlp_endpoint: None,
             otlp_service_name: None,
             hooks: None,
@@ -1022,6 +1030,11 @@ mod tests {
             hooks: None,
             review: None,
             parent_ds: None,
+            dnskey_evidence: crate::inline::dnskey_evidence::DnskeyEvidenceConfig {
+                require_dnskey_evidence: false,
+                ..Default::default()
+            },
+            configured_strategy: crate::crypto::rollover::RolloverStrategy::default(),
             journal: crate::inline::DiffJournal::new(64),
             upstreams: Vec::new(),
             refresh_secs: 0,
@@ -1044,6 +1057,13 @@ mod tests {
             zonemd: None,
             zonemd_ttl: None,
             apex_txt: Vec::new(),
+            blocked: false,
+            frozen: false,
+            pending_review: None,
+            review_bypass_once: false,
+            pending_candidate: None,
+            working_gen: 0,
+            live_store: None,
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),
@@ -1055,6 +1075,7 @@ mod tests {
             nsec3_opt_out: true,
             nsec3_iterations: 0,
             nsec3_salt: String::new(),
+            nsec_ttl: 3600,
             journal: 64,
             inception_offset_secs: 0,
             expiration_offset_secs: 3600,
@@ -1083,7 +1104,12 @@ mod tests {
             hooks: None,
             review: None,
             parent_ds: None,
+            dnskey_evidence: crate::inline::dnskey_evidence::DnskeyEvidenceConfig {
+                require_dnskey_evidence: false,
+                ..Default::default()
+            },
             apex_txt: Vec::new(),
+            rollover_strategy: crate::crypto::rollover::RolloverStrategy::default(),
         };
         let mut skipped = Vec::new();
         collect_zone_skips(&rt, &z, &mut skipped);
@@ -1153,6 +1179,11 @@ mod tests {
             hooks: None,
             review: None,
             parent_ds: None,
+            dnskey_evidence: crate::inline::dnskey_evidence::DnskeyEvidenceConfig {
+                require_dnskey_evidence: false,
+                ..Default::default()
+            },
+            configured_strategy: crate::crypto::rollover::RolloverStrategy::default(),
             journal: crate::inline::DiffJournal::new(64),
             upstreams: Vec::new(),
             refresh_secs: 0,
@@ -1175,6 +1206,13 @@ mod tests {
             zonemd: None,
             zonemd_ttl: None,
             apex_txt: Vec::new(),
+            blocked: false,
+            frozen: false,
+            pending_review: None,
+            review_bypass_once: false,
+            pending_candidate: None,
+            working_gen: 0,
+            live_store: None,
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),
@@ -1186,6 +1224,7 @@ mod tests {
             nsec3_opt_out: true,
             nsec3_iterations: 0,
             nsec3_salt: String::new(),
+            nsec_ttl: 3600,
             journal: 64,
             inception_offset_secs: -3600,
             expiration_offset_secs: 14 * 86400,
@@ -1214,12 +1253,17 @@ mod tests {
             hooks: None,
             review: None,
             parent_ds: None,
+            dnskey_evidence: crate::inline::dnskey_evidence::DnskeyEvidenceConfig {
+                require_dnskey_evidence: false,
+                ..Default::default()
+            },
             apex_txt: vec![crate::apex_txt::ApexTxtRule::new(
                 "^#Unsigned_Serial:",
                 "#Unsigned_Serial: {serial}",
                 None,
             )
             .unwrap()],
+            rollover_strategy: crate::crypto::rollover::RolloverStrategy::default(),
         };
 
         assert!(apply_soft_zone(&mut rt, &z, &TsigKeyStore::new()));

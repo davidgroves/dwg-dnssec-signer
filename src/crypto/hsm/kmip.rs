@@ -5,14 +5,15 @@ use crate::crypto::algorithm::Algorithm;
 use crate::crypto::traits::Signer;
 use anyhow::{bail, ensure, Context, Result};
 use kmip_protocol::net::sync_pool::ConnPool;
-use kmip_protocol::net::{ConnectionSettings, TlsServerAuth};
+use kmip_protocol::net::{ConnectionSettings, TlsClientAuth, TlsServerAuth};
 use kmip_protocol::types::common::{
-    CryptographicAlgorithm, CryptographicParameters, CryptographicUsageMask, Data,
-    HashingAlgorithm, KeyMaterial, PaddingMethod, UniqueIdentifier,
+    AttributeName, CryptographicAlgorithm, CryptographicDomainParameters, CryptographicParameters,
+    CryptographicUsageMask, Data, HashingAlgorithm, KeyFormatType, KeyMaterial, PaddingMethod,
+    RecommendedCurve, UniqueIdentifier,
 };
 use kmip_protocol::types::request::{
-    Attribute, CommonTemplateAttribute, PrivateKeyTemplateAttribute, PublicKeyTemplateAttribute,
-    RequestPayload,
+    Attribute, CommonTemplateAttribute, KeyWrappingSpecification, PrivateKeyTemplateAttribute,
+    PublicKeyTemplateAttribute, RequestPayload,
 };
 use kmip_protocol::types::response::{ManagedObject, ResponsePayload};
 use std::sync::Arc;
@@ -48,12 +49,26 @@ impl KmipPool {
         } else {
             TlsServerAuth::Default
         };
+        let tls_client_auth = match (&cfg.tls_client_cert, &cfg.tls_client_key) {
+            (Some(cert), Some(key)) => {
+                let cert_bytes =
+                    std::fs::read(cert).with_context(|| format!("reading {}", cert.display()))?;
+                let private_key_bytes =
+                    std::fs::read(key).with_context(|| format!("reading {}", key.display()))?;
+                Some(TlsClientAuth {
+                    cert_bytes,
+                    private_key_bytes,
+                })
+            }
+            (None, None) => None,
+            _ => bail!("KMIP tls_client_cert and tls_client_key must be set together"),
+        };
         let settings = ConnectionSettings {
             host,
             port,
             username: cfg.username.clone(),
             password,
-            tls_client_auth: None,
+            tls_client_auth,
             tls_server_auth,
             tls_server_name: cfg.tls_server_name.clone(),
             connect_timeout: Some(Duration::from_secs(10)),
@@ -77,16 +92,37 @@ impl KmipPool {
         private_name: &str,
         bits: u32,
     ) -> Result<GeneratedKmipKey> {
-        let (crypto_alg, length) = match alg {
-            Algorithm::Rsasha256 => (CryptographicAlgorithm::RSA, Some(bits.max(2048) as i32)),
-            Algorithm::Ecdsap256sha256 => (CryptographicAlgorithm::ECDSA, Some(256)),
-            Algorithm::Ecdsap384sha384 => (CryptographicAlgorithm::ECDSA, Some(384)),
+        let (crypto_alg, length, curve) = match alg {
+            Algorithm::Rsasha256 => (
+                CryptographicAlgorithm::RSA,
+                Some(bits.max(2048) as i32),
+                None,
+            ),
+            Algorithm::Ecdsap256sha256 => (
+                CryptographicAlgorithm::ECDSA,
+                Some(256),
+                Some(RecommendedCurve::P_256),
+            ),
+            Algorithm::Ecdsap384sha384 => (
+                CryptographicAlgorithm::ECDSA,
+                Some(384),
+                Some(RecommendedCurve::P_384),
+            ),
             other => bail!("KMIP keygen does not support algorithm {}", other.mnemonic()),
         };
 
         let mut common = vec![Attribute::CryptographicAlgorithm(crypto_alg)];
         if let Some(len) = length {
             common.push(Attribute::CryptographicLength(len));
+        }
+        if let Some(curve) = curve {
+            let domain =
+                CryptographicDomainParameters::default().with_recommended_curve(curve);
+            common.push(Attribute(
+                AttributeName("Cryptographic Domain Parameters".into()),
+                None,
+                domain.into(),
+            ));
         }
         let priv_attrs = vec![
             Attribute::Name(private_name.to_owned()),
@@ -122,9 +158,22 @@ impl KmipPool {
         // Activate for signing.
         let _ = client.activate_key(&private_id);
 
-        let get = client
-            .get_key(&public_id)
-            .map_err(|e| anyhow::anyhow!("KMIP Get public key: {e}"))?;
+        // Cosmian defaults to Transparent EC Public Key (enum 21), which
+        // kmip-protocol 0.5 cannot decode — ask for PKCS#8 instead.
+        let get_req = RequestPayload::Get(
+            Some(UniqueIdentifier(public_id.clone())),
+            Some(KeyFormatType::PKCS8),
+            None,
+            Option::<KeyWrappingSpecification>::None,
+        );
+        let get_resp: ResponsePayload = client
+            .do_request_payload(get_req)
+            .map_err(|e| anyhow::anyhow!("KMIP Get public key: {e}"))?
+            .try_into()
+            .map_err(|e| anyhow::anyhow!("KMIP Get response: {e}"))?;
+        let ResponsePayload::Get(get) = get_resp else {
+            bail!("KMIP response was not Get");
+        };
         let public_key = extract_dnssec_public(alg, &get.cryptographic_object)?;
         Ok(GeneratedKmipKey {
             public_key,
