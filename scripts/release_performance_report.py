@@ -479,12 +479,14 @@ def build_checks(ev: Evidence) -> list[Check]:
         detail = "; ".join(parts) if parts else f"{r.get('samples', 0)} samples"
         if broke:
             br = r.get("break") or {}
+            waived = bool(r.get("allow_break"))
             checks.append(
                 Check(
                     "IXFR E2E pipeline stress",
-                    "info",
-                    "Measure E2E until break (timeout/lag/errors)",
-                    f"BREAK [{br.get('reason')}]: {br.get('detail')} — {detail}",
+                    "info" if waived else "fail",
+                    "Complete phases without break (BREAK fails harness)",
+                    f"BREAK [{br.get('reason')}]: {br.get('detail')} — {detail}"
+                    + (" [waived allow_break]" if waived else ""),
                     f"max_inflight={r.get('max_inflight_seen')} "
                     f"lag_peak={r.get('secondary_lag_peak')}",
                 )
@@ -1139,7 +1141,22 @@ def collect_evidence(
     if include_inline:
         ev.inline = collect_inline_reports()
     if include_ixfr:
-        ev.ixfr_e2e = latest_ixfr_e2e_report()
+        ixfr_path = None
+        if ev.gates and ev.gates.get("ixfr_report"):
+            ixfr_path = Path(ev.gates["ixfr_report"])
+        if ixfr_path is None:
+            candidate = run_dir / "ixfr-e2e" / "report.json"
+            if candidate.is_file():
+                ixfr_path = candidate
+        if ixfr_path and ixfr_path.is_file():
+            try:
+                data = json.loads(ixfr_path.read_text(encoding="utf-8"))
+                data["_path"] = str(ixfr_path)
+                ev.ixfr_e2e = data
+            except (OSError, json.JSONDecodeError):
+                ev.ixfr_e2e = latest_ixfr_e2e_report()
+        else:
+            ev.ixfr_e2e = latest_ixfr_e2e_report()
 
     ev.checks = build_checks(ev)
     return ev

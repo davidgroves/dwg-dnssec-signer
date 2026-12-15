@@ -1,37 +1,50 @@
 //! Axum route handlers + OpenAPI path annotations.
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use utoipa::OpenApi;
 use utoipa_redoc::{Redoc, Servable};
 use utoipa_swagger_ui::SwaggerUi;
 
-use super::auth::BearerAuth;
+use super::apikeys::{self, CreateApiKeyBody};
+use super::auth::{AuthRejected, AuthType, AuthUserExtractor};
 use super::events::{EventRegistry, EventStatus};
 use super::openapi::ApiDoc;
 use super::ops;
 use super::types::{
     ErrorBody, EventOkResponse, EventsResponse, HealthResponse, KeysReloadResponse, LogLevelBody,
-    LogLevelResponse, NotifyResponse, PublishResponse, RefreshBody, RefreshQueued, ReloadResponse,
-    RolloverAckBody, RolloverAdvanceBody, RolloverStartBody, StatusResponse, ZoneListResponse, ZoneSummary,
+    LogLevelResponse, MetricsSnapshot, NotifyResponse, PublishResponse, RefreshBody, RefreshQueued,
+    ReloadResponse, ResignToggleResponse, RolloverAckBody, RolloverAdvanceBody, RolloverStartBody,
+    ShutdownBody, ShutdownResponse, StatusResponse, UiConfigResponse, UiFeatures, UiUser,
+    ZoneListResponse, ZoneSummary,
 };
-use super::ControlState;
+use super::{ui, ControlState};
 
 pub fn router(state: ControlState) -> Router {
     let openapi = ApiDoc::openapi();
     Router::new()
         .route("/health", get(health))
+        .route("/ui/config", get(ui_config))
         .route("/v1/status", get(status))
+        .route("/v1/metrics/snapshot", get(metrics_snapshot))
         .route("/v1/reload", post(reload))
+        .route("/v1/shutdown", post(shutdown))
+        .route("/v1/resign/pause", post(resign_pause_all))
+        .route("/v1/resign/resume", post(resign_resume_all))
+        .route("/v1/api-keys", get(list_api_keys).post(create_api_key))
+        .route("/v1/api-keys/{id}", delete(revoke_api_key))
         .route("/v1/zones", get(list_zones))
         .route("/v1/zones/{apex}", get(get_zone))
         .route("/v1/zones/{apex}/refresh", post(refresh))
         .route("/v1/zones/{apex}/notify", post(notify))
         .route("/v1/zones/{apex}/publish", post(publish))
+        .route("/v1/zones/{apex}/resign/pause", post(resign_pause))
+        .route("/v1/zones/{apex}/resign/resume", post(resign_resume))
         .route("/v1/zones/{apex}/keys/reload", post(keys_reload))
         .route(
             "/v1/zones/{apex}/rollover",
@@ -46,7 +59,81 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/zones/{apex}/events/{name}", post(trigger_event))
         .merge(SwaggerUi::new("/docs").url("/openapi.json", openapi.clone()))
         .merge(Redoc::with_url("/redoc", openapi))
+        .fallback(ui_fallback)
         .with_state(state)
+}
+
+async fn ui_fallback(State(state): State<ControlState>, uri: Uri) -> Response {
+    if let Some(res) = ui::try_serve(&uri, state.ui_dir.as_ref()) {
+        return res;
+    }
+    // Avoid swallowing API 404s
+    if uri.path().starts_with("/v1/") || uri.path().starts_with("/docs") || uri.path().starts_with("/redoc")
+        || uri.path().starts_with("/openapi")
+        || uri.path() == "/health"
+        || uri.path() == "/ui/config"
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    ui::missing_ui()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApiKeyListQuery {
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/ui/config",
+    tag = "ui",
+    responses((status = 200, description = "Public UI bootstrap", body = UiConfigResponse))
+)]
+pub async fn ui_config(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+) -> Json<UiConfigResponse> {
+    // Optional auth for embedding user in config
+    let parts = {
+        let mut req = axum::http::Request::new(());
+        *req.headers_mut() = headers;
+        let (parts, _) = req.into_parts();
+        parts
+    };
+    let user = super::auth::authenticate(&parts, &state).ok();
+    let privileges = user
+        .as_ref()
+        .map(|u| {
+            u.privs
+                .as_strings()
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let ui_user = user.map(|u| UiUser {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        auth_type: match u.auth_type {
+            AuthType::BreakGlass => "break_glass".into(),
+            AuthType::Proxy => "proxy".into(),
+            AuthType::ApiKey => "api_key".into(),
+        },
+    });
+    Json(UiConfigResponse {
+        proxy_auth_enabled: state.auth.proxy.enabled,
+        control_store_enabled: state.api_keys.is_some(),
+        version: env!("DWG_DNSSEC_SIGNER_VERSION").to_string(),
+        control_docs_url: "/docs".into(),
+        user: ui_user,
+        privileges,
+        features: UiFeatures {
+            api_keys: state.api_keys.is_some(),
+            pause_resign: true,
+        },
+    })
 }
 
 #[utoipa::path(
@@ -73,14 +160,239 @@ pub async fn health() -> Json<HealthResponse> {
 )]
 pub async fn status(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
-) -> Json<StatusResponse> {
+    auth: AuthUserExtractor,
+) -> Result<Json<StatusResponse>, AuthRejected> {
+    auth.0.require_read()?;
     let listen = state.listen.clone();
     let serve = state.serve.clone();
     let body = tokio::task::spawn_blocking(move || ops::status(&serve, &listen))
         .await
         .expect("spawn_blocking");
-    Json(body)
+    Ok(Json(body))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/metrics/snapshot",
+    tag = "daemon",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "JSON metrics subset", body = MetricsSnapshot),
+        (status = 401, description = "Unauthorized", body = ErrorBody)
+    )
+)]
+pub async fn metrics_snapshot(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+) -> Result<Json<MetricsSnapshot>, AuthRejected> {
+    auth.0.require_read()?;
+    let serve = state.serve.clone();
+    let body = tokio::task::spawn_blocking(move || ops::metrics_snapshot(&serve))
+        .await
+        .expect("spawn_blocking");
+    Ok(Json(body))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/shutdown",
+    tag = "daemon",
+    security(("bearer_auth" = [])),
+    request_body = ShutdownBody,
+    responses(
+        (status = 200, description = "Shutdown requested (and optionally awaited)", body = ShutdownResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 409, description = "Accept loop not running", body = ErrorBody)
+    )
+)]
+pub async fn shutdown(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    body: Bytes,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body: ShutdownBody = if body.is_empty() {
+        ShutdownBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(b) => b,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(ErrorBody {
+                        error: "bad_json".into(),
+                        event: None,
+                        detail: Some("expected {\"wait\":bool,\"timeout_secs\":u64}".into()),
+                    }),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || ops::request_shutdown(&serve, body)).await {
+        Ok(Ok(r)) => (StatusCode::OK, Json(r)).into_response(),
+        Ok(Err(e)) if e.to_string().contains("not_serving") => (
+            StatusCode::CONFLICT,
+            Json(ErrorBody {
+                error: "not_serving".into(),
+                event: None,
+                detail: Some("DNS accept loop is not running yet".into()),
+            }),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: e.to_string(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(_) => internal("join error"),
+    }
+}
+
+pub async fn resign_pause_all(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || ops::set_resign_enabled_all(&serve, false)).await {
+        Ok(Ok(r)) => (StatusCode::OK, Json(r)).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: e.to_string(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(_) => internal("join error"),
+    }
+}
+
+pub async fn resign_resume_all(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || ops::set_resign_enabled_all(&serve, true)).await {
+        Ok(Ok(r)) => (StatusCode::OK, Json(r)).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: e.to_string(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(_) => internal("join error"),
+    }
+}
+
+pub async fn resign_pause(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::set_resign_enabled(&serve, &apex_c, false)).await
+    {
+        Ok(Ok(r)) => (StatusCode::OK, Json(r)).into_response(),
+        Ok(Err(e)) => map_ops_err(&apex, &e.to_string()),
+        Err(_) => internal("join error"),
+    }
+}
+
+pub async fn resign_resume(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::set_resign_enabled(&serve, &apex_c, true)).await
+    {
+        Ok(Ok(r)) => (StatusCode::OK, Json::<ResignToggleResponse>(r)).into_response(),
+        Ok(Err(e)) => map_ops_err(&apex, &e.to_string()),
+        Err(_) => internal("join error"),
+    }
+}
+
+pub async fn create_api_key(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Json(body): Json<CreateApiKeyBody>,
+) -> Response {
+    let Some(store) = state.api_keys.clone() else {
+        let (c, b) = apikeys::err_status("control_store_unavailable");
+        return (c, Json(b)).into_response();
+    };
+    match apikeys::mint(&store, &auth.0, body) {
+        Ok(r) => (StatusCode::OK, Json(r)).into_response(),
+        Err(e) => {
+            let (c, b) = apikeys::err_status(&e.to_string());
+            (c, Json(b)).into_response()
+        }
+    }
+}
+
+pub async fn list_api_keys(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Query(q): Query<ApiKeyListQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let Some(store) = state.api_keys.clone() else {
+        let (c, b) = apikeys::err_status("control_store_unavailable");
+        return (c, Json(b)).into_response();
+    };
+    match apikeys::list(&store, &auth.0, q.all) {
+        Ok(r) => (StatusCode::OK, Json(r)).into_response(),
+        Err(e) => {
+            let (c, b) = apikeys::err_status(&e.to_string());
+            (c, Json(b)).into_response()
+        }
+    }
+}
+
+pub async fn revoke_api_key(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(store) = state.api_keys.clone() else {
+        let (c, b) = apikeys::err_status("control_store_unavailable");
+        return (c, Json(b)).into_response();
+    };
+    match apikeys::revoke(&store, &auth.0, &id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => {
+            let (c, b) = apikeys::err_status(&e.to_string());
+            (c, Json(b)).into_response()
+        }
+    }
 }
 
 #[utoipa::path(
@@ -95,7 +407,10 @@ pub async fn status(
         (status = 409, description = "Daemon started without --config", body = ErrorBody)
     )
 )]
-pub async fn reload(State(state): State<ControlState>, _auth: BearerAuth) -> Response {
+pub async fn reload(State(state): State<ControlState>, auth: AuthUserExtractor) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     let reload = state.reload.clone();
     let serve = state.serve.clone();
     match tokio::task::spawn_blocking(move || ops::reload_config(&reload, &serve)).await {
@@ -117,13 +432,14 @@ pub async fn reload(State(state): State<ControlState>, _auth: BearerAuth) -> Res
 )]
 pub async fn list_zones(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
-) -> Json<ZoneListResponse> {
+    auth: AuthUserExtractor,
+) -> Result<Json<ZoneListResponse>, AuthRejected> {
+    auth.0.require_read()?;
     let serve = state.serve.clone();
     let zones = tokio::task::spawn_blocking(move || ops::list_zones(&serve))
         .await
         .unwrap_or_default();
-    Json(ZoneListResponse { zones })
+    Ok(Json(ZoneListResponse { zones }))
 }
 
 #[utoipa::path(
@@ -140,9 +456,12 @@ pub async fn list_zones(
 )]
 pub async fn get_zone(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::get_zone(&serve, &apex_c)).await {
@@ -169,10 +488,13 @@ pub async fn get_zone(
 )]
 pub async fn refresh(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
     body: Bytes,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     let body: RefreshBody = if body.is_empty() {
         RefreshBody::default()
     } else {
@@ -218,9 +540,12 @@ pub async fn refresh(
 )]
 pub async fn notify(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::notify_now(&serve, &apex_c)).await {
@@ -244,9 +569,12 @@ pub async fn notify(
 )]
 pub async fn publish(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::publish_now(&serve, &apex_c)).await {
@@ -268,9 +596,10 @@ pub async fn publish(
 )]
 pub async fn get_log_level(
     State(_state): State<ControlState>,
-    _auth: BearerAuth,
-) -> Json<LogLevelResponse> {
-    Json(ops::read_log_level())
+    auth: AuthUserExtractor,
+) -> Result<Json<LogLevelResponse>, AuthRejected> {
+    auth.0.require_read()?;
+    Ok(Json(ops::read_log_level()))
 }
 
 #[utoipa::path(
@@ -287,9 +616,12 @@ pub async fn get_log_level(
 )]
 pub async fn put_log_level(
     State(_state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Json(body): Json<LogLevelBody>,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     match ops::write_log_level(&body.level) {
         Ok(r) => (StatusCode::OK, Json(r)).into_response(),
         Err(_) => (
@@ -316,11 +648,12 @@ pub async fn put_log_level(
 )]
 pub async fn list_events(
     State(_state): State<ControlState>,
-    _auth: BearerAuth,
-) -> Json<EventsResponse> {
-    Json(EventsResponse {
+    auth: AuthUserExtractor,
+) -> Result<Json<EventsResponse>, AuthRejected> {
+    auth.0.require_read()?;
+    Ok(Json(EventsResponse {
         events: EventRegistry::list(),
-    })
+    }))
 }
 
 #[utoipa::path(
@@ -341,9 +674,12 @@ pub async fn list_events(
 )]
 pub async fn trigger_event(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path((apex, name)): Path<(String, String)>,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     match EventRegistry::lookup(&name) {
         None => (
             StatusCode::NOT_FOUND,
@@ -410,9 +746,12 @@ pub async fn trigger_event(
 )]
 pub async fn keys_reload(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::keys_reload(&serve, &apex_c)).await {
@@ -436,9 +775,12 @@ pub async fn keys_reload(
 )]
 pub async fn rollover_status(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::rollover_get(&serve, &apex_c)).await {
@@ -463,10 +805,13 @@ pub async fn rollover_status(
 )]
 pub async fn rollover_start(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
     body: Result<Json<RolloverStartBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     let body = match body {
         Ok(Json(b)) => b,
         Err(_) => RolloverStartBody::default(),
@@ -499,11 +844,14 @@ pub async fn rollover_start(
 )]
 pub async fn rollover_advance(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
     headers: HeaderMap,
     body: Result<Json<RolloverAdvanceBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     let body = match body {
         Ok(Json(b)) => b,
         Err(_) => RolloverAdvanceBody::default(),
@@ -543,10 +891,13 @@ pub async fn rollover_advance(
 )]
 pub async fn rollover_ack(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
     body: Result<Json<RolloverAckBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     let body = match body {
         Ok(Json(b)) => b,
         Err(e) => {
@@ -584,9 +935,12 @@ pub async fn rollover_ack(
 )]
 pub async fn rollover_abort(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::rollover_abort_zone(&serve, &apex_c)).await {
@@ -610,9 +964,12 @@ pub async fn rollover_abort(
 )]
 pub async fn rollover_ds(
     State(state): State<ControlState>,
-    _auth: BearerAuth,
+    auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::rollover_ds_zone(&serve, &apex_c)).await {

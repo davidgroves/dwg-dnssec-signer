@@ -3,12 +3,20 @@
 //! DNS serve, refresh workers, and Prometheus metrics remain synchronous.
 //! This module runs a dedicated multi-thread tokio runtime on one OS thread.
 
+mod apikeys;
 mod auth;
 mod events;
 mod openapi;
 mod ops;
+mod privs;
 mod routes;
+mod store;
 mod types;
+mod ui;
+
+pub use auth::{AuthType, AuthUser, AuthzConfig, ControlAuthSettings, ProxyAuthConfig};
+pub use privs::Privs;
+pub use store::ControlStore;
 
 use crate::inline::observe::emit_lifecycle;
 use crate::inline::reload::ReloadContext;
@@ -16,6 +24,7 @@ use crate::inline::serve::ServeState;
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -27,6 +36,43 @@ pub struct ControlState {
     pub serve: Arc<Mutex<ServeState>>,
     /// Present when the daemon was started with `--config`.
     pub reload: Option<Arc<ReloadContext>>,
+    pub auth: ControlAuthSettings,
+    pub api_keys: Option<Arc<ControlStore>>,
+    /// Optional unpacked UI root (`--ui-dir` / `DWG_UI_DIR`).
+    pub ui_dir: Option<PathBuf>,
+}
+
+/// Options for [`serve_control`].
+#[derive(Clone, Default)]
+pub struct ServeControlOpts {
+    pub auth: ControlAuthSettings,
+    pub api_keys: Option<Arc<ControlStore>>,
+    pub ui_dir: Option<PathBuf>,
+}
+
+impl ControlState {
+    #[cfg(test)]
+    pub(crate) fn test_stub(token: &str) -> Self {
+        use crate::inline::observe::{init_observe, LogFormat, LogLevel, ObserveConfig};
+        use crate::inline::tsig::TsigKeyStore;
+        let _ = init_observe(ObserveConfig {
+            level: LogLevel::Info,
+            format: LogFormat::Json,
+            service: "test".into(),
+            version: "0".into(),
+            otlp_endpoint: None,
+            otlp_service_name: None,
+        });
+        Self {
+            token: token.into(),
+            listen: "127.0.0.1:5353".into(),
+            serve: Arc::new(Mutex::new(ServeState::empty(TsigKeyStore::new()))),
+            reload: None,
+            auth: ControlAuthSettings::default(),
+            api_keys: None,
+            ui_dir: None,
+        }
+    }
 }
 
 /// Spawn the control HTTP server on a background thread. Returns immediately.
@@ -36,6 +82,7 @@ pub fn serve_control(
     dns_listen: &str,
     serve: Arc<Mutex<ServeState>>,
     reload: Option<Arc<ReloadContext>>,
+    opts: ServeControlOpts,
 ) -> Result<()> {
     let addr: SocketAddr = listen
         .parse()
@@ -45,6 +92,9 @@ pub fn serve_control(
         listen: dns_listen.to_string(),
         serve,
         reload,
+        auth: opts.auth,
+        api_keys: opts.api_keys,
+        ui_dir: opts.ui_dir,
     };
     let bind = listen.to_string();
     thread::Builder::new()
@@ -105,28 +155,13 @@ pub fn serve_control(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inline::observe::{init_observe, set_log_level, LogFormat, LogLevel, ObserveConfig};
-    use crate::inline::serve::ServeState;
-    use crate::inline::tsig::TsigKeyStore;
+    use crate::inline::observe::{set_log_level, LogLevel};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
     fn test_state(token: &str) -> ControlState {
-        let _ = init_observe(ObserveConfig {
-            level: LogLevel::Info,
-            format: LogFormat::Json,
-            service: "test".into(),
-            version: "0".into(),
-            otlp_endpoint: None,
-            otlp_service_name: None,
-        });
-        ControlState {
-            token: token.into(),
-            listen: "127.0.0.1:5353".into(),
-            serve: Arc::new(Mutex::new(ServeState::empty(TsigKeyStore::new()))),
-            reload: None,
-        }
+        ControlState::test_stub(token)
     }
 
     #[tokio::test]
@@ -287,5 +322,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn ui_config_public() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(v["features"]["pause_resign"].as_bool().unwrap());
+    }
+
+    #[tokio::test]
+    async fn metrics_snapshot_ok() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/metrics/snapshot")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn shutdown_requires_operator_and_serving() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/shutdown")
+                    .header("Authorization", "Bearer secret")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"wait":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // Accept loop not started in unit stub → 409 not_serving.
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn spa_index_served() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&bytes);
+        assert!(html.contains("dwg-dnssec-signer"));
     }
 }

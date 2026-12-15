@@ -94,6 +94,9 @@ Destination must be a writable regular file or absent (not a symlink).
 | `--inception` / `--expiration` / `--now` | Absolute (`YYYYMMDDHHMMSS` / unixtime) or relative (`+30d`, `now+1w`; units `s`/`mi`/`h`/`d`/`w`/`mo`/`y`). Default inception=now, expiration=now+30d |
 | `--verify-after` | Run publication checks on the staged output before replace |
 | `--trust-anchor FILE` | Apex DNSKEY or parent DS (SHA-256/SHA-384); implies `--verify-after` on `sign` |
+| `--review-unsigned PROG` | External gate before signing (exit 0 = approve); env `DWG_ZONE`, `DWG_STAGE=unsigned`, `DWG_ZONEFILE` |
+| `--review-signed PROG` | External gate after stage / verify, before publish; also sets `DWG_SERIAL` when known |
+| `--review-timeout SECS` | Timeout for review programs (default `60`) |
 
 TTL flags (`--nsec-ttl`, `--dnskey-ttl`, …): `negative`, `soa`, `soa-minimum`,
 `key` (DNSKEY/CDS only), or a number / `5m` / `1h` / `2d` / `1w`.
@@ -161,7 +164,10 @@ dwg-dnssec-signer-inline serve \
 Indexes live behind a `ZoneStore`: in-memory by default, or durable **redb**
 under `--data-dir` / per-zone `data_dir` / `paths.data_root` (`zone.redb`
 holds data, denial, RRSIGs, published generation tables, and the IXFR
-journal). With redb, RSS holds hot pages rather than the whole zone.
+journal). With redb, RSS holds hot pages rather than the whole zone; NSEC
+predecessor, SortKey descendant prefixes, and per-owner RRSIG lookups use
+table **range** ops (O(log n + k)) on the incremental path — not whole-table
+scans.
 
 Optional `[daemon].memory_limit` / `--memory-limit` (`auto` / `8G` / …) caps
 peak process RSS (same metric as offline `sign`). When set, every zone must
@@ -263,13 +269,23 @@ periodic mode keeps an in-RAM published snapshot (warns with redb). With
 
 Optional `signing.zonemd = "sha384"` / `"sha512"` (periodic only; stream +
 ZONEMD is a fatal config error). At each publish the daemon hashes the
-working zone under the serve lock (single-threaded SIMPLE digest), then
+working zone under that zone’s mutex (single-threaded SIMPLE digest), then
 publishes apex ZONEMD + RRSIG. The interval is a **minimum between publish
-starts** — while ZONEMD runs, the schedule stretches and other zones’
-publishes/UPDATEs wait on the same lock. A too-low interval does not
-parallelize hashing; Prometheus `zonemd_seconds` / `zonemd_last_milliseconds`
-and `zone.publish` field `zonemd_ms` show the cost. On `.com`-scale zones
-expect on the order of minutes per publish.
+starts for that zone** — while ZONEMD runs, that zone’s schedule stretches,
+but other zones keep serving (per-zone locks; ServeState is only held briefly
+for demux). A too-low interval does not parallelize hashing within one zone;
+Prometheus `zonemd_seconds` / `zonemd_last_milliseconds` and `zone.publish`
+field `zonemd_ms` show the cost. On `.com`-scale zones expect on the order
+of minutes per publish.
+
+Optional `[review]` / `[zones.review]` runs a blocking external program after
+SOA/ZONEMD prep and before the published cutover (`mode = "script"`,
+`argv = […]`, `on_reject = "discard"`). Exit 0 approves; non-zero discards
+the publish and restores the working store (previous published view stays
+live). **Incompatible with streaming publish** (same family as ZONEMD).
+Review temporarily clones the working zone in RAM for rollback and holds the
+zone lock for the script timeout. Env: `DWG_ZONE`, `DWG_SERIAL`,
+`DWG_STAGE=signed`, `DWG_ZONEFILE`. See `examples/review/`.
 
 ### Background RRSIG refresh
 
@@ -298,11 +314,19 @@ applicable.
 | Control REST API | `control_listen` / `--control-listen` | axum; empty disables; Bearer token required when enabled |
 | OTLP/HTTP logs | `[daemon.otlp].endpoint` / `--otlp-endpoint` / `OTEL_EXPORTER_OTLP_ENDPOINT` | Best-effort POST to `…/v1/logs`; bounded queue |
 
-### Control API (`ctl`)
+### Control API (`ctl`) and Web UI
 
-Optional localhost management plane (rndc-style). Enable with
-`[daemon].control_listen = "127.0.0.1:9101"` plus
-`control_token` / `control_token_file` / `DWG_CONTROL_TOKEN`.
+Optional management plane (rndc-style) plus an embedded Alpine.js ops UI on the
+same listen address. Enable with `[daemon].control_listen = "127.0.0.1:9101"`
+plus `control_token` / `control_token_file` / `DWG_CONTROL_TOKEN`.
+
+**Auth (combined, first match wins):**
+
+1. Trusted reverse-proxy headers when `[daemon.proxy_auth].enabled` (`X-Auth-Request-Email` / groups → `[daemon.authz]` privileges).
+2. Per-user API key (`X-API-Key` or `Authorization: Bearer dwg_…`) stored hashed in `{paths.data_root}/control/control.redb` (or `[daemon.control_store].data_dir`).
+3. Shared break-glass Bearer (`control_token`).
+
+Enable proxy auth **only** when control is not reachable except via a proxy that overwrites identity headers. Mint keys from the Web UI (or `POST /v1/api-keys`) while proxy-/break-glass-authenticated; minted keys cannot mint further keys.
 
 ```bash
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" status
@@ -312,9 +336,41 @@ dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" notify example.com.
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" log-level debug
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" event example.com. key-rollover
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" reload
+dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" shutdown --wait
 ```
 
-All `/v1/*` routes require `Authorization: Bearer …`. `GET /health` is open.
+`GET /health` and `GET /ui/config` are open. Web UI is `/` (embed `ui/dist`; override with `--ui-dir` / `DWG_UI_DIR`). Demo lab: `docker compose --profile ui-auth up -d` then open `http://127.0.0.1:19180/` (user `demo` / `demo`); Grafana remains at `:13000`.
+
+Extra routes: `POST …/resign/pause|resume`, `GET /v1/metrics/snapshot`, `POST /v1/shutdown`, API key CRUD under `/v1/api-keys`.
+
+#### Clean shutdown vs crash recovery
+
+**Clean shutdown** (preferred): `SIGTERM` / `SIGINT`, or `POST /v1/shutdown` /
+`ctl shutdown`. Sequence:
+
+1. Stop accepting new TCP/UDP DNS connections (and wake refresh threads).
+2. Drain in-flight TCP handlers (budget ≈ `max(2 × tcp_idle, 60s)`).
+3. Force-publish every dirty **periodic** zone (best-effort NOTIFY after unlock).
+4. Persist the secondary-visible IXFR journal to redb.
+5. Emit `daemon.shutdown_complete` and exit the serve loop.
+
+`ctl shutdown --wait` blocks until step 5 (or `--timeout-secs`). Without
+`--wait`, the API returns immediately after step 1 while drain continues.
+
+**Unclean shutdown** (kill -9, OOM, power loss):
+
+| Store / mode | What survives | What is lost | Recovery on restart |
+|--------------|---------------|--------------|---------------------|
+| **redb** working tables | Last **committed** write txn (UPDATE/resign/ingress) | In-flight staging (aborted by redb) | Reopen `zone.redb`; committed owners/denial/RRSIGs intact |
+| **redb** published (`pdata`/…) | Last successful periodic publish | Unpublished dirty window | Working SOA may be ahead of published; loader marks zone dirty (`zone.publish_recover`) so publish resumes promptly |
+| **IXFR journal** (redb) | Last `save_journal` (stream: each mutation; periodic: each publish / clean shutdown) | Unsaved journal window | Secondaries may need AXFR if journal gap |
+| **MemoryStore** | Nothing | Entire zone | Must re-bootstrap from zonefile/upstream |
+| **control.redb** API keys | Committed key rows | Uncommitted mint | Reopen; revoked/minted keys as last commit |
+| In-RAM `pending` / cursors | — | Dirty flags, resign cursors | See durable publish recover above; cursors restart from beginning |
+
+Do **not** rely on MemoryStore for anything you cannot rebuild. Prefer redb
+(`data_dir` / `paths.data_root`) for production inline. Clean shutdown
+minimizes “working ahead of published” windows and journal gaps.
 Manual event `key-rollover` reloads keys and returns roll/key status.
 Dedicated routes: `POST …/keys/reload`, `GET|POST …/rollover`,
 `POST …/rollover/advance` (optional header `X-DWG-JFDI: <reason>`),
@@ -387,6 +443,7 @@ Prometheus names are prefixed `inline_` (registry namespace). Useful series:
 | `signing.publish_interval` | Required when periodic (`60s`, `5m`, …) |
 | `signing.zonemd` | `sha384` / `sha512`; requires periodic publish |
 | `signing.zonemd_ttl` | Optional; default matches SOA TTL |
+| `[review]` / `[zones.review]` | Signed-publish gate (`mode=script`); requires periodic publish |
 | `signing.refresh` / `budget` / `resign_limit` | Resign window + per-tick budgets |
 | `[daemon].resign_interval_secs` | Default seconds between resign ticks |
 | `--log-level` / `[daemon].log_level` | `error\|warn\|info\|debug` |
@@ -398,9 +455,37 @@ Prometheus names are prefixed `inline_` (registry namespace). Useful series:
 | `ctl` subcommand | Client for the control API (`--url`, `--token`) |
 | `--otlp-endpoint` / `[daemon.otlp].endpoint` | Optional OTLP/HTTP logs collector |
 
+## HSM keys (optional)
+
+Build with `--features hsm` (or `hsm-pkcs11` / `hsm-kmip`). Private BIND files may
+set `Engine: pkcs11` or `Engine: kmip` instead of software key material; the public
+`.key` (and timing fields) stay on disk.
+
+```text
+Engine: pkcs11
+Server: softhsm          # matches [[hsm.pkcs11]] id= / --hsm-config
+Label: example.com-csk
+```
+
+```text
+Engine: kmip
+Server: cosmian
+PrivateId: <kmip-unique-id>
+```
+
+Inline TOML uses `[hsm]` / `[[hsm.pkcs11]]` / `[[hsm.kmip]]` (optional
+`destroy_on_remove`, default true). Offline signing accepts `--hsm-config path.toml`.
+
+**Keygen / rollover:** `keygen --engine pkcs11|kmip --hsm-server <id> --hsm-config …`
+mints inside the token and writes Engine `.key`/`.private` pairs. Starting a
+rollover without `--successor` on an HSM-backed active key calls CreateKeyPair on
+the same `Server=`; pre-provisioned successors and file↔HSM switches use
+`--successor` only. Lab SoftHSM + Cosmian notes: `demo/config/hsm/README.md`,
+`demo/scripts/11-hsm-softhsm.sh`. PKCS#8 PEM/DER file I/O is not implemented yet.
+
 ## Limits (v1)
 
-- No PKCS#8/PKCS#11, or BIND raw/compressed I/O
+- No PKCS#8 file key format; no BIND raw/compressed I/O
 - Inline daemon: experimental; ZONEMD only with periodic publish; use
   `--data-dir` and optional `--memory-limit` for large zones; not an
   OpenTelemetry SDK integration

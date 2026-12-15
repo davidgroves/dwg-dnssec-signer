@@ -16,9 +16,11 @@ COPY examples ./examples
 
 ARG DWG_DNSSEC_SIGNER_VERSION=0.0.0+demo
 ENV DWG_DNSSEC_SIGNER_VERSION=${DWG_DNSSEC_SIGNER_VERSION}
+# Lab builds enable PKCS#11 + KMIP (`hsm`). Override with FEATURES= for slim images.
+ARG FEATURES=hsm
 
 # Single cargo invocation builds all bins (avoids a second full LTO of the lib).
-RUN cargo build --release --locked \
+RUN cargo build --release --locked --features "${FEATURES}" \
     --bin dwg-dnssec-signer \
     --bin dwg-dnssec-signer-inline \
     --bin dwg-dnssec-parent-agent
@@ -30,6 +32,7 @@ RUN apt-get update \
         ca-certificates \
         dnsutils \
         libssl3 \
+        softhsm2 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /src/target/release/dwg-dnssec-signer /usr/local/bin/

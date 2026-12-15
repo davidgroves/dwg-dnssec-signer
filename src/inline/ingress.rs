@@ -31,31 +31,58 @@ impl RefreshOutcome {
     }
 }
 
+/// Network-only result of an upstream pull (no zone mutation).
+#[derive(Debug)]
+pub enum FetchedXfr {
+    Unchanged {
+        peer: String,
+        remote_serial: u32,
+    },
+    Ixfr {
+        peer: String,
+        from_serial: u32,
+        to_serial: u32,
+        deltas: Vec<crate::inline::apply::UnsignedDelta>,
+    },
+    Axfr {
+        peer: String,
+        reason: &'static str,
+        rrs: Vec<WireRr>,
+    },
+}
+
+/// Snapshot of local zone facts needed to fetch without holding ServeState.
+#[derive(Clone, Debug)]
+pub struct RefreshFetchPlan {
+    pub apex: String,
+    pub empty: bool,
+    pub local_serial: u32,
+    pub local_soa_rdata: Vec<u8>,
+}
+
 /// One upstream candidate for multi-primary refresh.
 pub struct UpstreamTry<'a> {
     pub addr: &'a str,
     pub tsig: Option<&'a TsigKey>,
 }
 
-/// Try each upstream in order until one succeeds.
-pub fn refresh_from_upstreams(
-    zone: &mut InlineZone,
+/// Try each upstream's network fetch in order until one succeeds.
+pub fn fetch_from_upstreams(
+    plan: &RefreshFetchPlan,
     upstreams: &[UpstreamTry<'_>],
-    now: i64,
     force: bool,
     force_axfr: bool,
-    apex_txt: &[crate::apex_txt::ApexTxtRule],
-) -> Result<RefreshOutcome> {
+) -> Result<FetchedXfr> {
     ensure!(!upstreams.is_empty(), "no upstreams configured");
     let mut last_err: Option<anyhow::Error> = None;
     for (i, u) in upstreams.iter().enumerate() {
-        match refresh_from_upstream(zone, u.addr, now, force, force_axfr, u.tsig, apex_txt) {
+        match fetch_from_upstream(plan, u.addr, force, force_axfr, u.tsig) {
             Ok(o) => return Ok(o),
             Err(e) => {
                 crate::inline::observe::emit_lifecycle(
                     "zone.xfr_in",
                     &[
-                        ("zone", serde_json::json!(zone.cfg.apex.as_str())),
+                        ("zone", serde_json::json!(plan.apex.as_str())),
                         ("peer", serde_json::json!(u.addr)),
                         ("warning", serde_json::json!("upstream_try_failed")),
                         ("error.message", serde_json::json!(format!("{e:#}"))),
@@ -69,9 +96,186 @@ pub fn refresh_from_upstreams(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("all upstreams failed")))
 }
 
-/// Pull IXFR (then AXFR fallback) from `upstream` if remote SOA differs.
-///
-/// When `force_axfr` is set, skip IXFR and always pull a full AXFR.
+/// Apply a previously fetched XFR under the serve lock.
+pub fn apply_fetched_xfr(
+    zone: &mut InlineZone,
+    fetched: FetchedXfr,
+    now: i64,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+) -> Result<RefreshOutcome> {
+    match fetched {
+        FetchedXfr::Unchanged { .. } => Ok(RefreshOutcome::Unchanged),
+        FetchedXfr::Ixfr {
+            peer,
+            from_serial,
+            to_serial,
+            deltas,
+        } => {
+            let local = zone.soa_serial();
+            if local != from_serial {
+                // Concurrent mutation while we were fetching — skip stale IXFR.
+                crate::inline::observe::emit_lifecycle(
+                    "zone.xfr_in",
+                    &[
+                        ("zone", serde_json::json!(zone.cfg.apex.as_str())),
+                        ("peer", serde_json::json!(peer)),
+                        ("warning", serde_json::json!("ixfr_base_moved")),
+                        ("serial_expected", serde_json::json!(from_serial)),
+                        ("serial_local", serde_json::json!(local)),
+                    ],
+                );
+                return Ok(RefreshOutcome::Unchanged);
+            }
+            crate::inline::observe::emit_lifecycle(
+                "zone.xfr_in",
+                &[
+                    ("zone", serde_json::json!(zone.cfg.apex.as_str())),
+                    ("type", serde_json::json!("ixfr")),
+                    ("peer", serde_json::json!(peer)),
+                    ("deltas", serde_json::json!(deltas.len())),
+                    ("serial_to", serde_json::json!(to_serial)),
+                ],
+            );
+            let diff = apply_upstream_ixfr(zone, &deltas, to_serial, apex_txt)?;
+            Ok(RefreshOutcome::Incremental(diff))
+        }
+        FetchedXfr::Axfr { peer, reason, rrs } => {
+            crate::inline::observe::emit_lifecycle(
+                "zone.xfr_in",
+                &[
+                    ("zone", serde_json::json!(zone.cfg.apex.as_str())),
+                    ("type", serde_json::json!("axfr")),
+                    ("peer", serde_json::json!(peer)),
+                    ("reason", serde_json::json!(reason)),
+                ],
+            );
+            load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
+            Ok(RefreshOutcome::Replaced)
+        }
+    }
+}
+
+/// Try each upstream: fetch outside any serve lock, apply under the caller's lock.
+pub fn refresh_from_upstreams(
+    zone: &mut InlineZone,
+    upstreams: &[UpstreamTry<'_>],
+    now: i64,
+    force: bool,
+    force_axfr: bool,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+) -> Result<RefreshOutcome> {
+    let plan = RefreshFetchPlan {
+        apex: zone.cfg.apex.clone(),
+        empty: zone.store.backend_is_empty()?,
+        local_serial: zone.soa_serial(),
+        local_soa_rdata: if zone.soa_serial() > 0 {
+            soa_rr(zone)?.rdata
+        } else {
+            Vec::new()
+        },
+    };
+    let fetched = fetch_from_upstreams(&plan, upstreams, force, force_axfr)?;
+    apply_fetched_xfr(zone, fetched, now, apex_txt)
+}
+
+/// Network pull only (no zone mutation). Safe to run without ServeState locked.
+pub fn fetch_from_upstream(
+    plan: &RefreshFetchPlan,
+    upstream: impl ToSocketAddrs,
+    force: bool,
+    force_axfr: bool,
+    tsig: Option<&TsigKey>,
+) -> Result<FetchedXfr> {
+    let apex = plan.apex.as_str();
+    let addrs: Vec<_> = upstream
+        .to_socket_addrs()
+        .context("resolve upstream")?
+        .collect();
+    ensure!(!addrs.is_empty(), "upstream resolved to no addresses");
+    let addr = addrs[0];
+    let peer = addr.to_string();
+    let (remote_serial, _) = client::query_soa_serial(addr, apex, tsig)?;
+    if plan.empty || plan.local_serial == 0 {
+        let rrs = client::axfr_pull(addr, apex, tsig)?;
+        return Ok(FetchedXfr::Axfr {
+            peer,
+            reason: "empty",
+            rrs,
+        });
+    }
+    if force_axfr {
+        let rrs = client::axfr_pull(addr, apex, tsig)?;
+        return Ok(FetchedXfr::Axfr {
+            peer,
+            reason: "force_axfr",
+            rrs,
+        });
+    }
+    if !force && remote_serial == plan.local_serial {
+        return Ok(FetchedXfr::Unchanged {
+            peer,
+            remote_serial,
+        });
+    }
+    if !force && remote_serial < plan.local_serial {
+        crate::inline::observe::emit_lifecycle(
+            "zone.xfr_in",
+            &[
+                ("zone", serde_json::json!(apex)),
+                ("peer", serde_json::json!(peer.clone())),
+                ("serial_local", serde_json::json!(plan.local_serial)),
+                ("serial_remote", serde_json::json!(remote_serial)),
+                ("warning", serde_json::json!("upstream_behind")),
+            ],
+        );
+    }
+
+    match client::ixfr_pull(addr, apex, plan.local_serial, &plan.local_soa_rdata, tsig) {
+        Ok(IxfrResult::UpToDate) => Ok(FetchedXfr::Unchanged {
+            peer,
+            remote_serial,
+        }),
+        Ok(IxfrResult::Diffs(deltas)) if !deltas.is_empty() => Ok(FetchedXfr::Ixfr {
+            peer,
+            from_serial: plan.local_serial,
+            to_serial: remote_serial,
+            deltas,
+        }),
+        Ok(IxfrResult::Diffs(_)) => {
+            let rrs = client::axfr_pull(addr, apex, tsig)?;
+            Ok(FetchedXfr::Axfr {
+                peer,
+                reason: "empty_ixfr",
+                rrs,
+            })
+        }
+        Ok(IxfrResult::Axfr(rrs)) => Ok(FetchedXfr::Axfr {
+            peer,
+            reason: "upstream_axfr",
+            rrs,
+        }),
+        Err(e) => {
+            crate::inline::observe::emit_lifecycle(
+                "zone.xfr_in",
+                &[
+                    ("zone", serde_json::json!(apex)),
+                    ("type", serde_json::json!("axfr")),
+                    ("peer", serde_json::json!(peer.clone())),
+                    ("reason", serde_json::json!("ixfr_fallback")),
+                    ("error.message", serde_json::json!(format!("{e:#}"))),
+                ],
+            );
+            let rrs = client::axfr_pull(addr, apex, tsig)?;
+            Ok(FetchedXfr::Axfr {
+                peer,
+                reason: "ixfr_fallback",
+                rrs,
+            })
+        }
+    }
+}
+
+/// Convenience: fetch + apply while holding whatever lock the caller already has.
 pub fn refresh_from_upstream(
     zone: &mut InlineZone,
     upstream: impl ToSocketAddrs,
@@ -81,111 +285,18 @@ pub fn refresh_from_upstream(
     tsig: Option<&TsigKey>,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
 ) -> Result<RefreshOutcome> {
-    let apex = zone.cfg.apex.clone();
-    let addrs: Vec<_> = upstream
-        .to_socket_addrs()
-        .context("resolve upstream")?
-        .collect();
-    ensure!(!addrs.is_empty(), "upstream resolved to no addresses");
-    let addr = addrs[0];
-    let empty = zone.store.backend_is_empty()?;
-    let local_serial = zone.soa_serial();
-    let (remote_serial, _) = client::query_soa_serial(addr, &apex, tsig)?;
-    if empty || local_serial == 0 {
-        crate::inline::observe::emit_lifecycle(
-            "zone.xfr_in",
-            &[
-                ("zone", serde_json::json!(apex.as_str())),
-                ("type", serde_json::json!("axfr")),
-                ("peer", serde_json::json!(addr.to_string())),
-                ("reason", serde_json::json!("empty")),
-            ],
-        );
-        let rrs = client::axfr_pull(addr, &apex, tsig)?;
-        load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
-        return Ok(RefreshOutcome::Replaced);
-    }
-    if force_axfr {
-        crate::inline::observe::emit_lifecycle(
-            "zone.xfr_in",
-            &[
-                ("zone", serde_json::json!(apex.as_str())),
-                ("type", serde_json::json!("axfr")),
-                ("peer", serde_json::json!(addr.to_string())),
-                ("reason", serde_json::json!("force_axfr")),
-            ],
-        );
-        let rrs = client::axfr_pull(addr, &apex, tsig)?;
-        load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
-        return Ok(RefreshOutcome::Replaced);
-    }
-    if !force && remote_serial == local_serial {
-        return Ok(RefreshOutcome::Unchanged);
-    }
-    if !force && remote_serial < local_serial {
-        crate::inline::observe::emit_lifecycle(
-            "zone.xfr_in",
-            &[
-                ("zone", serde_json::json!(apex.as_str())),
-                ("peer", serde_json::json!(addr.to_string())),
-                ("serial_local", serde_json::json!(local_serial)),
-                ("serial_remote", serde_json::json!(remote_serial)),
-                ("warning", serde_json::json!("upstream_behind")),
-            ],
-        );
-    }
-
-    let local_soa = soa_rr(zone)?;
-    match client::ixfr_pull(addr, &apex, local_serial, &local_soa.rdata, tsig) {
-        Ok(IxfrResult::UpToDate) => Ok(RefreshOutcome::Unchanged),
-        Ok(IxfrResult::Diffs(deltas)) if !deltas.is_empty() => {
-            crate::inline::observe::emit_lifecycle(
-                "zone.xfr_in",
-                &[
-                    ("zone", serde_json::json!(apex.as_str())),
-                    ("type", serde_json::json!("ixfr")),
-                    ("peer", serde_json::json!(addr.to_string())),
-                    ("deltas", serde_json::json!(deltas.len())),
-                    ("serial_to", serde_json::json!(remote_serial)),
-                ],
-            );
-            let diff = apply_upstream_ixfr(zone, &deltas, remote_serial, apex_txt)?;
-            Ok(RefreshOutcome::Incremental(diff))
-        }
-        Ok(IxfrResult::Diffs(_)) => {
-            let rrs = client::axfr_pull(addr, &apex, tsig)?;
-            load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
-            Ok(RefreshOutcome::Replaced)
-        }
-        Ok(IxfrResult::Axfr(rrs)) => {
-            crate::inline::observe::emit_lifecycle(
-                "zone.xfr_in",
-                &[
-                    ("zone", serde_json::json!(apex.as_str())),
-                    ("type", serde_json::json!("axfr")),
-                    ("peer", serde_json::json!(addr.to_string())),
-                    ("reason", serde_json::json!("upstream_axfr")),
-                ],
-            );
-            load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
-            Ok(RefreshOutcome::Replaced)
-        }
-        Err(e) => {
-            crate::inline::observe::emit_lifecycle(
-                "zone.xfr_in",
-                &[
-                    ("zone", serde_json::json!(apex.as_str())),
-                    ("type", serde_json::json!("axfr")),
-                    ("peer", serde_json::json!(addr.to_string())),
-                    ("reason", serde_json::json!("ixfr_fallback")),
-                    ("error.message", serde_json::json!(format!("{e:#}"))),
-                ],
-            );
-            let rrs = client::axfr_pull(addr, &apex, tsig)?;
-            load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
-            Ok(RefreshOutcome::Replaced)
-        }
-    }
+    let plan = RefreshFetchPlan {
+        apex: zone.cfg.apex.clone(),
+        empty: zone.store.backend_is_empty()?,
+        local_serial: zone.soa_serial(),
+        local_soa_rdata: if zone.soa_serial() > 0 {
+            soa_rr(zone)?.rdata
+        } else {
+            Vec::new()
+        },
+    };
+    let fetched = fetch_from_upstream(&plan, upstream, force, force_axfr, tsig)?;
+    apply_fetched_xfr(zone, fetched, now, apex_txt)
 }
 
 /// Apply upstream IXFR deltas, set SOA to `remote_serial`, and return one signed

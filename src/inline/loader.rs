@@ -9,12 +9,12 @@ use crate::inline::config::{PublishMode, ResolvedCatalog, ResolvedConfig, Resolv
 use crate::inline::ingress;
 use crate::inline::observe::{emit_lifecycle, metrics, WideEvent, EVENT_CATALOG_SYNC};
 use crate::inline::publish::{
-    ensure_durable_seed, PendingPublish, PublishPolicy, PublishedView,
+    ensure_durable_seed, published_serial, PendingPublish, PublishPolicy, PublishedView,
 };
 use crate::inline::resign::ResignPolicy;
 use crate::inline::serve::{
-    CatalogRuntime, MemberInfo, RuntimeNotifyPeer, RuntimeUpstream, ServeState, ZoneRole,
-    ZoneRuntime,
+    lock_zone, CatalogRuntime, MemberInfo, RuntimeNotifyPeer, RuntimeUpstream, ServeState,
+    ZoneRole, ZoneRuntime,
 };
 use crate::inline::state::InlineZone;
 use crate::inline::tsig::TsigKey;
@@ -84,7 +84,8 @@ fn refresh_zone_gauges(state: &ServeState) {
     let mut static_n = 0i64;
     let mut catalog_n = 0i64;
     let mut member_n = 0i64;
-    for rt in state.zones.values() {
+    for zone in state.zones.values() {
+        let rt = lock_zone(zone);
         match &rt.role {
             ZoneRole::Static => static_n += 1,
             ZoneRole::Catalog => catalog_n += 1,
@@ -122,7 +123,8 @@ fn load_catalog(
     state.insert_zone(rt)?;
 
     let (members, xfr_bundle) = {
-        let cat_rt = state.get(&apex).context("catalog just inserted")?;
+        let cat_arc = state.zone_arc(&apex).context("catalog just inserted")?;
+        let cat_rt = lock_zone(&cat_arc);
         match parse_members(&cat_rt.zone) {
             Ok(m) => {
                 let bundle = if cat.xfr_properties {
@@ -267,9 +269,10 @@ pub fn sync_catalog_members(
     ev.set_str("catalog", &catalog_apex);
 
     let (members, xfr_bundle) = {
-        let cat_rt = state
-            .get(&catalog_apex)
+        let cat_arc = state
+            .zone_arc(&catalog_apex)
             .with_context(|| format!("catalog {catalog_apex} not loaded"))?;
+        let cat_rt = lock_zone(&cat_arc);
         let members = parse_members(&cat_rt.zone)?;
         let xfr_on = state
             .catalogs
@@ -388,17 +391,18 @@ pub fn sync_catalog_members(
         if !needs_add {
             continue;
         }
-        if let Some(existing) = state.get(&m.apex) {
-            match &existing.role {
-                ZoneRole::CatalogMember { catalog } if catalog == &catalog_apex => {
-                    state.remove_zone(&m.apex);
-                }
-                _ => {
-                    bail!(
-                        "catalog {catalog_apex}: member {} conflicts with existing zone",
-                        m.apex
-                    );
-                }
+        if let Some(existing) = state.zone_arc(&m.apex) {
+            let is_ours = matches!(
+                &lock_zone(&existing).role,
+                ZoneRole::CatalogMember { catalog } if catalog == &catalog_apex
+            );
+            if is_ours {
+                state.remove_zone(&m.apex);
+            } else {
+                bail!(
+                    "catalog {catalog_apex}: member {} conflicts with existing zone",
+                    m.apex
+                );
             }
         }
         add_catalog_member(
@@ -583,11 +587,42 @@ pub fn load_zone_runtime(
         None
     };
 
+    // Unclean shutdown recovery (periodic + durable): working SOA can be ahead of
+    // the last published generation while in-RAM `pending.dirty` was lost. Remark
+    // dirty so the publish maintainer catches secondaries up promptly.
+    let mut pending = PendingPublish::default();
+    if let Some(ref view) = published {
+        let work = zone.soa_serial();
+        let pub_serial = published_serial(view, zone.store.as_ref()).unwrap_or(work);
+        if work != pub_serial {
+            let interval = std::time::Duration::from_secs(z.publish_interval_secs.max(1));
+            pending.dirty = true;
+            pending.dirty_since = Some(
+                std::time::Instant::now()
+                    .checked_sub(interval)
+                    .unwrap_or_else(std::time::Instant::now),
+            );
+            emit_lifecycle(
+                "zone.publish_recover",
+                &[
+                    ("zone", json!(z.name.as_str())),
+                    ("working_serial", json!(work)),
+                    ("published_serial", json!(pub_serial)),
+                    (
+                        "detail",
+                        json!("working ahead of published after restart; marked dirty for publish"),
+                    ),
+                ],
+            );
+        }
+    }
+
     Ok(ZoneRuntime {
         zone,
         key_dir: z.key_dir.clone(),
         data_dir: z.data_dir.clone(),
         hooks: z.hooks.clone(),
+        review: z.review.clone(),
         parent_ds: z.parent_ds.clone(),
         journal,
         upstreams,
@@ -615,7 +650,7 @@ pub fn load_zone_runtime(
         resign_last_tick: None,
         publish,
         published,
-        pending: PendingPublish::default(),
+        pending,
         zonemd: z.zonemd,
         zonemd_ttl: z.zonemd_ttl,
         apex_txt: z.apex_txt.clone(),

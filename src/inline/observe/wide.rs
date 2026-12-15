@@ -14,6 +14,7 @@ pub const EVENT_DNS_REQUEST: &str = "dns.request";
 pub const EVENT_ZONE_REFRESH: &str = "zone.refresh";
 pub const EVENT_ZONE_RESIGN: &str = "zone.resign";
 pub const EVENT_ZONE_PUBLISH: &str = "zone.publish";
+pub const EVENT_ZONE_REVIEW_REJECTED: &str = "zone.review_rejected";
 pub const EVENT_CATALOG_SYNC: &str = "catalog.sync";
 pub const EVENT_DAEMON_START: &str = "daemon.start";
 pub const EVENT_KEYS_RELOADED: &str = "keys.reloaded";

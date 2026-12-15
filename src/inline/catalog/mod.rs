@@ -260,6 +260,7 @@ pub fn member_to_resolved_zone_with_props(
         props_fingerprint,
         from_catalog: true,
         hooks: None,
+        review: None,
         parent_ds: None,
         apex_txt: tpl.apex_txt.clone(),
     })

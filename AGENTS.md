@@ -24,7 +24,7 @@ Settled product decisions (do not reopen without the user asking):
 - Headline bench: NSEC3 **with opt-out**, alg 13; NSEC / full NSEC3 are supported but not timing targets
 - Always strip RRSIG/NSEC/NSEC3/NSEC3PARAM and re-sign from scratch
 - CLI is its own design (not `dnssec-signzone` flag-compatible)
-- Keys: BIND `K*.key` / `K*.private` only (no PKCS#8/PKCS#11 in v1)
+- Keys: BIND `K*.key` / `K*.private` by default; optional HSM via `Engine: pkcs11|kmip` in `.private` (Cargo features `hsm` / `hsm-pkcs11` / `hsm-kmip`). PKCS#8 file I/O is still deferred.
 - Crypto: `aws-lc-rs` for 8/13/14/15/18; pinned `ed448-goldilocks` for 16
 - Alg 18 is ML-DSA-44 (`draft-westerbaan-dnssec-mldsa`); alg 19 is MTL-ML-DSA-44 (`draft-kaizer-dnsop-ml-dsa-mtl-dnssec`); isolate draft churn in the algorithm registry / `src/crypto/mtl.rs`
 - Platform focus: x86_64 Linux + runtime SIMD dispatch; scalar fallback elsewhere
@@ -45,9 +45,11 @@ Settled product decisions (do not reopen without the user asking):
 | NSEC | `src/denial/nsec.rs` |
 | NSEC3 hash / tuples / chain | `src/denial/nsec3/` |
 | Algorithms, key files, DS | `src/crypto/` |
+| HSM PKCS#11 / KMIP | `src/crypto/hsm/` (`cryptoki`, `kmip-protocol`); inline `[hsm]`; offline `--hsm-config`; demo SoftHSM + Cosmian profile |
 | MTL-ML-DSA-44 (alg 19) / inline batch queue | `src/crypto/mtl.rs`, `src/inline/sign_queue.rs` |
 | Key rollover (RFC 6781/7583) | `src/crypto/rollover/`, `src/crypto/settime.rs`, `src/inline/keys.rs`, `src/inline/rollover_api.rs` |
 | Parent DS hooks / observer / agent | `src/inline/parent_ds.rs`, `src/inline/parent_agent/`, `src/bin/dwg-dnssec-parent-agent.rs`, `[hooks]` / `[zones.parent_ds]` in `src/inline/config.rs` |
+| Review gates (blocking approve/reject) | `src/review/`; offline `--review-unsigned` / `--review-signed`; inline `[review]` / `[zones.review]` (periodic publish only) |
 | KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs`, `tests/inline_common/parent.rs` |
 | Sign batches / RRSIG text | `src/sign/` |
 | Output order / ZONEMD patch | `src/output/` |
@@ -60,18 +62,20 @@ Settled product decisions (do not reopen without the user asking):
 | Catalog XFR properties (draft-axu) | `src/inline/catalog/props.rs`, `src/inline/acl.rs`; per-catalog `[catalogs.xfr_properties]` |
 | Inline RRSIG refresh (sharded sweep) | `src/inline/resign.rs` |
 | Inline periodic publish | `src/inline/publish.rs`, `ZoneRuntime` in `src/inline/serve.rs` |
-| Inline memory cap / streaming AXFR | `[daemon].memory_limit`, `src/inline/store/`, `AxfrBatcher` in `dnsmsg.rs` |
+| Inline memory cap / streaming AXFR | `[daemon].memory_limit`, `src/inline/store/` (redb range: pred / descendants / owner RRSIGs), `axfr_snap.rs`, `AxfrBatcher` in `dnsmsg.rs` |
 | Inline observability (wide JSON / Prometheus / OTLP) | `src/inline/observe/` |
 | Inline control REST API (axum/tokio island) + `ctl` | `src/inline/control/`, `dwg-dnssec-signer-inline ctl` |
 | Control OpenAPI (utoipa Swagger UI / ReDoc) | `src/inline/control/openapi.rs` (`/docs`, `/redoc`, `/openapi.json`) |
+| Control Web UI (Alpine embed) + proxy auth / API keys | `ui/dist/` (`rust-embed`), `src/inline/control/{auth,store,apikeys,ui}.rs`; `[daemon.proxy_auth]` / `[daemon.authz]` / `control.redb`; demo profile `ui-auth` |
+| Clean shutdown (SIGTERM / `POST /v1/shutdown` / `ctl shutdown`) | `serve_tcp` drain + publish flush in `src/inline/serve.rs`; recovery docs in README § Clean shutdown vs crash recovery |
 | Inline zone store (memory/redb) | `src/inline/store/` |
 | com.txt bench | `scripts/bench_com.sh` (default `zones/com.unsigned`) |
 | Synthetic com-like zones | `dwg-dnssec-signer genzone` (`src/simd/genzone.rs`) |
 | Inline 100k demo benches | `demo/scripts/bench-0*.sh` |
 | Prep-release cargo integration | `scripts/release_integration.sh` (inline + ZSK + KSK/CSK parent-roll) |
-| Prep-release offline gates | `scripts/release_gates.sh` (runs integration first, then stress + `.com`) |
+| Prep-release offline gates | `scripts/release_gates.sh` (integration + stress + `.com`; optional `RUN_IXFR=1`) |
 | Release performance PDF | `scripts/release_performance_report.sh` → `tmp/release-reports/` (never commit) |
-| IXFR E2E pipeline stress | `scripts/ixfr_e2e_stress.py` + `demo/scripts/ixfr-stress-*.sh` (large synthetic) |
+| IXFR E2E pipeline stress | `scripts/ixfr_e2e_stress.py` + `demo/scripts/ixfr-stress-*.sh` (BREAK → exit 1) |
 
 ## Hard constraints
 
@@ -90,7 +94,10 @@ Settled product decisions (do not reopen without the user asking):
   `DWG_SKIP_BIND_CONTAINER=1`. Prep-release still uses
   `scripts/release_gates.sh` then `scripts/ixfr_e2e_stress.py` (see
   [RELEASE.md](RELEASE.md) Track B; Track A is CI).
-- Interop tests need local BIND 9.20 / `ldns-verify-zone` tools; skip cleanly when absent.
+- Interop tests need local BIND `dnssec-verify` / `ldns-verify-zone` (tools we
+  did not write); soft-skip when absent unless require flags are set. See
+  [RELEASE.md](RELEASE.md) § Independent verification for what Track B hard-requires
+  vs in-tree `verify` only.
 - ISC BIND via container (`internetsystemsconsortium/bind9:9.21`, override
   `DWG_BIND_IMAGE`): `named-checkzone` + `dnssec-verify -z`. Used by inline
   XFR/NOTIFY (soft-skip if missing) and required by `delegation_matrix` unless
@@ -116,7 +123,9 @@ Settled product decisions (do not reopen without the user asking):
 
 ## Out of scope unless requested
 
-- PKCS#8/PKCS#11
+- PKCS#8 file format as a key store (HSM uses PKCS#11/KMIP; BIND files remain default)
+- Vendoring `cascade-hsm-bridge` or Cosmian (use as external packages/images)
+- HSM-backed keygen/rollover in the HSM (Phase 2 — sign with existing HSM keys is Phase 1)
 - BIND raw or compressed I/O
 - stdin/stdout zone streaming
 - BIND `.state` files
@@ -131,6 +140,8 @@ Settled product decisions (do not reopen without the user asking):
 `dwg-dnssec-signer-inline` (and `dwg-dnssec-parent-agent`) ship in release
 tarballs, GHCR, and `cargo install`, still labeled experimental. Default GHCR
 entrypoint remains the offline signer.
+AXFR out and upstream XFR fetch must not hold `ServeState` across socket
+I/O (`AxfrSnapshot` / `fetch_from_upstreams` + `apply_fetched_xfr`).
 Operator docs: [README.md](README.md) § Inline signer. Layout and test notes:
 [DEVELOPMENT.md](DEVELOPMENT.md) § Inline daemon.
 
@@ -138,7 +149,9 @@ ZONEMD is computed only at periodic publish (`signing.zonemd`; stream+zonemd
 refuses to start). Zone indexes use [`ZoneStore`](src/inline/store/):
 `MemoryStore` by default, or `RedbStore` with `--data-dir` / config `data_dir`
 (durable data / denial / RRSIGs / IXFR journal). `serve` is multi-zone:
-[`ServeState::zones`](src/inline/serve.rs) is a `BTreeMap` demuxed by QNAME.
+[`ServeState::zones`](src/inline/serve.rs) is a `BTreeMap` of
+`Arc<Mutex<ZoneRuntime>>` demuxed by QNAME (brief ServeState lock for map
+ops; long work holds only the per-zone mutex).
 RFC 9432 catalogs (`[[catalogs]]`) expand members via named `[[templates]]`
 (TSIG, transfer servers, denial/signing); group TXT selects alternate
 templates; multiple catalogs may use different defaults

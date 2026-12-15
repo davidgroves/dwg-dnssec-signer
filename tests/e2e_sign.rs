@@ -813,3 +813,120 @@ fn apex_txt_annotation_is_signed() {
         "apex TXT should be signed:\n{signed}"
     );
 }
+
+#[test]
+fn review_signed_reject_leaves_output_untouched() {
+    let dir = tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    let zone = dir.path().join("example.com.zone");
+    write_zone(&zone);
+    let out = dir.path().join("example.com.signed");
+    fs::write(&out, "pre-existing\n").unwrap();
+
+    generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        true,
+        0,
+        &keys,
+    )
+    .unwrap();
+
+    let reject = dir.path().join("reject.sh");
+    fs::write(&reject, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&reject).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&reject, perms).unwrap();
+    }
+
+    Command::cargo_bin("dwg-dnssec-signer")
+        .unwrap()
+        .args([
+            "sign",
+            "--zone",
+            "example.com.",
+            "--denial",
+            "nsec",
+            "--memory-limit",
+            "64M",
+            "--review-signed",
+        ])
+        .arg(&reject)
+        .arg("--input")
+        .arg(&zone)
+        .arg("--output")
+        .arg(&out)
+        .arg("--key-dir")
+        .arg(&keys)
+        .arg("--tmpdir")
+        .arg(dir.path().join("tmp"))
+        .assert()
+        .failure();
+
+    let left = fs::read_to_string(&out).unwrap();
+    assert_eq!(left, "pre-existing\n");
+}
+
+#[test]
+fn review_signed_approve_publishes() {
+    let dir = tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    let zone = dir.path().join("example.com.zone");
+    write_zone(&zone);
+    let out = dir.path().join("example.com.signed");
+
+    generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        true,
+        0,
+        &keys,
+    )
+    .unwrap();
+
+    let ok = dir.path().join("ok.sh");
+    fs::write(
+        &ok,
+        "#!/bin/sh\ntest -f \"$DWG_ZONEFILE\" && grep -q RRSIG \"$DWG_ZONEFILE\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&ok).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&ok, perms).unwrap();
+    }
+
+    Command::cargo_bin("dwg-dnssec-signer")
+        .unwrap()
+        .args([
+            "sign",
+            "--zone",
+            "example.com.",
+            "--denial",
+            "nsec",
+            "--memory-limit",
+            "64M",
+            "--review-signed",
+        ])
+        .arg(&ok)
+        .arg("--input")
+        .arg(&zone)
+        .arg("--output")
+        .arg(&out)
+        .arg("--key-dir")
+        .arg(&keys)
+        .arg("--tmpdir")
+        .arg(dir.path().join("tmp"))
+        .assert()
+        .success();
+
+    let signed = fs::read_to_string(&out).unwrap();
+    assert!(signed.contains("RRSIG"));
+}

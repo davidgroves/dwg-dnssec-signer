@@ -1,0 +1,15 @@
+# Eviden/Cosmian KMS lab config (mounted into the kms service).
+# HTTP API for admin; enable KMIP socket + TLS for the signer client.
+#
+# SoftHSM backend (optional): install SoftHSM in the image / sidecar and set
+# hsm_model / hsm_slot / hsm_password per Cosmian docs.
+
+[http]
+port = 9998
+hostname = "0.0.0.0"
+
+# KMIP (uncomment and supply certs under /certs when ready):
+# socket_server_start = true
+# socket_server_port = 5696
+# [tls]
+# certs = "/certs"

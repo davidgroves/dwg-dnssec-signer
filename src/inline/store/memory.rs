@@ -346,9 +346,8 @@ impl ZoneStore for MemoryStore {
     fn rrsig_keys_for_owner(&self, key: &SortKey) -> Result<Vec<(SortKey, RrType)>> {
         Ok(self
             .rrsigs
-            .keys()
-            .filter(|(k, _)| k == key)
-            .cloned()
+            .range((key.clone(), 0)..=(key.clone(), u16::MAX))
+            .map(|(k, _)| k.clone())
             .collect())
     }
 

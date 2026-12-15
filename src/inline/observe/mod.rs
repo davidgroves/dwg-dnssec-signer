@@ -9,7 +9,7 @@ pub use otlp::OtlpSink;
 pub use wide::{
     emit_lifecycle, init_observe, level_allows, ObserveConfig, WideEvent, EVENT_CATALOG_SYNC,
     EVENT_DAEMON_START, EVENT_DNS_REQUEST, EVENT_KEYS_RELOADED, EVENT_KEYS_SWEEP, EVENT_ROLLOVER,
-    EVENT_ZONE_PUBLISH, EVENT_ZONE_REFRESH, EVENT_ZONE_RESIGN,
+    EVENT_ZONE_PUBLISH, EVENT_ZONE_REFRESH, EVENT_ZONE_RESIGN, EVENT_ZONE_REVIEW_REJECTED,
 };
 
 use std::sync::atomic::{AtomicU8, Ordering};

@@ -108,18 +108,18 @@ RSS accounting or performance. Run the commands above on each device.
 | Unit / module | `src/**` | Sort keys, SIMD, crypto, denial helpers |
 | Inline daemon (unit) | `src/inline/**` (`cargo test --lib inline::`) | Store parity, NSEC incr, resign shards, catalog parse, TOML config, serve TCP UPDATE/AXFR/IXFR, observe smoke |
 | Inline serve (integration) | `tests/inline_serve.rs` | Spawns `dwg-dnssec-signer-inline serve`: SOA/AXFR/UPDATE/IXFR (memory); redb serial across restart |
-| Inline XFR/NOTIFY (integration) | `tests/inline_xfr_notify.rs` (+ `tests/inline_common/`) | Intensive AXFR/IXFR in/out, NOTIFY in/out, HMAC-SHA512 TSIG, NSEC3 wire, resign maintainer, catalogs, multi-zone, dual-daemon smoke; post-change validation via in-tree verify **and** ISC BIND 9.21 container (`named-checkzone` + `dnssec-verify -z`) when Docker/Podman is available |
-| ZSK roll E2E | `tests/zsk_roll_offline.rs`, `tests/inline_zsk_roll.rs` | Full ZSK pre-publication via offline CLI and inline control |
-| KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs` | Hook → parent-agent UPDATE/confirm/auto-ack; double-DS + double-KSK + CSK; CDS phase asserts; JFDI; in-process parent (BIND soft-verify) |
+| Inline XFR/NOTIFY (integration) | `tests/inline_xfr_notify.rs` (+ `tests/inline_common/`) | Intensive AXFR/IXFR in/out, NOTIFY in/out, HMAC-SHA512 TSIG, NSEC3 wire, resign maintainer, catalogs, multi-zone, dual-daemon smoke; post-change validation via **in-tree** verify **and** independent ISC BIND 9.21 container (`named-checkzone` + `dnssec-verify -z`) when Docker/Podman is available |
+| ZSK roll E2E | `tests/zsk_roll_offline.rs`, `tests/inline_zsk_roll.rs` | Full ZSK pre-publication via offline CLI and inline control (in-tree) |
+| KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs` | Hook → parent-agent UPDATE/confirm/auto-ack; double-DS + double-KSK + CSK; CDS phase asserts; JFDI; in-process parent; soft independent BIND `dnssec-verify` of child |
 | RFC / draft vectors | `tests/vectors.rs` (+ `crypto::ed448` KAT) | RFC 6605 ECDSA, RFC 8080/errata 4935 Ed25519+Ed448 RRSIG KATs, RFC 8032 Ed448 empty msg, NSEC3, ML-DSA-44, MTL-ML-DSA-44 |
-| End-to-end sign | `tests/e2e_sign.rs` | Small zones through the full pipeline |
+| End-to-end sign | `tests/e2e_sign.rs` | Small zones through the full pipeline (in-tree) |
 | Input fidelity | `tests/master_file.rs` | Expected wire records, BIND normalization, presorted order and stats |
 | Signing and publication | `tests/signing_plan.rs`, `tests/publication.rs` | Lifecycle, roles, workspace safety, failed writes and preservation of existing output |
-| Verification policy | `tests/verify_policy.rs`, `tests/denial_ttl.rs` | Clock, offline anchors, algorithm coverage, per-interval opt-out, generated and covering TTLs |
+| Verification policy | `tests/verify_policy.rs`, `tests/denial_ttl.rs` | Clock, offline anchors, algorithm coverage, per-interval opt-out, generated and covering TTLs (in-tree; optional host `dnssec-verify` in denial TTL) |
 | Forced spill | `tests/forced_spill.rs` | Tiny `--memory-limit` → multi-run merge / tuple spill |
-| Delegation matrix | `tests/delegation_matrix.rs` | Cuts, glue, ENTs, DNAME × denial modes; `verify` negative tests; ISC BIND 9.21 container `dnssec-verify` (required unless `DWG_SKIP_BIND_CONTAINER=1`); dnspython when present |
-| BIND interop | `tests/interop_bind.rs` | Local `dnssec-verify` / `ldns-verify-zone` for algs 8+13; soft-skip unless `DWG_REQUIRE_BIND_TOOLS=1` (prep-release) |
-| Inline demo lab | [`demo/`](demo/README.md) | docker-compose lab (BIND primary → signer → secondary + validator + tools + Grafana LGTM); learning scripts — not a substitute for `cargo test` |
+| Delegation matrix | `tests/delegation_matrix.rs` | Cuts, glue, ENTs, DNAME × denial modes; in-tree `verify` negative tests; **independent** ISC BIND 9.21 container `dnssec-verify` (required unless `DWG_SKIP_BIND_CONTAINER=1`); optional dnspython ZONEMD |
+| BIND / ldns interop | `tests/interop_bind.rs` | **Independent** host `dnssec-verify` **and** `ldns-verify-zone` for algs 8+13; soft-skip unless `DWG_REQUIRE_BIND_TOOLS=1` (prep-release) |
+| Inline demo lab | [`demo/`](demo/README.md) | docker-compose lab (BIND primary → signer → secondary + validator + tools + Grafana LGTM); `bench-03` / alg18 scripts use tools-container `dnssec-verify` — not a substitute for `cargo test` |
 
 Synthetic com-like zones (SIMD emit; ~2.5% secure DS by default):
 
@@ -137,9 +137,11 @@ Two tracks — **commits / PRs** (cheap CI) vs **tagged release** (manual, capab
 host, big zones) — are documented in [RELEASE.md](RELEASE.md). Big-zone RSS,
 real `.com`, and IXFR stress stay off CI by design.
 
-Interop tools (`named-compilezone`, `dnssec-verify`, `ldns-verify-zone`,
-`dnspython`) soft-skip in the unit/integration suite unless a require flag is
-set.
+**Independent** third-party checks (ISC `dnssec-verify` / `named-checkzone`,
+NLnet Labs `ldns-verify-zone`, optional dnspython ZONEMD) soft-skip in the
+unit/integration suite unless a require flag is set. In-tree `verify` alone is
+not that. Where each tool is required for tagged release: [RELEASE.md](RELEASE.md)
+§ Independent verification.
 
 | Tier | When | Scale | Entry point |
 |------|------|-------|-------------|
@@ -202,7 +204,9 @@ python3 -B scripts/stress_rss.py --quick   # not the 6M gate; see Native ARM abo
 IXFR pipeline stress (large synthetic; volume reset after genzone): see
 [RELEASE.md](RELEASE.md). Knobs: `--rapid-inflight`, `--grow-max`,
 `--e2e-timeout`, `--lag-break`. Results under
-`tmp/ixfr-e2e-stress/<stamp>/`; judge `"broke"` in `report.json`.
+`tmp/ixfr-e2e-stress/<stamp>/`. A BREAK exits **1** by default (release
+hygiene); pass only when `"broke": false`. Optional gates stage:
+`RUN_IXFR=1 ./scripts/release_gates.sh` (lab must already be up).
 
 ### Cleaning spill / bench output
 
@@ -266,6 +270,14 @@ ingress all go through `ZoneRuntime::after_mutation`. With
 `[daemon].memory_limit`, zones must use redb; AXFR streams via store
 cursors; periodic publish uses durable published tables (`pdata`/…) instead
 of an in-RAM clone.
+
+Shutdown: `SIGTERM`/`SIGINT` or `POST /v1/shutdown` / `ctl shutdown` clears
+`ServeState.running`, stops accept, drains TCP (`shutdown_drain`), flushes
+dirty periodic publishes, saves the IXFR journal, then sets
+`shutdown_complete`. Unclean stop + recovery semantics are documented in
+[README.md](README.md) § Clean shutdown vs crash recovery. Loader remaps
+durable periodic zones dirty when working SOA ≠ published SOA
+(`zone.publish_recover`).
 
 | Concern | Path |
 |---------|------|

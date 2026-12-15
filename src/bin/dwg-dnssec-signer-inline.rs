@@ -15,7 +15,10 @@ use dwg_dnssec_signer::inline::bootstrap::bootstrap_from_zonefile;
 use dwg_dnssec_signer::inline::config::load_file;
 use dwg_dnssec_signer::inline::loader::serve_state_from_config;
 use dwg_dnssec_signer::inline::nsec_incr;
-use dwg_dnssec_signer::inline::control::serve_control;
+use dwg_dnssec_signer::inline::control::{
+    serve_control, AuthzConfig, ControlAuthSettings, ControlStore, ProxyAuthConfig,
+    ServeControlOpts,
+};
 use dwg_dnssec_signer::inline::observe::{
     emit_lifecycle, init_observe, install_metrics, serve_metrics, LogFormat, LogLevel,
     ObserveConfig,
@@ -218,6 +221,10 @@ struct ServeArgs {
     /// File containing the control Bearer token
     #[arg(long)]
     control_token_file: Option<PathBuf>,
+
+    /// Serve control Web UI from this directory instead of the embedded build
+    #[arg(long, env = "DWG_UI_DIR")]
+    ui_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -273,6 +280,15 @@ enum CtlCommand {
     Event { apex: String, name: String },
     /// Soft-reload TOML config (keep running state on parse failure)
     Reload,
+    /// Clean shutdown: stop accept, drain TCP, flush periodic publish
+    Shutdown {
+        /// Block until drain completes (or timeout)
+        #[arg(long, default_value_t = false)]
+        wait: bool,
+        /// Seconds to wait when --wait is set (default 60)
+        #[arg(long, default_value_t = 60)]
+        timeout_secs: u64,
+    },
     /// Reload zone keys from key_dir and sync apex DNSKEY
     KeysReload { apex: String },
     /// Show key + rollover status
@@ -485,6 +501,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
     };
 
     let mut reload_ctx: Option<Arc<ReloadContext>> = None;
+    let mut control_opts = ServeControlOpts::default();
 
     let (state, listen, listen_udp, memory_limit, max_connections, tcp_idle_secs, control_listen, control_token) =
         if let Some(cfg_path) = &args.config {
@@ -531,6 +548,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             serve_metrics(&metrics_listen, handle)?;
         }
         let state = serve_state_from_config(&cfg)?;
+        control_opts = serve_control_opts_from_cfg(&cfg)?;
         reload_ctx = Some(Arc::new(ReloadContext::new(
             cfg_path.clone(),
             overrides,
@@ -666,6 +684,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             key_dir: key_dir.clone(),
             data_dir: args.data_dir.clone(),
             hooks: None,
+            review: None,
             parent_ds: None,
             journal,
             upstreams,
@@ -713,12 +732,14 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         spawn_sighup_watcher(Arc::clone(ctx), Arc::clone(&state));
     }
     if !control_listen.trim().is_empty() {
+        control_opts.ui_dir = args.ui_dir.clone();
         serve_control(
             &control_listen,
             &control_token,
             &listen,
             Arc::clone(&state),
             reload_ctx.clone(),
+            control_opts,
         )?;
     }
 
@@ -729,9 +750,37 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             memory_limit,
             max_connections,
             tcp_idle: std::time::Duration::from_secs(tcp_idle_secs.max(1)),
+            shutdown_drain: std::time::Duration::from_secs(tcp_idle_secs.max(1).saturating_mul(2).max(60)),
         },
         state,
     )
+}
+
+fn serve_control_opts_from_cfg(
+    cfg: &dwg_dnssec_signer::inline::config::ResolvedConfig,
+) -> Result<ServeControlOpts> {
+    let auth = ControlAuthSettings {
+        proxy: ProxyAuthConfig {
+            enabled: cfg.proxy_auth.enabled,
+            user_header: cfg.proxy_auth.user_header.clone(),
+            name_header: cfg.proxy_auth.name_header.clone(),
+            groups_header: cfg.proxy_auth.groups_header.clone(),
+        },
+        authz: AuthzConfig {
+            read_groups: cfg.authz.read_groups.clone(),
+            operator_groups: cfg.authz.operator_groups.clone(),
+            admin_groups: cfg.authz.admin_groups.clone(),
+        },
+    };
+    let api_keys = match &cfg.control_store_dir {
+        Some(dir) => Some(Arc::new(ControlStore::open(dir)?)),
+        None => None,
+    };
+    Ok(ServeControlOpts {
+        auth,
+        api_keys,
+        ui_dir: None,
+    })
 }
 
 fn resolve_cli_control_token(args: &ServeArgs) -> Result<Option<String>> {
@@ -797,6 +846,14 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             None,
         ),
         CtlCommand::Reload => ("POST", "/v1/reload".to_string(), None),
+        CtlCommand::Shutdown {
+            wait,
+            timeout_secs,
+        } => (
+            "POST",
+            "/v1/shutdown".to_string(),
+            Some(json!({"wait": wait, "timeout_secs": timeout_secs}).to_string()),
+        ),
         CtlCommand::KeysReload { apex } => (
             "POST",
             format!("/v1/zones/{}/keys/reload", enc_apex(apex)),

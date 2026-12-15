@@ -122,6 +122,17 @@ fn memory_and_redb_same_chain_after_updates() {
         .collect();
     assert_eq!(via_cursor, via_iter);
 
+    // SharedRedb working tables match ZoneStore (stream AXFR path).
+    let shared = disk.store.as_redb().unwrap().share();
+    let mut via_shared = Vec::new();
+    shared
+        .for_each_working_data(&mut |k, v| {
+            via_shared.push((k.clone(), v.owner.clone()));
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(via_shared, via_cursor);
+
     // Durable published generation
     disk.store
         .as_redb_mut()

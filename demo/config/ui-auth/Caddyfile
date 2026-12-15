@@ -1,0 +1,13 @@
+# Lab Web UI front: HTTP basic auth, then inject oauth2-proxy-style identity headers.
+# User / password: demo / demo
+:80 {
+	basicauth {
+		demo $2a$14$EYYRhJMJOH1yzsOy1WajjO203oSiODW5inNk6/.QjUcSD/i8m3z0W
+	}
+
+	reverse_proxy signer:9101 {
+		header_up X-Auth-Request-Email {http.auth.user.id}@lab.local
+		header_up X-Auth-Request-User {http.auth.user.id}
+		header_up X-Auth-Request-Preferred-Username {http.auth.user.id}
+	}
+}

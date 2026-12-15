@@ -6,10 +6,12 @@ mod redb_store;
 
 #[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod redb_scale_tests;
 
 pub use codec::{decode_signed_diff, encode_signed_diff};
 pub use memory::MemoryStore;
-pub use redb_store::RedbStore;
+pub use redb_store::{RedbStore, SharedRedb};
 
 use crate::inline::journal::DiffJournal;
 use crate::inline::state::{Nsec3Node, NsecNode, OwnerData, StoredRrsig};

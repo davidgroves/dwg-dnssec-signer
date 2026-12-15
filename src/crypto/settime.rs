@@ -268,6 +268,34 @@ mod tests {
     }
 
     #[test]
+    fn settime_preserves_engine_like_fields() {
+        // set_key_timing rebuilds from remaining non-timing fields; Engine/Server/Label
+        // (and any other pointer fields) must survive. Use a software key with those
+        // lines injected so we do not need a live HSM to load the signer.
+        let dir = tempdir().unwrap();
+        let base = generate_key("example.com.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();
+        let priv_path = with_suffix(&base, ".private");
+        let mut txt = std::fs::read_to_string(&priv_path).unwrap();
+        // Insert after Algorithm line (before material) — same shape as Engine privates.
+        let insert = "Server: softhsm\nLabel: keep-me\nObject: obj-1\nPrivateId: pid-1\n";
+        if let Some(idx) = txt.find("Algorithm:") {
+            let eol = txt[idx..].find('\n').map(|i| idx + i + 1).unwrap();
+            txt.insert_str(eol, insert);
+        } else {
+            panic!("missing Algorithm");
+        }
+        std::fs::write(&priv_path, &txt).unwrap();
+        let t0 = 1_700_000_000_i64;
+        set_key_timing(&base, &KeyTimingUpdate::default().set_publish(t0)).unwrap();
+        let after = std::fs::read_to_string(&priv_path).unwrap();
+        assert!(after.contains("Server: softhsm"), "{after}");
+        assert!(after.contains("Label: keep-me"), "{after}");
+        assert!(after.contains("Object: obj-1"), "{after}");
+        assert!(after.contains("PrivateId: pid-1"), "{after}");
+        assert!(after.contains("Publish:"), "{after}");
+    }
+
+    #[test]
     fn settime_rejects_inverted_lifecycle() {
         let dir = tempdir().unwrap();
         let base = generate_key("example.com.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();

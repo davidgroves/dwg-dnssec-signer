@@ -251,6 +251,10 @@ pub struct SignArgs {
     #[arg(long = "key")]
     pub keys: Vec<PathBuf>,
 
+    /// Optional HSM TOML (`[[pkcs11]]` / `[[kmip]]` or `[hsm]`) for `Engine: pkcs11|kmip` keys
+    #[arg(long = "hsm-config")]
+    pub hsm_config: Option<PathBuf>,
+
     /// Denial of existence: nsec or nsec3
     #[arg(long, value_enum, default_value_t = DenialMode::Nsec3)]
     pub denial: DenialMode,
@@ -396,6 +400,18 @@ pub struct SignArgs {
     #[arg(long, value_name = "FILE")]
     pub trust_anchor: Option<PathBuf>,
 
+    /// External review program for the unsigned input (exit 0 = approve). Env: DWG_ZONE, DWG_STAGE=unsigned, DWG_ZONEFILE
+    #[arg(long = "review-unsigned", value_name = "PROG")]
+    pub review_unsigned: Option<PathBuf>,
+
+    /// External review program for the staged signed zone before publish (exit 0 = approve). Env: DWG_ZONE, DWG_SERIAL, DWG_STAGE=signed, DWG_ZONEFILE
+    #[arg(long = "review-signed", value_name = "PROG")]
+    pub review_signed: Option<PathBuf>,
+
+    /// Timeout for --review-unsigned / --review-signed (seconds)
+    #[arg(long = "review-timeout", value_name = "SECS", default_value_t = 60)]
+    pub review_timeout: u64,
+
     /// Print run statistics (peak RSS, phase timing) as TOML on stderr
     #[arg(long, default_value_t = false)]
     pub stats: bool,
@@ -489,6 +505,18 @@ pub struct KeygenArgs {
     /// Directory for the new key pair (created if missing)
     #[arg(long = "out-dir", visible_alias = "key-dir", default_value = ".")]
     pub out_dir: PathBuf,
+
+    /// HSM engine: `pkcs11` or `kmip` (requires `--features hsm` and `--hsm-server`)
+    #[arg(long)]
+    pub engine: Option<String>,
+
+    /// Named HSM server id from `--hsm-config` / `[hsm]`
+    #[arg(long = "hsm-server")]
+    pub hsm_server: Option<String>,
+
+    /// HSM TOML when using `--engine` offline
+    #[arg(long = "hsm-config")]
+    pub hsm_config: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Parser)]

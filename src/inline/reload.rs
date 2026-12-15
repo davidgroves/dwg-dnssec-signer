@@ -13,7 +13,7 @@ use crate::inline::diff::SignedDiff;
 use crate::inline::publish::{MutationKind, PublishPolicy};
 use crate::inline::resign::ResignPolicy;
 use crate::inline::serve::{
-    arm_refresh, CatalogRuntime, RefreshRequest, RuntimeNotifyPeer, RuntimeUpstream, ServeState,
+    arm_refresh, lock_state, lock_zone, CatalogRuntime, RefreshRequest, RuntimeNotifyPeer, RuntimeUpstream, ServeState,
     ZoneRole, ZoneRuntime,
 };
 use crate::inline::state::{DenialMode, InlineZone};
@@ -193,9 +193,9 @@ fn apply_resolved(
     let mut new_static: HashMap<String, ZoneRuntime> = HashMap::new();
     let mut new_catalog_apex: HashMap<String, (ResolvedCatalog, ZoneRuntime)> = HashMap::new();
     {
-        let st = serve.lock().expect("poison");
+        let st = lock_state(serve);
         for (apex, z) in &desired_static {
-            match st.zones.get(apex) {
+            match st.zone_arc(apex) {
                 None => {
                     let rt = load_zone_runtime(
                         z,
@@ -207,10 +207,11 @@ fn apply_resolved(
                     .with_context(|| format!("reload_invalid: loading new zone {apex}"))?;
                     new_static.insert(apex.clone(), rt);
                 }
-                Some(rt) if matches!(rt.role, ZoneRole::Static) => {
-                    collect_zone_skips(rt, z, &mut report.skipped);
+                Some(arc) if matches!(lock_zone(&arc).role, ZoneRole::Static) => {
+                    collect_zone_skips(&lock_zone(&arc), z, &mut report.skipped);
                 }
-                Some(rt) => {
+                Some(arc) => {
+                    let rt = lock_zone(&arc);
                     report.skipped.push(SkippedChange {
                         class: SkipClass::ZoneDisruptive,
                         setting: "role".into(),
@@ -224,7 +225,7 @@ fn apply_resolved(
             }
         }
         for (apex, cat) in &desired_catalogs {
-            match st.zones.get(apex) {
+            match st.zone_arc(apex) {
                 None => {
                     let rt = load_zone_runtime(
                         &cat.zone,
@@ -236,10 +237,11 @@ fn apply_resolved(
                     .with_context(|| format!("reload_invalid: loading new catalog {apex}"))?;
                     new_catalog_apex.insert(apex.clone(), (cat.clone(), rt));
                 }
-                Some(rt) if matches!(rt.role, ZoneRole::Catalog) => {
-                    collect_zone_skips(rt, &cat.zone, &mut report.skipped);
+                Some(arc) if matches!(lock_zone(&arc).role, ZoneRole::Catalog) => {
+                    collect_zone_skips(&lock_zone(&arc), &cat.zone, &mut report.skipped);
                 }
-                Some(rt) => {
+                Some(arc) => {
+                    let rt = lock_zone(&arc);
                     report.skipped.push(SkippedChange {
                         class: SkipClass::ZoneDisruptive,
                         setting: "role".into(),
@@ -257,7 +259,7 @@ fn apply_resolved(
     let mut arm_after: Vec<String> = Vec::new();
 
     {
-        let mut st = serve.lock().expect("poison");
+        let mut st = lock_state(serve);
 
         // Global soft state first so new zones/catalogs resolve TSIG/templates/paths.
         let tsig_changed = !st.tsig.content_eq(&cfg.tsig_keys);
@@ -276,7 +278,7 @@ fn apply_resolved(
         let to_remove: Vec<(String, ZoneRole)> = st
             .zones
             .iter()
-            .filter_map(|(apex, rt)| match &rt.role {
+            .filter_map(|(apex, rt)| match &lock_zone(rt).role {
                 ZoneRole::Static if !desired_static.contains_key(apex) => {
                     Some((apex.clone(), ZoneRole::Static))
                 }
@@ -304,9 +306,11 @@ fn apply_resolved(
             if new_static.contains_key(apex) {
                 continue;
             }
-            let Some(rt) = st.zones.get_mut(apex) else {
+            let Some(arc) = st.zone_arc(apex) else {
                 continue;
             };
+            let mut rt = lock_zone(&arc);
+            let rt = &mut *rt;
             if !matches!(rt.role, ZoneRole::Static) {
                 continue;
             }
@@ -326,7 +330,9 @@ fn apply_resolved(
             if new_catalog_apex.contains_key(apex) {
                 continue;
             }
-            if let Some(rt) = st.zones.get_mut(apex) {
+            if let Some(arc) = st.zone_arc(apex) {
+                let mut rt = lock_zone(&arc);
+                let rt = &mut *rt;
                 if matches!(rt.role, ZoneRole::Catalog) && !zone_has_disruptive(rt, &cat.zone) {
                     if apply_soft_zone(rt, &cat.zone, &cfg.tsig_keys) {
                         if !report.updated.iter().any(|u| u == apex) {
@@ -400,9 +406,11 @@ fn apply_resolved(
             for m in members {
                 report.added.push(m.clone());
                 if st
-                    .zones
-                    .get(&m)
-                    .map(|z| z.has_upstream() && z.refresh_tx.is_none())
+                    .zone_arc(&m)
+                    .map(|z| {
+                        let z = lock_zone(&z);
+                        z.has_upstream() && z.refresh_tx.is_none()
+                    })
                     .unwrap_or(false)
                 {
                     arm_after.push(m);
@@ -416,8 +424,8 @@ fn apply_resolved(
         arm_refresh(serve, &apex);
         // Kick an immediate refresh for new catalog / upstream zones.
         if let Ok(st) = serve.lock() {
-            if let Some(rt) = st.zones.get(&apex) {
-                rt.queue_refresh(RefreshRequest::default());
+            if let Some(rt) = st.zone_arc(&apex) {
+                lock_zone(&rt).queue_refresh(RefreshRequest::default());
             }
         }
     }
@@ -606,8 +614,9 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
         changed = true;
     }
 
-    // Hooks / parent_ds apply on the next control op; no disruptive restart needed.
+    // Hooks / review / parent_ds apply without disruptive restart.
     rt.hooks = z.hooks.clone();
+    rt.review = z.review.clone();
     rt.parent_ds = z.parent_ds.clone();
 
     let resign = ResignPolicy {
@@ -732,7 +741,7 @@ fn soft_update_catalog_members(
     let members: Vec<(String, String, String)> = st
         .zones
         .iter()
-        .filter_map(|(apex, rt)| match &rt.role {
+        .filter_map(|(apex, rt)| match &lock_zone(rt).role {
             ZoneRole::CatalogMember { catalog } => {
                 let tpl = st
                     .catalogs
@@ -757,9 +766,11 @@ fn soft_update_catalog_members(
         ) else {
             continue;
         };
-        let Some(rt) = st.zones.get_mut(&apex) else {
+        let Some(arc) = st.zone_arc(&apex) else {
             continue;
         };
+        let mut rt = lock_zone(&arc);
+        let rt = &mut *rt;
         if zone_has_disruptive(rt, &rz) {
             continue;
         }
@@ -960,6 +971,9 @@ mod tests {
             metrics_listen: "127.0.0.1:9100".into(),
             control_listen: String::new(),
             control_token: String::new(),
+            proxy_auth: Default::default(),
+            authz: Default::default(),
+            control_store_dir: None,
             resign_interval_secs: 30,
             memory_limit: None,
             max_connections: 256,
@@ -967,6 +981,7 @@ mod tests {
             otlp_endpoint: None,
             otlp_service_name: None,
             hooks: None,
+            review: None,
             tsig_keys: TsigKeyStore::new(),
             paths: ResolvedPaths::default(),
             templates: HashMap::new(),
@@ -1005,6 +1020,7 @@ mod tests {
             key_dir: keys_dir.clone(),
             data_dir: None,
             hooks: None,
+            review: None,
             parent_ds: None,
             journal: crate::inline::DiffJournal::new(64),
             upstreams: Vec::new(),
@@ -1065,6 +1081,7 @@ mod tests {
             props_fingerprint: 0,
             from_catalog: false,
             hooks: None,
+            review: None,
             parent_ds: None,
             apex_txt: Vec::new(),
         };
@@ -1134,6 +1151,7 @@ mod tests {
             key_dir: keys_dir.clone(),
             data_dir: None,
             hooks: None,
+            review: None,
             parent_ds: None,
             journal: crate::inline::DiffJournal::new(64),
             upstreams: Vec::new(),
@@ -1194,6 +1212,7 @@ mod tests {
             props_fingerprint: 0,
             from_catalog: false,
             hooks: None,
+            review: None,
             parent_ds: None,
             apex_txt: vec![crate::apex_txt::ApexTxtRule::new(
                 "^#Unsigned_Serial:",

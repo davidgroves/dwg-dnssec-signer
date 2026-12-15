@@ -28,6 +28,92 @@ pub struct ZoneSummary {
     pub has_upstream: bool,
     pub notify_peers: usize,
     pub journal_depth: usize,
+    /// Whether background resign is enabled for this zone.
+    pub resign_enabled: bool,
+    /// Convenience inverse of `resign_enabled`.
+    pub resign_paused: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ResignToggleResponse {
+    pub apex: String,
+    pub resign_enabled: bool,
+    pub resign_paused: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MetricsSnapshot {
+    pub rss_bytes: Option<u64>,
+    pub rss_limit_bytes: Option<u64>,
+    pub zones: usize,
+    pub dirty_zones: usize,
+    pub dns_requests_total: u64,
+    pub xfr_out_total: u64,
+    pub xfr_in_total: u64,
+    pub resign_examined_total: u64,
+    pub resign_resigned_total: u64,
+    pub per_zone: Vec<ZoneMetricSnap>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ZoneMetricSnap {
+    pub apex: String,
+    pub published_serial: u32,
+    pub working_serial: u32,
+    pub dirty: bool,
+    pub journal_depth: usize,
+    pub resign_enabled: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UiConfigResponse {
+    pub proxy_auth_enabled: bool,
+    pub control_store_enabled: bool,
+    pub version: String,
+    pub control_docs_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<UiUser>,
+    pub privileges: Vec<String>,
+    pub features: UiFeatures,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UiUser {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub auth_type: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UiFeatures {
+    pub api_keys: bool,
+    pub pause_resign: bool,
+}
+
+#[derive(Debug, Deserialize, Default, ToSchema)]
+pub struct ShutdownBody {
+    /// When true, block until drain completes or `timeout_secs` elapses.
+    #[serde(default)]
+    pub wait: bool,
+    /// Max seconds to wait when `wait` is true (default 60).
+    #[serde(default = "default_shutdown_timeout")]
+    pub timeout_secs: u64,
+}
+
+fn default_shutdown_timeout() -> u64 {
+    60
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ShutdownResponse {
+    pub shutting_down: bool,
+    pub complete: bool,
+    pub connections_remaining: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waited_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

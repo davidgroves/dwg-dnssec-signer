@@ -4,6 +4,7 @@ pub mod algorithm;
 pub mod awslc;
 pub mod ds;
 pub mod ed448;
+pub mod hsm;
 pub mod keyfile;
 pub mod keygen;
 pub mod mtl;

@@ -14,6 +14,21 @@ memory_limit = "2G"
 # Control REST API for bench refresh / status (Bearer token in secrets).
 control_listen = "0.0.0.0:9101"
 control_token_file = "/secrets/control.token"
+# API keys persist under {paths.data_root}/control/control.redb
+
+# Lab: accept X-Auth-Request-* from compose profile `ui-auth` (oauth2-proxy).
+# Do not expose control_listen beyond a trusted proxy in production.
+[daemon.proxy_auth]
+enabled = true
+user_header = "X-Auth-Request-Email"
+name_header = "X-Auth-Request-Preferred-Username"
+groups_header = "X-Auth-Request-Groups"
+
+# Empty maps → authenticated proxy users get read+operator (htpasswd has no groups).
+[daemon.authz]
+operator_groups = []
+read_groups = []
+admin_groups = []
 
 [daemon.otlp]
 endpoint = "http://lgtm:4318"

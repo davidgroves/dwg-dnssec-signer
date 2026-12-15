@@ -110,7 +110,8 @@ pub fn start_rollover(
                 .algorithm
                 .unwrap_or(old[0].algorithm);
             let sep = false;
-            let base = ensure_successor(zone, key_dir, &opts.successor, alg, sep)?;
+            let base =
+                ensure_successor(zone, key_dir, &opts.successor, alg, sep, old.first().copied())?;
             // New: publish now, activate after ipublish. Old: unchanged until activate.
             set_key_timing(
                 &base,
@@ -128,7 +129,15 @@ pub fn start_rollover(
                 bail!("no active ZSK for double-signature roll");
             }
             let alg = opts.algorithm.unwrap_or(old[0].algorithm);
-            let base = ensure_successor(zone, key_dir, &opts.successor, alg, false)?;
+            let base =
+                ensure_successor(
+                    zone,
+                    key_dir,
+                    &opts.successor,
+                    alg,
+                    false,
+                    old.first().copied(),
+                )?;
             set_key_timing(
                 &base,
                 &KeyTimingUpdate::default()
@@ -151,7 +160,15 @@ pub fn start_rollover(
                 method,
                 RolloverMethod::KskDoubleKsk | RolloverMethod::KskDoubleRrset
             );
-            let base = ensure_successor(zone, key_dir, &opts.successor, alg, true)?;
+            let base =
+                ensure_successor(
+                    zone,
+                    key_dir,
+                    &opts.successor,
+                    alg,
+                    true,
+                    old.first().copied(),
+                )?;
             if double {
                 set_key_timing(
                     &base,
@@ -180,7 +197,15 @@ pub fn start_rollover(
                 bail!("no active CSK/KSK for CSK roll");
             }
             let alg = opts.algorithm.unwrap_or(old[0].algorithm);
-            let base = ensure_successor(zone, key_dir, &opts.successor, alg, true)?;
+            let base =
+                ensure_successor(
+                    zone,
+                    key_dir,
+                    &opts.successor,
+                    alg,
+                    true,
+                    old.first().copied(),
+                )?;
             set_key_timing(
                 &base,
                 &KeyTimingUpdate::default()
@@ -213,7 +238,15 @@ pub fn start_rollover(
             }
             let mut bases = Vec::new();
             if opts.algorithm_csk || active_keys(keys, now, Some(false)).is_empty() {
-                let base = ensure_successor(zone, key_dir, &opts.successor, alg, true)?;
+                let base =
+                    ensure_successor(
+                        zone,
+                        key_dir,
+                        &opts.successor,
+                        alg,
+                        true,
+                        old.first().copied(),
+                    )?;
                 set_key_timing(
                     &base,
                     &KeyTimingUpdate::default()
@@ -224,8 +257,11 @@ pub fn start_rollover(
                 )?;
                 bases.push(base);
             } else {
-                let ksk = generate_key(zone, alg, true, 0, key_dir)?;
-                let zsk = generate_key(zone, alg, false, 0, key_dir)?;
+                // Algorithm roll with split KSK/ZSK: HSM mint needs a same-engine
+                // peer; use the first old key as template when it is HSM-backed.
+                let peer = old.first().copied();
+                let ksk = ensure_successor(zone, key_dir, &None, alg, true, peer)?;
+                let zsk = ensure_successor(zone, key_dir, &None, alg, false, peer)?;
                 for b in [&ksk, &zsk] {
                     set_key_timing(
                         b,
@@ -334,6 +370,7 @@ fn ensure_successor(
     successor: &Option<PathBuf>,
     alg: Algorithm,
     sep: bool,
+    hsm_peer: Option<&DnssecKey>,
 ) -> Result<PathBuf> {
     if let Some(base) = successor {
         let k = load_key_pair(base)?;
@@ -352,7 +389,27 @@ fn ensure_successor(
         }
         return Ok(base.clone());
     }
+    // Automatic HSM mint when the peer key is Engine-backed.
+    if let Some(peer) = hsm_peer {
+        let base = key_base_from(peer);
+        if crate::crypto::hsm::EngineFields::read_from_base(&base)?
+            .is_some()
+        {
+            return crate::crypto::hsm::generate_hsm_successor(
+                zone, alg, sep, 0, key_dir, &base,
+            );
+        }
+    }
     generate_key(zone, alg, sep, 0, key_dir)
+}
+
+fn key_base_from(k: &DnssecKey) -> PathBuf {
+    let s = k.private_file.to_string_lossy();
+    if let Some(b) = s.strip_suffix(".private") {
+        PathBuf::from(b)
+    } else {
+        k.private_file.clone()
+    }
 }
 
 fn emit_roll_hook(
@@ -768,6 +825,13 @@ fn apply_phase_transition(state: &mut RollState, next: RolloverPhase, now: i64) 
                         .set_inactive(load_key_pair(b)?.inactive.unwrap_or(now))
                         .set_delete(now),
                 )?;
+                // Best-effort: destroy HSM objects when configured (default on).
+                if let Err(e) = crate::crypto::hsm::destroy_engine_key(b) {
+                    eprintln!(
+                        "warning: HSM destroy for {}: {e:#}",
+                        b.display()
+                    );
+                }
             }
             state.next_eligible_at = None;
         }

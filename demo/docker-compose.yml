@@ -236,6 +236,43 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Web UI auth front (Caddy basic auth → X-Auth-Request-* headers).
+  #   docker compose --profile ui-auth up -d
+  # Open http://127.0.0.1:19180/ (demo / demo). Mint API keys in the UI for ctl.
+  # Direct :19101 remains break-glass Bearer (control.token).
+  ui-proxy:
+    profiles: ["ui-auth"]
+    image: ${CADDY_IMAGE:-caddy:2.8-alpine}
+    hostname: ui-proxy
+    networks:
+      lab:
+        ipv4_address: 10.66.0.71
+    ports:
+      - "${SIGNER_UI_PORT:-19180}:80"
+    volumes:
+      - ./config/ui-auth/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - signer
+    restart: unless-stopped
+
+  # Optional KMIP face (Eviden/Cosmian). Not required for SoftHSM PKCS#11 in-signer.
+  #   docker compose --profile hsm up -d kms
+  kms:
+    profiles: ["hsm"]
+    image: ${COSMIAN_KMS_IMAGE:-ghcr.io/cosmian/kms:latest}
+    hostname: kms
+    networks:
+      lab:
+        ipv4_address: 10.66.0.80
+    environment:
+      KMS_INSECURE_ALLOW_UNAUTHENTICATED: "true"
+    volumes:
+      - ./config/hsm/cosmian.toml:/cosmian-kms/kms.toml:ro
+      - cosmian-data:/cosmian-kms
+    ports:
+      - "${COSMIAN_HTTP_PORT:-19998}:9998"
+    restart: unless-stopped
+
 networks:
   lab:
     driver: bridge
@@ -248,3 +285,4 @@ volumes:
   secondary-data:
   validator-data:
   lgtm-data:
+  cosmian-data:

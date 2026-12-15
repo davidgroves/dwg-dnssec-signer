@@ -5,6 +5,7 @@ use crate::inline::acl::{AclPolicy, PeerAcl};
 use crate::inline::parent_ds::ParentDsConfig;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
 use crate::inline::tsig::{TsigAlgorithm, TsigKey, TsigKeyStore};
+use crate::review::ReviewConfig;
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -87,6 +88,13 @@ pub struct FileConfig {
     /// Daemon-wide rollover / lifecycle hooks (inherited by zones unless overridden).
     #[serde(default)]
     pub hooks: Option<HookConfig>,
+    /// Daemon-wide signed-publish review (inherited by zones unless overridden).
+    /// Incompatible with `signing.publish_mode = "stream"`.
+    #[serde(default)]
+    pub review: Option<ReviewConfig>,
+    /// Named PKCS#11 / KMIP HSM backends (`[hsm]` / `[[hsm.pkcs11]]` / `[[hsm.kmip]]`).
+    #[serde(default)]
+    pub hsm: crate::crypto::hsm::HsmSection,
 }
 
 /// Per-zone signer-side parent DS observation (`[zones.parent_ds]`).
@@ -145,6 +153,15 @@ pub struct DaemonSection {
     /// Path to a file containing the control Bearer token (trimmed).
     #[serde(default)]
     pub control_token_file: Option<PathBuf>,
+    /// Trust reverse-proxy identity headers (oauth2-proxy / Entra).
+    #[serde(default)]
+    pub proxy_auth: ProxyAuthSection,
+    /// Map IdP groups to control privileges.
+    #[serde(default)]
+    pub authz: AuthzSection,
+    /// Durable control store (API keys). Empty `data_dir` → `{paths.data_root}/control`.
+    #[serde(default)]
+    pub control_store: ControlStoreSection,
     /// Default seconds between per-zone signature-refresh ticks.
     #[serde(default = "default_resign_interval")]
     pub resign_interval_secs: u64,
@@ -180,6 +197,9 @@ impl Default for DaemonSection {
             control_listen: String::new(),
             control_token: String::new(),
             control_token_file: None,
+            proxy_auth: ProxyAuthSection::default(),
+            authz: AuthzSection::default(),
+            control_store: ControlStoreSection::default(),
             resign_interval_secs: default_resign_interval(),
             memory_limit: String::new(),
             max_connections: default_max_connections(),
@@ -187,6 +207,45 @@ impl Default for DaemonSection {
             otlp: OtlpSection::default(),
         }
     }
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct ProxyAuthSection {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_user_header")]
+    pub user_header: String,
+    #[serde(default = "default_name_header")]
+    pub name_header: String,
+    #[serde(default = "default_groups_header")]
+    pub groups_header: String,
+}
+
+fn default_user_header() -> String {
+    "X-Auth-Request-Email".into()
+}
+fn default_name_header() -> String {
+    "X-Auth-Request-Preferred-Username".into()
+}
+fn default_groups_header() -> String {
+    "X-Auth-Request-Groups".into()
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct AuthzSection {
+    #[serde(default)]
+    pub read_groups: Vec<String>,
+    #[serde(default)]
+    pub operator_groups: Vec<String>,
+    #[serde(default)]
+    pub admin_groups: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct ControlStoreSection {
+    /// Directory for `control.redb`. Empty = `{paths.data_root}/control` when set.
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -273,6 +332,10 @@ pub struct ZoneSection {
     /// Per-zone hooks; when absent the top-level `[hooks]` section is inherited.
     #[serde(default)]
     pub hooks: Option<HookConfig>,
+    /// Per-zone signed-publish review; when absent the top-level `[review]` is inherited.
+    /// Requires `signing.publish_mode = "periodic"`.
+    #[serde(default)]
+    pub review: Option<ReviewConfig>,
     #[serde(default)]
     pub parent_ds: ParentDsSection,
     /// Signer-owned apex TXT annotations (`[[zones.apex_txt]]`).
@@ -525,6 +588,8 @@ pub struct CatalogSection {
     #[serde(default)]
     pub hooks: Option<HookConfig>,
     #[serde(default)]
+    pub review: Option<ReviewConfig>,
+    #[serde(default)]
     pub parent_ds: ParentDsSection,
 }
 
@@ -572,6 +637,9 @@ pub struct ResolvedZone {
     pub from_catalog: bool,
     /// Effective rollover hooks (zone override or top-level `[hooks]`).
     pub hooks: Option<HookConfig>,
+    /// Effective signed-publish review (zone override or top-level `[review]`).
+    /// `None` or `mode=off` means disabled. Script mode requires periodic publish.
+    pub review: Option<ReviewConfig>,
     /// Signer-side parent DS observer (`[zones.parent_ds]`).
     pub parent_ds: Option<ParentDsConfig>,
     /// Signer-owned apex TXT annotation rules.
@@ -651,6 +719,10 @@ pub struct ResolvedConfig {
     pub control_listen: String,
     /// Required when `control_listen` is non-empty.
     pub control_token: String,
+    pub proxy_auth: ProxyAuthSection,
+    pub authz: AuthzSection,
+    /// Directory for control.redb (API keys); None = disabled.
+    pub control_store_dir: Option<PathBuf>,
     pub resign_interval_secs: u64,
     /// Peak RSS bytes; `None` = uncapped.
     pub memory_limit: Option<usize>,
@@ -662,6 +734,8 @@ pub struct ResolvedConfig {
     pub otlp_service_name: Option<String>,
     /// Top-level `[hooks]` (inherited by zones without an override).
     pub hooks: Option<HookConfig>,
+    /// Top-level `[review]` (inherited by zones without an override).
+    pub review: Option<ReviewConfig>,
     pub tsig_keys: TsigKeyStore,
     pub paths: ResolvedPaths,
     pub templates: HashMap<String, ResolvedTemplate>,
@@ -679,6 +753,9 @@ pub fn load_file(path: &Path) -> Result<ResolvedConfig> {
 
 fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
     ensure!(raw.version == 1, "unsupported config version {}", raw.version);
+
+    // Install HSM pools before zone key load (Engine: pkcs11/kmip + Server=).
+    install_hsm_registry(&raw.hsm, base)?;
 
     let mut tsig_keys = TsigKeyStore::new();
     for k in &raw.tsig.keys {
@@ -725,6 +802,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
             false,
             raw.daemon.resign_interval_secs,
             raw.hooks.as_ref(),
+            raw.review.as_ref(),
         )?);
     }
 
@@ -756,6 +834,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
             &name,
             raw.daemon.resign_interval_secs,
             raw.hooks.as_ref(),
+            raw.review.as_ref(),
         )?);
     }
 
@@ -825,6 +904,12 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         );
     }
 
+    let control_store_dir = resolve_control_store_dir(
+        raw.daemon.control_store.data_dir.as_ref(),
+        paths.data_root.as_ref(),
+        base,
+    );
+
     Ok(ResolvedConfig {
         listen: raw.daemon.listen,
         listen_udp: raw.daemon.listen_udp,
@@ -833,6 +918,9 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         metrics_listen: raw.daemon.metrics_listen,
         control_listen,
         control_token,
+        proxy_auth: raw.daemon.proxy_auth,
+        authz: raw.daemon.authz,
+        control_store_dir,
         resign_interval_secs: raw.daemon.resign_interval_secs,
         memory_limit,
         max_connections: raw.daemon.max_connections,
@@ -840,6 +928,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         otlp_endpoint,
         otlp_service_name,
         hooks: raw.hooks,
+        review: raw.review,
         tsig_keys,
         paths,
         templates,
@@ -860,6 +949,21 @@ fn resolve_zone_acls(acl: &ZoneAclSection, ctx: &str) -> Result<(PeerAcl, PeerAc
             .with_context(|| format!("{ctx}.acl.allow_notify"))?,
     };
     Ok((allow_update, allow_notify))
+}
+
+fn resolve_control_store_dir(
+    explicit: Option<&PathBuf>,
+    data_root: Option<&PathBuf>,
+    base: &Path,
+) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        let s = p.to_string_lossy();
+        if s.trim().is_empty() {
+            return None;
+        }
+        return Some(abs(base, p.clone()));
+    }
+    data_root.map(|root| root.join("control"))
 }
 
 fn resolve_control_token(
@@ -942,6 +1046,27 @@ fn validate_tsig_refs(
     Ok(())
 }
 
+fn resolve_review(
+    zone_review: Option<&ReviewConfig>,
+    daemon_review: Option<&ReviewConfig>,
+    publish_mode: PublishMode,
+    ctx: &str,
+) -> Result<Option<ReviewConfig>> {
+    let Some(raw) = zone_review.or(daemon_review) else {
+        return Ok(None);
+    };
+    let cfg = raw.clone();
+    cfg.validate(ctx)?;
+    if cfg.is_enabled() && publish_mode != PublishMode::Periodic {
+        bail!(
+            "{ctx}: [review] mode=script requires publish_mode=periodic \
+             (review is incompatible with streaming publish)"
+        );
+    }
+    // Keep Off explicit so soft-reload can clear a previous script config.
+    Ok(Some(cfg))
+}
+
 fn resolve_zone(
     z: &ZoneSection,
     paths: &PathsSection,
@@ -950,6 +1075,7 @@ fn resolve_zone(
     from_catalog: bool,
     daemon_resign_interval: u64,
     daemon_hooks: Option<&HookConfig>,
+    daemon_review: Option<&ReviewConfig>,
 ) -> Result<ResolvedZone> {
     let key_dir = z
         .key_dir
@@ -989,6 +1115,12 @@ fn resolve_zone(
     let (publish_mode, publish_interval_secs) = resolve_publish_fields(&z.signing, name)?;
     let (zonemd, zonemd_ttl) = resolve_zonemd_fields(&z.signing, name, publish_mode)?;
     let (allow_update, allow_notify) = resolve_zone_acls(&z.acl, &format!("zone {name}"))?;
+    let review = resolve_review(
+        z.review.as_ref(),
+        daemon_review,
+        publish_mode,
+        &format!("zone {name}"),
+    )?;
 
     Ok(ResolvedZone {
         name: name.to_string(),
@@ -1031,6 +1163,7 @@ fn resolve_zone(
         props_fingerprint: 0,
         from_catalog,
         hooks: z.hooks.clone().or_else(|| daemon_hooks.cloned()),
+        review,
         parent_ds: z.parent_ds.resolve(),
         apex_txt: resolve_apex_txt(&z.apex_txt, &format!("zone {name}"))?,
     })
@@ -1106,9 +1239,10 @@ fn resolve_publish_fields(s: &SigningSection, ctx: &str) -> Result<(PublishMode,
             if secs < 900 {
                 eprintln!(
                     "warning: {ctx}: signing.publish_interval={secs}s is short; \
-                     ZONEMD (when enabled) runs inside each publish and holds the \
-                     serve lock — a too-low interval does not parallelize hashing, \
-                     it only stretches the schedule"
+                     ZONEMD (when enabled) runs inside each publish under that \
+                     zone's lock — a too-low interval does not parallelize hashing \
+                     for the zone, it only stretches its schedule (other zones \
+                     are not blocked)"
                 );
             }
             Ok((PublishMode::Periodic, secs))
@@ -1207,6 +1341,7 @@ fn resolve_catalog(
     name: &str,
     daemon_resign_interval: u64,
     daemon_hooks: Option<&HookConfig>,
+    daemon_review: Option<&ReviewConfig>,
 ) -> Result<ResolvedCatalog> {
     // Reuse zone path resolution by synthesizing a ZoneSection.
     let zs = ZoneSection {
@@ -1253,6 +1388,7 @@ fn resolve_catalog(
         },
         acl: c.acl.clone(),
         hooks: c.hooks.clone(),
+        review: c.review.clone(),
         parent_ds: c.parent_ds.clone(),
         apex_txt: Vec::new(),
     };
@@ -1264,6 +1400,7 @@ fn resolve_catalog(
         false,
         daemon_resign_interval,
         daemon_hooks,
+        daemon_review,
     )?;
     Ok(ResolvedCatalog {
         zone,
@@ -1305,6 +1442,32 @@ fn load_tsig_key(k: &TsigKeySection, base: &Path) -> Result<TsigKey> {
         bail!("TSIG key {}: need secret_file or secret_base64", k.name);
     };
     Ok(TsigKey::new(&k.name, algorithm, secret))
+}
+
+fn install_hsm_registry(hsm: &crate::crypto::hsm::HsmSection, base: &Path) -> Result<()> {
+    use crate::crypto::hsm::{set_global_hsm, HsmConfigFile, HsmRegistry};
+    let mut cfg = HsmConfigFile::from(hsm.clone());
+    for s in &mut cfg.pkcs11 {
+        s.module = abs(base, s.module.clone());
+        if let Some(p) = s.pin_file.take() {
+            s.pin_file = Some(abs(base, p));
+        }
+    }
+    for s in &mut cfg.kmip {
+        if let Some(p) = s.password_file.take() {
+            s.password_file = Some(abs(base, p));
+        }
+        if let Some(p) = s.tls_ca.take() {
+            s.tls_ca = Some(abs(base, p));
+        }
+    }
+    if cfg.pkcs11.is_empty() && cfg.kmip.is_empty() {
+        set_global_hsm(None);
+        return Ok(());
+    }
+    let reg = HsmRegistry::from_config(&cfg).context("initializing [hsm] backends")?;
+    set_global_hsm(Some(std::sync::Arc::new(reg)));
+    Ok(())
 }
 
 fn abs(base: &Path, p: PathBuf) -> PathBuf {
@@ -1557,6 +1720,62 @@ zonemd = "sha384"
             err.contains("zonemd") && err.contains("periodic"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn reject_stream_with_review() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.signing]
+publish_mode = "stream"
+[zones.review]
+mode = "script"
+argv = ["/bin/true"]
+"#,
+        )
+        .unwrap();
+        let err = load_file(&cfg_path).unwrap_err().to_string();
+        assert!(
+            err.contains("review") && err.contains("periodic"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_periodic_review() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.signing]
+publish_mode = "periodic"
+publish_interval = "5m"
+[zones.review]
+mode = "script"
+argv = ["/usr/local/bin/review-signed.sh"]
+timeout_ms = 12000
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        let rev = r.zones[0].review.as_ref().unwrap();
+        assert!(rev.is_enabled());
+        assert_eq!(rev.argv, vec!["/usr/local/bin/review-signed.sh"]);
+        assert_eq!(rev.timeout_ms, 12000);
     }
 
     #[test]

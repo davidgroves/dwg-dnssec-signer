@@ -1,0 +1,20 @@
+# Drop-in HSM overlay ideas for the lab signer.
+# Copy [hsm] into inline.toml (or pass this file once multi-config is supported)
+# after running demo/scripts/11-hsm-softhsm.sh and rebuilding with --features hsm.
+#
+# Direct PKCS#11 SoftHSM inside the signer container (module path is Debian bookworm).
+
+version = 1
+
+[hsm]
+[[hsm.pkcs11]]
+id = "softhsm"
+module = "/usr/lib/softhsm/libsofthsm2.so"
+token_label = "dwg-demo"
+pin = "1234"
+
+# KMIP alternative (Cosmian / cascade-hsm-bridge — external, not vendored):
+# [[hsm.kmip]]
+# id = "cosmian"
+# endpoint = "kms:5696"
+# insecure = true

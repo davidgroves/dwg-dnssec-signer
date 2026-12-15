@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>dwg-dnssec-signer</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+  <div id="app" x-data="app()" x-init="init()">
+    <header class="top">
+      <strong>dwg-dnssec-signer</strong>
+      <nav>
+        <button type="button" @click="go('dashboard')" :class="{on: view==='dashboard'}">Dashboard</button>
+        <button type="button" @click="go('zones')" :class="{on: view==='zones'}">Zones</button>
+        <button type="button" @click="go('apikeys')" :class="{on: view==='apikeys'}" x-show="features.api_keys">API keys</button>
+        <button type="button" @click="go('daemon')" :class="{on: view==='daemon'}">Daemon</button>
+      </nav>
+      <span class="user" x-text="userLabel()"></span>
+    </header>
+
+    <section x-show="needLogin" class="panel">
+      <h1>Sign in</h1>
+      <p>Enter the control Bearer token (break-glass) or open this UI behind oauth2-proxy.</p>
+      <input type="password" x-model="tokenInput" placeholder="control token" @keydown.enter="saveToken()" />
+      <button type="button" @click="saveToken()">Continue</button>
+      <p class="err" x-text="error"></p>
+    </section>
+
+    <template x-if="!needLogin">
+      <main>
+        <p class="err" x-show="error" x-text="error"></p>
+
+        <section x-show="view==='dashboard'" class="panel">
+          <h1>Dashboard</h1>
+          <div class="grid" x-show="status">
+            <div><span>Zones</span><strong x-text="status?.zones ?? '—'"></strong></div>
+            <div><span>RSS</span><strong x-text="fmtBytes(status?.rss_bytes)"></strong></div>
+            <div><span>Dirty</span><strong x-text="metrics?.dirty_zones ?? '—'"></strong></div>
+            <div><span>Log</span><strong x-text="status?.log_level ?? '—'"></strong></div>
+          </div>
+          <button type="button" @click="refreshDash()">Refresh</button>
+        </section>
+
+        <section x-show="view==='zones' && !zoneDetail" class="panel">
+          <h1>Zones</h1>
+          <table>
+            <thead><tr><th>Apex</th><th>Serial</th><th>Dirty</th><th>Resign</th></tr></thead>
+            <tbody>
+              <template x-for="z in zones" :key="z.apex">
+                <tr @click="openZone(z.apex)" class="click">
+                  <td x-text="z.apex"></td>
+                  <td x-text="z.published_serial"></td>
+                  <td x-text="z.dirty ? 'yes' : 'no'"></td>
+                  <td x-text="z.resign_paused ? 'paused' : 'on'"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </section>
+
+        <section x-show="view==='zones' && zoneDetail" class="panel">
+          <button type="button" @click="zoneDetail=null">← Zones</button>
+          <h1 x-text="zoneDetail?.apex"></h1>
+          <p>
+            published <span x-text="zoneDetail?.published_serial"></span>
+            · working <span x-text="zoneDetail?.working_serial"></span>
+            · resign <span x-text="zoneDetail?.resign_paused ? 'paused' : 'enabled'"></span>
+          </p>
+          <div class="actions" x-show="canOps">
+            <button type="button" @click="zoneAction('refresh', {force:false,axfr:false})">Refresh IXFR</button>
+            <button type="button" @click="zoneAction('refresh', {force:true,axfr:true})">Force AXFR</button>
+            <button type="button" @click="zoneAction('publish')">Publish</button>
+            <button type="button" @click="zoneAction('notify')">Notify</button>
+            <button type="button" @click="zoneAction('keys/reload')">Keys reload</button>
+            <button type="button" @click="zoneAction(zoneDetail?.resign_paused ? 'resign/resume' : 'resign/pause')">
+              <span x-text="zoneDetail?.resign_paused ? 'Resume resign' : 'Pause resign'"></span>
+            </button>
+          </div>
+        </section>
+
+        <section x-show="view==='apikeys'" class="panel">
+          <h1>API keys</h1>
+          <form @submit.prevent="mintKey()" x-show="canOps || privileges.includes('read')">
+            <input x-model="newKeyName" placeholder="name" required />
+            <label><input type="checkbox" x-model="newKeyRead" /> read</label>
+            <label><input type="checkbox" x-model="newKeyOps" /> operator</label>
+            <button type="submit">Mint</button>
+          </form>
+          <p x-show="mintedSecret" class="secret">
+            Copy now: <code x-text="mintedSecret"></code>
+            <button type="button" @click="copySecret()">Copy</button>
+          </p>
+          <table>
+            <thead><tr><th>Name</th><th>Prefix</th><th>Privs</th><th></th></tr></thead>
+            <tbody>
+              <template x-for="k in apiKeys" :key="k.id">
+                <tr>
+                  <td x-text="k.name"></td>
+                  <td x-text="k.key_prefix"></td>
+                  <td x-text="(k.privileges||[]).join(', ')"></td>
+                  <td>
+                    <button type="button" x-show="!k.revoked_at" @click="revokeKey(k.id)">Revoke</button>
+                    <span x-show="k.revoked_at">revoked</span>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </section>
+
+        <section x-show="view==='daemon'" class="panel">
+          <h1>Daemon</h1>
+          <div class="actions" x-show="canOps">
+            <button type="button" @click="daemonReload()">Soft reload</button>
+            <button type="button" @click="setLevel('info')">Log info</button>
+            <button type="button" @click="setLevel('debug')">Log debug</button>
+            <button type="button" @click="post('/v1/resign/pause')">Pause all resign</button>
+            <button type="button" @click="post('/v1/resign/resume')">Resume all resign</button>
+          </div>
+        </section>
+      </main>
+    </template>
+  </div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

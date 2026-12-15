@@ -4,6 +4,8 @@
 # 1. Cargo integration (inline serve/XFR, ZSK rolls, KSK/CSK parent-roll)
 # 2. Synthetic RSS stress
 # 3. `.com` peak-RSS gate against zones/com.unsigned (or ZONE_FILE / comzone/com.txt)
+# 4. Optional IXFR E2E (RUN_IXFR=1) — requires demo compose already up with
+#    ixfrstress.example loaded (see RELEASE.md / demo/scripts/ixfr-stress-*)
 #
 # Skip the cargo suite with SKIP_INTEGRATION=1 (offline-only re-runs).
 # Optional: REPORT_DIR=… writes gates.json for release_performance_report.py
@@ -14,9 +16,12 @@ PROGRESS_FLAG="${1:---progress-lines}"
 
 STRESS_LOG=""
 COM_RUN=""
+IXFR_REPORT=""
 INTEGRATION_PASSED=false
 STRESS_PASSED=false
 COM_PASSED=false
+IXFR_PASSED=false
+IXFR_RAN=false
 COM_ZONE=""
 OVERALL=false
 
@@ -24,19 +29,34 @@ write_gates_json() {
   [[ -n "$REPORT_DIR" ]] || return 0
   mkdir -p "$REPORT_DIR"
   python3 - "$REPORT_DIR/gates.json" \
-    "$INTEGRATION_PASSED" "$STRESS_PASSED" "$COM_PASSED" "$OVERALL" \
-    "${STRESS_LOG:-}" "${COM_RUN:-}" "${COM_ZONE:-}" <<'PY'
+    "$INTEGRATION_PASSED" "$STRESS_PASSED" "$COM_PASSED" "$IXFR_PASSED" "$IXFR_RAN" \
+    "$OVERALL" "${STRESS_LOG:-}" "${COM_RUN:-}" "${COM_ZONE:-}" "${IXFR_REPORT:-}" <<'PY'
 import json, sys
-path, ip, sp, cp, overall, slog, com_run, com_zone = sys.argv[1:9]
+(
+    path,
+    ip,
+    sp,
+    cp,
+    ixp,
+    ixr,
+    overall,
+    slog,
+    com_run,
+    com_zone,
+    ixfr_report,
+) = sys.argv[1:12]
 json.dump(
     {
         "integration_passed": ip.lower() == "true",
         "stress_passed": sp.lower() == "true",
         "com_passed": cp.lower() == "true",
+        "ixfr_passed": ixp.lower() == "true",
+        "ixfr_ran": ixr.lower() == "true",
         "passed": overall.lower() == "true",
         "stress_log": slog or None,
         "com_run": com_run or None,
         "com_zone": com_zone or None,
+        "ixfr_report": ixfr_report or None,
     },
     open(path, "w"),
     indent=2,
@@ -104,6 +124,45 @@ else
   COM_PASSED=true
 fi
 
+if [[ "${RUN_IXFR:-}" == "1" ]]; then
+  IXFR_RAN=true
+  echo "==> ixfr_e2e_stress.py (RUN_IXFR=1; demo stack must already be ready)"
+  # Optional knobs: IXFR_STRESS_ARGS='--phases rapid --rapid-count 50'
+  # shellcheck disable=SC2206
+  IXFR_ARGS=(${IXFR_STRESS_ARGS:-})
+  if [[ -n "$REPORT_DIR" ]]; then
+    mkdir -p "$REPORT_DIR"
+    IXFR_OUT="$REPORT_DIR/ixfr-e2e"
+    mkdir -p "$IXFR_OUT"
+    set +e
+    python3 -B "$ROOT/scripts/ixfr_e2e_stress.py" --out-dir "$IXFR_OUT" "${IXFR_ARGS[@]}" \
+      2>&1 | tee "$REPORT_DIR/ixfr_e2e.log"
+    ixfr_rc=${PIPESTATUS[0]}
+    set -e
+    IXFR_REPORT="$IXFR_OUT/report.json"
+  else
+    set +e
+    python3 -B "$ROOT/scripts/ixfr_e2e_stress.py" "${IXFR_ARGS[@]}"
+    ixfr_rc=$?
+    set -e
+  fi
+  if [[ "$ixfr_rc" -eq 0 ]]; then
+    IXFR_PASSED=true
+  else
+    IXFR_PASSED=false
+    echo "FAIL: ixfr_e2e_stress.py (exit=$ixfr_rc) — BREAK fails the harness by default" >&2
+    echo "      (use IXFR_ALLOW_BREAK=1 / --allow-break only for intentional limit probes)" >&2
+    exit "$ixfr_rc"
+  fi
+else
+  echo "==> skipping IXFR E2E (set RUN_IXFR=1 after demo ixfrstress lab is up)"
+  IXFR_PASSED=true
+fi
+
 OVERALL=true
 echo
-echo "PASS: release gates (integration + stress_rss + bench_com)"
+if [[ "$IXFR_RAN" == "true" ]]; then
+  echo "PASS: release gates (integration + stress_rss + bench_com + ixfr_e2e)"
+else
+  echo "PASS: release gates (integration + stress_rss + bench_com)"
+fi

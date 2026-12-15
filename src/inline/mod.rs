@@ -6,6 +6,7 @@
 pub mod acl;
 pub mod apex_txt;
 pub mod apply;
+pub mod axfr_snap;
 pub mod bootstrap;
 pub mod catalog;
 pub mod classify;
@@ -62,7 +63,8 @@ pub use reload::{
 };
 pub use resign::{resign_shard, resign_shard_for_keyset, ResignPolicy};
 pub use serve::{
-    serve_tcp, RuntimeNotifyPeer, RuntimeUpstream, ServeOptions, ServeState, ZoneRole, ZoneRuntime,
+    lock_state, lock_zone, serve_tcp, with_zone_mut, RuntimeNotifyPeer, RuntimeUpstream,
+    ServeOptions, ServeState, ZoneRole, ZoneRuntime,
 };
 pub use state::{DenialMode, InlineConfig, InlineZone};
 pub use store::{MemoryStore, RedbStore, ZoneStore};

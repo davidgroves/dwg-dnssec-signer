@@ -39,6 +39,13 @@ docker compose up --build -d
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
 ```
 
+Web UI (optional):
+
+```bash
+cd demo && docker compose --profile ui-auth up -d
+# http://127.0.0.1:19180/  (demo / demo) — mint API keys for ctl; :19101 stays break-glass Bearer
+```
+
 Tear down:
 
 ```bash
@@ -51,12 +58,14 @@ cd demo && docker compose down -v
 |-------------|-------------------------------------------|---------------------|
 | `primary`   | Unsigned auth + catalog + parent `com.`     | 15354 → 53        |
 | `signer`    | Inline incremental signer                 | 15353 → 53, 19100 metrics, 19101 control |
+| `ui-proxy`  | Caddy basic-auth → control Web UI (`--profile ui-auth`) | 19180 → 80 |
 | `parent-agent` | Hook → DS UPDATE on primary → auto-ack | 19200 → 9200     |
 | `secondary` | Signed slave of `example.com`             | 15355 → 53          |
 | `validator` | Validating resolver (DS trust-anchor)     | 15356 → 53          |
 | `lgtm`      | Grafana LGTM (Prom/Loki/OTLP; anon Admin) | 13000 UI, 14318 OTLP/HTTP |
 | `changer`   | Continuous zone + catalog mutations       | —                   |
 | `tools`     | BIND 9.21 CLI (`dig`, `nsupdate`, `delv`) | —                   |
+| `kms`       | Cosmian/Eviden KMS (compose `--profile hsm`) | 19998 → 9998     |
 
 Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **inside** the compose network (`@signer`, `@primary`, …) so host BIND tools are not required.
 
@@ -75,6 +84,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
 | `08-parent-ksk-roll.sh` | CSK roll with parent zone `com.` + `parent-agent` auto-ack |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
+| `11-hsm-softhsm.sh` | SoftHSM PKCS#11 CSK for `example.com` (needs `--features hsm`); then `ctl rollover-start … --method csk` for HSM CreateKeyPair rolls |
 | `bench-00-genzone.sh` | Generate ~100k-owner `bench.example` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
 
@@ -158,13 +168,16 @@ inline daemon). Fold gate + inline results into a PDF with
 Measures primary NOTIFY → signer IXFR/sign → secondary IXFR latency under
 **rapid overlapping** small updates and **growing** batches (plus a mixed
 phase). Default zone size is intentionally large (25M owners; raise with
-`IXFR_STRESS_OWNERS`).
+`IXFR_STRESS_OWNERS`). A BREAK exits **1** by default (release hygiene);
+`--allow-break` / `IXFR_ALLOW_BREAK=1` is only for intentional limit probes.
 
 ```bash
 ./scripts/00-bootstrap.sh
 ./scripts/ixfr-stress-00-genzone.sh
 docker compose up --build -d   # wait for secondary SOA on ixfrstress.example
 ./scripts/ixfr-stress-run.sh
+# Optional: after the lab is ready, fold into prep-release
+# RUN_IXFR=1 ../scripts/release_gates.sh
 ```
 
 See [RELEASE.md](../RELEASE.md) Track B (IXFR E2E checklist and volume reset).

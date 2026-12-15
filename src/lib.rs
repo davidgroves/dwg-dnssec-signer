@@ -14,6 +14,7 @@ pub mod mem;
 pub mod name;
 pub mod output;
 pub mod progress;
+pub mod review;
 pub mod rr;
 pub mod sign;
 pub mod simd;

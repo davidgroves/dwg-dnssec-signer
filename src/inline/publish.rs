@@ -4,6 +4,7 @@ use crate::inline::config::PublishMode;
 use crate::inline::diff::{RrChange, SignedDiff};
 use crate::inline::journal::DiffJournal;
 use crate::inline::store::{snapshot_memory, MemoryStore, ZoneStore};
+use std::sync::Arc;
 use anyhow::{bail, Result};
 use std::time::{Duration, Instant};
 
@@ -57,8 +58,9 @@ pub enum PublishedKind {
 /// Frozen secondary-visible zone content + IXFR journal.
 pub struct PublishedView {
     pub kind: PublishedKind,
-    /// Present when [`PublishedKind::Memory`].
-    pub store: Option<MemoryStore>,
+    /// Present when [`PublishedKind::Memory`]. `Arc` so AXFR can stream without
+    /// holding [`crate::inline::serve::ServeState`].
+    pub store: Option<Arc<MemoryStore>>,
     pub journal: DiffJournal,
 }
 
@@ -66,7 +68,7 @@ impl PublishedView {
     pub fn from_memory(store: &dyn ZoneStore, journal_cap: usize) -> Result<Self> {
         Ok(Self {
             kind: PublishedKind::Memory,
-            store: Some(snapshot_memory(store)?),
+            store: Some(Arc::new(snapshot_memory(store)?)),
             journal: DiffJournal::new(journal_cap),
         })
     }
@@ -85,11 +87,17 @@ impl PublishedView {
     }
 
     pub fn memory_store(&self) -> Option<&MemoryStore> {
-        self.store.as_ref()
+        self.store.as_deref()
+    }
+
+    pub fn memory_store_arc(&self) -> Option<Arc<MemoryStore>> {
+        self.store.clone()
     }
 
     pub fn soa_serial_memory(&self) -> Option<u32> {
-        self.store.as_ref().map(|s| s.soa_serial().unwrap_or(0))
+        self.store
+            .as_ref()
+            .map(|s| s.soa_serial().unwrap_or(0))
     }
 }
 
@@ -157,7 +165,7 @@ pub fn refresh_published_store(
 ) -> Result<()> {
     match published.kind {
         PublishedKind::Memory => {
-            published.store = Some(snapshot_memory(working)?);
+            published.store = Some(Arc::new(snapshot_memory(working)?));
             Ok(())
         }
         PublishedKind::Durable => {

@@ -18,6 +18,9 @@ usage() {
   echo "  ZONE_FILE: .com snapshot (default zones/com.unsigned, else comzone/com.txt)"
   echo "  OUT_DIR: parent for new run (allow 4x input bytes free)"
   echo "  Fixed: alg 13 CSK, NSEC3 opt-out, 16 threads, 8 GiB peak RSS"
+  echo "  After sign (unless SKIP_VERIFY=1):"
+  echo "    - in-tree verify --publication @ 8 GiB (full zone; BIND/ldns cannot)"
+  echo "    - independent dnspython RRSIG samples (SAMPLE_COUNT, default 64)"
 }
 
 unverified() {
@@ -84,4 +87,38 @@ else
   "${SIGN_ARGS[@]}" 2>&1 | tee -- "$RUN/sign.log"
 fi
 [[ -s "$RUN/com.signed" ]] || unverified "no signed output"
+
+# --- Credibility beyond RSS + non-empty ------------------------------------
+# Full-zone BIND/ldns cannot load multi-GiB .com even on ~96 GiB hosts.
+# Track B instead:
+#   1) Full-zone in-tree verify under the same 8 GiB RSS cap (our differentiator)
+#   2) Independent sampled RRSIG checks via dnspython (never loads the whole zone)
+SKIP_VERIFY="${SKIP_VERIFY:-0}"
+SAMPLE_COUNT="${SAMPLE_COUNT:-64}"
+if [[ "$SKIP_VERIFY" != "1" ]]; then
+  echo "==> in-tree verify --publication (8 GiB RSS)"
+  ANCHOR=$(echo "$RUN"/keys/Kcom.+*.key)
+  [[ -f "$ANCHOR" ]] || unverified "missing trust-anchor key in $RUN/keys"
+  VERIFY_ARGS=(
+    python3 "$ROOT/scripts/measure_rss.py" --limit-gib 8 --report "$RUN/verify_measurement.log"
+    "$BIN" verify
+    --zone com.
+    --input "$RUN/com.signed"
+    --publication
+    --trust-anchor "$ANCHOR"
+    --memory-limit 8G
+    --tmpdir "$RUN/verify-spill"
+    --threads 16
+    --stats
+  )
+  "${VERIFY_ARGS[@]}" 2>&1 | tee -- "$RUN/verify.log"
+  echo "==> independent RRSIG sample (dnspython, n=${SAMPLE_COUNT})"
+  ZONE_APEX=com. SAMPLE_COUNT="$SAMPLE_COUNT" \
+    python3 "$ROOT/scripts/verify_com_independent_sample.py" "$RUN/com.signed" \
+    | tee -- "$RUN/independent_sample.log"
+fi
+
 echo "PASS: .com alg 13 NSEC3 opt-out, 16 threads, peak RSS <= 8 GiB; run=$RUN"
+if [[ "$SKIP_VERIFY" != "1" ]]; then
+  echo "PASS: in-tree verify --publication @ 8 GiB + independent dnspython RRSIG samples"
+fi

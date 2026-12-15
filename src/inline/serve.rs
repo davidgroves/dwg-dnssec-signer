@@ -1,13 +1,14 @@
 //! TCP/UDP DNS listener: multi-zone AXFR/IXFR out, UPDATE in, NOTIFY ↔ refresh.
 
 use crate::inline::apply::{apply_rr_delta_with, bump_soa_serial, ApplyOpts, UnsignedDelta};
+use crate::inline::axfr_snap::AxfrSnapshot;
 use crate::inline::client::{patch_soa_serial, soa_serial_from_rdata};
 use crate::inline::config::{PublishMode, ResolvedPaths, ResolvedTemplate};
 use crate::inline::dnsmsg::{
-    build_error, build_response, ixfr_messages, parse_message, AxfrBatcher, Question,
-    CLASS_IN, OPCODE_NOTIFY, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA,
-    RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_NXDOMAIN, RCODE_NXRRSET,
-    RCODE_REFUSED, RCODE_SERVFAIL, RCODE_YXDOMAIN, RCODE_YXRRSET, TYPE_ANY,
+    build_error, build_response, ixfr_messages, parse_message, Question, CLASS_IN, OPCODE_NOTIFY,
+    OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR,
+    RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_NXDOMAIN, RCODE_NXRRSET, RCODE_REFUSED, RCODE_SERVFAIL,
+    RCODE_YXDOMAIN, RCODE_YXRRSET, TYPE_ANY,
 };
 use crate::inline::diff::SignedDiff;
 use crate::inline::egress;
@@ -17,25 +18,27 @@ use crate::inline::loader;
 use crate::inline::notify;
 use crate::inline::observe::{
     emit_lifecycle, metrics as observe_metrics, WideEvent, EVENT_DAEMON_START, EVENT_DNS_REQUEST,
-    EVENT_ZONE_PUBLISH, EVENT_ZONE_REFRESH, EVENT_ZONE_RESIGN,
+    EVENT_ZONE_PUBLISH, EVENT_ZONE_REFRESH, EVENT_ZONE_RESIGN, EVENT_ZONE_REVIEW_REJECTED,
 };
 use crate::inline::publish::{
     published_serial, refresh_published_store, MutationKind, PendingPublish, PublishPolicy,
     PublishedKind, PublishedView,
 };
+use crate::inline::store::snapshot_memory;
 use crate::mem::{check_rss, current_rss, RssWatchdog};
 use crate::inline::resign::{self, ResignPolicy};
 use crate::inline::state::InlineZone;
 use crate::name::SortKey;
+use crate::review::{
+    dump_signed_zonefile, restore_store_from_memory, run_script, ReviewDecision, ReviewRequest,
+    ReviewStage,
+};
 use crate::rr::types::RrType;
 use serde_json::json;
 use crate::inline::tsig::{
     error_tsig, sign_response, verify_inbound, TsigContext, TsigKey, TsigKeyStore, VerifyOutcome,
 };
-use crate::inline::view::{
-    for_each_published_signed_rr, for_each_signed_rr, soa_rr, soa_rr_from_published,
-    soa_rr_from_store, WireRr,
-};
+use crate::inline::view::{soa_rr, soa_rr_from_published, soa_rr_from_store, WireRr};
 use crate::rr::types;
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -112,6 +115,8 @@ pub struct ZoneRuntime {
     pub data_dir: Option<PathBuf>,
     /// Parental / lifecycle hooks for this zone (from `[hooks]` / zone override).
     pub hooks: Option<crate::crypto::rollover::HookConfig>,
+    /// Signed-publish review (`[review]` / zone override). Script mode requires periodic publish.
+    pub review: Option<crate::review::ReviewConfig>,
     /// Optional signer-side parent DS observer config.
     pub parent_ds: Option<crate::inline::parent_ds::ParentDsConfig>,
     /// Secondary-visible journal in stream mode; unused when [`Self::published`] is set.
@@ -222,13 +227,20 @@ impl ZoneRuntime {
         }
     }
 
-    /// Send outbound NOTIFY to configured peers (best-effort).
+    /// Snapshot outbound NOTIFY for execution after the zone lock is dropped.
+    pub fn notify_plan(&self) -> EgressPlan {
+        self.plan_notify_only()
+    }
+
+    /// Send outbound NOTIFY to configured peers (best-effort). Prefer
+    /// [`Self::notify_plan`] + [`EgressPlan::execute`] when holding a zone lock.
     pub fn notify_now(&self) {
-        self.announce_notify_unchecked();
+        self.notify_plan().execute();
     }
 
     /// Route a working-zone mutation through stream or periodic publish.
-    pub fn after_mutation(&mut self, kind: MutationKind) {
+    /// Returns egress to run **after** dropping the zone mutex.
+    pub fn after_mutation(&mut self, kind: MutationKind) -> EgressPlan {
         match self.publish.mode {
             PublishMode::Stream => match kind {
                 MutationKind::Diff(diff) => {
@@ -236,13 +248,13 @@ impl ZoneRuntime {
                         m.set_soa_serial(self.apex(), diff.to_serial);
                         m.set_rss_bytes(current_rss() as i64);
                     }
-                    self.push_ddns_unchecked(&diff);
+                    let egress = self.plan_stream_egress(Some(&diff));
                     self.journal.push(diff);
                     if let Some(m) = observe_metrics() {
                         m.set_journal_depth(self.apex(), self.journal.len());
                     }
                     let _ = self.zone.store.save_journal(&self.journal);
-                    self.announce_notify_unchecked();
+                    egress
                 }
                 MutationKind::IngressReplace => {
                     self.journal.clear();
@@ -251,7 +263,7 @@ impl ZoneRuntime {
                         m.set_soa_serial(self.apex(), self.zone.soa_serial());
                         m.set_journal_depth(self.apex(), 0);
                     }
-                    self.announce_notify_unchecked();
+                    self.plan_stream_egress(None)
                 }
             },
             PublishMode::Periodic => {
@@ -264,6 +276,7 @@ impl ZoneRuntime {
                     m.set_publish_dirty(self.apex(), self.pending.dirty);
                     m.set_soa_serial(self.apex(), self.published_serial());
                 }
+                EgressPlan::none()
             }
         }
     }
@@ -271,11 +284,13 @@ impl ZoneRuntime {
     /// Coalesce pending changes into one published serial (periodic mode).
     ///
     /// When [`Self::zonemd`] is set, hashes the working zone (single-threaded)
-    /// under the serve lock before refreshing the published view — the publish
-    /// schedule stretches for the duration.
-    pub fn publish_now(&mut self) -> Result<bool> {
+    /// under this zone's mutex before refreshing the published view — the publish
+    /// schedule stretches for that zone only; other zones are not blocked.
+    ///
+    /// Returns `(did_publish, egress)`; run [`EgressPlan::execute`] after unlock.
+    pub fn publish_now(&mut self) -> Result<(bool, EgressPlan)> {
         if !self.publish.is_periodic() || !self.pending.dirty {
-            return Ok(false);
+            return Ok((false, EgressPlan::none()));
         }
         if self.published.is_none() {
             bail!("periodic publish missing published view");
@@ -292,6 +307,19 @@ impl ZoneRuntime {
             }
             pending.changes = changes;
             pending.journal_reset = journal_reset;
+        };
+
+        let review_cfg = self
+            .review
+            .as_ref()
+            .filter(|r| r.is_enabled())
+            .cloned();
+        // Snapshot before SOA/ZONEMD so discard can roll the working store back.
+        // Temporarily clones the zone in RAM for the review window.
+        let rollback = if review_cfg.is_some() {
+            Some(snapshot_memory(self.zone.store.as_ref()).context("review rollback snapshot")?)
+        } else {
+            None
         };
 
         if !journal_reset && self.zone.soa_serial() == from {
@@ -343,15 +371,82 @@ impl ZoneRuntime {
                 }
                 Err(e) => {
                     self.zone.abort_write();
+                    if let Some(rb) = rollback.as_ref() {
+                        let _ = restore_store_from_memory(self.zone.store.as_mut(), rb);
+                    }
                     restore_pending(&mut self.pending, changes, journal_reset);
                     return Err(e);
                 }
             }
         }
 
+        if let Some(cfg) = &review_cfg {
+            let dump_dir = self
+                .data_dir
+                .clone()
+                .unwrap_or_else(|| std::env::temp_dir().join("dwg-dnssec-review"));
+            let dump_path = dump_dir.join(format!(
+                "review-{}-{}.zone",
+                self.apex().trim_end_matches('.'),
+                to
+            ));
+            if let Err(e) = dump_signed_zonefile(
+                self.zone.store.as_ref(),
+                self.zone.cfg.denial,
+                self.zone.cfg.nsec3.as_ref(),
+                &dump_path,
+            ) {
+                if let Some(rb) = rollback.as_ref() {
+                    let _ = restore_store_from_memory(self.zone.store.as_mut(), rb);
+                }
+                restore_pending(&mut self.pending, changes, journal_reset);
+                return Err(e).context("dumping zone for review");
+            }
+            let req = ReviewRequest {
+                zone: self.apex().to_owned(),
+                serial: Some(to),
+                stage: ReviewStage::Signed,
+                zonefile: dump_path.clone(),
+            };
+            let timeout = Duration::from_millis(cfg.timeout_ms.max(1));
+            let decision = match run_script(&cfg.argv, &req, timeout) {
+                Ok(d) => d,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&dump_path);
+                    if let Some(rb) = rollback.as_ref() {
+                        let _ = restore_store_from_memory(self.zone.store.as_mut(), rb);
+                    }
+                    restore_pending(&mut self.pending, changes, journal_reset);
+                    let mut ev = WideEvent::new(EVENT_ZONE_REVIEW_REJECTED);
+                    ev.set_str("zone", self.apex());
+                    ev.set_u64("serial", u64::from(to));
+                    ev.set_str("reason", "review_error");
+                    ev.error(format!("{e:#}"));
+                    return Err(e).context("signed publish review");
+                }
+            };
+            let _ = std::fs::remove_file(&dump_path);
+            if decision == ReviewDecision::Reject {
+                if let Some(rb) = rollback.as_ref() {
+                    restore_store_from_memory(self.zone.store.as_mut(), rb)
+                        .context("restoring working store after review reject")?;
+                }
+                restore_pending(&mut self.pending, changes, journal_reset);
+                let mut ev = WideEvent::new(EVENT_ZONE_REVIEW_REJECTED);
+                ev.set_str("zone", self.apex());
+                ev.set_u64("serial", u64::from(to));
+                ev.set_str("on_reject", "discard");
+                ev.warn("signed publish review rejected; keeping previous published view");
+                return Ok((false, EgressPlan::none()));
+            }
+        }
+
         {
             let published = self.published.as_mut().unwrap();
             if let Err(e) = refresh_published_store(published, self.zone.store.as_mut()) {
+                if let Some(rb) = rollback.as_ref() {
+                    let _ = restore_store_from_memory(self.zone.store.as_mut(), rb);
+                }
                 restore_pending(&mut self.pending, changes, journal_reset);
                 return Err(e);
             }
@@ -373,10 +468,7 @@ impl ZoneRuntime {
         let journal_depth = published.journal.len();
         let _ = self.zone.store.save_journal(&published.journal);
 
-        if let Some(ref d) = diff {
-            self.push_ddns_unchecked(d);
-        }
-        self.announce_notify_unchecked();
+        let egress = self.plan_publish_egress(diff.as_ref());
 
         let duration_ms = start.elapsed().as_millis() as u64;
         let interval_ms = self.publish.interval_secs.saturating_mul(1000);
@@ -397,7 +489,7 @@ impl ZoneRuntime {
         if interval_ms > 0 && duration_ms > interval_ms {
             ev.warn(format!(
                 "publish took {duration_ms}ms (> publish_interval {interval_ms}ms); \
-                 schedule stretches — ZONEMD/publish hold the serve lock and do not overlap"
+                 schedule stretches for this zone — ZONEMD/publish hold the zone lock only"
             ));
         }
 
@@ -408,7 +500,7 @@ impl ZoneRuntime {
             m.set_journal_depth(self.apex(), journal_depth);
             m.record_publish(self.apex());
         }
-        Ok(true)
+        Ok((true, egress))
     }
 
     /// Guard used when a caller incorrectly stream-publishes under periodic mode.
@@ -425,89 +517,132 @@ impl ZoneRuntime {
         }
     }
 
-    /// Prefer [`Self::after_mutation`] / [`Self::publish_now`]. Warns under periodic mode.
-    #[allow(dead_code)]
-    fn announce_notify(&self) {
-        if self.publish.is_periodic() {
-            self.warn_stream_while_periodic("notify");
-            return;
-        }
-        self.announce_notify_unchecked();
-    }
-
-    fn announce_notify_unchecked(&self) {
+    fn plan_notify_only(&self) -> EgressPlan {
         if self.notify_peers.is_empty() {
-            return;
+            return EgressPlan::none();
         }
-        let soa = match self.serve_soa() {
-            Ok(s) => s,
+        match self.serve_soa() {
+            Ok(soa) => EgressPlan {
+                apex: self.apex().to_string(),
+                soa: Some(soa),
+                notify_peers: self.notify_peers.clone(),
+                egress_tsig: self.egress_tsig.clone(),
+                ddns_peers: Vec::new(),
+                ddns_diff: None,
+            },
             Err(e) => {
                 let mut ev = WideEvent::new("notify.out");
                 ev.set_str("zone", self.apex());
                 ev.error(format!("no SOA: {e:#}"));
-                return;
+                EgressPlan::none()
+            }
+        }
+    }
+
+    fn plan_stream_egress(&self, diff: Option<&SignedDiff>) -> EgressPlan {
+        let soa = match self.serve_soa() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                if !self.notify_peers.is_empty() || (diff.is_some() && !self.ddns_peers.is_empty())
+                {
+                    let mut ev = WideEvent::new("egress.out");
+                    ev.set_str("zone", self.apex());
+                    ev.error(format!("no SOA: {e:#}"));
+                }
+                None
             }
         };
+        let Some(soa) = soa else {
+            return EgressPlan::none();
+        };
+        EgressPlan {
+            apex: self.apex().to_string(),
+            soa: Some(soa),
+            notify_peers: self.notify_peers.clone(),
+            egress_tsig: self.egress_tsig.clone(),
+            ddns_peers: if diff.is_some() {
+                self.ddns_peers.clone()
+            } else {
+                Vec::new()
+            },
+            ddns_diff: diff.cloned(),
+        }
+    }
+
+    fn plan_publish_egress(&self, diff: Option<&SignedDiff>) -> EgressPlan {
+        // Periodic publish always notifies; DDNS only when we have a coalesced diff.
+        self.plan_stream_egress(diff)
+    }
+}
+
+/// Outbound NOTIFY / DDNS captured under a zone lock; run after unlock.
+#[derive(Default)]
+pub struct EgressPlan {
+    apex: String,
+    soa: Option<WireRr>,
+    notify_peers: Vec<RuntimeNotifyPeer>,
+    egress_tsig: Option<TsigKey>,
+    ddns_peers: Vec<String>,
+    ddns_diff: Option<SignedDiff>,
+}
+
+impl EgressPlan {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.notify_peers.is_empty() && self.ddns_diff.is_none()
+    }
+
+    pub fn execute(self) {
+        let Some(soa) = self.soa else {
+            return;
+        };
+        if let Some(diff) = &self.ddns_diff {
+            if !self.ddns_peers.is_empty() {
+                egress::push_update_peers(
+                    &self.apex,
+                    &soa,
+                    diff,
+                    &self.ddns_peers,
+                    self.egress_tsig.as_ref(),
+                );
+            }
+        }
         for peer in &self.notify_peers {
             let addrs = match notify::parse_peers(std::slice::from_ref(&peer.addr)) {
                 Ok(a) => a,
                 Err(e) => {
                     let mut ev = WideEvent::new("notify.out");
-                    ev.set_str("zone", self.apex());
+                    ev.set_str("zone", &self.apex);
                     ev.set_str("peer", &peer.addr);
                     ev.error(format!("{e:#}"));
                     continue;
                 }
             };
             let tsig = peer.tsig.as_ref().or(self.egress_tsig.as_ref());
-            if let Err(e) = notify::send_notify(self.apex(), &soa, &addrs, tsig) {
+            if let Err(e) = notify::send_notify(&self.apex, &soa, &addrs, tsig) {
                 let mut ev = WideEvent::new("notify.out");
-                ev.set_str("zone", self.apex());
+                ev.set_str("zone", &self.apex);
                 ev.set_str("peer", &peer.addr);
                 ev.error(format!("{e:#}"));
                 if let Some(m) = observe_metrics() {
-                    m.record_notify_out(self.apex(), "error");
+                    m.record_notify_out(&self.apex, "error");
                 }
             } else if let Some(m) = observe_metrics() {
-                m.record_notify_out(self.apex(), "ok");
-            }
-        }
-    }
-
-    /// Prefer [`Self::after_mutation`] / [`Self::publish_now`]. Warns under periodic mode.
-    #[allow(dead_code)]
-    fn push_ddns(&self, diff: &SignedDiff) {
-        if self.publish.is_periodic() {
-            self.warn_stream_while_periodic("ddns");
-            return;
-        }
-        self.push_ddns_unchecked(diff);
-    }
-
-    fn push_ddns_unchecked(&self, diff: &SignedDiff) {
-        if self.ddns_peers.is_empty() {
-            return;
-        }
-        match self.serve_soa() {
-            Ok(soa) => egress::push_update_peers(
-                self.apex(),
-                &soa,
-                diff,
-                &self.ddns_peers,
-                self.egress_tsig.as_ref(),
-            ),
-            Err(e) => {
-                let mut ev = WideEvent::new("ddns.out");
-                ev.set_str("zone", self.apex());
-                ev.error(format!("no SOA: {e:#}"));
+                m.record_notify_out(&self.apex, "ok");
             }
         }
     }
 }
 
 /// Multi-zone daemon state (QNAME demux). Catalogs manage member zones dynamically.
+///
+/// The shell mutex is held only briefly (demux, membership, daemon globals).
+/// Long zone work takes the per-zone [`Mutex`] inside [`Self::zones`].
 pub struct ServeState {
-    pub zones: BTreeMap<String, ZoneRuntime>,
+    pub zones: BTreeMap<String, Arc<Mutex<ZoneRuntime>>>,
     /// Keys accepted on the listen socket (transfers, UPDATE, NOTIFY).
     pub tsig: TsigKeyStore,
     pub tsig_required: bool,
@@ -520,6 +655,10 @@ pub struct ServeState {
     axfr_inflight: Arc<AtomicUsize>,
     /// Cleared when the TCP accept loop exits; used to stop refresh threads.
     running: Option<Arc<AtomicBool>>,
+    /// In-flight DNS TCP connections (decremented when handler threads exit).
+    conn_count: Arc<AtomicUsize>,
+    /// Set true after accept stop, connection drain, and final publish flush.
+    shutdown_complete: Arc<AtomicBool>,
 }
 
 impl ServeState {
@@ -534,7 +673,36 @@ impl ServeState {
             memory_limit: None,
             axfr_inflight: Arc::new(AtomicUsize::new(0)),
             running: None,
+            conn_count: Arc::new(AtomicUsize::new(0)),
+            shutdown_complete: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Request a clean shutdown (same effect as SIGTERM/SIGINT).
+    /// Returns false if the accept loop is not running yet.
+    pub fn request_shutdown(&self) -> bool {
+        let Some(run) = &self.running else {
+            return false;
+        };
+        if run.swap(false, Ordering::SeqCst) {
+            emit_lifecycle("daemon.shutdown_requested", &[("source", json!("api"))]);
+        }
+        true
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        match &self.running {
+            Some(r) => !r.load(Ordering::Relaxed),
+            None => false,
+        }
+    }
+
+    pub fn shutdown_complete(&self) -> bool {
+        self.shutdown_complete.load(Ordering::Relaxed)
+    }
+
+    pub fn conn_count(&self) -> usize {
+        self.conn_count.load(Ordering::Relaxed)
     }
 
     /// Single-zone helper (tests / CLI without TOML).
@@ -543,11 +711,12 @@ impl ServeState {
         let mut st = Self::empty(TsigKeyStore::new());
         st.zones.insert(
             apex,
-            ZoneRuntime {
+            Arc::new(Mutex::new(ZoneRuntime {
                 zone,
                 key_dir: PathBuf::new(),
                 data_dir: None,
                 hooks: None,
+                review: None,
                 parent_ds: None,
                 journal: DiffJournal::new(journal_cap),
                 upstreams: Vec::new(),
@@ -571,7 +740,7 @@ impl ServeState {
                 zonemd: None,
                 zonemd_ttl: None,
                 apex_txt: Vec::new(),
-            },
+            })),
         );
         st
     }
@@ -581,28 +750,32 @@ impl ServeState {
         if self.zones.contains_key(&apex) {
             bail!("zone {apex} already loaded");
         }
-        self.zones.insert(apex, rt);
+        self.zones.insert(apex, Arc::new(Mutex::new(rt)));
         Ok(())
     }
 
-    pub fn remove_zone(&mut self, name: &str) -> Option<ZoneRuntime> {
+    pub fn remove_zone(&mut self, name: &str) -> Option<Arc<Mutex<ZoneRuntime>>> {
         self.zones.remove(&InlineZone::normalize_owner(name))
     }
 
-    pub fn get(&self, name: &str) -> Option<&ZoneRuntime> {
-        self.zones.get(&InlineZone::normalize_owner(name))
+    /// Shared handle for a zone (clone cheaply; lock separately).
+    pub fn zone_arc(&self, name: &str) -> Option<Arc<Mutex<ZoneRuntime>>> {
+        self.zones
+            .get(&InlineZone::normalize_owner(name))
+            .map(Arc::clone)
     }
 
-    pub fn get_mut(&mut self, name: &str) -> Option<&mut ZoneRuntime> {
-        self.zones.get_mut(&InlineZone::normalize_owner(name))
+    /// Alias for [`Self::zone_arc`].
+    pub fn get(&self, name: &str) -> Option<Arc<Mutex<ZoneRuntime>>> {
+        self.zone_arc(name)
     }
 
     /// Longest-match zone for a query name (walk parent labels toward the root).
-    pub fn zone_for_qname(&self, qname: &str) -> Option<&ZoneRuntime> {
+    pub fn zone_for_qname(&self, qname: &str) -> Option<Arc<Mutex<ZoneRuntime>>> {
         let mut name = InlineZone::normalize_owner(qname);
         loop {
             if let Some(rt) = self.zones.get(&name) {
-                return Some(rt);
+                return Some(Arc::clone(rt));
             }
             if name == "." || name.is_empty() {
                 return None;
@@ -626,6 +799,36 @@ impl ServeState {
     }
 }
 
+/// Lock daemon shell state (poison-recovering).
+///
+/// A panic under this mutex must not permanently disable DNS or the control
+/// plane; callers get the inner guard and continue best-effort.
+pub fn lock_state(state: &Mutex<ServeState>) -> std::sync::MutexGuard<'_, ServeState> {
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Lock a per-zone runtime (poison-recovering).
+pub fn lock_zone(zone: &Mutex<ZoneRuntime>) -> std::sync::MutexGuard<'_, ZoneRuntime> {
+    zone.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Brief ServeState lock → clone zone Arc → drop shell → run `f` under the zone mutex.
+pub fn with_zone_mut<R>(
+    state: &Mutex<ServeState>,
+    apex: &str,
+    f: impl FnOnce(&mut ZoneRuntime) -> R,
+) -> Option<R> {
+    let arc = {
+        let st = lock_state(state);
+        st.zone_arc(apex)?
+    };
+    let mut rt = lock_zone(&arc);
+    Some(f(&mut rt))
+}
+
 pub struct ServeOptions {
     pub listen: String,
     pub listen_udp: bool,
@@ -635,6 +838,8 @@ pub struct ServeOptions {
     pub max_connections: usize,
     /// TCP read/write idle timeout.
     pub tcp_idle: Duration,
+    /// Max time to wait for in-flight TCP connections after stop-accept.
+    pub shutdown_drain: Duration,
 }
 
 impl Default for ServeOptions {
@@ -645,27 +850,26 @@ impl Default for ServeOptions {
             memory_limit: None,
             max_connections: 256,
             tcp_idle: Duration::from_secs(60),
+            shutdown_drain: Duration::from_secs(60),
         }
     }
 }
 
-fn lock_state(state: &Mutex<ServeState>) -> std::sync::MutexGuard<'_, ServeState> {
-    // Recover from a poisoned mutex so one panicking handler cannot take down serve.
-    state
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Accept TCP/UDP until SIGTERM/SIGINT (Unix) or accept loop exit.
+/// Accept TCP/UDP until SIGTERM/SIGINT (Unix), [`ServeState::request_shutdown`],
+/// or accept loop exit — then drain connections and flush periodic publish.
 pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()> {
     let running = Arc::new(AtomicBool::new(true));
     install_shutdown_handler(Arc::clone(&running));
     let _watchdog = opts.memory_limit.map(RssWatchdog::start);
-    let conn_count = Arc::new(AtomicUsize::new(0));
-    {
+    let (conn_count, shutdown_complete) = {
         let mut st = lock_state(&state);
         st.running = Some(Arc::clone(&running));
+        st.shutdown_complete.store(false, Ordering::SeqCst);
         st.memory_limit = opts.memory_limit;
+        (Arc::clone(&st.conn_count), Arc::clone(&st.shutdown_complete))
+    };
+    {
+        let mut st = lock_state(&state);
         if let Some(limit) = opts.memory_limit {
             check_rss(limit).context("RSS over memory_limit at serve start")?;
             if let Some(m) = observe_metrics() {
@@ -695,8 +899,14 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         let apexes: Vec<_> = st
             .zones
             .iter()
-            .filter(|(_, z)| z.has_upstream() && z.refresh_tx.is_none())
-            .map(|(a, _)| a.clone())
+            .filter_map(|(a, z)| {
+                let rt = lock_zone(z);
+                if rt.has_upstream() && rt.refresh_tx.is_none() {
+                    Some(a.clone())
+                } else {
+                    None
+                }
+            })
             .collect();
         for apex in apexes {
             arm_refresh_locked(&mut st, &state, &apex);
@@ -769,8 +979,110 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
             }
         });
     }
+
+    // Stop accept is done; drain + flush before process exit.
+    emit_lifecycle(
+        "daemon.shutdown_drain_begin",
+        &[
+            ("conn_count", json!(conn_count.load(Ordering::Relaxed))),
+            ("drain_secs", json!(opts.shutdown_drain.as_secs())),
+        ],
+    );
+    disarm_refresh_channels(&state);
+    let drained = wait_for_connections(&conn_count, opts.shutdown_drain);
+    let (published, publish_errs) = flush_periodic_on_shutdown(&state);
+    save_journals_on_shutdown(&state);
+    shutdown_complete.store(true, Ordering::SeqCst);
+    emit_lifecycle(
+        "daemon.shutdown_complete",
+        &[
+            ("connections_drained", json!(drained)),
+            ("final_publishes", json!(published)),
+            ("publish_errors", json!(publish_errs)),
+            ("remaining_conns", json!(conn_count.load(Ordering::Relaxed))),
+        ],
+    );
     emit_lifecycle("daemon.stop", &[]);
     Ok(())
+}
+
+fn disarm_refresh_channels(state: &Arc<Mutex<ServeState>>) {
+    let arcs: Vec<_> = {
+        let st = lock_state(state);
+        st.zones.values().map(Arc::clone).collect()
+    };
+    for arc in arcs {
+        let mut rt = lock_zone(&arc);
+        rt.refresh_tx = None; // disconnect refresh threads
+    }
+}
+
+fn wait_for_connections(conn_count: &AtomicUsize, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    while conn_count.load(Ordering::Relaxed) > 0 {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// Force-publish every dirty periodic zone (best-effort) during clean shutdown.
+fn flush_periodic_on_shutdown(state: &Arc<Mutex<ServeState>>) -> (usize, usize) {
+    let arcs: Vec<_> = {
+        let st = lock_state(state);
+        st.zones.values().map(Arc::clone).collect()
+    };
+    let mut ok = 0usize;
+    let mut err = 0usize;
+    for arc in arcs {
+        let egress = {
+            let mut rt = lock_zone(&arc);
+            if !rt.publish.is_periodic() || !rt.pending.dirty {
+                continue;
+            }
+            match rt.publish_now() {
+                Ok((true, egress)) => {
+                    ok += 1;
+                    egress
+                }
+                Ok((false, egress)) => egress,
+                Err(e) => {
+                    err += 1;
+                    let mut ev = WideEvent::new(EVENT_ZONE_PUBLISH);
+                    ev.set_str("zone", rt.apex());
+                    ev.set_str("phase", "shutdown_flush");
+                    ev.error(format!("{e:#}"));
+                    EgressPlan::none()
+                }
+            }
+        };
+        egress.execute();
+    }
+    (ok, err)
+}
+
+fn save_journals_on_shutdown(state: &Arc<Mutex<ServeState>>) {
+    let arcs: Vec<_> = {
+        let st = lock_state(state);
+        st.zones.values().map(Arc::clone).collect()
+    };
+    for arc in arcs {
+        let rt = lock_zone(&arc);
+        // Periodic mode: secondary-visible journal lives on the published view.
+        // Stream mode: single working journal.
+        let journal = match &rt.published {
+            Some(p) => &p.journal,
+            None => &rt.journal,
+        };
+        if let Err(e) = rt.zone.store.save_journal(journal) {
+            let mut ev = WideEvent::new("zone.journal_save");
+            ev.set_str("zone", rt.apex());
+            ev.set_str("phase", "shutdown");
+            ev.warn(format!("{e:#}"));
+        }
+    }
 }
 
 struct ConnCountGuard(Arc<AtomicUsize>);
@@ -778,6 +1090,31 @@ struct ConnCountGuard(Arc<AtomicUsize>);
 impl Drop for ConnCountGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use crate::inline::tsig::TsigKeyStore;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn request_shutdown_clears_running() {
+        let mut st = ServeState::empty(TsigKeyStore::new());
+        let run = Arc::new(AtomicBool::new(true));
+        st.running = Some(Arc::clone(&run));
+        assert!(st.request_shutdown());
+        assert!(!run.load(Ordering::Relaxed));
+        assert!(st.is_shutting_down());
+        // Second call still reports serving was armed, but flag already false.
+        assert!(st.request_shutdown());
+    }
+
+    #[test]
+    fn wait_for_connections_empty_ok() {
+        let c = AtomicUsize::new(0);
+        assert!(wait_for_connections(&c, Duration::from_millis(100)));
     }
 }
 
@@ -800,8 +1137,12 @@ fn install_shutdown_handler(running: Arc<AtomicBool>) {
             .spawn(move || loop {
                 thread::sleep(Duration::from_millis(200));
                 if TERM.swap(false, Ordering::SeqCst) {
-                    emit_lifecycle("daemon.shutdown_signal", &[]);
-                    running.store(false, Ordering::Relaxed);
+                    if running.swap(false, Ordering::SeqCst) {
+                        emit_lifecycle(
+                            "daemon.shutdown_requested",
+                            &[("source", json!("signal"))],
+                        );
+                    }
                     break;
                 }
                 if !running.load(Ordering::Relaxed) {
@@ -824,6 +1165,7 @@ fn refresh_zone_gauges(st: &ServeState) {
     let mut catalog_n = 0i64;
     let mut member_n = 0i64;
     for z in st.zones.values() {
+        let z = lock_zone(z);
         match &z.role {
             ZoneRole::Static => static_n += 1,
             ZoneRole::Catalog => catalog_n += 1,
@@ -890,8 +1232,14 @@ fn resign_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool
             let st = lock_state(&state);
             st.zones
                 .iter()
-                .filter(|(_, z)| z.resign.enabled)
-                .map(|(a, _)| a.clone())
+                .filter_map(|(a, z)| {
+                    let rt = lock_zone(z);
+                    if rt.resign.enabled {
+                        Some(a.clone())
+                    } else {
+                        None
+                    }
+                })
                 .collect()
         };
         for apex in apexes {
@@ -915,130 +1263,181 @@ fn publish_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
             let st = lock_state(&state);
             st.zones
                 .iter()
-                .filter(|(_, z)| z.publish.is_periodic() && z.pending.dirty)
-                .map(|(a, _)| a.clone())
+                .filter_map(|(a, z)| {
+                    let rt = lock_zone(z);
+                    if rt.publish.is_periodic() && rt.pending.dirty {
+                        Some(a.clone())
+                    } else {
+                        None
+                    }
+                })
                 .collect()
         };
         for apex in apexes {
             if !running.load(Ordering::Relaxed) {
                 break;
             }
-            let mut st = lock_state(&state);
-            let Some(rt) = st.zones.get_mut(&apex) else {
-                continue;
+            let arc = {
+                let st = lock_state(&state);
+                match st.zone_arc(&apex) {
+                    Some(a) => a,
+                    None => continue,
+                }
             };
-            let interval = Duration::from_secs(rt.publish.interval_secs.max(1));
-            if !rt.pending.publish_due(interval) {
-                continue;
-            }
-            if let Err(e) = rt.publish_now() {
-                let mut ev = WideEvent::new(EVENT_ZONE_PUBLISH);
-                ev.set_str("zone", &apex);
-                ev.error(format!("{e:#}"));
-            }
+            let egress = {
+                let mut rt = lock_zone(&arc);
+                let interval = Duration::from_secs(rt.publish.interval_secs.max(1));
+                if !rt.pending.publish_due(interval) {
+                    continue;
+                }
+                match rt.publish_now() {
+                    Ok((_published, egress)) => egress,
+                    Err(e) => {
+                        let mut ev = WideEvent::new(EVENT_ZONE_PUBLISH);
+                        ev.set_str("zone", &apex);
+                        ev.error(format!("{e:#}"));
+                        EgressPlan::none()
+                    }
+                }
+            };
+            egress.execute();
         }
     }
 }
 
 fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
-    let mut st = lock_state(state);
-    let Some(rt) = st.zones.get_mut(apex) else {
-        return Ok(());
+    let arc = {
+        let st = lock_state(state);
+        match st.zone_arc(apex) {
+            Some(a) => a,
+            None => return Ok(()),
+        }
     };
-    if !rt.resign.enabled {
-        return Ok(());
-    }
-    let interval = Duration::from_secs(rt.resign.interval_secs.max(1));
-    if let Some(last) = rt.resign_last_tick {
-        if last.elapsed() < interval {
+    let mut egress = EgressPlan::none();
+    {
+        let mut rt = lock_zone(&arc);
+        if !rt.resign.enabled {
             return Ok(());
         }
-    }
-    let mut ev = WideEvent::new(EVENT_ZONE_RESIGN);
-    ev.set_str("zone", apex);
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    // Rebuild SigningPlan when a key timing boundary is reached.
-    if !rt.key_dir.as_os_str().is_empty() {
-        if let Some(wake) = crate::inline::keys::next_key_wake(&rt.zone.keys, now) {
-            if wake <= now {
-                let key_dir = rt.key_dir.clone();
-                let _ = crate::inline::rollover_api::zone_reload_keys(
-                    &mut rt.zone,
-                    &key_dir,
-                    now,
-                    crate::inline::keys::ApexDnssecPolicy::default(),
-                );
+        let interval = Duration::from_secs(rt.resign.interval_secs.max(1));
+        if let Some(last) = rt.resign_last_tick {
+            if last.elapsed() < interval {
+                return Ok(());
             }
         }
-    }
-    let policy = rt.resign.clone();
-    let start = std::time::Instant::now();
-    let bump = rt.publish.bump_serial_on_mutate();
-    let (diff, stats) =
-        resign::resign_shard(&mut rt.zone, &policy, &mut rt.resign_cursor, now, bump)?;
-    rt.resign_last_tick = Some(Instant::now());
-    ev.set_u64("examined", stats.examined as u64);
-    ev.set_u64("resigned", stats.resigned as u64);
-    ev.set_bool("wrapped", stats.wrapped);
-    ev.set_u64("serial", u64::from(rt.published_serial()));
-    if let Some(m) = observe_metrics() {
-        m.record_resign(
-            apex,
-            stats.examined as u64,
-            stats.resigned as u64,
-            start.elapsed().as_secs_f64(),
+        let mut ev = WideEvent::new(EVENT_ZONE_RESIGN);
+        ev.set_str("zone", apex);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        // Rebuild SigningPlan when a key timing boundary is reached.
+        if !rt.key_dir.as_os_str().is_empty() {
+            if let Some(wake) = crate::inline::keys::next_key_wake(&rt.zone.keys, now) {
+                if wake <= now {
+                    let key_dir = rt.key_dir.clone();
+                    let _ = crate::inline::rollover_api::zone_reload_keys(
+                        &mut rt.zone,
+                        &key_dir,
+                        now,
+                        crate::inline::keys::ApexDnssecPolicy::default(),
+                    );
+                }
+            }
+        }
+        let policy = rt.resign.clone();
+        let start = std::time::Instant::now();
+        let bump = rt.publish.bump_serial_on_mutate();
+        let examine_budget = policy.examine_budget;
+        let resign_limit = policy.resign_limit;
+        // Disjoint field borrows via reborrow (MutexGuard alone confuses NLL).
+        let rt_mut: &mut ZoneRuntime = &mut rt;
+        let shard = resign::resign_shard(
+            &mut rt_mut.zone,
+            &policy,
+            &mut rt_mut.resign_cursor,
+            now,
+            bump,
         );
-    }
-    if let Some(diff) = diff {
-        rt.after_mutation(MutationKind::Diff(diff));
-    }
+        let (diff, stats) = match shard {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        rt_mut.resign_last_tick = Some(Instant::now());
+        ev.set_u64("examined", stats.examined as u64);
+        ev.set_u64("resigned", stats.resigned as u64);
+        ev.set_bool("wrapped", stats.wrapped);
+        ev.set_u64("serial", u64::from(rt_mut.published_serial()));
+        if let Some(m) = observe_metrics() {
+            m.record_resign(
+                apex,
+                stats.examined as u64,
+                stats.resigned as u64,
+                start.elapsed().as_secs_f64(),
+            );
+        }
+        if let Some(diff) = diff {
+            egress = rt_mut.after_mutation(MutationKind::Diff(diff));
+        }
 
-    // During an active rollover, also sweep RRsets whose signer set is stale.
-    if !rt.key_dir.as_os_str().is_empty() {
-        if let Ok(Some(roll)) = crate::crypto::rollover::load_roll_state(&rt.key_dir) {
-            if !roll.phase.is_terminal() {
-                let key_dir = rt.key_dir.clone();
-                let (ks_diff, ks_stats) = crate::inline::rollover_api::zone_keyset_sweep(
-                    &mut rt.zone,
-                    &key_dir,
-                    &mut rt.keyset_cursor,
-                    policy.examine_budget,
-                    policy.resign_limit,
-                    now,
-                    bump,
-                )?;
-                ev.set_u64("keyset_examined", ks_stats.examined as u64);
-                ev.set_u64("keyset_resigned", ks_stats.resigned as u64);
-                ev.set_u64("keyset_mismatched", ks_stats.mismatched as u64);
-                if let Some(diff) = ks_diff {
-                    rt.after_mutation(MutationKind::Diff(diff));
+        // During an active rollover, also sweep RRsets whose signer set is stale.
+        if !rt_mut.key_dir.as_os_str().is_empty() {
+            if let Ok(Some(roll)) = crate::crypto::rollover::load_roll_state(&rt_mut.key_dir) {
+                if !roll.phase.is_terminal() {
+                    let key_dir = rt_mut.key_dir.clone();
+                    let sweep = crate::inline::rollover_api::zone_keyset_sweep(
+                        &mut rt_mut.zone,
+                        &key_dir,
+                        &mut rt_mut.keyset_cursor,
+                        examine_budget,
+                        resign_limit,
+                        now,
+                        bump,
+                    );
+                    let (ks_diff, ks_stats) = match sweep {
+                        Ok(v) => v,
+                        Err(e) => return Err(e),
+                    };
+                    ev.set_u64("keyset_examined", ks_stats.examined as u64);
+                    ev.set_u64("keyset_resigned", ks_stats.resigned as u64);
+                    ev.set_u64("keyset_mismatched", ks_stats.mismatched as u64);
+                    if let Some(diff) = ks_diff {
+                        let more = rt_mut.after_mutation(MutationKind::Diff(diff));
+                        if egress.is_empty() {
+                            egress = more;
+                        } else {
+                            more.execute();
+                        }
+                    }
                 }
             }
         }
     }
+    egress.execute();
     Ok(())
 }
 
 fn arm_refresh_locked(st: &mut ServeState, state: &Arc<Mutex<ServeState>>, apex: &str) {
-    let Some(rt) = st.zones.get_mut(apex) else {
+    let Some(zone) = st.zone_arc(apex) else {
         return;
     };
-    if !rt.has_upstream() || rt.refresh_tx.is_some() {
-        return;
-    }
     let Some(run) = st.running.clone() else {
         return;
     };
-    let interval = rt.refresh_secs;
-    // Bound the refresh queue so NOTIFY floods cannot grow without limit.
-    let (tx, rx) = mpsc::sync_channel::<RefreshRequest>(8);
-    rt.refresh_tx = Some(tx);
-    let upstream_summary = rt
-        .upstreams
-        .iter()
-        .map(|u| u.addr.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    let (interval, upstream_summary, rx) = {
+        let mut rt = lock_zone(&zone);
+        if !rt.has_upstream() || rt.refresh_tx.is_some() {
+            return;
+        }
+        let interval = rt.refresh_secs;
+        // Bound the refresh queue so NOTIFY floods cannot grow without limit.
+        let (tx, rx) = mpsc::sync_channel::<RefreshRequest>(8);
+        rt.refresh_tx = Some(tx);
+        let upstream_summary = rt
+            .upstreams
+            .iter()
+            .map(|u| u.addr.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        (interval, upstream_summary, rx)
+    };
     emit_lifecycle(
         "zone.refresh_armed",
         &[
@@ -1083,26 +1482,53 @@ fn do_refresh_zone(
     apex: &str,
     req: RefreshRequest,
 ) -> Result<()> {
-    let mut st = lock_state(state);
-    let Some(rt) = st.get_mut(apex) else {
-        return Ok(());
+    // 1) Snapshot fetch plan under the zone lock (no network).
+    let zone = {
+        let st = lock_state(state);
+        match st.zone_arc(apex) {
+            Some(z) => z,
+            None => return Ok(()),
+        }
     };
-    if !rt.has_upstream() {
-        return Ok(());
-    }
-    let upstream_owned = rt.upstreams.clone();
-    let upstream_summary = upstream_owned
-        .iter()
-        .map(|u| u.addr.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    let (upstream_owned, plan, apex_txt, is_catalog, upstream_summary) = {
+        let rt = lock_zone(&zone);
+        if !rt.has_upstream() {
+            return Ok(());
+        }
+        let upstream_owned = rt.upstreams.clone();
+        let upstream_summary = upstream_owned
+            .iter()
+            .map(|u| u.addr.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let local_serial = rt.zone.soa_serial();
+        let plan = ingress::RefreshFetchPlan {
+            apex: rt.apex().to_string(),
+            empty: rt.zone.store.backend_is_empty()?,
+            local_serial,
+            local_soa_rdata: if local_serial > 0 {
+                soa_rr(&rt.zone)?.rdata
+            } else {
+                Vec::new()
+            },
+        };
+        (
+            upstream_owned,
+            plan,
+            rt.apex_txt.clone(),
+            matches!(rt.role, ZoneRole::Catalog),
+            upstream_summary,
+        )
+    };
+
     let mut ev = WideEvent::new(EVENT_ZONE_REFRESH);
     ev.set_str("zone", apex);
     ev.set_str("upstream", &upstream_summary);
     ev.set_bool("force", req.force);
     ev.set_bool("axfr", req.axfr);
-    let is_catalog = matches!(rt.role, ZoneRole::Catalog);
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+    // 2) Network I/O outside locks.
     let tries: Vec<ingress::UpstreamTry<'_>> = upstream_owned
         .iter()
         .map(|u| ingress::UpstreamTry {
@@ -1110,16 +1536,8 @@ fn do_refresh_zone(
             tsig: u.tsig.as_ref(),
         })
         .collect();
-    let apex_txt = rt.apex_txt.clone();
-    let outcome = match ingress::refresh_from_upstreams(
-        &mut rt.zone,
-        &tries,
-        now,
-        req.force,
-        req.axfr,
-        &apex_txt,
-    ) {
-        Ok(o) => o,
+    let fetched = match ingress::fetch_from_upstreams(&plan, &tries, req.force, req.axfr) {
+        Ok(f) => f,
         Err(e) => {
             if let Some(m) = observe_metrics() {
                 m.record_xfr_in(apex, "ixfr", "error");
@@ -1127,41 +1545,64 @@ fn do_refresh_zone(
             return Err(e);
         }
     };
-    let changed = outcome.changed();
-    ev.set_bool("changed", changed);
-    ev.set_u64("serial", u64::from(rt.zone.soa_serial()));
-    match outcome {
-        ingress::RefreshOutcome::Unchanged => {
-            if let Some(m) = observe_metrics() {
-                m.record_xfr_in(apex, "xfr", "unchanged");
+
+    // 3) Apply under the zone lock; catalog membership under ServeState after.
+    let mut egress = EgressPlan::none();
+    let changed = {
+        let mut rt = lock_zone(&zone);
+        let outcome = match ingress::apply_fetched_xfr(&mut rt.zone, fetched, now, &apex_txt) {
+            Ok(o) => o,
+            Err(e) => {
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_in(apex, "ixfr", "error");
+                }
+                return Err(e);
+            }
+        };
+        let changed = outcome.changed();
+        ev.set_bool("changed", changed);
+        ev.set_u64("serial", u64::from(rt.zone.soa_serial()));
+        match outcome {
+            ingress::RefreshOutcome::Unchanged => {
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_in(apex, "xfr", "unchanged");
+                }
+            }
+            ingress::RefreshOutcome::Incremental(diff) => {
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_in(apex, "ixfr", "ok");
+                }
+                egress = rt.after_mutation(MutationKind::Diff(diff));
+            }
+            ingress::RefreshOutcome::Replaced => {
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_in(apex, "axfr", "ok");
+                }
+                egress = rt.after_mutation(MutationKind::IngressReplace);
             }
         }
-        ingress::RefreshOutcome::Incremental(diff) => {
-            if let Some(m) = observe_metrics() {
-                m.record_xfr_in(apex, "ixfr", "ok");
-            }
-            // Keep outbound IXFR history so slightly-behind secondaries can catch up.
-            rt.after_mutation(MutationKind::Diff(diff));
-        }
-        ingress::RefreshOutcome::Replaced => {
-            if let Some(m) = observe_metrics() {
-                m.record_xfr_in(apex, "axfr", "ok");
-            }
-            // Full reload: journal cannot describe the jump — secondaries AXFR.
-            rt.after_mutation(MutationKind::IngressReplace);
-        }
-    }
-    if is_catalog
-        && (changed
+        changed
+    };
+    egress.execute();
+
+    let need_catalog_sync = if is_catalog {
+        let st = lock_state(state);
+        changed
             || st
                 .catalogs
                 .get(apex)
                 .map(|c| c.members.is_empty())
-                .unwrap_or(false))
-    {
-        let added = loader::sync_catalog_members(&mut st, apex, now)?;
-        refresh_zone_gauges(&st);
-        drop(st);
+                .unwrap_or(false)
+    } else {
+        false
+    };
+    if need_catalog_sync {
+        let added = {
+            let mut st = lock_state(state);
+            let added = loader::sync_catalog_members(&mut st, apex, now)?;
+            refresh_zone_gauges(&st);
+            added
+        };
         for m in added {
             arm_refresh(state, &m);
         }
@@ -1260,76 +1701,85 @@ fn stream_axfr_if_requested(
     let tsig_key = ctx.as_ref().map(|c| c.key.name.as_str());
     let peer_ip = peer.map(|p| p.ip());
 
-    // Hold the lock only while emitting; each message is written immediately.
+    // Demux under ServeState, capture under the zone lock, then stream unlocked
+    // so a slow secondary cannot stall other zones.
     let result = (|| -> Result<()> {
-        let st = lock_state(state);
-        let memory_limit = st.memory_limit;
-        let axfr_inflight = Arc::clone(&st.axfr_inflight);
-        let Some(rt) = st.zone_for_qname(&q.name) else {
-            write_tcp_msg(
-                stream,
-                &build_error(parsed.id, OPCODE_QUERY, RCODE_NOTAUTH, Some(q))?,
-            )?;
-            return Ok(());
+        let (snap, apex, memory_limit, axfr_inflight) = {
+            let (zone, memory_limit, axfr_inflight) = {
+                let st = lock_state(state);
+                let memory_limit = st.memory_limit;
+                let axfr_inflight = Arc::clone(&st.axfr_inflight);
+                let Some(zone) = st.zone_for_qname(&q.name) else {
+                    write_tcp_msg(
+                        stream,
+                        &build_error(parsed.id, OPCODE_QUERY, RCODE_NOTAUTH, Some(q))?,
+                    )?;
+                    return Ok(());
+                };
+                (zone, memory_limit, axfr_inflight)
+            };
+            let rt = lock_zone(&zone);
+            if let Some(ip) = peer_ip {
+                if !rt.allow_transfer.allows(ip, tsig_key) {
+                    ev.set_str("acl", "allow_transfer_deny");
+                    if let Some(m) = observe_metrics() {
+                        m.record_xfr_out(rt.apex(), "axfr", "refused");
+                    }
+                    let mut reply = build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?;
+                    if let Some(ctx) = &ctx {
+                        reply = sign_replies(vec![reply], ctx)?.into_iter().next().unwrap();
+                    }
+                    write_tcp_msg(stream, &reply)?;
+                    return Ok(());
+                }
+            } else if !matches!(
+                rt.allow_transfer,
+                crate::inline::config::TransferAcl::Unrestricted
+            ) {
+                write_tcp_msg(
+                    stream,
+                    &build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?,
+                )?;
+                return Ok(());
+            }
+            if let Some(limit) = memory_limit {
+                if let Err(e) = check_rss(limit) {
+                    let mut we = WideEvent::new("memory.limit_exceeded");
+                    we.set_str("zone", rt.apex());
+                    we.set_str("op", "axfr");
+                    we.error(format!("{e:#}"));
+                    if let Some(m) = observe_metrics() {
+                        m.record_xfr_out(rt.apex(), "axfr", "error");
+                    }
+                    write_tcp_msg(
+                        stream,
+                        &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
+                    )?;
+                    return Ok(());
+                }
+                if axfr_inflight
+                    .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    if let Some(m) = observe_metrics() {
+                        m.record_xfr_out(rt.apex(), "axfr", "busy");
+                    }
+                    write_tcp_msg(
+                        stream,
+                        &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
+                    )?;
+                    return Ok(());
+                }
+            } else {
+                axfr_inflight.fetch_add(1, Ordering::Relaxed);
+            }
+            let snap = capture_axfr_snapshot(&rt)?;
+            (snap, rt.apex().to_string(), memory_limit, axfr_inflight)
         };
-        if let Some(ip) = peer_ip {
-            if !rt.allow_transfer.allows(ip, tsig_key) {
-                ev.set_str("acl", "allow_transfer_deny");
-                if let Some(m) = observe_metrics() {
-                    m.record_xfr_out(rt.apex(), "axfr", "refused");
-                }
-                let mut reply = build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?;
-                if let Some(ctx) = &ctx {
-                    reply = sign_replies(vec![reply], ctx)?.into_iter().next().unwrap();
-                }
-                write_tcp_msg(stream, &reply)?;
-                return Ok(());
-            }
-        } else if !matches!(
-            rt.allow_transfer,
-            crate::inline::config::TransferAcl::Unrestricted
-        ) {
-            write_tcp_msg(
-                stream,
-                &build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?,
-            )?;
-            return Ok(());
-        }
-        if let Some(limit) = memory_limit {
-            if let Err(e) = check_rss(limit) {
-                let mut we = WideEvent::new("memory.limit_exceeded");
-                we.set_str("zone", rt.apex());
-                we.set_str("op", "axfr");
-                we.error(format!("{e:#}"));
-                if let Some(m) = observe_metrics() {
-                    m.record_xfr_out(rt.apex(), "axfr", "error");
-                }
-                write_tcp_msg(
-                    stream,
-                    &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
-                )?;
-                return Ok(());
-            }
-            if axfr_inflight
-                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
-                if let Some(m) = observe_metrics() {
-                    m.record_xfr_out(rt.apex(), "axfr", "busy");
-                }
-                write_tcp_msg(
-                    stream,
-                    &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
-                )?;
-                return Ok(());
-            }
-        } else {
-            axfr_inflight.fetch_add(1, Ordering::Relaxed);
-        }
 
         let mut prior = ctx.as_ref().map(|c| c.request_mac.clone());
         let mut continued = false;
-        let emit_result = full_axfr_emit(parsed.id, q, rt, &mut |msg| {
+        let emit_result = snap.emit(parsed.id, q, &mut |msg| {
             let out = if let (Some(ctx), Some(p)) = (ctx.as_ref(), prior.as_mut()) {
                 let (signed, mac) = sign_response(msg, ctx, p, continued)?;
                 *p = mac;
@@ -1343,7 +1793,7 @@ fn stream_axfr_if_requested(
         axfr_inflight.fetch_sub(1, Ordering::SeqCst);
         emit_result?;
         if let Some(m) = observe_metrics() {
-            m.record_xfr_out(rt.apex(), "axfr", "ok");
+            m.record_xfr_out(&apex, "axfr", "ok");
             if let Some(limit) = memory_limit {
                 m.set_rss_limit(limit as i64);
                 m.set_rss_bytes(current_rss() as i64);
@@ -1638,21 +2088,23 @@ fn handle_query(
             None,
         )?]);
     };
-    let st = lock_state(state);
-    let memory_limit = st.memory_limit;
-    let axfr_inflight = Arc::clone(&st.axfr_inflight);
-    let Some(rt) = st.zone_for_qname(&q.name) else {
-        return Ok(vec![build_error(
-            parsed.id,
-            OPCODE_QUERY,
-            RCODE_NOTAUTH,
-            Some(q),
-        )?]);
+    let (zone, memory_limit, axfr_inflight) = {
+        let st = lock_state(state);
+        let Some(zone) = st.zone_for_qname(&q.name) else {
+            return Ok(vec![build_error(
+                parsed.id,
+                OPCODE_QUERY,
+                RCODE_NOTAUTH,
+                Some(q),
+            )?]);
+        };
+        (zone, st.memory_limit, Arc::clone(&st.axfr_inflight))
     };
-    ev.set_str("zone", rt.apex());
     let peer_ip = peer.map(|p| p.ip());
     match q.qtype {
         QTYPE_SOA => {
+            let rt = lock_zone(&zone);
+            ev.set_str("zone", rt.apex());
             ev.set_str("qtype_name", "SOA");
             if let (Some(acl), Some(ip)) = (&rt.allow_query, peer_ip) {
                 if !acl.allows(ip, tsig_key) {
@@ -1675,13 +2127,27 @@ fn handle_query(
             )?])
         }
         QTYPE_AXFR => {
-            ev.set_str("qtype_name", "AXFR");
-            if let Some(ip) = peer_ip {
-                if !rt.allow_transfer.allows(ip, tsig_key) {
-                    ev.set_str("acl", "allow_transfer_deny");
-                    if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "axfr", "refused");
+            let (snap, apex) = {
+                let rt = lock_zone(&zone);
+                ev.set_str("zone", rt.apex());
+                ev.set_str("qtype_name", "AXFR");
+                if let Some(ip) = peer_ip {
+                    if !rt.allow_transfer.allows(ip, tsig_key) {
+                        ev.set_str("acl", "allow_transfer_deny");
+                        if let Some(m) = observe_metrics() {
+                            m.record_xfr_out(rt.apex(), "axfr", "refused");
+                        }
+                        return Ok(vec![build_error(
+                            parsed.id,
+                            OPCODE_QUERY,
+                            RCODE_REFUSED,
+                            Some(q),
+                        )?]);
                     }
+                } else if !matches!(
+                    rt.allow_transfer,
+                    crate::inline::config::TransferAcl::Unrestricted
+                ) {
                     return Ok(vec![build_error(
                         parsed.id,
                         OPCODE_QUERY,
@@ -1689,58 +2155,50 @@ fn handle_query(
                         Some(q),
                     )?]);
                 }
-            } else if !matches!(
-                rt.allow_transfer,
-                crate::inline::config::TransferAcl::Unrestricted
-            ) {
-                return Ok(vec![build_error(
-                    parsed.id,
-                    OPCODE_QUERY,
-                    RCODE_REFUSED,
-                    Some(q),
-                )?]);
-            }
-            if let Some(limit) = memory_limit {
-                if let Err(e) = check_rss(limit) {
-                    let mut we = WideEvent::new("memory.limit_exceeded");
-                    we.set_str("zone", rt.apex());
-                    we.set_str("op", "axfr");
-                    we.error(format!("{e:#}"));
-                    if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "axfr", "error");
+                if let Some(limit) = memory_limit {
+                    if let Err(e) = check_rss(limit) {
+                        let mut we = WideEvent::new("memory.limit_exceeded");
+                        we.set_str("zone", rt.apex());
+                        we.set_str("op", "axfr");
+                        we.error(format!("{e:#}"));
+                        if let Some(m) = observe_metrics() {
+                            m.record_xfr_out(rt.apex(), "axfr", "error");
+                        }
+                        return Ok(vec![build_error(
+                            parsed.id,
+                            OPCODE_QUERY,
+                            RCODE_SERVFAIL,
+                            Some(q),
+                        )?]);
                     }
-                    return Ok(vec![build_error(
-                        parsed.id,
-                        OPCODE_QUERY,
-                        RCODE_SERVFAIL,
-                        Some(q),
-                    )?]);
-                }
-                // Serialize heavy AXFRs under a memory cap.
-                if axfr_inflight
-                    .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_err()
-                {
-                    ev.set_str("axfr", "busy");
-                    if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "axfr", "busy");
+                    // Serialize heavy AXFRs under a memory cap.
+                    if axfr_inflight
+                        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_err()
+                    {
+                        ev.set_str("axfr", "busy");
+                        if let Some(m) = observe_metrics() {
+                            m.record_xfr_out(rt.apex(), "axfr", "busy");
+                        }
+                        return Ok(vec![build_error(
+                            parsed.id,
+                            OPCODE_QUERY,
+                            RCODE_SERVFAIL,
+                            Some(q),
+                        )?]);
                     }
-                    return Ok(vec![build_error(
-                        parsed.id,
-                        OPCODE_QUERY,
-                        RCODE_SERVFAIL,
-                        Some(q),
-                    )?]);
+                } else {
+                    axfr_inflight.fetch_add(1, Ordering::Relaxed);
                 }
-            } else {
-                axfr_inflight.fetch_add(1, Ordering::Relaxed);
-            }
-            let out = full_axfr_stream(parsed.id, q, rt);
+                let snap = capture_axfr_snapshot(&rt)?;
+                (snap, rt.apex().to_string())
+            };
+            let out = snap.emit_buffered(parsed.id, q);
             axfr_inflight.fetch_sub(1, Ordering::SeqCst);
             match out {
                 Ok(msgs) => {
                     if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "axfr", "ok");
+                        m.record_xfr_out(&apex, "axfr", "ok");
                         if let Some(limit) = memory_limit {
                             m.set_rss_limit(limit as i64);
                             m.set_rss_bytes(current_rss() as i64);
@@ -1750,20 +2208,34 @@ fn handle_query(
                 }
                 Err(e) => {
                     if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "axfr", "error");
+                        m.record_xfr_out(&apex, "axfr", "error");
                     }
                     Err(e)
                 }
             }
         }
         QTYPE_IXFR => {
-            ev.set_str("qtype_name", "IXFR");
-            if let Some(ip) = peer_ip {
-                if !rt.allow_transfer.allows(ip, tsig_key) {
-                    ev.set_str("acl", "allow_transfer_deny");
-                    if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "ixfr", "refused");
+            let prepared = {
+                let rt = lock_zone(&zone);
+                ev.set_str("zone", rt.apex());
+                ev.set_str("qtype_name", "IXFR");
+                if let Some(ip) = peer_ip {
+                    if !rt.allow_transfer.allows(ip, tsig_key) {
+                        ev.set_str("acl", "allow_transfer_deny");
+                        if let Some(m) = observe_metrics() {
+                            m.record_xfr_out(rt.apex(), "ixfr", "refused");
+                        }
+                        return Ok(vec![build_error(
+                            parsed.id,
+                            OPCODE_QUERY,
+                            RCODE_REFUSED,
+                            Some(q),
+                        )?]);
                     }
+                } else if !matches!(
+                    rt.allow_transfer,
+                    crate::inline::config::TransferAcl::Unrestricted
+                ) {
                     return Ok(vec![build_error(
                         parsed.id,
                         OPCODE_QUERY,
@@ -1771,18 +2243,9 @@ fn handle_query(
                         Some(q),
                     )?]);
                 }
-            } else if !matches!(
-                rt.allow_transfer,
-                crate::inline::config::TransferAcl::Unrestricted
-            ) {
-                return Ok(vec![build_error(
-                    parsed.id,
-                    OPCODE_QUERY,
-                    RCODE_REFUSED,
-                    Some(q),
-                )?]);
-            }
-            handle_ixfr(parsed, q, rt, ev)
+                prepare_ixfr(parsed, q, &rt, ev)?
+            };
+            finish_ixfr(parsed, q, prepared, ev)
         }
         _ => Ok(vec![build_error(
             parsed.id,
@@ -1793,39 +2256,10 @@ fn handle_query(
     }
 }
 
-/// Build AXFR as a `Vec` (IXFR fallback / small tests). Prefer [`full_axfr_emit`]
-/// on the hot path so peak RAM stays one message.
-fn full_axfr_stream(id: u16, q: &Question, rt: &ZoneRuntime) -> Result<Vec<Vec<u8>>> {
-    let mut msgs = Vec::new();
-    full_axfr_emit(id, q, rt, &mut |msg| {
-        msgs.push(msg);
-        Ok(())
-    })?;
-    Ok(msgs)
-}
-
-/// Emit AXFR TCP messages one at a time (no giant intermediate buffer).
-fn full_axfr_emit(
-    id: u16,
-    q: &Question,
-    rt: &ZoneRuntime,
-    emit: &mut dyn FnMut(Vec<u8>) -> Result<()>,
-) -> Result<()> {
+fn capture_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnapshot> {
     let soa = rt.serve_soa()?;
     let denial = rt.zone.cfg.denial;
     let nsec3 = rt.zone.cfg.nsec3.clone();
-    let mut batcher = AxfrBatcher::new(id, q, &soa)?;
-
-    let mut on_rr = |rr: WireRr| -> Result<bool> {
-        if names_equal(&rr.owner, &soa.owner) && rr.rtype == types::T_SOA {
-            return Ok(true);
-        }
-        if let Some(msg) = batcher.push(&rr)? {
-            emit(msg)?;
-        }
-        Ok(true)
-    };
-
     match &rt.published {
         Some(p) if p.is_durable() => {
             let redb = rt
@@ -1833,30 +2267,42 @@ fn full_axfr_emit(
                 .store
                 .as_redb()
                 .context("durable published AXFR requires redb")?;
-            for_each_published_signed_rr(redb, denial, nsec3.as_ref(), &mut on_rr)?;
+            Ok(AxfrSnapshot::from_durable(redb.share(), denial, nsec3, soa))
         }
         Some(p) => {
             let store = p
-                .memory_store()
+                .memory_store_arc()
                 .context("memory published AXFR missing store")?;
-            for_each_signed_rr(store, denial, nsec3.as_ref(), &mut on_rr)?;
+            Ok(AxfrSnapshot::from_memory_arc(store, denial, nsec3, soa))
         }
         None => {
-            for_each_signed_rr(rt.zone.store.as_ref(), denial, nsec3.as_ref(), &mut on_rr)?;
+            // Stream mode: prefer shared redb working tables (no full-zone RAM freeze).
+            if let Some(redb) = rt.zone.store.as_redb() {
+                Ok(AxfrSnapshot::from_working(redb.share(), denial, nsec3, soa))
+            } else {
+                AxfrSnapshot::freeze_working(rt.zone.store.as_ref(), denial, nsec3, soa)
+            }
         }
     }
-    for msg in batcher.finish()? {
-        emit(msg)?;
-    }
-    Ok(())
 }
 
-fn handle_ixfr(
+enum PreparedIxfr {
+    Uptodate { soa: WireRr, apex: String },
+    Diffs {
+        soa: WireRr,
+        client_serial: u32,
+        diffs: Vec<SignedDiff>,
+        apex: String,
+    },
+    AxfrFallback { snap: AxfrSnapshot, apex: String },
+}
+
+fn prepare_ixfr(
     parsed: &crate::inline::dnsmsg::ParsedMessage,
-    q: &Question,
+    _q: &Question,
     rt: &ZoneRuntime,
     ev: &mut WideEvent,
-) -> Result<Vec<Vec<u8>>> {
+) -> Result<PreparedIxfr> {
     let client_serial = parsed
         .authority
         .iter()
@@ -1866,24 +2312,53 @@ fn handle_ixfr(
         .unwrap_or(0);
     let current = rt.published_serial();
     let soa = rt.serve_soa()?;
+    let apex = rt.apex().to_string();
     ev.set_u64("client_serial", u64::from(client_serial));
     ev.set_u64("server_serial", u64::from(current));
 
     if client_serial == current {
-        if let Some(m) = observe_metrics() {
-            m.record_xfr_out(rt.apex(), "ixfr", "ok");
-        }
-        return Ok(vec![build_response(
-            parsed.id,
-            OPCODE_QUERY,
-            RCODE_NOERROR,
-            Some(q),
-            &[soa],
-        )?]);
+        return Ok(PreparedIxfr::Uptodate { soa, apex });
     }
 
     match rt.serve_journal().ixfr_from(client_serial) {
-        Some(diffs) => {
+        Some(diffs) => Ok(PreparedIxfr::Diffs {
+            soa,
+            client_serial,
+            diffs: diffs.into_iter().cloned().collect(),
+            apex,
+        }),
+        None => Ok(PreparedIxfr::AxfrFallback {
+            snap: capture_axfr_snapshot(rt)?,
+            apex,
+        }),
+    }
+}
+
+fn finish_ixfr(
+    parsed: &crate::inline::dnsmsg::ParsedMessage,
+    q: &Question,
+    prepared: PreparedIxfr,
+    ev: &mut WideEvent,
+) -> Result<Vec<Vec<u8>>> {
+    match prepared {
+        PreparedIxfr::Uptodate { soa, apex } => {
+            if let Some(m) = observe_metrics() {
+                m.record_xfr_out(&apex, "ixfr", "ok");
+            }
+            Ok(vec![build_response(
+                parsed.id,
+                OPCODE_QUERY,
+                RCODE_NOERROR,
+                Some(q),
+                &[soa],
+            )?])
+        }
+        PreparedIxfr::Diffs {
+            soa,
+            client_serial,
+            diffs,
+            apex,
+        } => {
             let base = soa.clone();
             let soa_for = |serial: u32| -> Result<WireRr> {
                 let mut rr = base.clone();
@@ -1891,17 +2366,18 @@ fn handle_ixfr(
                 Ok(rr)
             };
             if let Some(m) = observe_metrics() {
-                m.record_xfr_out(rt.apex(), "ixfr", "ok");
+                m.record_xfr_out(&apex, "ixfr", "ok");
             }
             ev.set_str("xfr", "ixfr");
-            ixfr_messages(parsed.id, q, &soa, client_serial, &diffs, &soa_for)
+            let refs: Vec<&SignedDiff> = diffs.iter().collect();
+            ixfr_messages(parsed.id, q, &soa, client_serial, &refs, &soa_for)
         }
-        None => {
+        PreparedIxfr::AxfrFallback { snap, apex } => {
             ev.set_str("xfr", "axfr_fallback");
             if let Some(m) = observe_metrics() {
-                m.record_xfr_out(rt.apex(), "axfr", "ok");
+                m.record_xfr_out(&apex, "axfr", "ok");
             }
-            full_axfr_stream(parsed.id, q, rt)
+            snap.emit_buffered(parsed.id, q)
         }
     }
 }
@@ -1913,7 +2389,6 @@ fn handle_notify(
     ev: &mut WideEvent,
     peer: Option<std::net::SocketAddr>,
 ) -> Result<Vec<Vec<u8>>> {
-    let st = lock_state(state);
     let Some(q) = q else {
         return Ok(vec![build_error(
             parsed.id,
@@ -1922,17 +2397,24 @@ fn handle_notify(
             None,
         )?]);
     };
-    let Some(rt) = st.get(&q.name) else {
-        if let Some(m) = observe_metrics() {
-            m.record_notify_in(&q.name, "notauth");
+    let zone = {
+        let st = lock_state(state);
+        match st.get(&q.name) {
+            Some(z) => z,
+            None => {
+                if let Some(m) = observe_metrics() {
+                    m.record_notify_in(&q.name, "notauth");
+                }
+                return Ok(vec![build_error(
+                    parsed.id,
+                    OPCODE_NOTIFY,
+                    RCODE_NOTAUTH,
+                    Some(q),
+                )?]);
+            }
         }
-        return Ok(vec![build_error(
-            parsed.id,
-            OPCODE_NOTIFY,
-            RCODE_NOTAUTH,
-            Some(q),
-        )?]);
     };
+    let rt = lock_zone(&zone);
     if let Some(addr) = peer {
         if !rt.allow_notify.allows(addr.ip()) {
             ev.set_str("acl", "allow_notify_deny");
@@ -1987,15 +2469,21 @@ fn handle_update(
         )?]);
     }
 
-    let mut st = lock_state(state);
-    let Some(rt) = st.get_mut(&q.name) else {
-        return Ok(vec![build_error(
-            parsed.id,
-            OPCODE_UPDATE,
-            RCODE_NOTAUTH,
-            Some(q),
-        )?]);
+    let zone = {
+        let st = lock_state(state);
+        match st.get(&q.name) {
+            Some(z) => z,
+            None => {
+                return Ok(vec![build_error(
+                    parsed.id,
+                    OPCODE_UPDATE,
+                    RCODE_NOTAUTH,
+                    Some(q),
+                )?]);
+            }
+        }
     };
+    let mut rt = lock_zone(&zone);
 
     if let Some(addr) = peer {
         if !rt.allow_update.allows(addr.ip()) {
@@ -2103,7 +2591,7 @@ fn handle_update(
         bump_serial: rt.publish.bump_serial_on_mutate(),
         max_batch: Some(256),
     };
-    match apply_rr_delta_with(&mut rt.zone, &deltas, opts) {
+    let (reply, egress) = match apply_rr_delta_with(&mut rt.zone, &deltas, opts) {
         Ok(diff) => {
             ev.set_u64("serial_from", u64::from(diff.from_serial));
             ev.set_u64("serial_to", u64::from(rt.published_serial()));
@@ -2111,25 +2599,23 @@ fn handle_update(
             if let Some(m) = observe_metrics() {
                 m.record_update_rr_changes(rt.apex(), diff.changes.len() as f64);
             }
-            rt.after_mutation(MutationKind::Diff(diff));
-            Ok(vec![build_response(
-                parsed.id,
-                OPCODE_UPDATE,
-                RCODE_NOERROR,
-                Some(q),
-                &[],
-            )?])
+            let egress = rt.after_mutation(MutationKind::Diff(diff));
+            (
+                build_response(parsed.id, OPCODE_UPDATE, RCODE_NOERROR, Some(q), &[])?,
+                egress,
+            )
         }
         Err(e) => {
             ev.error(format!("{e:#}"));
-            Ok(vec![build_error(
-                parsed.id,
-                OPCODE_UPDATE,
-                RCODE_SERVFAIL,
-                Some(q),
-            )?])
+            (
+                build_error(parsed.id, OPCODE_UPDATE, RCODE_SERVFAIL, Some(q))?,
+                EgressPlan::none(),
+            )
         }
-    }
+    };
+    drop(rt);
+    egress.execute();
+    Ok(vec![reply])
 }
 
 /// RFC 2136 §3.2 prerequisites. Returns an RCODE on failure.
@@ -2197,12 +2683,6 @@ fn check_prerequisites(
         }
     }
     None
-}
-
-fn names_equal(a: &str, b: &str) -> bool {
-    let na = InlineZone::normalize_owner(a);
-    let nb = InlineZone::normalize_owner(b);
-    na == nb
 }
 
 #[cfg(test)]
@@ -2344,10 +2824,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             state
                 .lock()
                 .unwrap()
-                .get("example.com.")
-                .unwrap()
-                .zone
-                .soa_serial(),
+                .get("example.com.").map(|a| lock_zone(&a).zone.soa_serial()).unwrap(),
             2
         );
 
@@ -2362,9 +2839,12 @@ ns.example.com. 3600 IN A 192.0.2.1
         ixfr.extend(encode_name("example.com.").unwrap());
         ixfr.extend_from_slice(&QTYPE_IXFR.to_be_bytes());
         ixfr.extend_from_slice(&CLASS_IN.to_be_bytes());
-        let guard = state.lock().unwrap();
-        let soa_rr = crate::inline::view::soa_rr(&guard.get("example.com.").unwrap().zone).unwrap();
-        drop(guard);
+        let soa_rr = {
+            let guard = state.lock().unwrap();
+            let arc = guard.get("example.com.").unwrap();
+            let z = lock_zone(&arc);
+            crate::inline::view::soa_rr(&z.zone).unwrap()
+        };
         let old = crate::inline::client::patch_soa_serial(&soa_rr.rdata, 1).unwrap();
         ixfr.extend(to_wire_name("example.com.").unwrap());
         ixfr.extend_from_slice(&QTYPE_SOA.to_be_bytes());
@@ -2401,10 +2881,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             state
                 .lock()
                 .unwrap()
-                .get("example.com.")
-                .unwrap()
-                .zone
-                .soa_serial(),
+                .get("example.com.").map(|a| lock_zone(&a).zone.soa_serial()).unwrap(),
             3
         );
     }
@@ -2413,7 +2890,9 @@ ns.example.com. 3600 IN A 192.0.2.1
     fn update_prereq_yxrrset() {
         let (_dir, state) = setup();
         let st = state.lock().unwrap();
-        let zone = &st.get("example.com.").unwrap().zone;
+        let arc = st.get("example.com.").unwrap();
+        let rt = lock_zone(&arc);
+        let zone = &rt.zone;
         let prereq = crate::inline::dnsmsg::ParsedRr {
             owner: "nosuch.example.com.".into(),
             rtype: T_A,
@@ -2458,7 +2937,8 @@ ns.example.com. 3600 IN A 192.0.2.1
 
     fn enable_periodic(state: &Arc<Mutex<ServeState>>, interval_secs: u64) {
         let mut st = state.lock().unwrap();
-        let rt = st.get_mut("example.com.").unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
         let view = PublishedView::from_memory(rt.zone.store.as_ref(), 16).unwrap();
         rt.publish = PublishPolicy::periodic(interval_secs);
         rt.published = Some(view);
@@ -2466,11 +2946,103 @@ ns.example.com. 3600 IN A 192.0.2.1
     }
 
     #[test]
+    fn periodic_review_reject_keeps_published_serial() {
+        use crate::review::{ReviewConfig, ReviewMode};
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, state) = setup();
+        enable_periodic(&state, 60);
+        let reject = dir.path().join("reject.sh");
+        std::fs::write(&reject, "#!/bin/sh\nexit 1\n").unwrap();
+        let mut perms = std::fs::metadata(&reject).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&reject, perms).unwrap();
+
+        let mut st = state.lock().unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
+        rt.review = Some(ReviewConfig {
+            mode: ReviewMode::Script,
+            argv: vec![reject.to_string_lossy().into_owned()],
+            timeout_ms: 5_000,
+            on_reject: crate::review::RejectionPolicy::Discard,
+        });
+        rt.data_dir = Some(dir.path().join("data"));
+        let published0 = rt.published_serial();
+        let d = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "rev.example.com.",
+                T_A,
+                300,
+                vec![192, 0, 2, 99],
+            )],
+            ApplyOpts {
+                bump_serial: false,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        rt.after_mutation(MutationKind::Diff(d));
+        assert!(rt.pending.dirty);
+
+        let (published, _) = rt.publish_now().unwrap();
+        assert!(!published);
+        assert!(rt.pending.dirty);
+        assert_eq!(rt.published_serial(), published0);
+        assert_eq!(rt.zone.soa_serial(), published0);
+    }
+
+    #[test]
+    fn periodic_review_approve_advances_serial() {
+        use crate::review::{ReviewConfig, ReviewMode};
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, state) = setup();
+        enable_periodic(&state, 60);
+        let ok = dir.path().join("ok.sh");
+        std::fs::write(&ok, "#!/bin/sh\ntest -f \"$DWG_ZONEFILE\"\n").unwrap();
+        let mut perms = std::fs::metadata(&ok).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&ok, perms).unwrap();
+
+        let mut st = state.lock().unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
+        rt.review = Some(ReviewConfig {
+            mode: ReviewMode::Script,
+            argv: vec![ok.to_string_lossy().into_owned()],
+            timeout_ms: 5_000,
+            on_reject: crate::review::RejectionPolicy::Discard,
+        });
+        rt.data_dir = Some(dir.path().join("data"));
+        let published0 = rt.published_serial();
+        let d = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "ok.example.com.",
+                T_A,
+                300,
+                vec![192, 0, 2, 100],
+            )],
+            ApplyOpts {
+                bump_serial: false,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        rt.after_mutation(MutationKind::Diff(d));
+        assert!(rt.publish_now().unwrap().0);
+        assert_eq!(rt.published_serial(), published0.wrapping_add(1));
+    }
+
+    #[test]
     fn periodic_coalesces_updates_until_publish_now() {
         let (_dir, state) = setup();
         enable_periodic(&state, 60);
         let mut st = state.lock().unwrap();
-        let rt = st.get_mut("example.com.").unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
         let published0 = rt.published_serial();
         assert_eq!(published0, rt.zone.soa_serial());
 
@@ -2510,7 +3082,7 @@ ns.example.com. 3600 IN A 192.0.2.1
         assert_eq!(rt.zone.soa_serial(), published0);
         assert!(rt.serve_journal().ixfr_from(published0).is_none());
 
-        assert!(rt.publish_now().unwrap());
+        assert!(rt.publish_now().unwrap().0);
         assert!(!rt.pending.dirty);
         assert_eq!(rt.published_serial(), published0.wrapping_add(1));
         assert_eq!(rt.zone.soa_serial(), published0.wrapping_add(1));
@@ -2525,10 +3097,11 @@ ns.example.com. 3600 IN A 192.0.2.1
         let (_dir, state) = setup();
         enable_periodic(&state, 60);
         let st = state.lock().unwrap();
-        let rt = st.get("example.com.").unwrap();
-        // Must not panic; under periodic this warns and returns without sending.
-        rt.announce_notify();
-        rt.push_ddns(&SignedDiff::default());
+        let arc = st.get("example.com.").unwrap();
+        let rt = lock_zone(&arc);
+        // Periodic mode with no peers: notify plan is empty / execute is a no-op.
+        rt.notify_plan().execute();
+        let _ = SignedDiff::default();
     }
 
     #[test]
@@ -2536,7 +3109,8 @@ ns.example.com. 3600 IN A 192.0.2.1
         let (_dir, state) = setup();
         enable_periodic(&state, 60);
         let mut st = state.lock().unwrap();
-        let rt = st.get_mut("example.com.").unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
         let published0 = rt.published_serial();
         let d = apply_rr_delta_with(
             &mut rt.zone,
@@ -2553,13 +3127,13 @@ ns.example.com. 3600 IN A 192.0.2.1
         )
         .unwrap();
         rt.after_mutation(MutationKind::Diff(d));
-        assert!(rt.publish_now().unwrap());
+        assert!(rt.publish_now().unwrap().0);
         assert_eq!(rt.serve_journal().len(), 1);
 
         rt.after_mutation(MutationKind::IngressReplace);
         assert!(rt.pending.dirty);
         assert_eq!(rt.published_serial(), published0.wrapping_add(1));
-        assert!(rt.publish_now().unwrap());
+        assert!(rt.publish_now().unwrap().0);
         assert_eq!(rt.serve_journal().len(), 0);
         assert_eq!(rt.published_serial(), rt.zone.soa_serial());
     }
@@ -2568,7 +3142,8 @@ ns.example.com. 3600 IN A 192.0.2.1
     fn stream_ingress_ixfr_appends_journal() {
         let (_dir, state) = setup();
         let mut st = state.lock().unwrap();
-        let rt = st.get_mut("example.com.").unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
         assert_eq!(rt.serve_journal().len(), 0);
         let from = rt.zone.soa_serial();
         let diff = crate::inline::ingress::apply_upstream_ixfr(
@@ -2597,7 +3172,8 @@ ns.example.com. 3600 IN A 192.0.2.1
     fn enable_periodic_zonemd(state: &Arc<Mutex<ServeState>>, interval_secs: u64) {
         enable_periodic(state, interval_secs);
         let mut st = state.lock().unwrap();
-        let rt = st.get_mut("example.com.").unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
         rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
         rt.zonemd_ttl = None;
     }
@@ -2634,7 +3210,7 @@ ns.example.com. 3600 IN A 192.0.2.1
 
     fn verify_published_zonemd(rt: &ZoneRuntime) {
         let hash = rt.zonemd.expect("zonemd enabled");
-        let store: &dyn ZoneStore = match rt.published.as_ref().unwrap().store.as_ref() {
+        let store: &dyn ZoneStore = match rt.published.as_ref().unwrap().store.as_deref() {
             Some(mem) => mem,
             None => panic!("expected memory published view in test"),
         };
@@ -2652,7 +3228,8 @@ ns.example.com. 3600 IN A 192.0.2.1
         let (_dir, state) = setup();
         enable_periodic_zonemd(&state, 60);
         let mut st = state.lock().unwrap();
-        let rt = st.get_mut("example.com.").unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
         let published0 = rt.published_serial();
 
         let d = apply_rr_delta_with(
@@ -2670,8 +3247,8 @@ ns.example.com. 3600 IN A 192.0.2.1
         )
         .unwrap();
         rt.after_mutation(MutationKind::Diff(d));
-        assert!(rt.publish_now().unwrap());
-        verify_published_zonemd(rt);
+        assert!(rt.publish_now().unwrap().0);
+        verify_published_zonemd(&rt);
 
         let diffs = rt.serve_journal().ixfr_from(published0).unwrap();
         assert_eq!(diffs.len(), 1);
@@ -2710,8 +3287,8 @@ ns.example.com. 3600 IN A 192.0.2.1
         )
         .unwrap();
         rt.after_mutation(MutationKind::Diff(d2));
-        assert!(rt.publish_now().unwrap());
-        verify_published_zonemd(rt);
+        assert!(rt.publish_now().unwrap().0);
+        verify_published_zonemd(&rt);
 
         let digest2 = {
             let store = rt.published.as_ref().unwrap().store.as_ref().unwrap();
@@ -2768,7 +3345,8 @@ child.example.com. 3600 IN NS ns.child.example.com.
         let state = Arc::new(Mutex::new(ServeState::new(zone, 16)));
         enable_periodic_zonemd(&state, 60);
         let mut st = state.lock().unwrap();
-        let rt = st.get_mut("example.com.").unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
         let d = apply_rr_delta_with(
             &mut rt.zone,
             &[UnsignedDelta::add(
@@ -2784,8 +3362,8 @@ child.example.com. 3600 IN NS ns.child.example.com.
         )
         .unwrap();
         rt.after_mutation(MutationKind::Diff(d));
-        assert!(rt.publish_now().unwrap());
-        verify_published_zonemd(rt);
+        assert!(rt.publish_now().unwrap().0);
+        verify_published_zonemd(&rt);
     }
 
     #[test]
@@ -2793,7 +3371,8 @@ child.example.com. 3600 IN NS ns.child.example.com.
         use crate::rr::types::T_ZONEMD;
         let (_dir, state) = setup();
         let mut st = state.lock().unwrap();
-        let rt = st.get_mut("example.com.").unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
         let before = rt.zone.soa_serial();
         // Simulate apply path skipping ZONEMD (UPDATE handler filters type).
         let d = apply_rr_delta_with(
@@ -2856,7 +3435,8 @@ ns.example.com. 3600 IN A 192.0.2.1
         let state = Arc::new(Mutex::new(ServeState::new(zone, 16)));
         {
             let mut st = state.lock().unwrap();
-            let rt = st.get_mut("example.com.").unwrap();
+            let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
             crate::inline::publish::ensure_durable_seed(rt.zone.store.as_mut()).unwrap();
             rt.publish = PublishPolicy::periodic(60);
             rt.published = Some(PublishedView::durable(16));
@@ -2864,7 +3444,8 @@ ns.example.com. 3600 IN A 192.0.2.1
             rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
         }
         let mut st = state.lock().unwrap();
-        let rt = st.get_mut("example.com.").unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
         let d = apply_rr_delta_with(
             &mut rt.zone,
             &[UnsignedDelta::add(
@@ -2880,7 +3461,7 @@ ns.example.com. 3600 IN A 192.0.2.1
         )
         .unwrap();
         rt.after_mutation(MutationKind::Diff(d));
-        assert!(rt.publish_now().unwrap());
+        assert!(rt.publish_now().unwrap().0);
         assert_store_zonemd_consistent(
             rt.zone.store.as_ref(),
             rt.apex(),
@@ -2888,5 +3469,112 @@ ns.example.com. 3600 IN A 192.0.2.1
             rt.zone.cfg.nsec3.as_ref(),
             crate::cli::ZonemdHash::Sha384,
         );
+    }
+
+    /// Holding zone A's mutex must not block work on zone B (ServeState is not held).
+    #[test]
+    fn cross_zone_lock_does_not_block_sibling() {
+        use std::sync::Barrier;
+
+        let (_dir_a, state) = setup();
+        // Add a second zone into the same ServeState.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let keys_dir = dir.path().join("keys");
+            fs::create_dir_all(&keys_dir).unwrap();
+            generate_key("other.example.", Algorithm::Ed25519, true, 0, &keys_dir).unwrap();
+            let keys_loaded =
+                crate::crypto::keyfile::load_keys_from_dir(&keys_dir, "other.example.").unwrap();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            let cfg = InlineConfig {
+                apex: "other.example.".into(),
+                denial: DenialMode::Nsec,
+                nsec3: None,
+                nsec_ttl: 3600,
+                inception: (now - 3600) as u32,
+                expiration: (now + 86400) as u32,
+            };
+            let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
+            let zpath = dir.path().join("zone");
+            fs::write(
+                &zpath,
+                "\
+other.example. 3600 IN SOA ns.other.example. admin.other.example. 1 7200 3600 1209600 3600
+other.example. 3600 IN NS ns.other.example.
+ns.other.example. 3600 IN A 192.0.2.2
+",
+            )
+            .unwrap();
+            bootstrap_from_zonefile(&mut zone, &zpath, now, 3600).unwrap();
+            let mut st = state.lock().unwrap();
+            st.insert_zone(ZoneRuntime {
+                zone,
+                key_dir: PathBuf::new(),
+                data_dir: None,
+                hooks: None,
+                review: None,
+                parent_ds: None,
+                journal: DiffJournal::new(16),
+                upstreams: Vec::new(),
+                refresh_secs: 0,
+                notify_peers: Vec::new(),
+                ddns_peers: Vec::new(),
+                egress_tsig: None,
+                allow_transfer: crate::inline::config::TransferAcl::Unrestricted,
+                allow_query: None,
+                allow_update: crate::inline::acl::PeerAcl::loopback(),
+                allow_notify: crate::inline::acl::PeerAcl::Any,
+                refresh_tx: None,
+                role: ZoneRole::Static,
+                resign: ResignPolicy::default(),
+                resign_cursor: None,
+                keyset_cursor: None,
+                resign_last_tick: None,
+                publish: PublishPolicy::stream(),
+                published: None,
+                pending: PendingPublish::default(),
+                zonemd: None,
+                zonemd_ttl: None,
+                apex_txt: Vec::new(),
+            })
+            .unwrap();
+            // Keep TempDir alive via leak — keys already loaded into memory.
+            std::mem::forget(dir);
+        }
+
+        let barrier = Arc::new(Barrier::new(2));
+        let state_a = Arc::clone(&state);
+        let barrier_a = Arc::clone(&barrier);
+        let holder = thread::spawn(move || {
+            let arc = state_a.lock().unwrap().get("example.com.").unwrap();
+            let _rt = lock_zone(&arc);
+            barrier_a.wait();
+            // Hold A's lock until B signals completion via second barrier wait.
+            barrier_a.wait();
+        });
+
+        barrier.wait(); // A holds its zone lock
+        let start = Instant::now();
+        let ok = with_zone_mut(&state, "other.example.", |rt| rt.zone.soa_serial()).unwrap();
+        assert_eq!(ok, 1);
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "zone B work blocked while A held (elapsed {:?})",
+            start.elapsed()
+        );
+        barrier.wait(); // release A
+        holder.join().unwrap();
+    }
+
+    #[test]
+    fn lock_state_recovers_from_poison() {
+        let state = Arc::new(Mutex::new(ServeState::empty(TsigKeyStore::new())));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = state.lock().unwrap();
+            panic!("poison");
+        }));
+        assert!(state.lock().is_err());
+        let st = lock_state(&state);
+        assert_eq!(st.zones.len(), 0);
     }
 }

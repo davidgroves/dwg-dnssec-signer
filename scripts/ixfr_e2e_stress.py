@@ -15,6 +15,15 @@ Break signals (any ends the run):
   - signer xfr_in / xfr_out errors (Prometheus)
   - optional: RSS over daemon limit
 
+Exit status (release hygiene):
+  - 0 — all configured phases completed without a break
+  - 1 — a break signal fired (or the run failed before collecting samples)
+  - 2 — bad arguments / unknown phase
+
+  Pass `--allow-break` (or IXFR_ALLOW_BREAK=1) only when intentionally
+  probing the limit; that mode still records `"broke": true` in report.json
+  but exits 0 if at least one sample was collected.
+
 Talks to the demo compose stack via `docker compose exec tools` by default.
 Outputs JSON + CSV under tmp/ixfr-e2e-stress/<stamp>/ (gitignored via /tmp/).
 
@@ -488,6 +497,26 @@ def drain_inflight(state: RunState, timeout: float) -> None:
         time.sleep(0.2)
 
 
+def exit_status(*, broke: bool, samples: int, allow_break: bool) -> int:
+    """Release-gate exit code: break fails unless explicitly waived."""
+    if not broke:
+        return 0
+    if allow_break and samples > 0:
+        return 0
+    return 1
+
+
+def _self_test() -> int:
+    assert exit_status(broke=False, samples=0, allow_break=False) == 0
+    assert exit_status(broke=False, samples=10, allow_break=False) == 0
+    assert exit_status(broke=True, samples=0, allow_break=False) == 1
+    assert exit_status(broke=True, samples=5, allow_break=False) == 1
+    assert exit_status(broke=True, samples=0, allow_break=True) == 1
+    assert exit_status(broke=True, samples=5, allow_break=True) == 0
+    print("ixfr_e2e_stress self-test OK", flush=True)
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--demo", type=Path, default=DEMO)
@@ -516,7 +545,26 @@ def main() -> int:
         default="rapid,grow,mixed",
         help="Comma list: rapid,grow,mixed",
     )
+    p.add_argument(
+        "--allow-break",
+        action="store_true",
+        help=(
+            "Exit 0 on BREAK if samples were collected (limit-finding). "
+            "Default: BREAK is a harness failure (exit 1). "
+            "Also set via IXFR_ALLOW_BREAK=1."
+        ),
+    )
+    p.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run exit-status assertions and exit (no demo stack needed)",
+    )
     args = p.parse_args()
+
+    if args.self_test:
+        return _self_test()
+
+    allow_break = args.allow_break or os.environ.get("IXFR_ALLOW_BREAK", "") == "1"
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = args.out_dir or (ROOT / "tmp" / "ixfr-e2e-stress" / stamp)
@@ -595,6 +643,8 @@ def main() -> int:
     th_met.join(timeout=5)
 
     samples = list(state.samples)
+    broke = state.break_info is not None
+    rc = exit_status(broke=broke, samples=len(samples), allow_break=allow_break)
     summary = {
         "zone": ZONE,
         "generated": datetime.now(timezone.utc).isoformat(),
@@ -603,7 +653,9 @@ def main() -> int:
         "samples": len(samples),
         "max_inflight_seen": state.max_inflight_seen,
         "secondary_lag_peak": state.secondary_lag_peak,
-        "broke": state.break_info is not None,
+        "broke": broke,
+        "passed": rc == 0 and not broke,
+        "allow_break": allow_break,
         "break": asdict(state.break_info) if state.break_info else None,
         "latency_by_phase": summarize(samples),
         "config": {
@@ -615,6 +667,7 @@ def main() -> int:
             "mixed_inflight": args.mixed_inflight,
             "e2e_timeout": args.e2e_timeout,
             "lag_break": args.lag_break,
+            "allow_break": allow_break,
         },
     }
 
@@ -647,11 +700,14 @@ def main() -> int:
             f"BREAK: {state.break_info.reason}: {state.break_info.detail}",
             file=sys.stderr,
         )
-        # Break is a successful measurement of the limit — exit 0 if we got
-        # samples, exit 1 only when we failed before collecting useful data.
-        return 0 if samples else 1
+        if allow_break and samples:
+            print(
+                "waived (--allow-break / IXFR_ALLOW_BREAK=1): exit 0 despite BREAK",
+                file=sys.stderr,
+            )
+        return rc
     print("OK — completed all phases without break", flush=True)
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

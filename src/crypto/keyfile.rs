@@ -167,25 +167,39 @@ fn load_for_zone(base: &Path, zone: Option<&str>) -> Result<Option<DnssecKey>> {
     let inactive = timing("Inactive")?;
     let delete = timing("Delete")?;
 
-    let signer: Arc<dyn Signer> = match algorithm {
-        Algorithm::Rsasha256 => {
-            Arc::new(awslc::RsaSha256Key::from_bind(&fields, flags, &public_key)?)
-        }
-        Algorithm::Ecdsap256sha256 => {
-            Arc::new(awslc::EcdsaP256Key::from_bind(&fields, flags, &public_key)?)
-        }
-        Algorithm::Ecdsap384sha384 => {
-            Arc::new(awslc::EcdsaP384Key::from_bind(&fields, flags, &public_key)?)
-        }
-        Algorithm::Ed25519 => Arc::new(awslc::Ed25519Key::from_bind(&fields, flags, &public_key)?),
-        Algorithm::Ed448 => Arc::new(ed448_mod::Ed448Key::from_bind(&fields, flags, &public_key)?),
-        Algorithm::Mldsa44 => Arc::new(awslc::MlDsa44Key::from_bind(&fields, flags, &public_key)?),
-        Algorithm::Mtlmldsa44 => {
-            Arc::new(crate::crypto::mtl::MtlMlDsa44Key::from_bind(&fields, flags, &public_key)?)
-        }
-    };
-
     let key_tag = compute_key_tag(flags, protocol, alg_num, &public_key);
+    let signer: Arc<dyn Signer> = match fields.get("Engine").map(|s| s.to_ascii_lowercase()) {
+        Some(engine) if engine == "pkcs11" || engine == "kmip" => {
+            build_hsm_signer(&engine, &fields, algorithm, flags, &public_key, key_tag)
+                .with_context(|| format!("HSM Engine={engine} in {}", priv_path.display()))?
+        }
+        Some(other) => bail!("unsupported private key Engine {other:?}"),
+        None => match algorithm {
+            Algorithm::Rsasha256 => {
+                Arc::new(awslc::RsaSha256Key::from_bind(&fields, flags, &public_key)?)
+            }
+            Algorithm::Ecdsap256sha256 => {
+                Arc::new(awslc::EcdsaP256Key::from_bind(&fields, flags, &public_key)?)
+            }
+            Algorithm::Ecdsap384sha384 => {
+                Arc::new(awslc::EcdsaP384Key::from_bind(&fields, flags, &public_key)?)
+            }
+            Algorithm::Ed25519 => {
+                Arc::new(awslc::Ed25519Key::from_bind(&fields, flags, &public_key)?)
+            }
+            Algorithm::Ed448 => {
+                Arc::new(ed448_mod::Ed448Key::from_bind(&fields, flags, &public_key)?)
+            }
+            Algorithm::Mldsa44 => {
+                Arc::new(awslc::MlDsa44Key::from_bind(&fields, flags, &public_key)?)
+            }
+            Algorithm::Mtlmldsa44 => Arc::new(crate::crypto::mtl::MtlMlDsa44Key::from_bind(
+                &fields,
+                flags,
+                &public_key,
+            )?),
+        },
+    };
 
     let key = DnssecKey {
         algorithm,
@@ -282,10 +296,33 @@ pub fn parse_private_file(txt: &str) -> Result<BTreeMap<String, String>> {
             .split_once(':')
             .context("malformed private key field")?;
         let k = k.trim();
-        let k = ["Publish", "Activate", "Inactive", "Delete", "Algorithm"]
-            .into_iter()
-            .find(|name| name.eq_ignore_ascii_case(k))
-            .unwrap_or(k);
+        let k = [
+            "Publish",
+            "Activate",
+            "Inactive",
+            "Delete",
+            "Algorithm",
+            "Engine",
+            "Module",
+            "Server",
+            "Slot",
+            "TokenLabel",
+            "Pin",
+            "PinFile",
+            "Label",
+            "Id",
+            "PrivateId",
+            "PublicId",
+            "Endpoint",
+            "Insecure",
+            "Username",
+            "Password",
+            "PasswordFile",
+            "TlsCa",
+        ]
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(k))
+        .unwrap_or(k);
         ensure!(
             map.insert(k.to_owned(), v.trim().to_owned()).is_none(),
             "duplicate private key field {k}"
@@ -329,6 +366,131 @@ pub fn format_bind_time(ts: i64) -> Result<String> {
         dt.minute(),
         dt.second()
     ))
+}
+
+fn build_hsm_signer(
+    engine: &str,
+    fields: &BTreeMap<String, String>,
+    algorithm: Algorithm,
+    flags: u16,
+    public_key: &[u8],
+    key_tag: u16,
+) -> Result<Arc<dyn Signer>> {
+    let registry = crate::crypto::hsm::global_hsm();
+    match engine {
+        "pkcs11" => {
+            #[cfg(feature = "hsm-pkcs11")]
+            {
+                use crate::crypto::hsm::{Pkcs11Pool, Pkcs11Signer};
+                let pool = if let Some(server) = fields.get("Server") {
+                    let reg = registry.context(
+                        "Engine: pkcs11 with Server= requires [[hsm.pkcs11]] / --hsm-config",
+                    )?;
+                    reg.pkcs11
+                        .get(server)
+                        .cloned()
+                        .with_context(|| format!("unknown PKCS#11 server id {server}"))?
+                } else {
+                    let module = fields
+                        .get("Module")
+                        .context("Engine: pkcs11 requires Module= or Server=")?;
+                    let pin = if let Some(pf) = fields.get("PinFile") {
+                        std::fs::read_to_string(pf)
+                            .with_context(|| format!("reading PinFile {pf}"))?
+                            .trim()
+                            .to_owned()
+                    } else {
+                        fields
+                            .get("Pin")
+                            .context("Engine: pkcs11 requires Pin= or PinFile=")?
+                            .clone()
+                    };
+                    let slot = fields
+                        .get("Slot")
+                        .map(|s| s.parse::<u64>().context("Slot"))
+                        .transpose()?;
+                    let token = fields.get("TokenLabel").map(|s| s.as_str());
+                    Arc::new(Pkcs11Pool::open_inline(
+                        Path::new(module),
+                        slot,
+                        token,
+                        &pin,
+                    )?)
+                };
+                let label = fields.get("Label").cloned();
+                let cka_id = fields
+                    .get("Id")
+                    .map(|hex| hex::decode(hex.trim()).context("Id hex"))
+                    .transpose()?;
+                Ok(Arc::new(Pkcs11Signer::new(
+                    pool,
+                    label,
+                    cka_id,
+                    algorithm,
+                    flags,
+                    public_key.to_vec(),
+                    key_tag,
+                )?))
+            }
+            #[cfg(not(feature = "hsm-pkcs11"))]
+            {
+                let _ = (fields, algorithm, flags, public_key, key_tag, registry);
+                bail!("Engine: pkcs11 requires building with --features hsm-pkcs11 (or hsm)");
+            }
+        }
+        "kmip" => {
+            #[cfg(feature = "hsm-kmip")]
+            {
+                use crate::crypto::hsm::{KmipPool, KmipServerConfig, KmipSigner};
+                let private_id = fields
+                    .get("PrivateId")
+                    .context("Engine: kmip requires PrivateId=")?
+                    .clone();
+                let pool = if let Some(server) = fields.get("Server") {
+                    let reg = registry.context(
+                        "Engine: kmip with Server= requires [[hsm.kmip]] / --hsm-config",
+                    )?;
+                    reg.kmip
+                        .get(server)
+                        .cloned()
+                        .with_context(|| format!("unknown KMIP server id {server}"))?
+                } else {
+                    let endpoint = fields
+                        .get("Endpoint")
+                        .context("Engine: kmip requires Endpoint= or Server=")?
+                        .clone();
+                    let insecure = fields
+                        .get("Insecure")
+                        .map(|s| matches!(s.to_ascii_lowercase().as_str(), "yes" | "true" | "1"))
+                        .unwrap_or(false);
+                    Arc::new(KmipPool::open(&KmipServerConfig {
+                        id: "_inline".into(),
+                        endpoint,
+                        username: fields.get("Username").cloned(),
+                        password: fields.get("Password").cloned(),
+                        password_file: fields.get("PasswordFile").map(PathBuf::from),
+                        tls_ca: fields.get("TlsCa").map(PathBuf::from),
+                        insecure,
+                        tls_server_name: None,
+                    })?)
+                };
+                Ok(Arc::new(KmipSigner::new(
+                    pool,
+                    private_id,
+                    algorithm,
+                    flags,
+                    public_key.to_vec(),
+                    key_tag,
+                )?))
+            }
+            #[cfg(not(feature = "hsm-kmip"))]
+            {
+                let _ = (fields, algorithm, flags, public_key, key_tag, registry);
+                bail!("Engine: kmip requires building with --features hsm-kmip (or hsm)");
+            }
+        }
+        other => bail!("unsupported Engine {other}"),
+    }
 }
 
 /// RFC 4034 Appendix B key tag.

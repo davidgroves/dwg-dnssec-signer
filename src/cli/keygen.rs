@@ -1,13 +1,46 @@
 use crate::cli::{KeyRole, KeygenArgs};
 use crate::crypto::keygen::generate_key;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 
 pub fn run(args: KeygenArgs) -> Result<()> {
     let sep = matches!(args.role, KeyRole::Ksk | KeyRole::Csk);
     std::fs::create_dir_all(&args.out_dir)
         .with_context(|| format!("creating {}", args.out_dir.display()))?;
 
-    let base = generate_key(&args.zone, args.algorithm, sep, args.bits, &args.out_dir)?;
+    let base = if let Some(engine) = &args.engine {
+        let server = args
+            .hsm_server
+            .as_deref()
+            .context("--hsm-server required with --engine")?;
+        if let Some(path) = &args.hsm_config {
+            let cfg = crate::crypto::hsm::load_hsm_config_file(path)?;
+            let reg = crate::crypto::hsm::HsmRegistry::from_config(&cfg)
+                .with_context(|| format!("loading --hsm-config {}", path.display()))?;
+            crate::crypto::hsm::set_global_hsm(Some(std::sync::Arc::new(reg)));
+        } else if crate::crypto::hsm::global_hsm().is_none() {
+            bail!("--engine requires --hsm-config (or an already-installed HSM registry)");
+        }
+        crate::crypto::hsm::generate_hsm_key(
+            &args.zone,
+            args.algorithm,
+            sep,
+            args.bits,
+            &args.out_dir,
+            engine,
+            server,
+        )?
+    } else {
+        if args.hsm_server.is_some() || args.hsm_config.is_some() {
+            bail!("--hsm-server / --hsm-config require --engine pkcs11|kmip");
+        }
+        generate_key(
+            &args.zone,
+            args.algorithm,
+            sep,
+            args.bits,
+            &args.out_dir,
+        )?
+    };
     println!("{}", base.display());
     Ok(())
 }

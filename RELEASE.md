@@ -33,6 +33,37 @@ track on a machine that can hold the workload.
 The tag workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml))
 builds and publishes crates, binaries, and GHCR. It does **not** re-run smoke.
 
+### Independent verification (tools we did not write)
+
+Much of the suite uses the **in-tree** `verify` / `verify_with_policy` path.
+That catches regressions in *our* crypto and denial logic, but it is not an
+independent check. Prep-release also requires third-party tools that accept or
+reject the same signed zones:
+
+| Tool | Source | What it checks |
+|------|--------|----------------|
+| `dnssec-verify` | ISC BIND | RRSIGs + denial chain; `-z` allows CSK |
+| `named-checkzone` | ISC BIND | Zone load / presentation integrity before verify |
+| `ldns-verify-zone` | NLnet Labs ldns | Independent second opinion on signatures + denial |
+| dnspython ZONEMD | optional Python | Independent ZONEMD digest check (`delegation_matrix` when installed) |
+
+How those show up in the two tracks:
+
+| Where | Independent tools | Notes |
+|-------|-------------------|--------|
+| Track A CI | **None required** | `DWG_SKIP_BIND_CONTAINER=1`; local BIND/ldns soft-skip |
+| Track B `interop_bind` | Host `dnssec-verify` **and** `ldns-verify-zone` | Headline algs **8** and **13**; hard-required via `DWG_REQUIRE_BIND_TOOLS=1` |
+| Track B `inline_xfr_notify` (and AXFR validate helper) | Container `named-checkzone` + `dnssec-verify -z` | After in-tree verify; hard-required via `DWG_REQUIRE_BIND_CONTAINER=1` |
+| Track B `inline_parent_roll` | Container `dnssec-verify` of child | Soft-skip if container missing (still preferred) |
+| Demo ~100k `bench-03` | `dnssec-verify` in lab `tools` container | Not part of `release_gates.sh` |
+| `stress_rss.py` | **In-tree only** (`verify --publication`) | Plus `cmp` / record counts — not BIND/ldns |
+| `bench_com.sh` (`.com`) | Full-zone **in-tree** `verify --publication` @ 8 GiB **plus** independent **dnspython** RRSIG samples | Not BIND/ldns full-zone (those OOM on multi‑GiB `.com` even on ~96 GiB hosts) |
+| `delegation_matrix` | Container `dnssec-verify` (+ dnspython when present) | **Not** run by `release_integration.sh` (CI / day-to-day) |
+
+When reading a green Track B run, treat **interop_bind** and **inline_xfr_notify**
+BIND/ldns steps as the independent acceptance evidence for signed output.
+In-tree verify alone is not that.
+
 ---
 
 ## Track A — Commits / PRs
@@ -61,12 +92,11 @@ tools.
 
 - Peak RSS under `--memory-limit` on multi-million-owner zones
 - Real `.com` (or equivalent) at the 8 GiB gate
-- BIND `named-checkzone` / `dnssec-verify` of transfer/output paths when the
-  container is absent
-- Headline alg 8+13 interop when local `dnssec-verify` / `ldns-verify-zone`
-  are absent (those soft-skip unless `DWG_REQUIRE_BIND_TOOLS=1`)
+- **Independent** acceptance by ISC BIND (`named-checkzone` /
+  `dnssec-verify`) or NLnet Labs `ldns-verify-zone` — those soft-skip under
+  `DWG_SKIP_BIND_CONTAINER=1` / missing host tools
 - IXFR latency / backlog under large synthetic zones
-- Parent-roll / XFR soft-verify with a **required** BIND container
+- Parent-roll / XFR paths with a **required** BIND container
 
 ### Local equivalent while iterating
 
@@ -90,7 +120,7 @@ same commit first.
 | Python 3.9+, `cmp` | Stress and measurement scripts |
 | Docker or Podman | BIND image for integration soft-verify |
 | BIND image | Default `internetsystemsconsortium/bind9:9.21` (`DWG_BIND_IMAGE`); ≥ 9.21.28 for alg 18 |
-| Local `dnssec-verify`, `ldns-verify-zone` | Required for prep-release interop (`DWG_REQUIRE_BIND_TOOLS=1`) |
+| Host `dnssec-verify`, `ldns-verify-zone` | Independent interop (`DWG_REQUIRE_BIND_TOOLS=1`); not our binaries |
 | `.com` snapshot | `zones/com.unsigned` (preferred) or `comzone/com.txt` (both gitignored) |
 | Disk for stress | ~12 GiB free under `tmp/stress` (default `OUT_DIR`) |
 | Disk for `.com` | Free space ≥ 4× input size under `tmp/bench` |
@@ -133,8 +163,9 @@ docker pull "$DWG_BIND_IMAGE"
    measurements leave a gate **unverified** (non-zero), never passed.
    Optional `REPORT_DIR=…` writes `gates.json` / logs for the PDF assembler.
 
-3. **IXFR E2E** — required follow-on when inline / IXFR paths changed (not
-   wired into `release_gates.sh`):
+3. **IXFR E2E** — required follow-on when inline / IXFR paths changed.
+   Optional fourth stage of `release_gates.sh` via `RUN_IXFR=1` (stack must
+   already be up; genzone is not invoked by the gates script):
 
    ```bash
    ./demo/scripts/00-bootstrap.sh
@@ -153,12 +184,17 @@ docker pull "$DWG_BIND_IMAGE"
 
    ./demo/scripts/ixfr-stress-run.sh
    # or: python3 -B scripts/ixfr_e2e_stress.py --phases rapid,grow,mixed
+   # or fold into gates after the lab is ready:
+   # RUN_IXFR=1 ./scripts/release_gates.sh
+   # RUN_IXFR=1 IXFR_STRESS_ARGS='--phases rapid' ./scripts/release_gates.sh
    ```
 
-   Results: `tmp/ixfr-e2e-stress/<stamp>/{report.json,samples.csv}`.
-   **Pass criteria:** read `report.json` for `"broke"`. The harness can exit
-   0 even on BREAK if it collected samples — treat a break as a failed smoke
-   unless you intentionally waive it.
+   Results: `tmp/ixfr-e2e-stress/<stamp>/{report.json,samples.csv}` (or under
+   `REPORT_DIR/ixfr-e2e/` when run via gates).
+   **Pass criteria:** harness exit **0** and `"broke": false` in `report.json`.
+   A BREAK (timeout / lag / XFR errors / drain) exits **1** by default.
+   Limit-finding only: `--allow-break` or `IXFR_ALLOW_BREAK=1` (still records
+   `"broke": true`; do not use for tagged-release smoke).
 
 4. **Optional evidence**
 
@@ -186,31 +222,33 @@ Fail-fast correctness before expensive offline work. Builds
 `RELEASE_INTEGRATION_DEBUG=1`), sets `DWG_REQUIRE_BIND_CONTAINER=1` (unless
 skipped) and `DWG_REQUIRE_BIND_TOOLS=1`, then runs only these suites:
 
-| Suite | Protects against |
-|-------|------------------|
-| `--lib inline::` | Incremental store / NSEC / resign / catalog / config / serve unit regressions |
-| `--lib crypto::rollover` | RFC 6781/7583 rollover state-machine bugs |
-| `--lib crypto::ed448` | Drift in the pinned Ed448 provider / KATs |
-| `--test vectors` | Broken RFC / draft crypto vectors (ECDSA, Ed25519/Ed448, NSEC3, ML-DSA, MTL) |
-| `--test interop_bind` | Signed output rejected by local `dnssec-verify` / `ldns-verify-zone` for algs 8+13 |
-| `--test inline_serve` | SOA / AXFR / UPDATE / IXFR and redb serial persistence across restart |
-| `--test inline_xfr_notify` | Transfer / NOTIFY / TSIG / NSEC3 wire / catalogs / multi-zone; BIND container verify when required |
-| `--test inline_control` | Control REST API regressions |
-| `--test zsk_roll_offline` | Offline ZSK pre-publication roll failures |
-| `--test inline_zsk_roll` | Inline ZSK roll via control API |
-| `--test inline_parent_roll` | KSK/CSK parent DS handoff (hooks + parent-agent auto-ack); run with `--test-threads=1` |
+| Suite | Protects against | Independent tools? |
+|-------|------------------|---------------------|
+| `--lib inline::` | Incremental store / NSEC / resign / catalog / config / serve unit regressions | No (in-tree) |
+| `--lib crypto::rollover` | RFC 6781/7583 rollover state-machine bugs | No |
+| `--lib crypto::ed448` | Drift in the pinned Ed448 provider / KATs | No (our KATs) |
+| `--test vectors` | Broken RFC / draft crypto vectors (ECDSA, Ed25519/Ed448, NSEC3, ML-DSA, MTL) | No (vector tables) |
+| `--test interop_bind` | Signed zones rejected by **host** ISC `dnssec-verify` and NLnet Labs `ldns-verify-zone` for algs **8** and **13** | **Yes — both required** |
+| `--test inline_serve` | SOA / AXFR / UPDATE / IXFR and redb serial persistence across restart | No |
+| `--test inline_xfr_notify` | Transfer / NOTIFY / TSIG / NSEC3 wire / catalogs / multi-zone; after in-tree verify, ISC container `named-checkzone` + `dnssec-verify -z` | **Yes — BIND container required** |
+| `--test inline_control` | Control REST API regressions | No |
+| `--test zsk_roll_offline` | Offline ZSK pre-publication roll failures | No (in-tree) |
+| `--test inline_zsk_roll` | Inline ZSK roll via control API | No (in-tree) |
+| `--test inline_parent_roll` | KSK/CSK parent DS handoff (hooks + parent-agent auto-ack); run with `--test-threads=1` | Soft BIND `dnssec-verify` of child when container present |
 
 **Not part of this script** (still covered by Track A `cargo test` or
-day-to-day DEVELOPMENT.md suites): e.g. `delegation_matrix`, `forced_spill`,
-`e2e_sign`, `publication`, full `--lib` outside the filters above. Do not
-assume prep-release re-runs the entire CI matrix under BIND-required flags.
+day-to-day DEVELOPMENT.md suites): e.g. `delegation_matrix` (BIND container
+`dnssec-verify` + optional dnspython ZONEMD), `forced_spill`, `e2e_sign`,
+`publication`, full `--lib` outside the filters above. Do not assume
+prep-release re-runs the entire CI matrix under BIND-required flags.
 
 #### Offline gates (`release_gates.sh` after integration)
 
-| Gate | What it is for |
-|------|----------------|
-| `stress_rss.py` | Synthetic **6M-owner** zones (full NSEC3; one large cut with NSEC and with NSEC3). Sign+verify at **4 GiB** and **1 GiB** limits, peak RSS measured, outputs compared with `cmp`, record counts checked so dropped glue or wrong opt-out show up. Failures under a tiny limit usually mean merge / tuple-spill bugs — not “raise the limit”. |
-| `bench_com.sh` | Real **`.com`** (or `ZONE_FILE`) under the headline config: NSEC3 **with opt-out**, alg **13**, **16** threads, peak RSS **≤ 8 GiB**. Wall time is informational. Pass requires a measured RSS under the limit and a non-empty signed file; this gate does not currently run a full external verify of the multi‑GiB output. |
+| Gate | What it is for | Independent tools? |
+|------|----------------|---------------------|
+| `stress_rss.py` | Synthetic **6M-owner** zones (full NSEC3; one large cut with NSEC and with NSEC3). Sign + **in-tree** `verify --publication` at **4 GiB** and **1 GiB**, peak RSS measured, outputs compared with `cmp`, record counts checked so dropped glue or wrong opt-out show up. Failures under a tiny limit usually mean merge / tuple-spill bugs — not “raise the limit”. | No BIND/ldns — in-tree verify + `cmp` |
+| `bench_com.sh` | Real **`.com`** (or `ZONE_FILE`) under the headline config: NSEC3 **with opt-out**, alg **13**, **16** threads, peak RSS **≤ 8 GiB**. After sign: (1) full-zone **in-tree** `verify --publication` under the same 8 GiB cap; (2) **independent** sampled RRSIG checks via `scripts/verify_com_independent_sample.py` (dnspython — streams the file, never loads it into BIND/ldns). Set `SKIP_VERIFY=1` to keep the old sign-only gate. | Full-zone BIND/`ldns-verify-zone` is **not** used: those tools cannot load multi‑GiB `.com` even on ~96 GiB hosts. Independence comes from dnspython’s crypto path on a reproducible sample (`SAMPLE_COUNT`, default 64). |
+| `ixfr_e2e_stress.py` (optional) | Primary→signer→secondary pipeline under overlap. Enabled with **`RUN_IXFR=1`** after the demo `ixfrstress.example` lab is up (`IXFR_STRESS_ARGS` for knobs). Does **not** run genzone or compose. BREAK → non-zero exit. | Demo compose dig/nsupdate + signer Prometheus metrics |
 
 `stress_rss.py --quick` (~4k owners, forced-spill parity) is useful on ARM /
 scalar checks (DEVELOPMENT.md). It does **not** replace the 6M stress gate.
@@ -220,7 +258,12 @@ scalar checks (DEVELOPMENT.md). It does **not** replace the 6M stress gate.
 Measures latency from primary NOTIFY → signer IXFR → sign → secondary IXFR
 under overlapping updates (`rapid` / `grow` / `mixed`). Catches pipeline
 backlog, transfer errors, and drain timeouts that unit tests never see.
-Human-reviewed `report.json`; default zone size is aggressive (25M owners).
+Default zone size is aggressive (25M owners). **BREAK fails the process**
+(exit 1) so release scripts cannot ignore a broken pipeline; waiver is
+explicit (`--allow-break` / `IXFR_ALLOW_BREAK=1`). Optional
+`RUN_IXFR=1 ./scripts/release_gates.sh` after the demo lab is ready
+(`IXFR_STRESS_ARGS` for knobs). `python3 -B scripts/ixfr_e2e_stress.py --self-test`
+checks exit-status rules without a stack.
 
 #### Performance PDF (`release_performance_report.sh`)
 
