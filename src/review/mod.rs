@@ -155,9 +155,31 @@ pub fn run_script(
         cmd.env_remove("DWG_SERIAL");
     }
 
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("spawn review {}", argv[0]))?;
+    // ETXTBSY (26): binary still open for write (freshly written test scripts
+    // under parallel cargo test). Retry briefly; other spawn errors fail closed.
+    let mut child = {
+        let mut last = None;
+        let mut kid = None;
+        for attempt in 0..20u32 {
+            match cmd.spawn() {
+                Ok(c) => {
+                    kid = Some(c);
+                    break;
+                }
+                Err(e) if e.raw_os_error() == Some(26) && attempt + 1 < 20 => {
+                    std::thread::sleep(Duration::from_millis(5 + u64::from(attempt) * 5));
+                    last = Some(e);
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| format!("spawn review {}", argv[0]));
+                }
+            }
+        }
+        kid.ok_or_else(|| {
+            anyhow::Error::new(last.expect("ETXTBSY retries exhausted"))
+                .context(format!("spawn review {}", argv[0]))
+        })?
+    };
 
     let status = wait_with_timeout(&mut child, timeout)
         .with_context(|| format!("waiting for review {}", argv[0]))?;
@@ -294,7 +316,13 @@ mod tests {
 
     fn write_exec(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
-        fs::write(&p, body).unwrap();
+        // Close + sync before chmod/exec so parallel tests do not hit ETXTBSY.
+        {
+            use std::io::Write;
+            let mut f = fs::File::create(&p).unwrap();
+            f.write_all(body.as_bytes()).unwrap();
+            f.sync_all().unwrap();
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
