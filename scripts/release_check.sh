@@ -61,14 +61,53 @@ MANIFEST="$REPORT_DIR/manifest.json"
 [[ -f "$MANIFEST" ]] || fail "missing $MANIFEST"
 
 python3 - "$MANIFEST" "$SHA" <<'PY'
-import json, sys
+import json, subprocess, sys
+
 path, expected = sys.argv[1:3]
 man = json.load(open(path))
 got = (man.get("git") or {}).get("sha")
 if not got:
     raise SystemExit("FAIL: manifest missing git.sha")
-if not (got.startswith(expected[:12]) or expected.startswith(got[:12])):
-    raise SystemExit(f"FAIL: manifest sha {got} != HEAD {expected}")
+
+def short_match(a: str, b: str) -> bool:
+    return a.startswith(b[:12]) or b.startswith(a[:12])
+
+def release_metadata_path(f: str) -> bool:
+    if f in {"Cargo.toml", "Cargo.lock", "scripts/release_check.sh"}:
+        return True
+    if f.startswith("release-baselines/") and f.endswith(".json"):
+        return True
+    return False
+
+# Exact SHA match, or HEAD is a fast-forward of the gated tip whose only
+# intervening commits touch release metadata (version bump + baseline).
+# Track B runs before the Release commit by design (RELEASE.md / AGENTS.md).
+if short_match(got, expected):
+    print("  manifest: PASS for matching SHA")
+else:
+    try:
+        subprocess.check_call(
+            ["git", "merge-base", "--is-ancestor", got, expected],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        changed = subprocess.check_output(
+            ["git", "diff", "--name-only", f"{got}..{expected}"],
+            text=True,
+        ).splitlines()
+    except subprocess.CalledProcessError:
+        raise SystemExit(f"FAIL: manifest sha {got} != HEAD {expected}") from None
+    bad = [f for f in changed if not release_metadata_path(f)]
+    if bad or not changed:
+        raise SystemExit(
+            f"FAIL: manifest sha {got} != HEAD {expected}"
+            + (f" (non-release paths: {bad[:8]})" if bad else "")
+        )
+    print(
+        f"  manifest: gates SHA {got[:12]} is ancestor of HEAD; "
+        f"only release metadata changed ({len(changed)} paths)"
+    )
+
 if man.get("git", {}).get("dirty"):
     raise SystemExit("FAIL: manifest recorded dirty tree")
 verdict = man.get("verdict")
@@ -82,7 +121,6 @@ for req in ("integration", "stress_rss", "bench_com"):
 skips = int(man.get("soft_skips") or 0)
 if skips:
     raise SystemExit(f"FAIL: soft_skips={skips}")
-print("  manifest: PASS for matching SHA")
 PY
 
 # --- cargo package ---
