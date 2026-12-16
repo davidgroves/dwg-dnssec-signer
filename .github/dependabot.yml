@@ -1,0 +1,57 @@
+# Dependabot version updates (security alerts are enabled separately in GitHub).
+# Majors stay ungrouped so each breaking bump gets its own PR.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    labels:
+      - dependencies
+    groups:
+      cargo-minor-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - ed448-goldilocks
+        update-types:
+          - minor
+          - patch
+    # Pinned for RFC 8032 / 8080 KATs; bump only with deliberate crypto review.
+    ignore:
+      - dependency-name: ed448-goldilocks
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # Root Dockerfiles (release distroless + Dockerfile.source).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+
+  # Demo lab image (demo/Dockerfile.signer).
+  - package-ecosystem: docker
+    directory: /demo
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
