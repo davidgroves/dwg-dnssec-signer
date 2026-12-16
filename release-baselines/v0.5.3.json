@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "git": "1d789ef48f12537d6e5733d6d8daca9634f7e136",
+  "com": {
+    "wall_ms": 294498,
+    "os_peak_rss_bytes": 2201747456,
+    "limit_bytes": 8589934592
+  },
+  "stress": [
+    {
+      "denial": "nsec3",
+      "glue": "False",
+      "budget": "4G",
+      "wall_ms": 15120,
+      "peak_rss": 1154396160
+    },
+    {
+      "denial": "nsec3",
+      "glue": "False",
+      "budget": "1G",
+      "wall_ms": 15806,
+      "peak_rss": 552542208
+    },
+    {
+      "denial": "nsec",
+      "glue": "True",
+      "budget": "4G",
+      "wall_ms": 3125,
+      "peak_rss": 1157124096
+    },
+    {
+      "denial": "nsec",
+      "glue": "True",
+      "budget": "1G",
+      "wall_ms": 3191,
+      "peak_rss": 541585408
+    },
+    {
+      "denial": "nsec3",
+      "glue": "True",
+      "budget": "4G",
+      "wall_ms": 2334,
+      "peak_rss": 1081036800
+    },
+    {
+      "denial": "nsec3",
+      "glue": "True",
+      "budget": "1G",
+      "wall_ms": 2436,
+      "peak_rss": 513216512
+    }
+  ],
+  "inline": {},
+  "ixfr": null,
+  "version": "0.5.3"
+}
