@@ -68,7 +68,7 @@ clap_complete = "4"
 crossterm = "0.28"
 crossbeam-channel = "0.5"
 cryptoki = { version = "0.12", optional = true }
-ratatui = "0.29"
+ratatui = "0.30"
 domain = { version = "0.12", default-features = false, features = ["bytes", "std", "zonefile"] }
 ed448-goldilocks = { version = "=0.14.0-pre.15", features = ["signing"] }
 hex = "0.4"
