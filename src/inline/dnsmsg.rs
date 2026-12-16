@@ -647,7 +647,10 @@ pub fn ixfr_messages(
     for d in diffs {
         answers.push(soa_for_serial(d.from_serial)?);
         for ch in &d.changes {
-            if !ch.add {
+            // SOA serial is carried by the IXFR framing SOAs only; emitting the
+            // zone's SOA change RRs here duplicates them and breaks consumers
+            // (Knot: "such record already exists") and RFC 1995 sectioning.
+            if !ch.add && ch.rtype != crate::rr::types::T_SOA {
                 answers.push(W {
                     owner: ch.owner.clone(),
                     rtype: ch.rtype,
@@ -658,7 +661,7 @@ pub fn ixfr_messages(
         }
         answers.push(soa_for_serial(d.to_serial)?);
         for ch in &d.changes {
-            if ch.add {
+            if ch.add && ch.rtype != crate::rr::types::T_SOA {
                 answers.push(W {
                     owner: ch.owner.clone(),
                     rtype: ch.rtype,

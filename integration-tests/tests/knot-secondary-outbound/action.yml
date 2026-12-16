@@ -64,7 +64,7 @@ runs:
         zone example.test.
         update add to-secondary.example.test. 300 A 192.0.2.66
         send
-EOF
+        EOF
 
         for peer in "127.0.0.1:${DWG_KNOT_SECONDARY_PORT}" "127.0.0.1:${DWG_NSD_SECONDARY_PORT}"; do
           ok=0
@@ -84,3 +84,5 @@ EOF
     - name: Print log files on failure
       uses: ./.github/actions/print-logfiles
       if: failure()
+      with:
+        workdir: ${{ github.workspace }}/work/knot-secondary-outbound

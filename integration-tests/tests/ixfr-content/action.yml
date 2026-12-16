@@ -99,7 +99,8 @@ runs:
         "$SCRIPTS/ixfr_dump.sh" "$LISTEN" example.test. "$S1" "$DWG_WORKDIR/ixfr.zone"
 
         # Detect AXFR fallback (exactly 2 SOAs and full zone) vs real IXFR (>2 SOAs)
-        soa_n="$(awk 'BEGIN{IGNORECASE=1} tolower($0) ~ /[[:space:]]soa[[:space:]]/ {c++} END{print c+0}' "$DWG_WORKDIR/ixfr.zone")"
+        # Match type SOA only (not RRSIG covering SOA).
+        soa_n="$(awk 'BEGIN{IGNORECASE=1} tolower($0) ~ /[[:space:]]in[[:space:]]soa[[:space:]]/ {c++} END{print c+0}' "$DWG_WORKDIR/ixfr.zone")"
         if [[ "$soa_n" -le 2 ]]; then
           die "expected IXFR with remove/add SOAs, got soa_count=$soa_n (AXFR fallback?)"
         fi
@@ -113,3 +114,5 @@ runs:
     - name: Print log files on failure
       uses: ./.github/actions/print-logfiles
       if: failure()
+      with:
+        workdir: ${{ github.workspace }}/work/ixfr-content

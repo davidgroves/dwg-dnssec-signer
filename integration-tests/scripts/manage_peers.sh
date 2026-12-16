@@ -70,10 +70,15 @@ setup_knot_secondary() {
   apex="${apex%.}."
   local dir="$PEER_DIR/knot-secondary"
   mkdir -p "$dir/journals" "$dir/timers" "$dir/keys"
+  # AF_UNIX sun_path is ~108 bytes; long DWG_WORKDIR paths break knot.sock.
+  local rundir="/tmp/dwg-knot-${DWG_KNOT_SECONDARY_PORT}"
+  rm -rf "$rundir"
+  mkdir -p "$rundir"
+  # Knot 3.x resolves remote/acl ids at parse time — declare them before zone.
   cat > "$dir/knot.conf" <<EOF
 server:
   listen: 127.0.0.1@${DWG_KNOT_SECONDARY_PORT}
-  rundir: "$dir"
+  rundir: "$rundir"
   user: root
 
 log:
@@ -86,13 +91,6 @@ database:
   timer-db: "$dir/timers"
   kasp-db: "$dir/keys"
 
-zone:
-  - domain: $apex
-    master: master1
-    acl: [acl_xfer]
-    zonefile-sync: -1
-    journal-content: all
-
 remote:
   - id: master1
     address: $primary_addr
@@ -101,6 +99,14 @@ acl:
   - id: acl_xfer
     address: 127.0.0.0/8
     action: [transfer, notify]
+
+zone:
+  - domain: $apex
+    master: master1
+    acl: [acl_xfer]
+    zonefile-sync: -1
+    zonefile-load: none
+    journal-content: all
 EOF
   log "Knot secondary config at $dir (port $DWG_KNOT_SECONDARY_PORT)"
 }
@@ -153,7 +159,9 @@ server:
 pattern:
   name: "secondary"
   allow-notify: 127.0.0.0/8 NOKEY
+  # NSD 4.15 wants addr@port (space-separated port is parsed as a key name).
   request-xfr: AXFR $primary_host@$primary_port NOKEY
+  provide-xfr: 127.0.0.0/8 NOKEY
 
 zone:
   name: "$apex"

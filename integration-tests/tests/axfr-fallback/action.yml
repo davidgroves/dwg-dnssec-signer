@@ -40,12 +40,13 @@ runs:
         # Request a serial that cannot exist in the journal.
         BOGUS=$((CUR + 1000000))
         "$SCRIPTS/ixfr_dump.sh" "$LISTEN" example.test. "$BOGUS" "$DWG_WORKDIR/fallback.zone"
-        soa_n="$(awk 'BEGIN{IGNORECASE=1} tolower($0) ~ /[[:space:]]soa[[:space:]]/ {c++} END{print c+0}' "$DWG_WORKDIR/fallback.zone")"
+        # Match type SOA only (not RRSIG covering SOA).
+        soa_n="$(awk 'BEGIN{IGNORECASE=1} tolower($0) ~ /[[:space:]]in[[:space:]]soa[[:space:]]/ {c++} END{print c+0}' "$DWG_WORKDIR/fallback.zone")"
         [[ "$soa_n" -eq 2 ]] || die "expected AXFR fallback with 2 SOAs, got $soa_n"
 
         # Strip trailing SOA for verify helpers that expect a zonefile.
         awk 'BEGIN{IGNORECASE=1; c=0}
-          tolower($0) ~ /[[:space:]]soa[[:space:]]/ {c++; if (c==2) next}
+          tolower($0) ~ /[[:space:]]in[[:space:]]soa[[:space:]]/ {c++; if (c==2) next}
           {print}
         ' "$DWG_WORKDIR/fallback.zone" > "$DWG_WORKDIR/fallback-onesoa.zone"
         "$SCRIPTS/verify_zonefile.sh" example.test. "$DWG_WORKDIR/fallback-onesoa.zone" "$DWG_WORKDIR/keys"
@@ -53,3 +54,5 @@ runs:
     - name: Print log files on failure
       uses: ./.github/actions/print-logfiles
       if: failure()
+      with:
+        workdir: ${{ github.workspace }}/work/axfr-fallback

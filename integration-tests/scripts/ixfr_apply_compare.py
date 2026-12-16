@@ -20,33 +20,55 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
-def parse_rrs(path: str) -> list[tuple[str, str, str, str]]:
-    """Return list of (owner, ttl, rdtype, rdata) lowercased owner/type."""
-    out: list[tuple[str, str, str, str]] = []
+def _unfold_presentation(path: str) -> list[str]:
+    """Join dig ``(`` / ``)`` folded RDATA into single logical lines."""
+    lines: list[str] = []
+    buf: list[str] = []
     with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith(";"):
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith(";") or line.startswith("$"):
                 continue
-            if line.startswith("$"):
+            if buf:
+                buf.append(line)
+                if ")" in line:
+                    joined = " ".join(buf)
+                    joined = joined.replace("(", " ").replace(")", " ")
+                    lines.append(" ".join(joined.split()))
+                    buf = []
                 continue
-            parts = line.split(None, 3)
-            if len(parts) < 4:
-                # owner ttl class type  OR owner ttl type rdata
-                parts = line.split(None, 4)
-            if len(parts) < 4:
+            if "(" in line and ")" not in line:
+                buf = [line]
                 continue
-            owner = parts[0].lower()
-            # dig usually: name ttl class type rdata
-            ttl = parts[1]
-            rest = parts[2:]
-            if rest and rest[0].upper() in ("IN", "CH", "HS", "ANY"):
-                rest = rest[1:]
-            if len(rest) < 2:
-                continue
-            rdtype = rest[0].upper()
-            rdata = " ".join(rest[1:]).strip()
-            out.append((owner, ttl, rdtype, rdata))
+            lines.append(line)
+    return lines
+
+
+def parse_rrs(path: str) -> list[tuple[str, str, str, str]]:
+    """Return list of (owner, ttl, rdtype, rdata) lowercased owner/type.
+
+    dig presentation is usually ``name ttl IN type rdata…``. Use maxsplit=4 so
+    class and type stay separate; maxsplit=3 glues ``type`` into rdata and every
+    classful line is dropped.
+    """
+    out: list[tuple[str, str, str, str]] = []
+    for line in _unfold_presentation(path):
+        # name ttl [class] type rdata
+        parts = line.split(None, 4)
+        if len(parts) < 4:
+            continue
+        owner = parts[0].lower()
+        ttl = parts[1]
+        idx = 2
+        if parts[idx].upper() in ("IN", "CH", "HS", "ANY"):
+            idx += 1
+        if len(parts) <= idx:
+            continue
+        rdtype = parts[idx].upper()
+        rdata = " ".join(parts[idx + 1 :]).strip() if len(parts) > idx + 1 else ""
+        if not rdata:
+            continue
+        out.append((owner, ttl, rdtype, rdata))
     return out
 
 
@@ -73,29 +95,40 @@ def apply_ixfr(
     if not ixfr_rrs:
         die("empty IXFR")
 
-    # Find SOA rdata sequence
     soas = [(i, r) for i, r in enumerate(ixfr_rrs) if r[2] == "SOA"]
     if len(soas) < 2:
         die(f"IXFR needs >=2 SOA bookends, got {len(soas)}")
 
-    # Skip leading SOA (current), then remove until next SOA, add until next, ...
-    i = soas[0][0] + 1
-    mode = "remove"
+    # RFC 1995: SOA(new), (SOA(old), deletes…, SOA(new), adds…)*, SOA(new).
+    # Framing SOAs only — zone SOA RRs must not appear inside delete/add sections.
+    i = 1  # skip leading current SOA
+    last_soa = ixfr_rrs[0]
     while i < len(ixfr_rrs):
-        owner, _ttl, rdtype, rdata = ixfr_rrs[i]
-        if rdtype == "SOA":
-            mode = "add" if mode == "remove" else "remove"
-            i += 1
-            continue
-        key = (owner, rdtype)
-        if mode == "remove":
+        if ixfr_rrs[i][2] != "SOA":
+            die(f"IXFR expected SOA delimiter at index {i}, got {ixfr_rrs[i][2]}")
+        if i == len(ixfr_rrs) - 1:
+            last_soa = ixfr_rrs[i]
+            break
+        # old SOA — start deletes
+        i += 1
+        while i < len(ixfr_rrs) and ixfr_rrs[i][2] != "SOA":
+            owner, _ttl, rdtype, rdata = ixfr_rrs[i]
+            key = (owner, rdtype)
             if key in state:
                 state[key].discard(rdata)
                 if not state[key]:
                     del state[key]
-        else:
-            state.setdefault(key, set()).add(rdata)
+            i += 1
+        if i >= len(ixfr_rrs) or ixfr_rrs[i][2] != "SOA":
+            die("IXFR missing new SOA after deletes")
+        last_soa = ixfr_rrs[i]
         i += 1
+        while i < len(ixfr_rrs) and ixfr_rrs[i][2] != "SOA":
+            owner, _ttl, rdtype, rdata = ixfr_rrs[i]
+            state.setdefault((owner, rdtype), set()).add(rdata)
+            i += 1
+    owner, _ttl, rdtype, rdata = last_soa
+    state[(owner, rdtype)] = {rdata}
     return state
 
 

@@ -35,8 +35,10 @@ runs:
         "$SCRIPTS/manage_peers.sh" start-bind-primary
         wait_soa "127.0.0.1:${DWG_BIND_PRIMARY_PORT}" example.test. 30
 
-        # Minimal unsigned placeholder input; real data comes from upstream.
-        cp "$ROOT/fixtures/zones/example.zone" "$DWG_WORKDIR/placeholder.zone"
+        # Placeholder must differ from upstream serial so refresh actually AXFRs.
+        # Inline answers SOA/AXFR/IXFR only — do not probe DNSKEY with dig.
+        sed 's/^\([[:space:]]*\)1[[:space:]]*; serial/\10 ; serial/' \
+          "$ROOT/fixtures/zones/example.zone" > "$DWG_WORKDIR/placeholder.zone"
         LISTEN="127.0.0.1:${DWG_INLINE_PORT}"
         "$SCRIPTS/start_inline.sh" \
           --zone example.test. \
@@ -51,17 +53,21 @@ runs:
           --upstream "127.0.0.1:${DWG_BIND_PRIMARY_PORT}" \
           --refresh-secs 2
 
-        # Wait until signed SOA is served (may take a refresh cycle after AXFR-in).
+        # Wait until served SOA matches BIND primary (post-refresh).
+        UP_SERIAL="$(soa_serial "127.0.0.1:${DWG_BIND_PRIMARY_PORT}" example.test.)"
         for _ in $(seq 1 60); do
-          if dig +tcp +short @"${LISTEN%:*}" -p "${LISTEN##*:}" example.test. DNSKEY | grep -q .; then
+          CUR="$(soa_serial "$LISTEN" example.test. || true)"
+          if [[ -n "${CUR:-}" && "$CUR" == "$UP_SERIAL" ]]; then
             break
           fi
           sleep 1
         done
-        dig +tcp +short @"${LISTEN%:*}" -p "${LISTEN##*:}" example.test. DNSKEY | grep -q . \
-          || die "inline never published DNSKEY after BIND upstream AXFR"
+        CUR="$(soa_serial "$LISTEN" example.test.)"
+        [[ "$CUR" == "$UP_SERIAL" ]] \
+          || die "inline SOA $CUR never caught upstream $UP_SERIAL"
 
         "$SCRIPTS/axfr_dump.sh" "$LISTEN" example.test. "$DWG_WORKDIR/axfr1.zone"
+        grep -qi 'DNSKEY' "$DWG_WORKDIR/axfr1.zone" || die "signed AXFR missing DNSKEY"
         "$SCRIPTS/verify_zonefile.sh" example.test. "$DWG_WORKDIR/axfr1.zone" "$DWG_WORKDIR/keys"
         S1="$(soa_serial "$LISTEN" example.test.)"
 
@@ -71,7 +77,7 @@ runs:
         zone example.test.
         update add from-bind.example.test. 300 A 192.0.2.88
         send
-EOF
+        EOF
         for _ in $(seq 1 60); do
           S2="$(soa_serial "$LISTEN" example.test. || true)"
           if [[ -n "${S2:-}" && "$S2" != "$S1" ]]; then
@@ -90,3 +96,5 @@ EOF
     - name: Print log files on failure
       uses: ./.github/actions/print-logfiles
       if: failure()
+      with:
+        workdir: ${{ github.workspace }}/work/bind-primary-inbound
