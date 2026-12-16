@@ -17,6 +17,7 @@ pub mod output;
 pub mod progress;
 pub mod review;
 pub mod rr;
+pub mod serial;
 pub mod sign;
 pub mod simd;
 pub mod sort;

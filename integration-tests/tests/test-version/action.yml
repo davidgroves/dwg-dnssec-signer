@@ -1,0 +1,28 @@
+name: "Version smoke"
+description: "Confirm signer bins and independent verify tools are in the systest image"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  log-level:
+    required: false
+    default: info
+runs:
+  using: "composite"
+  steps:
+    - name: Tooling smoke
+      run: |
+        set -euo pipefail
+        dwg-dnssec-signer --version
+        dwg-dnssec-signer-inline --version
+        dwg-dnssec-parent-agent --version || true
+        dnssec-verify -V
+        ldns-verify-zone -h >/dev/null
+        named -v
+        knotd -V || knotc -V
+        nsd -v
+        python3 -c "import dns.query, dns.zone"
+        echo "PASS: test-version"
+    - name: Print log files on failure
+      uses: ./.github/actions/print-logfiles
+      if: failure()

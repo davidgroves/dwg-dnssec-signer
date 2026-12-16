@@ -136,6 +136,9 @@ pub struct Checker<'a> {
     _batch_memory: Reservation,
     apex_memory: Option<Reservation>,
     algorithms: Vec<u8>,
+    /// When true, any one algorithm in `algorithms` satisfies coverage
+    /// (multi-alg-rules selective); when false, every listed algorithm must cover.
+    coverage_any_of: bool,
     zone: String,
     apex_key: SortKey,
     apex_labels: usize,
@@ -378,6 +381,7 @@ impl<'a> Checker<'a> {
             _batch_memory: batch_memory,
             apex_memory: None,
             algorithms: Vec::new(),
+            coverage_any_of: false,
             zone: zone.to_string(),
             apex_key,
             apex_labels: labels_of(zone).len(),
@@ -457,9 +461,19 @@ impl<'a> Checker<'a> {
             approve_keys(path, &self.zone, &mut self.keys)
                 .with_context(|| format!("trust anchor {}", path.display()))?;
         }
-        if self.policy.publication {
+        if self.policy.algorithm_coverage != super::AlgorithmCoverage::Any {
+            use crate::crypto::multi_alg::{verify_any_of_required, verify_required_algorithms};
+            use crate::crypto::SignCoverage;
+            use std::collections::BTreeSet;
+            let apex: BTreeSet<u8> = self.keys.iter().map(|k| k.algorithm).collect();
+            let coverage = match self.policy.algorithm_coverage {
+                super::AlgorithmCoverage::AllPublished => SignCoverage::All,
+                super::AlgorithmCoverage::MultiAlgRules => SignCoverage::MultiAlgRules,
+                super::AlgorithmCoverage::Any => SignCoverage::All,
+            };
+            self.coverage_any_of = verify_any_of_required(&apex, coverage);
             self.algorithms
-                .extend(self.keys.iter().map(|k| k.algorithm));
+                .extend(verify_required_algorithms(&apex, coverage));
             self.algorithms.sort_unstable();
             self.algorithms.dedup();
         }
@@ -633,10 +647,32 @@ impl<'a> Checker<'a> {
             ));
             return;
         }
+        if self.algorithms.is_empty() {
+            return;
+        }
+        if self.coverage_any_of {
+            let ok = self
+                .algorithms
+                .iter()
+                .any(|&alg| info.verified.contains(&(t, alg)));
+            if !ok {
+                self.report.error(format!(
+                    "{owner}: no valid RRSIG covering {} with a UNIVERSAL algorithm {:?} \
+                     (multi-alg-rules)",
+                    rr_type_to_str(t),
+                    self.algorithms
+                ));
+            }
+            return;
+        }
         for &alg in &self.algorithms {
             if !info.verified.contains(&(t, alg)) {
+                let mode = match self.policy.algorithm_coverage {
+                    super::AlgorithmCoverage::MultiAlgRules => "multi-alg-rules",
+                    _ => "publication",
+                };
                 self.report.error(format!(
-                    "{owner}: no valid RRSIG covering {} for algorithm {alg} (publication)",
+                    "{owner}: no valid RRSIG covering {} for algorithm {alg} ({mode})",
                     rr_type_to_str(t)
                 ));
             }

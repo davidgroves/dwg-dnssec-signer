@@ -186,7 +186,7 @@ fn keygen_pkcs8_all_algs_roundtrip_sign() {
             true,
             bits,
             dir.path(),
-            KeyFormat::Pkcs8,
+            KeyFormat::Pkcs8, false,
         )
         .unwrap();
         let pem = {
@@ -223,7 +223,7 @@ fn pkcs8_der_sidecar_loads() {
         false,
         0,
         dir.path(),
-        KeyFormat::Pkcs8,
+        KeyFormat::Pkcs8, false,
     )
     .unwrap();
     let mut pem_path = base.clone();
@@ -246,7 +246,7 @@ fn pkcs8_public_mismatch_rejected() {
         false,
         0,
         dir.path(),
-        KeyFormat::Pkcs8,
+        KeyFormat::Pkcs8, false,
     )
     .unwrap();
     let other = generate_key_format(
@@ -255,7 +255,7 @@ fn pkcs8_public_mismatch_rejected() {
         false,
         0,
         dir.path(),
-        KeyFormat::Pkcs8,
+        KeyFormat::Pkcs8, false,
     )
     .unwrap();
     // Swap PEM so Path still points at base's name but bytes are from `other`.

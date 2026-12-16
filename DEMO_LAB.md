@@ -9,7 +9,7 @@ walkthrough and scripts: [`demo/README.md`](demo/README.md).
 ```mermaid
 flowchart TB
   subgraph Host["Host (published ports)"]
-    UI["ui-proxy :19180<br/>Caddy basic-auth → Web UI"]
+    UI["ui-proxy :19180<br/>/ · /dual0/ · /dual1/"]
     GRAF["lgtm Grafana :13000"]
   end
 
@@ -21,7 +21,7 @@ flowchart TB
 
   subgraph Upstream["Unsigned / parent"]
     PRIM["primary (BIND)<br/>unsigned TLD content<br/>:15354"]
-    ROOT["fake-root (BIND)<br/>. / fastroll. / algcycle.<br/>writable parent DS"]
+    ROOT["fake-root (BIND)<br/>. / fastroll. / veryfastroll. / algcycle.<br/>writable parent DS"]
   end
 
   subgraph SignerBox["Inline signer"]
@@ -30,8 +30,9 @@ flowchart TB
     KMS["kms Cosmian<br/>KMIP mTLS :15696"]
   end
 
-  subgraph ParentAgents["parent-agent ×5<br/>HTTP hooks → DS UPDATE"]
-    PA["demo. / fastroll / algcycle<br/>manual-ksk / manual-csk"]
+  subgraph ParentAgents["parent-agent ×5 + dual×2<br/>HTTP hooks → DS UPDATE"]
+    PA["demo. / fastroll / veryfastroll / algcycle<br/>manual-ksk / manual-csk"]
+    PAD["dual0/dual1<br/>CDS/CSYNC poll + DSYNC :5359"]
   end
 
   subgraph DistributionTier["Three signed slaves + validator"]
@@ -69,6 +70,10 @@ flowchart TB
   PA -->|UPDATE DS TSIG| ROOT
   SIG -->|dnskey_evidence probes| SEC
   SIG -->|DS evidence dig| ROOT
+
+  PAD -->|UPDATE DS/NS TSIG| ROOT
+  ROOT -.->|DSYNC under _dsync| PAD
+  SIG -.->|NOTIFY CDS/CSYNC :5359| PAD
 
   SIG --- HSM
   SIG -->|KMIP mTLS| KMS
@@ -111,6 +116,10 @@ flowchart TB
 | `primary` | Unsigned BIND master (content + catalog) |
 | `fake-root` | Fake root / parent zones for DS UPDATEs |
 | `signer` | Incremental DNSSEC signer; plaintext `:53` + XoT/DoQ `:853` |
+| `dual-signer0` / `dual-signer1` | RFC 8901 Model 2 peers for TLD `dual.` (peer ZSK/SEP + CSYNC); dual0 `lab_fast` ZSK/KSK |
+| `dual-driver` | Owner peer-sync + coordinated algorithm rolls on both dual peers |
+| `distribution-dual0` / `distribution-dual1` | Per-peer BIND slaves of `dual.` |
+| `parent-agent-dual0` / `dual1` | CDS-poll (owned tags) + CSYNC-poll + **`--dsync-listen :5359`** (RFC 9859 nudge) → fake-root NS/DS |
 | `distribution` | BIND signed slave (plaintext XFR); `dnskey_evidence` target |
 | `distribution-knot-xot` | Knot signed slave; master remote `tls: on` → signer `:853` |
 | `distribution-knot-doq` | Knot signed slave; master remote `quic: on` → signer `:853` |
@@ -119,7 +128,7 @@ flowchart TB
 | `algcycle-driver` | Sidecar: continuous algorithm rolls via control API |
 | `changer` | Continuous zone + catalog mutation load |
 | `lgtm` | Grafana + Prometheus + Loki + OTLP (anon Admin) |
-| `ui-proxy` | Caddy basic-auth front for the control Web UI |
+| `ui-proxy` | Caddy basic-auth front: `/` (main), `/dual0/`, `/dual1/` |
 | `tools` | BIND 9.21 CLI container |
 | `kms` | Cosmian KMIP for `kmip` zone keys (mTLS) |
 | SoftHSM | Host-side PKCS#11 token for `pkcs11` zone |
@@ -138,6 +147,17 @@ flowchart TB
 | signer → lgtm | Prometheus scrape + OTLP/HTTP logs | lab network |
 | signer ↔ kms | KMIP over TLS | mTLS client certs |
 | host → ui-proxy → control | HTTP | basic-auth → `X-Auth-Request-*` |
+| dual-signer0 ↔ dual-signer1 | — | **none** (Model 2: owner helper imports public keys; see `31-dual-fastroll-watch.sh`) |
+
+### Model 2 key rolls (`dual.`)
+
+Each peer has its own KSK+ZSK. Validators need every peer’s ZSK in every apex DNSKEY set, and every SEP in parent DS. **No signer↔signer mesh** — `dual-driver` (and optional `31-dual-fastroll-watch.sh`) act as the zone owner.
+
+- **ZSK/KSK** — continuous `lab_fast` on dual-signer0; peer sync imports public keys into dual-signer1.
+- **Algorithm** — `dual-driver` starts the same next algorithm on **both** peers when idle (common-algorithm rule for peer imports).
+- **CSYNC** — `./demo/scripts/30-multi-signer-csync.sh`.
+- UI: http://127.0.0.1:19180/dual0/ and `/dual1/` (demo/demo).
+- Book: [Multi-signer (Model 2)](docs/src/guides/multi-signer.md). Resilience “break a peer”: `./demo/scripts/32-dual-resilience.sh` ([`demo/docs/RESILIENCE_BREAK_PLAN.md`](demo/docs/RESILIENCE_BREAK_PLAN.md)).
 
 Signer inbound encrypted listen (shared cert material under `[daemon.tls]` /
 `[daemon.quic]`):
@@ -162,5 +182,12 @@ signer NOTIFY UDP   → all three slaves :53
 ./demo/scripts/00-bootstrap.sh
 cd demo && docker compose up --build -d
 ```
+
+Non-interactive check: `./demo/scripts/smoke.sh` (walkthroughs 01–10, 15–16;
+optional extras `18-alg-matrix`, `21-roll-matrix`, `26-observability-assert`).
+
+UI browser E2E (optional, lab-only middle tier — not CI, not a release gate):
+`./demo/scripts/ui-e2e.sh` runs Playwright against `ui-proxy` (`:19180`); it
+skips when the lab is down. See [`ui/README.md`](ui/README.md).
 
 See [`demo/README.md`](demo/README.md) for ports, scripts, benches, and teardown.

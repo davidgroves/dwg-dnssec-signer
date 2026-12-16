@@ -41,3 +41,15 @@ scrape_configs:
         labels:
           job: signer
           service: dwg-dnssec-signer-inline
+  - job_name: dual-signers
+    scrape_interval: 5s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["dual-signer0:9100"]
+        labels:
+          job: dual-signer0
+          service: dwg-dual-signer0
+      - targets: ["dual-signer1:9100"]
+        labels:
+          job: dual-signer1
+          service: dwg-dual-signer1

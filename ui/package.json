@@ -1,0 +1,18 @@
+{
+  "name": "dwg-dnssec-signer-ui-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Playwright browser E2E for the embedded control UI (demo lab only; ui/dist ships as static assets)",
+  "type": "module",
+  "scripts": {
+    "test:e2e": "npm run test:e2e:check && playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "test:e2e:headed": "npm run test:e2e:check && playwright test --headed",
+    "test:e2e:report": "playwright show-report ${PLAYWRIGHT_REPORT_DIR:-playwright-report}",
+    "test:e2e:check": "node e2e/check-lab.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.0",
+    "@types/node": "^22.0.0"
+  }
+}

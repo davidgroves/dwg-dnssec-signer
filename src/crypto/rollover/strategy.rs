@@ -40,6 +40,38 @@ impl GatePolicy {
     }
 }
 
+/// Whether scheduled / default rollover starts may CreateKeyPair.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MintPolicy {
+    /// Always mint a new successor (historical default).
+    #[default]
+    AlwaysMint,
+    /// Prefer the oldest matching spare; mint only if none remain.
+    PreferSpare,
+    /// Never CreateKeyPair; fail loudly if no matching spare exists.
+    RequireSpare,
+}
+
+impl MintPolicy {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "always_mint" | "always-mint" => Some(Self::AlwaysMint),
+            "prefer_spare" | "prefer-spare" => Some(Self::PreferSpare),
+            "require_spare" | "require-spare" => Some(Self::RequireSpare),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AlwaysMint => "always_mint",
+            Self::PreferSpare => "prefer_spare",
+            Self::RequireSpare => "require_spare",
+        }
+    }
+}
+
 /// Automated checks that must pass before auto-advance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,6 +116,9 @@ pub struct GatePolicies {
     pub trust_anchor: GatePolicy,
     #[serde(default)]
     pub remove_old: GatePolicy,
+    /// Opt-in offline KSK: wait for a covering SKR before apex-changing phases.
+    #[serde(default)]
+    pub skr: GatePolicy,
 }
 
 impl Default for GatePolicies {
@@ -96,6 +131,7 @@ impl Default for GatePolicies {
             parent_ds_remove: GatePolicy::Manual,
             trust_anchor: GatePolicy::Manual,
             remove_old: GatePolicy::Manual,
+            skr: GatePolicy::Manual,
         }
     }
 }
@@ -110,6 +146,7 @@ impl GatePolicies {
             parent_ds_remove: GatePolicy::Auto,
             trust_anchor: GatePolicy::Manual,
             remove_old: GatePolicy::Auto,
+            skr: GatePolicy::Manual,
         }
     }
 
@@ -122,6 +159,7 @@ impl GatePolicies {
             parent_ds_remove: GatePolicy::Manual,
             trust_anchor: GatePolicy::Manual,
             remove_old: GatePolicy::Auto,
+            skr: GatePolicy::Manual,
         }
     }
 }
@@ -162,6 +200,19 @@ pub struct RolloverStrategy {
     /// [`super::state::ROLL_HISTORY_MAX`].
     #[serde(default = "default_history_max")]
     pub history_max: usize,
+    /// How successor keys are obtained when `--successor` is omitted.
+    #[serde(default)]
+    pub mint_policy: MintPolicy,
+    /// Alert threshold: spare ZSK count below this is under-stocked (0 = disabled).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub min_spare_zsk: usize,
+    /// Alert threshold: spare KSK/CSK count below this is under-stocked (0 = disabled).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub min_spare_ksk: usize,
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
 }
 
 fn default_resign_percent() -> u8 {
@@ -200,6 +251,9 @@ impl RolloverStrategy {
             resign_percent: 100,
             purge_deleted_keys: true,
             history_max: default_history_max(),
+            mint_policy: MintPolicy::AlwaysMint,
+            min_spare_zsk: 0,
+            min_spare_ksk: 0,
         }
     }
 
@@ -220,6 +274,9 @@ impl RolloverStrategy {
             resign_percent: 100,
             purge_deleted_keys: true,
             history_max: default_history_max(),
+            mint_policy: MintPolicy::AlwaysMint,
+            min_spare_zsk: 0,
+            min_spare_ksk: 0,
         }
     }
 
@@ -241,6 +298,9 @@ impl RolloverStrategy {
             resign_percent: 100,
             purge_deleted_keys: true,
             history_max: default_history_max(),
+            mint_policy: MintPolicy::AlwaysMint,
+            min_spare_zsk: 0,
+            min_spare_ksk: 0,
         }
     }
 
@@ -334,6 +394,9 @@ impl RolloverStrategy {
             if let Some(v) = g.remove_old {
                 self.gates.remove_old = v;
             }
+            if let Some(v) = g.skr {
+                self.gates.skr = v;
+            }
         }
         if let Some(ref c) = patch.checks {
             self.checks = c.clone();
@@ -346,6 +409,15 @@ impl RolloverStrategy {
         }
         if let Some(v) = patch.history_max {
             self.history_max = v;
+        }
+        if let Some(v) = patch.mint_policy {
+            self.mint_policy = v;
+        }
+        if let Some(v) = patch.min_spare_zsk {
+            self.min_spare_zsk = v;
+        }
+        if let Some(v) = patch.min_spare_ksk {
+            self.min_spare_ksk = v;
         }
         if patch.preset.is_none() {
             self.preset = Some("custom".into());
@@ -366,6 +438,7 @@ impl RolloverStrategy {
                 }
                 Blocker::Manual { .. } => GatePolicy::Manual,
                 Blocker::Diverged { .. } => GatePolicy::Manual,
+                Blocker::AwaitingSkr { .. } => self.gates.skr,
             };
         }
         match state.phase {
@@ -458,6 +531,9 @@ pub struct RolloverStrategyPatch {
     pub resign_percent: Option<u8>,
     pub purge_deleted_keys: Option<bool>,
     pub history_max: Option<usize>,
+    pub mint_policy: Option<MintPolicy>,
+    pub min_spare_zsk: Option<usize>,
+    pub min_spare_ksk: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -469,6 +545,7 @@ pub struct GatePoliciesPatch {
     pub parent_ds_remove: Option<GatePolicy>,
     pub trust_anchor: Option<GatePolicy>,
     pub remove_old: Option<GatePolicy>,
+    pub skr: Option<GatePolicy>,
 }
 
 /// Durable operator override sidecar.

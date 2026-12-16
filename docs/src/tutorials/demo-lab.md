@@ -1,0 +1,47 @@
+# Tutorial: demo lab walkthrough
+
+The interactive docker-compose lab is the richest end-to-end proof of the
+**experimental** inline daemon (primary → signer → distribution + validator,
+parent-agent, Grafana, UI proxy, optional HSM).
+
+It is **not** a production architecture and is **not** a CI gate.
+
+## Where to read
+
+| Doc | Purpose |
+|-----|---------|
+| [`DEMO_LAB.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/DEMO_LAB.md) | Architecture diagram, transports, observability overview |
+| [`demo/README.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/demo/README.md) | Prerequisites, ports, scripts, config map, troubleshooting |
+
+## Quick start (from a clone)
+
+```bash
+./demo/scripts/00-bootstrap.sh
+cd demo && docker compose up --build -d
+```
+
+Typical local URLs (ports overridable via `demo/.env`):
+
+- UI proxy: `http://127.0.0.1:19180/` (lab user `demo` / `demo`)
+- Model 2 peers: `http://127.0.0.1:19180/dual0/` and `/dual1/`
+- Grafana: `http://127.0.0.1:13000/`
+- Signer DNS / metrics / control: see `demo/README.md`
+
+### Model 2 dual signers (`dual.`)
+
+Two independent signers (`dual-signer0` / `dual-signer1`) share unsigned
+content from `primary` and publish a union DNSKEY/CDS set. Continuous demos:
+
+- **ZSK/KSK** — `lab_fast` on dual-signer0
+- **Algorithm** — compose `dual-driver` starts the same next algorithm on both
+  peers when idle, and continuously syncs public peer keys (owner-mediated)
+- **CSYNC** — `./demo/scripts/30-multi-signer-csync.sh`
+
+Operator guide: [Multi-signer (Model 2)](../guides/multi-signer.md).
+
+## How this relates to the book
+
+Use the lab to **see** behaviours; use this book for **how to operate** them
+outside compose (install, reverse proxy contract, backup contents, config
+layers). Lab scripts such as `08-parent-ksk-roll.sh`, `24-review-gate.sh`, and
+`27-restart-and-backup.sh` are optional “see also” for the matching guides.

@@ -631,7 +631,41 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
     rt.review = z.review.clone();
     rt.parent_ds = z.parent_ds.clone();
     rt.dnskey_evidence = z.dnskey_evidence.clone();
+    rt.dsync = z.dsync.clone();
     rt.configured_strategy = z.rollover_strategy.clone();
+    {
+        use crate::crypto::peer_dnskey::{
+            load_peer_dnskeys_sidecar, merge_peer_dnskeys, validate_peers_against_local,
+        };
+        let api_peers = load_peer_dnskeys_sidecar(&z.key_dir).unwrap_or_default();
+        let peers = merge_peer_dnskeys(&z.multi_signer.toml_peers, &api_peers);
+        if peers != rt.zone.peer_dnskeys {
+            let now = {
+                use std::time::{SystemTime, UNIX_EPOCH};
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0)
+            };
+            if validate_peers_against_local(&rt.zone.keys, &peers, now, &rt.zone.cfg.sign_alg)
+                .is_ok()
+            {
+                rt.zone.peer_dnskeys = peers;
+                let policy = rt.apex_dnssec_policy();
+                let serial_policy = rt.serial_policy;
+                let _ = crate::inline::keys::reload_keys(
+                    &mut rt.zone,
+                    &rt.key_dir,
+                    now,
+                    &policy,
+                    serial_policy,
+                );
+                changed = true;
+            }
+        }
+        rt.multi_signer = z.multi_signer.clone();
+        rt.offline_ksk = z.offline_ksk.clone();
+    }
 
     let resign = ResignPolicy {
         enabled: z.resign_enabled,
@@ -648,6 +682,11 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
     }
 
     // Soft publish interval only when mode already matches (mode change is disruptive).
+    if rt.serial_policy != z.serial_policy {
+        rt.serial_policy = z.serial_policy;
+        changed = true;
+    }
+
     if rt.publish.mode == z.publish_mode
         && z.publish_mode == PublishMode::Periodic
         && rt.publish.interval_secs != z.publish_interval_secs
@@ -746,7 +785,7 @@ fn reapply_apex_txt_after_reload(
         rt.zone.abort_write();
         return Ok(());
     }
-    let to = from.wrapping_add(1);
+    let to = crate::serial::next_serial_now(rt.serial_policy, from);
     match crate::inline::apply::bump_soa_serial(&mut rt.zone, &mut diff, to).and_then(|_| {
         crate::inline::sign_queue::flush_signatures(&mut rt.zone, &mut diff)?;
         rt.zone.set_soa_serial(to)?;
@@ -807,7 +846,7 @@ fn reapply_backend_version_after_reload(rt: &mut ZoneRuntime, was_enabled: bool)
         rt.zone.abort_write();
         return Ok(());
     }
-    let to = from.wrapping_add(1);
+    let to = crate::serial::next_serial_now(rt.serial_policy, from);
     match crate::inline::apply::bump_soa_serial(&mut rt.zone, &mut diff, to).and_then(|_| {
         crate::inline::sign_queue::flush_signatures(&mut rt.zone, &mut diff)?;
         rt.zone.set_soa_serial(to)?;
@@ -1124,6 +1163,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: now as u32,
             expiration: (now + 3600) as u32,
+        sign_alg: Default::default(),
         };
         let zone = InlineZone::new(cfg, keys, now).unwrap();
         let rt = ZoneRuntime {
@@ -1137,6 +1177,7 @@ mod tests {
                 require_dnskey_evidence: false,
                 ..Default::default()
             },
+            dsync: None,
             configured_strategy: crate::crypto::rollover::RolloverStrategy::default(),
             journal: crate::inline::DiffJournal::new(64),
             upstreams: Vec::new(),
@@ -1157,6 +1198,7 @@ mod tests {
             keyset_cursor: None,
             resign_last_tick: None,
             publish: PublishPolicy::stream(),
+            serial_policy: crate::serial::SerialPolicy::Increment,
             published: None,
             pending: crate::inline::publish::PendingPublish::default(),
             zonemd: None,
@@ -1174,6 +1216,8 @@ mod tests {
             pending_candidate: None,
             working_gen: 0,
             live_store: None,
+            multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
+            offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),
@@ -1196,6 +1240,7 @@ mod tests {
             resign_enabled: true,
             publish_mode: PublishMode::Stream,
             publish_interval_secs: 0,
+            serial_policy: crate::serial::SerialPolicy::Increment,
             zonemd: None,
             zonemd_scheme: crate::cli::ZonemdScheme::Simple,
             zonemd_ttl: None,
@@ -1222,11 +1267,15 @@ mod tests {
                 require_dnskey_evidence: false,
                 ..Default::default()
             },
+            dsync: None,
             apex_txt: Vec::new(),
             provide_zoneversion: true,
             provide_backend_version: false,
             backend_version_rr: true,
             rollover_strategy: crate::crypto::rollover::RolloverStrategy::default(),
+            multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
+            offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+            sign_alg: Default::default(),
         };
         let mut skipped = Vec::new();
         collect_zone_skips(&rt, &z, &mut skipped);
@@ -1284,6 +1333,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 14 * 86400) as u32,
+        sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();
@@ -1300,6 +1350,7 @@ mod tests {
                 require_dnskey_evidence: false,
                 ..Default::default()
             },
+            dsync: None,
             configured_strategy: crate::crypto::rollover::RolloverStrategy::default(),
             journal: crate::inline::DiffJournal::new(64),
             upstreams: Vec::new(),
@@ -1320,6 +1371,7 @@ mod tests {
             keyset_cursor: None,
             resign_last_tick: None,
             publish: PublishPolicy::stream(),
+            serial_policy: crate::serial::SerialPolicy::Increment,
             published: None,
             pending: crate::inline::publish::PendingPublish::default(),
             zonemd: None,
@@ -1337,6 +1389,8 @@ mod tests {
             pending_candidate: None,
             working_gen: 0,
             live_store: None,
+            multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
+            offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),
@@ -1359,6 +1413,7 @@ mod tests {
             resign_enabled: true,
             publish_mode: PublishMode::Stream,
             publish_interval_secs: 0,
+            serial_policy: crate::serial::SerialPolicy::Increment,
             zonemd: None,
             zonemd_scheme: crate::cli::ZonemdScheme::Simple,
             zonemd_ttl: None,
@@ -1385,6 +1440,7 @@ mod tests {
                 require_dnskey_evidence: false,
                 ..Default::default()
             },
+            dsync: None,
             apex_txt: vec![crate::apex_txt::ApexTxtRule::new(
                 "^#Unsigned_Serial:",
                 "#Unsigned_Serial: {serial}",
@@ -1395,6 +1451,9 @@ mod tests {
             provide_backend_version: false,
             backend_version_rr: true,
             rollover_strategy: crate::crypto::rollover::RolloverStrategy::default(),
+            multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
+            offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+            sign_alg: Default::default(),
         };
 
         assert!(apply_soft_zone(&mut rt, &z, &TsigKeyStore::new()));

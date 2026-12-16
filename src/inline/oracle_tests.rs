@@ -8,7 +8,7 @@ use crate::inline::apply::{apply_rr_delta, UnsignedDelta};
 use crate::inline::bootstrap::bootstrap_from_zonefile;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
 use crate::inline::verify_chain::{assert_matches_rebuild, verify_denial_chain};
-use crate::rr::types::T_A;
+use crate::rr::types::{T_A, T_DS, T_NS};
 use std::fs;
 use tempfile::TempDir;
 
@@ -27,6 +27,11 @@ secure.example.com. 3600 IN DS 12345 13 2 AABBCCDDEEFF00112233445566778899AABBCC
 }
 
 fn make_zone(denial: DenialMode) -> (TempDir, InlineZone) {
+    // NSEC3 default: opt-out (flags=1), matching the headline configuration.
+    make_zone_flags(denial, 1)
+}
+
+fn make_zone_flags(denial: DenialMode, nsec3_flags: u8) -> (TempDir, InlineZone) {
     let dir = TempDir::new().unwrap();
     let keys = dir.path().join("keys");
     fs::create_dir_all(&keys).unwrap();
@@ -37,7 +42,7 @@ fn make_zone(denial: DenialMode) -> (TempDir, InlineZone) {
     let nsec3 = if denial == DenialMode::Nsec3 {
         Some(crate::denial::nsec3::Nsec3Params {
             hash_alg: 1,
-            flags: 1,
+            flags: nsec3_flags,
             iterations: 0,
             salt: Vec::new(),
             apex: "example.com.".into(),
@@ -52,6 +57,7 @@ fn make_zone(denial: DenialMode) -> (TempDir, InlineZone) {
         nsec_ttl: 3600,
         inception: (now - 3600) as u32,
         expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
     };
     let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
     let zpath = dir.path().join("zone");
@@ -111,4 +117,201 @@ fn nsec3_bootstrap_and_oracle_after_add() {
     .unwrap();
     verify_denial_chain(&zone).unwrap();
     assert_matches_rebuild(&mut zone).unwrap();
+}
+
+fn ns_rdata(target: &str) -> Vec<u8> {
+    crate::name::to_wire_name(target).unwrap()
+}
+
+fn ds_rdata() -> Vec<u8> {
+    let mut rd = vec![0x30, 0x39, 13, 2];
+    rd.extend_from_slice(&[0xAB; 32]);
+    rd
+}
+
+fn apply_checked(zone: &mut InlineZone, deltas: &[UnsignedDelta]) {
+    apply_rr_delta(zone, deltas).unwrap();
+    verify_denial_chain(zone).unwrap();
+    assert_matches_rebuild(zone).unwrap();
+}
+
+/// All denial variants: NSEC, NSEC3 opt-out, NSEC3 full.
+fn all_modes() -> [(DenialMode, u8); 3] {
+    [
+        (DenialMode::Nsec, 0),
+        (DenialMode::Nsec3, 1),
+        (DenialMode::Nsec3, 0),
+    ]
+}
+
+#[test]
+fn oracle_empty_non_terminal_add_and_remove() {
+    for (mode, flags) in all_modes() {
+        let (_dir, mut zone) = make_zone_flags(mode, flags);
+        // Creates ENTs deep.sub.example.com. and sub.example.com.
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::add(
+                "leaf.deep.sub.example.com.",
+                T_A,
+                300,
+                vec![198, 51, 100, 7],
+            )],
+        );
+        // A sibling under the same ENT keeps it after the first leaf goes.
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::add(
+                "other.deep.sub.example.com.",
+                T_A,
+                300,
+                vec![198, 51, 100, 8],
+            )],
+        );
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::delete_rr(
+                "leaf.deep.sub.example.com.",
+                T_A,
+                vec![198, 51, 100, 7],
+            )],
+        );
+        // Removing the last leaf must drop the whole ENT chain.
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::delete_rr(
+                "other.deep.sub.example.com.",
+                T_A,
+                vec![198, 51, 100, 8],
+            )],
+        );
+    }
+}
+
+#[test]
+fn oracle_delegation_add_remove_with_and_without_ds() {
+    for (mode, flags) in all_modes() {
+        let (_dir, mut zone) = make_zone_flags(mode, flags);
+        // Insecure delegation (no DS): excluded from the chain under opt-out.
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::add(
+                "insecure.example.com.",
+                T_NS,
+                3600,
+                ns_rdata("ns.insecure.example."),
+            )],
+        );
+        // Glue below the cut must not enter the chain.
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::add(
+                "ns.insecure.example.com.",
+                T_A,
+                3600,
+                vec![203, 0, 113, 5],
+            )],
+        );
+        // Gain a DS: delegation becomes secure and joins the opt-out chain.
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::add("insecure.example.com.", T_DS, 3600, ds_rdata())],
+        );
+        // Drop the DS again.
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::delete_rr(
+                "insecure.example.com.",
+                T_DS,
+                ds_rdata(),
+            )],
+        );
+        // Existing secure delegation loses its DS, then the delegation goes away.
+        apply_checked(&mut zone, &[UnsignedDelta::delete_rrset("secure.example.com.", T_DS)]);
+        apply_checked(&mut zone, &[UnsignedDelta::delete_rrset("deleg.example.com.", T_NS)]);
+        apply_checked(&mut zone, &[UnsignedDelta::delete_name("insecure.example.com.")]);
+    }
+}
+
+#[test]
+fn oracle_opt_out_omits_ent_leading_only_to_insecure_delegation() {
+    for (mode, flags) in all_modes() {
+        let (_dir, mut zone) = make_zone_flags(mode, flags);
+        // `region.example.com.` is an ENT whose only descendant is an insecure
+        // delegation: omitted under opt-out, present otherwise.
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::add(
+                "child.region.example.com.",
+                T_NS,
+                3600,
+                ns_rdata("ns.child.example."),
+            )],
+        );
+        // A secure delegation under the same ENT must bring the ENT back.
+        apply_checked(
+            &mut zone,
+            &[
+                UnsignedDelta::add(
+                    "sec.region.example.com.",
+                    T_NS,
+                    3600,
+                    ns_rdata("ns.sec.example."),
+                ),
+                UnsignedDelta::add("sec.region.example.com.", T_DS, 3600, ds_rdata()),
+            ],
+        );
+        apply_checked(&mut zone, &[UnsignedDelta::delete_name("sec.region.example.com.")]);
+        apply_checked(&mut zone, &[UnsignedDelta::delete_name("child.region.example.com.")]);
+    }
+}
+
+#[test]
+fn oracle_single_batch_mixed_changes() {
+    for (mode, flags) in all_modes() {
+        let (_dir, mut zone) = make_zone_flags(mode, flags);
+        apply_checked(
+            &mut zone,
+            &[
+                UnsignedDelta::add("z1.example.com.", T_A, 300, vec![1, 1, 1, 1]),
+                UnsignedDelta::add("a.b.c.example.com.", T_A, 300, vec![1, 1, 1, 2]),
+                UnsignedDelta::add(
+                    "dele.example.com.",
+                    T_NS,
+                    300,
+                    ns_rdata("ns.dele.example."),
+                ),
+                UnsignedDelta::delete_rr("mail.example.com.", T_A, vec![192, 0, 2, 3]),
+            ],
+        );
+    }
+}
+
+/// Same-batch add whose NSEC predecessor is deleted earlier in the delta list.
+#[test]
+fn oracle_nsec_batch_add_after_deleted_predecessor() {
+    for (mode, flags) in all_modes() {
+        let (_dir, mut zone) = make_zone_flags(mode, flags);
+        apply_checked(
+            &mut zone,
+            &[
+                UnsignedDelta::add("z1.example.com.", T_A, 300, vec![1, 1, 1, 1]),
+                UnsignedDelta::delete_rr("www.example.com.", T_A, vec![192, 0, 2, 2]),
+            ],
+        );
+    }
+}
+
+/// Two adjacent owners deleted in one batch, later owner listed first.
+#[test]
+fn oracle_nsec_batch_delete_two_adjacent_later_first() {
+    let (_dir, mut zone) = make_zone(DenialMode::Nsec);
+    // Canonical order: … mail < ns < … — delete ns first in the delta list.
+    apply_checked(
+        &mut zone,
+        &[
+            UnsignedDelta::delete_rr("ns.example.com.", T_A, vec![192, 0, 2, 1]),
+            UnsignedDelta::delete_rr("mail.example.com.", T_A, vec![192, 0, 2, 3]),
+        ],
+    );
 }

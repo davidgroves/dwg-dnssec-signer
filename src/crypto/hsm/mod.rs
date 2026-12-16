@@ -23,7 +23,9 @@ mod softhsm_tests;
 pub use kmip::{KmipPool, KmipSigner};
 #[cfg(feature = "hsm-pkcs11")]
 pub use pkcs11::{Pkcs11Pool, Pkcs11Signer};
-pub use provision::{successor_label, write_engine_key_pair, EngineFields};
+pub use provision::{
+    successor_label, write_engine_key_pair, write_engine_key_pair_spare, EngineFields,
+};
 
 /// Process-wide HSM connection registry (set from inline config / offline CLI).
 static GLOBAL: RwLock<Option<Arc<HsmRegistry>>> = RwLock::new(None);
@@ -482,6 +484,20 @@ pub fn generate_hsm_key(
     engine: &str,
     server: &str,
 ) -> Result<PathBuf> {
+    generate_hsm_key_spare(zone, alg, sep, bits, out_dir, engine, server, false)
+}
+
+/// Like [`generate_hsm_key`], optionally writing `Spare: yes` (for-later pool).
+pub fn generate_hsm_key_spare(
+    zone: &str,
+    alg: crate::crypto::algorithm::Algorithm,
+    sep: bool,
+    bits: u32,
+    out_dir: &Path,
+    engine: &str,
+    server: &str,
+    spare: bool,
+) -> Result<PathBuf> {
     let flags: u16 = if sep { 257 } else { 256 };
     let label = successor_label(zone, alg, sep);
     let engine = engine.to_ascii_lowercase();
@@ -511,11 +527,13 @@ pub fn generate_hsm_key(
                     token_label: None,
                     slot: None,
                 };
-                write_engine_key_pair(out_dir, zone, alg, flags, &gen.public_key, &fields)
+                write_engine_key_pair_spare(
+                    out_dir, zone, alg, flags, &gen.public_key, &fields, spare,
+                )
             }
             #[cfg(not(feature = "hsm-pkcs11"))]
             {
-                let _ = (zone, alg, sep, bits, out_dir, server, label);
+                let _ = (zone, alg, sep, bits, out_dir, server, label, spare);
                 bail!("Engine: pkcs11 requires --features hsm-pkcs11");
             }
         }
@@ -542,11 +560,13 @@ pub fn generate_hsm_key(
                     token_label: None,
                     slot: None,
                 };
-                write_engine_key_pair(out_dir, zone, alg, flags, &gen.public_key, &fields)
+                write_engine_key_pair_spare(
+                    out_dir, zone, alg, flags, &gen.public_key, &fields, spare,
+                )
             }
             #[cfg(not(feature = "hsm-kmip"))]
             {
-                let _ = (zone, alg, sep, bits, out_dir, server, label);
+                let _ = (zone, alg, sep, bits, out_dir, server, label, spare);
                 bail!("Engine: kmip requires --features hsm-kmip");
             }
         }

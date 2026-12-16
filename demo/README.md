@@ -53,7 +53,19 @@ docker compose up --build -d
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
 ```
 
-Web UI is part of the default stack: http://127.0.0.1:19180/ (demo / demo).
+Web UI is part of the default stack (basic auth **demo** / **demo**):
+
+- Main signer: http://127.0.0.1:19180/
+- Model 2 peer A (`dual-signer0`): http://127.0.0.1:19180/dual0/
+- Model 2 peer B (`dual-signer1`): http://127.0.0.1:19180/dual1/
+
+Direct control ports (`:19101` / `:19104` / `:19105`) remain break-glass Bearer (`secrets/control.token`).
+
+**Model 2 automation:** compose `dual-driver` keeps peer ZSK/SEP imports in sync and
+starts coordinated algorithm rolls; dual-signer0 also runs continuous ZSK/KSK
+(`lab_fast`). See [docs/src/guides/multi-signer.md](../docs/src/guides/multi-signer.md).
+Resilience “break a signer” demo: `./scripts/32-dual-resilience.sh`
+([docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md)).
 Mint API keys there for `ctl`; direct `:19101` stays break-glass Bearer.
 
 Tear down:
@@ -69,9 +81,16 @@ cd demo && docker compose down -v
 | `primary`   | Unsigned TLD / child content              | 15354 → 53        |
 | `fake-root` | Fake root + parent (writable `.` / `fastroll.` / `algcycle.`) | —            |
 | `signer`    | Inline incremental signer                 | 15353 → 53, 15358 → 853/tcp (XoT) + 853/udp (DoQ), 19100 metrics, 19101 control |
-| `ui-proxy`  | Caddy basic-auth → control Web UI | 19180 → 80 |
+| `dual-signer0` | Model 2 peer A (`dual.`) — continuous ZSK/KSK | 15361 → 53, 19102 metrics, 19104 control |
+| `dual-signer1` | Model 2 peer B (`dual.`) — auto-advance + peer imports | 15362 → 53, 19103 metrics, 19105 control |
+| `dual-driver` | Peer sync + coordinated algorithm rolls on `dual.` | — |
+| `distribution-dual0` | Slave of dual-signer0 | 15363 → 53 |
+| `distribution-dual1` | Slave of dual-signer1 | 15364 → 53 |
+| `parent-agent-dual0` / `dual1` | CDS owned-tags + CSYNC-poll + **DSYNC listen :5359** for `dual.` | — |
+| `ui-proxy`  | Caddy basic-auth → control UIs (`/` + `/dual0/` + `/dual1/`) | 19180 → 80 |
 | `parent-agent` | Hook → DS UPDATE in fake-root `.` for `demo.` | 19200 → 9200 |
 | `parent-agent-fastroll` | Hook → DS UPDATE in `fastroll.` for `child.fastroll.` | — |
+| `parent-agent-veryfastroll` | Hook → DS UPDATE in `veryfastroll.` for `child.veryfastroll.` | — |
 | `parent-agent-algcycle` | Hook → DS UPDATE in `algcycle.` for `child.algcycle.` | — |
 | `parent-agent-manual-ksk` | Hook → DS UPDATE in `.` for `manual-ksk-roll.` | — |
 | `parent-agent-manual-csk` | Hook → DS UPDATE in `.` for `manual-csk-roll.` | — |
@@ -103,9 +122,25 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `06-delv-trust-anchor.sh` | `delv @validator` with a real DS trust-anchor |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
+| `30-multi-signer-csync.sh` | Model 2 `dual-signer0/1`: peer DNSKEY/CDS union, CSYNC publish, parental NS sync |
+| `33-dsync-notify.sh` | RFC 9859: dig `dual._dsync` on fake-root; CSYNC publish → NOTIFY nudges both dual parent-agents |
+| `31-dual-fastroll-watch.sh` | Host watch for dual0 rolls + peer sync (optional; `dual-driver` does this in compose) |
+| `32-dual-resilience.sh` | Stop peer0 + distribution; assert survivor `:15364` still serves signed `www.dual`; heal — [docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md) |
+| `34-offline-ksk-ceremony.sh` | Host-local air-gapped KSK dry-run (KSR→SKR→`sign --skr`→verify); no dual lab |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
-| `13-fastroll-watch.sh` | Continuous ZSK~10s / KSK~30s on `child.fastroll` → DS in `fastroll` |
+| `13-fastroll-watch.sh` | Continuous rolls on `child.fastroll` (~30s/step, ZSK~4m / KSK~12m) → DS in `fastroll` |
+| `13b-veryfastroll-watch.sh` | Ultra-fast rolls on `child.veryfastroll` (ZSK~12s / KSK~40s) → DS in `veryfastroll` |
 | `14-alg-cycle-watch.sh` | Lab fiction: continuous algorithm rolls on `child.algcycle` (15→13→14→8→16) → DS in `algcycle` |
+| `18-alg-matrix.sh` | Offline: keygen + sign + verify algs 8 (≥2048-bit RSA) / 13 / 14 / 15 / 16 × NSEC3 opt-out + NSEC; in-tree `verify` + BIND `dnssec-verify` in tools |
+| `21-roll-matrix.sh` | Roll methods via `ctl`: `zsk_double_signature` full, `ksk_double_ksk` full + abort, `zsk_pre_publication` / `csk` abort (`manual-*` zones; safe-abort via control API) |
+| `19-alg18-live.sh` | Phase 5: live ML-DSA-44 (alg 18) zone in a throwaway daemon: UPDATE burst, AXFR, in-tree verify + BIND ≥ 9.21.28 `dnssec-verify`/`delv`; soft-skip when BIND is too old |
+| `20-alg19-mtl-live.sh` | Phase 5: MTL-ML-DSA-44 (alg 19) keygen + live batched signing (UPDATE burst) + in-tree verify; `pqc_ldns` verify when the image exists |
+| `22-hsm-roll.sh` | Phase 5: full `ctl rollover-start` CSK roll on `pkcs11.` / `kmip.` with the script acking DS, then DNSKEY/`dnssec-verify`/`delv` on distribution; SoftHSM key count back to baseline (`destroy_on_remove`). ~2–3 min per zone; soft-skip if not provisioned |
+| `24-review-gate.sh` | Phase 5: `[zones.review] mode=hold` (reject / approve via control API) and roll candidate `rollover-propose` → AXFR on `review_listen` → discard / invalidate / commit |
+| `25-catalog-groups-nsec.sh` | Phase 5: catalog `group … TXT "nsec-group"` → NSEC template on `newmember.`; full NSEC3 vs opt-out and a deep ENT chain (`NSEC_SKIP_CATALOG=1` / `NSEC_SKIP_NSEC3=1`) |
+| `27-restart-and-backup.sh` | Phase 5: `ctl backup` / restore + `docker compose restart signer` on `demo.`; serial stays monotonic, distribution (and Knot) converge |
+| `26-observability-assert.sh` | Prometheus `inline_*` series (via Grafana proxy) + Loki OTLP events; exits 1 if empty |
+| `smoke.sh` | Non-interactive fail-fast runner: 01 02 03 04 05 06 08 09 10 15 16 (`SMOKE_SKIP`, `SMOKE_EXTRAS="18 21 26"`) |
 | *(UI)* | Manual rolls: `manual-zsk-roll` / `manual-ksk-roll` / `manual-csk-roll` (~30s gates; Approve/Next) |
 
 **Algorithm cycle (lab fiction):** compose service `algcycle-driver` repeatedly
@@ -117,6 +152,25 @@ after pulling so keys/DS for `algcycle.` exist.
 | `12-hsm-kmip.sh` | Cosmian **KMIP** CSK for `kmip` (certs + `kms` + keygen); `ctl rollover-start kmip. --method csk` |
 | `bench-00-genzone.sh` | Generate ~100k-owner `bench` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
+
+**Smoke / matrix:** after bootstrap and `docker compose up`, run
+`./scripts/smoke.sh` from `demo/` (or `./demo/scripts/smoke.sh` from the repo
+root). `18` needs only the `tools` container; `21` and `26` need the signer
+control API (`:19101`) / lgtm. `21` uses `curl` on the published control port
+for `rollover/safe-abort` (`ctl` only exposes plain `rollover-abort`).
+
+**Phase 5 scenarios (`19`, `20`, `24`, `25` live-zone variants):** these start a
+throwaway `dwg-lab-live-*` signer container from the lab image on the lab network
+(helpers in `scripts/live-lib.sh`; artifacts under `demo/tmp/live/`, signed AXFRs in
+`demo/zones/*.signed`, both gitignored) so the main lab config and zones stay
+untouched. They soft-skip (exit 0, `SKIP: …`) when docker, the lab, the control API,
+HSM provisioning or BIND ≥ 9.21.28 is missing; `22` and `27` drive the running signer
+via `ctl`. Known product issues are printed as `KNOWN ISSUE` warnings rather than
+failures (strict switches: `NSEC_STRICT_CATALOG=1`, `NSEC_STRICT_VERIFY=1`,
+`REVIEW_STRICT_CANDIDATE=1`). Keys under `[daemon]` in `config/signer/inline.toml`
+(`control_listen`, `control_token_file`, `memory_limit`) must stay above any
+`[daemon.quic]` header or they are ignored. After pulling, rebuild the signer image
+(`docker compose build signer && docker compose up -d`).
 
 Note: the inline daemon answers ordinary QUERYs only for **SOA** (plus **AXFR/IXFR**).
 Use AXFR (or dig the distribution / `delv` the validator) to inspect A/RRSIG owners.

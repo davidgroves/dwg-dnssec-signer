@@ -40,6 +40,10 @@ pub struct MetricsHandle {
     pub rss_limit_bytes: IntGauge,
     pub otlp_export_errors: IntCounter,
     pub otlp_dropped: IntCounter,
+    /// Spare (for-later) key inventory per zone and role (`zsk` / `ksk`).
+    pub spare_keys: IntGaugeVec,
+    /// 1 when spare count is below configured `min_spare_*` for the zone.
+    pub spare_under_stocked: IntGaugeVec,
 }
 
 impl MetricsHandle {
@@ -172,6 +176,18 @@ impl MetricsHandle {
 
     pub fn otlp_drop(&self) {
         self.otlp_dropped.inc();
+    }
+
+    pub fn set_spare_keys(&self, zone: &str, zsk: usize, ksk: usize, under_stocked: bool) {
+        self.spare_keys
+            .with_label_values(&[zone, "zsk"])
+            .set(zsk as i64);
+        self.spare_keys
+            .with_label_values(&[zone, "ksk"])
+            .set(ksk as i64);
+        self.spare_under_stocked
+            .with_label_values(&[zone])
+            .set(if under_stocked { 1 } else { 0 });
     }
 }
 
@@ -331,6 +347,20 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         "otlp_dropped_total",
         "Wide events dropped from OTLP backlog",
     )?;
+    let spare_keys = IntGaugeVec::new(
+        Opts::new(
+            "dnssec_spare_keys",
+            "Spare (for-later) DNSSEC keys available per zone and role",
+        ),
+        &["zone", "role"],
+    )?;
+    let spare_under_stocked = IntGaugeVec::new(
+        Opts::new(
+            "dnssec_spare_under_stocked",
+            "1 when spare inventory is below min_spare_zsk / min_spare_ksk",
+        ),
+        &["zone"],
+    )?;
 
     registry.register(Box::new(dns_requests.clone()))?;
     registry.register(Box::new(dns_duration.clone()))?;
@@ -359,6 +389,8 @@ pub fn install_metrics() -> Result<MetricsHandle> {
     registry.register(Box::new(rss_limit_bytes.clone()))?;
     registry.register(Box::new(otlp_export_errors.clone()))?;
     registry.register(Box::new(otlp_dropped.clone()))?;
+    registry.register(Box::new(spare_keys.clone()))?;
+    registry.register(Box::new(spare_under_stocked.clone()))?;
 
     let handle = MetricsHandle {
         registry,
@@ -389,6 +421,8 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         rss_limit_bytes,
         otlp_export_errors,
         otlp_dropped,
+        spare_keys,
+        spare_under_stocked,
     };
     let _ = METRICS.set(handle.clone());
     Ok(handle)

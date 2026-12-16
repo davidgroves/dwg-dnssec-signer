@@ -38,6 +38,39 @@ impl SignerClient {
         }
     }
 
+    /// `GET /v1/zones/{apex}/peer-dnskeys` — local published SEP tags for CDS ownership.
+    pub fn owned_sep_key_tags(&self, zone: &str) -> Result<Vec<u16>> {
+        let apex = Self::apex(zone);
+        let url = format!("{}/v1/zones/{apex}/peer-dnskeys", self.base_url);
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(self.timeout))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut resp = agent
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()
+            .with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        if !status.is_success() {
+            bail!("peer-dnskeys failed: HTTP {status}: {text}");
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(&text).with_context(|| format!("parse peer-dnskeys: {text}"))?;
+        let tags = v
+            .get("owned_sep_key_tags")
+            .and_then(|t| t.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_u64().map(|n| n as u16))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(tags)
+    }
+
     /// `GET /v1/zones/{apex}/rollover/ds` — expected DS lines for the active roll.
     pub fn rollover_ds(&self, zone: &str) -> Result<HookPayload> {
         let apex = Self::apex(zone);

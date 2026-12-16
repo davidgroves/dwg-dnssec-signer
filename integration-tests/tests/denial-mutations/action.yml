@@ -1,0 +1,43 @@
+name: "Denial mutation fixtures"
+description: "Sign denial-input1 then input2 under NSEC/NSEC3/opt-out; independent verify each"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  log-level:
+    required: false
+    default: info
+runs:
+  using: "composite"
+  steps:
+    - name: Denial fixtures
+      run: |
+        set -euo pipefail
+        ROOT="${GITHUB_WORKSPACE}"
+        SCRIPTS="$ROOT/scripts"
+        export DWG_WORKDIR="$ROOT/work/denial-mutations"
+        mkdir -p "$DWG_WORKDIR"
+        # shellcheck source=/dev/null
+        source "$SCRIPTS/common.sh"
+        require_systest_tools
+
+        for denial_opt in "nsec:" "nsec3:" "nsec3:optout"; do
+          denial="${denial_opt%%:*}"
+          optout="${denial_opt#*:}"
+          tag="${denial}${optout:+-$optout}"
+          dir="$DWG_WORKDIR/$tag"
+          mkdir -p "$dir/keys"
+          "$SCRIPTS/make_zone_keys.sh" denial.test. 13 "$dir/keys"
+          args=(--zone denial.test. --key-dir "$dir/keys" --denial "$denial")
+          [[ -n "$optout" ]] && args+=(--nsec3-opt-out)
+          "$SCRIPTS/sign_offline.sh" "${args[@]}" \
+            --input "$ROOT/fixtures/zones/denial-input1.zone" \
+            --output "$dir/signed1.zone"
+          "$SCRIPTS/sign_offline.sh" "${args[@]}" \
+            --input "$ROOT/fixtures/zones/denial-input2.zone" \
+            --output "$dir/signed2.zone"
+        done
+        echo "PASS: denial-mutations"
+    - name: Print log files on failure
+      uses: ./.github/actions/print-logfiles
+      if: failure()

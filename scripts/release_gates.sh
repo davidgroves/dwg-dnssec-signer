@@ -2,55 +2,78 @@
 # Prep-release gates (not CI).
 #
 # 1. Cargo integration (inline serve/XFR, ZSK rolls, KSK/CSK parent-roll)
-# 2. Synthetic RSS stress
-# 3. `.com` peak-RSS gate against zones/com.unsigned (or ZONE_FILE / comzone/com.txt)
-# 4. Optional IXFR E2E (RUN_IXFR=1) — requires demo compose already up with
-#    ixfrstress.example loaded (see RELEASE.md / demo/scripts/ixfr-stress-*)
+# 2. Container system tests (./act-wrapper) — small-zone BIND/ldns + XFR E2E
+# 3. Synthetic RSS stress
+# 4. `.com` peak-RSS gate against zones/com.unsigned (or ZONE_FILE / comzone/com.txt)
+# 5. Optional IXFR E2E (RUN_IXFR=1) — requires demo compose already up with
+#    ixfrstress. loaded (see RELEASE.md / demo/scripts/ixfr-stress-*)
 #
 # Skip the cargo suite with SKIP_INTEGRATION=1 (offline-only re-runs).
-# Optional: REPORT_DIR=… writes gates.json for release_performance_report.py
+# Skip system tests with SKIP_SYSTEM_TESTS=1 (verdict INCOMPLETE for tagging).
+# Optional: REPORT_DIR=… writes gates.json + manifest.json for the report.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPORT_DIR="${REPORT_DIR:-}"
 PROGRESS_FLAG="${1:---progress-lines}"
+MANIFEST="$ROOT/scripts/release_manifest.py"
 
 STRESS_LOG=""
 COM_RUN=""
 IXFR_REPORT=""
-INTEGRATION_PASSED=false
-STRESS_PASSED=false
-COM_PASSED=false
-IXFR_PASSED=false
+# Stage statuses: passed | failed | skipped | unverified
+INTEGRATION_STATUS=unverified
+SYSTEM_TESTS_STATUS=unverified
+STRESS_STATUS=unverified
+COM_STATUS=unverified
+IXFR_STATUS=skipped
+UI_E2E_STATUS=skipped
 IXFR_RAN=false
 COM_ZONE=""
 OVERALL=false
+
+manifest() {
+  [[ -n "$REPORT_DIR" ]] || return 0
+  python3 -B "$MANIFEST" --report-dir "$REPORT_DIR" "$@"
+}
 
 write_gates_json() {
   [[ -n "$REPORT_DIR" ]] || return 0
   mkdir -p "$REPORT_DIR"
   python3 - "$REPORT_DIR/gates.json" \
-    "$INTEGRATION_PASSED" "$STRESS_PASSED" "$COM_PASSED" "$IXFR_PASSED" "$IXFR_RAN" \
-    "$OVERALL" "${STRESS_LOG:-}" "${COM_RUN:-}" "${COM_ZONE:-}" "${IXFR_REPORT:-}" <<'PY'
+    "$INTEGRATION_STATUS" "$SYSTEM_TESTS_STATUS" "$STRESS_STATUS" "$COM_STATUS" \
+    "$IXFR_STATUS" "$UI_E2E_STATUS" \
+    "$IXFR_RAN" "$OVERALL" "${STRESS_LOG:-}" "${COM_RUN:-}" "${COM_ZONE:-}" "${IXFR_REPORT:-}" <<'PY'
 import json, sys
 (
     path,
-    ip,
-    sp,
-    cp,
-    ixp,
+    integ,
+    systest,
+    stress,
+    com,
+    ixfr,
+    ui,
     ixr,
     overall,
     slog,
     com_run,
     com_zone,
     ixfr_report,
-) = sys.argv[1:12]
+) = sys.argv[1:14]
 json.dump(
     {
-        "integration_passed": ip.lower() == "true",
-        "stress_passed": sp.lower() == "true",
-        "com_passed": cp.lower() == "true",
-        "ixfr_passed": ixp.lower() == "true",
+        "integration_status": integ,
+        "system_tests_status": systest,
+        "stress_status": stress,
+        "com_status": com,
+        "ixfr_status": ixfr,
+        "ui_e2e_status": ui,
+        # Legacy booleans (true only when actually passed; skipped ≠ passed)
+        "integration_passed": integ == "passed",
+        "system_tests_passed": systest == "passed",
+        "stress_passed": stress == "passed",
+        "com_passed": com == "passed",
+        "ixfr_passed": ixfr == "passed",
+        "ui_e2e_passed": ui == "passed",
         "ixfr_ran": ixr.lower() == "true",
         "passed": overall.lower() == "true",
         "stress_log": slog or None,
@@ -63,17 +86,71 @@ json.dump(
 )
 print(path)
 PY
+  # Refresh verdict on exit
+  manifest || true
 }
 
 trap 'write_gates_json' EXIT
 
+if [[ -n "$REPORT_DIR" ]]; then
+  mkdir -p "$REPORT_DIR"
+  manifest --init
+fi
+
 if [[ "${SKIP_INTEGRATION:-}" == "1" ]]; then
-  echo "==> skipping cargo integration (SKIP_INTEGRATION=1)"
-  INTEGRATION_PASSED=true
+  echo "==> skipping cargo integration (SKIP_INTEGRATION=1) — stage=skipped"
+  INTEGRATION_STATUS=skipped
+  manifest --set-stage integration skipped
 else
   echo "==> release_integration.sh (cargo inline + ZSK + parent-roll)"
-  REPORT_DIR="${REPORT_DIR}" "$ROOT/scripts/release_integration.sh"
-  INTEGRATION_PASSED=true
+  if REPORT_DIR="${REPORT_DIR}" "$ROOT/scripts/release_integration.sh"; then
+    INTEGRATION_STATUS=passed
+    if [[ -n "$REPORT_DIR" ]]; then
+      # Parse suites; fail if soft-skips under require flags
+      if ! manifest --parse-integration-log --fail-on-soft-skips; then
+        INTEGRATION_STATUS=failed
+        echo "FAIL: soft-skips under BIND-required prep-release" >&2
+        exit 1
+      fi
+      manifest --set-stage integration passed
+    fi
+  else
+    INTEGRATION_STATUS=failed
+    manifest --set-stage integration failed || true
+    echo "FAIL: release_integration.sh" >&2
+    exit 1
+  fi
+fi
+
+# Container system tests (small-zone independent DNSSEC + XFR). Required for
+# tagged release; SKIP_SYSTEM_TESTS=1 leaves verdict INCOMPLETE.
+if [[ "${SKIP_SYSTEM_TESTS:-}" == "1" ]]; then
+  echo "==> skipping container system tests (SKIP_SYSTEM_TESTS=1) — stage=skipped"
+  SYSTEM_TESTS_STATUS=skipped
+  manifest --set-stage system_tests skipped
+else
+  echo "==> run_system_tests.sh (act-wrapper; BIND/Knot/NSD + ldns in-image)"
+  if [[ -n "$REPORT_DIR" ]]; then
+    mkdir -p "$REPORT_DIR"
+    if REPORT_DIR="$REPORT_DIR" "$ROOT/scripts/run_system_tests.sh" \
+      2>&1 | tee "$REPORT_DIR/system_tests.log"; then
+      SYSTEM_TESTS_STATUS=passed
+      manifest --set-stage system_tests passed
+    else
+      SYSTEM_TESTS_STATUS=failed
+      manifest --set-stage system_tests failed || true
+      echo "FAIL: run_system_tests.sh / act-wrapper" >&2
+      exit 1
+    fi
+  else
+    if "$ROOT/scripts/run_system_tests.sh"; then
+      SYSTEM_TESTS_STATUS=passed
+    else
+      SYSTEM_TESTS_STATUS=failed
+      echo "FAIL: run_system_tests.sh / act-wrapper" >&2
+      exit 1
+    fi
+  fi
 fi
 
 echo "==> stress_rss.py (6M-owner synthetic cases)"
@@ -81,15 +158,18 @@ if [[ -n "$REPORT_DIR" ]]; then
   mkdir -p "$REPORT_DIR"
   STRESS_LOG="$REPORT_DIR/stress_rss.log"
   if python3 -B "$ROOT/scripts/stress_rss.py" 2>&1 | tee "$STRESS_LOG"; then
-    STRESS_PASSED=true
+    STRESS_STATUS=passed
+    manifest --set-stage stress_rss passed \
+      --stage-detail "{\"log\": $(python3 -c "import json; print(json.dumps('$STRESS_LOG'))")}"
   else
-    STRESS_PASSED=false
+    STRESS_STATUS=failed
+    manifest --set-stage stress_rss failed || true
     echo "FAIL: stress_rss.py" >&2
     exit 1
   fi
 else
   python3 -B "$ROOT/scripts/stress_rss.py"
-  STRESS_PASSED=true
+  STRESS_STATUS=passed
 fi
 
 # Resolve zone path the same way bench_com.sh does (for the report).
@@ -104,24 +184,26 @@ else
 fi
 
 echo "==> bench_com.sh (.com NSEC3 opt-out, 8 GiB RSS)"
-# Capture the run= line from bench_com output.
-COM_OUT="$REPORT_DIR/bench_com.log"
 if [[ -n "$REPORT_DIR" ]]; then
+  COM_OUT="$REPORT_DIR/bench_com.log"
   set +e
   "$ROOT/scripts/bench_com.sh" "$PROGRESS_FLAG" 2>&1 | tee "$COM_OUT"
   com_rc=${PIPESTATUS[0]}
   set -e
   COM_RUN="$(awk -F= '/^run=/{print $2; exit}' "$COM_OUT" | awk '{print $1}')"
   if [[ "$com_rc" -eq 0 ]]; then
-    COM_PASSED=true
+    COM_STATUS=passed
+    detail=$(python3 -c "import json; print(json.dumps({'com_run': '''$COM_RUN''', 'com_zone': '''$COM_ZONE'''}))")
+    manifest --set-stage bench_com passed --stage-detail "$detail"
   else
-    COM_PASSED=false
+    COM_STATUS=failed
+    manifest --set-stage bench_com failed || true
     echo "FAIL: bench_com.sh (exit=$com_rc)" >&2
     exit "$com_rc"
   fi
 else
   "$ROOT/scripts/bench_com.sh" "$PROGRESS_FLAG"
-  COM_PASSED=true
+  COM_STATUS=passed
 fi
 
 if [[ "${RUN_IXFR:-}" == "1" ]]; then
@@ -147,22 +229,68 @@ if [[ "${RUN_IXFR:-}" == "1" ]]; then
     set -e
   fi
   if [[ "$ixfr_rc" -eq 0 ]]; then
-    IXFR_PASSED=true
+    IXFR_STATUS=passed
+    manifest --set-stage ixfr_e2e passed \
+      --stage-detail "{\"report\": $(python3 -c "import json; print(json.dumps('${IXFR_REPORT:-}'))")}"
   else
-    IXFR_PASSED=false
-    echo "FAIL: ixfr_e2e_stress.py (exit=$ixfr_rc) — BREAK fails the harness by default" >&2
+    IXFR_STATUS=failed
+    manifest --set-stage ixfr_e2e failed || true
+    echo "FAIL: ixfr_e2e_stress.py (exit=$ixfr_rc) — BREAK / zero samples fails by default" >&2
     echo "      (use IXFR_ALLOW_BREAK=1 / --allow-break only for intentional limit probes)" >&2
     exit "$ixfr_rc"
   fi
 else
-  echo "==> skipping IXFR E2E (set RUN_IXFR=1 after demo ixfrstress lab is up)"
-  IXFR_PASSED=true
+  echo "==> skipping IXFR E2E (set RUN_IXFR=1 after demo ixfrstress lab is up) — stage=skipped"
+  IXFR_STATUS=skipped
+  manifest --set-stage ixfr_e2e skipped
 fi
 
-OVERALL=true
-echo
-if [[ "$IXFR_RAN" == "true" ]]; then
-  echo "PASS: release gates (integration + stress_rss + bench_com + ixfr_e2e)"
+# Optional Playwright UI E2E (lab must be up; see demo/scripts/ui-e2e.sh)
+UI_E2E_STATUS=skipped
+if [[ "${RUN_UI_E2E:-}" == "1" ]]; then
+  echo "==> ui-e2e.sh (RUN_UI_E2E=1)"
+  UI_E2E_REQUIRE=1
+  export UI_E2E_REQUIRE
+  if [[ -n "$REPORT_DIR" ]]; then
+    export UI_E2E_REPORT_DIR="${UI_E2E_REPORT_DIR:-$REPORT_DIR/ui-e2e}"
+  fi
+  if "$ROOT/demo/scripts/ui-e2e.sh"; then
+    UI_E2E_STATUS=passed
+    manifest --set-stage ui_e2e passed
+  else
+    UI_E2E_STATUS=failed
+    manifest --set-stage ui_e2e failed || true
+    echo "FAIL: ui-e2e.sh" >&2
+    exit 1
+  fi
 else
-  echo "PASS: release gates (integration + stress_rss + bench_com)"
+  echo "==> skipping UI E2E (set RUN_UI_E2E=1 after demo lab UI is up) — stage=skipped"
+  manifest --set-stage ui_e2e skipped
+fi
+
+# Script exit 0 when stress+com pass and integration/system_tests did not fail
+# (passed or intentionally skipped for offline re-runs). Manifest verdict stays
+# INCOMPLETE when a required stage is skipped — tagging needs report PASS.
+if [[ "$STRESS_STATUS" == "passed" && "$COM_STATUS" == "passed" \
+  && ( "$INTEGRATION_STATUS" == "passed" || "$INTEGRATION_STATUS" == "skipped" ) \
+  && ( "$SYSTEM_TESTS_STATUS" == "passed" || "$SYSTEM_TESTS_STATUS" == "skipped" ) \
+  && "$IXFR_STATUS" != "failed" \
+  && "$UI_E2E_STATUS" != "failed" ]]; then
+  OVERALL=true
+else
+  OVERALL=false
+fi
+
+echo
+if [[ "$INTEGRATION_STATUS" == "skipped" ]]; then
+  echo "NOTE: integration skipped — manifest verdict INCOMPLETE for tagging" >&2
+fi
+if [[ "$SYSTEM_TESTS_STATUS" == "skipped" ]]; then
+  echo "NOTE: system_tests skipped — manifest verdict INCOMPLETE for tagging" >&2
+fi
+if [[ "$OVERALL" == "true" ]]; then
+  echo "PASS: release gates (integration + system_tests + stress_rss + bench_com; optional ixfr/ui as configured)"
+else
+  echo "FAIL: release gates (see manifest/gates.json stage statuses)" >&2
+  exit 1
 fi

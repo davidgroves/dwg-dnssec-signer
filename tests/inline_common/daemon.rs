@@ -13,6 +13,8 @@ pub struct Daemon {
     pub addr: String,
     pub control_url: Option<String>,
     pub control_token: Option<String>,
+    /// `host:port` of the Prometheus scrape listener when enabled via [`DaemonBuilder::metrics`].
+    pub metrics_addr: Option<String>,
     pub dir: TempDir,
     /// Keep external data_dir alive when owned by the test.
     _data_dir_keep: Option<PathBuf>,
@@ -120,6 +122,8 @@ pub struct DaemonBuilder {
     /// Control REST API listen (empty = off).
     pub control_listen: Option<String>,
     pub control_token: Option<String>,
+    /// Prometheus scrape listen (`None` = off, the test default).
+    pub metrics_listen: Option<String>,
 }
 
 impl DaemonBuilder {
@@ -345,6 +349,12 @@ refresh_secs = {refresh}
         self
     }
 
+    /// Enable the Prometheus scrape endpoint on a free loopback port.
+    pub fn metrics(mut self) -> Self {
+        self.metrics_listen = Some(format!("127.0.0.1:{}", free_port()));
+        self
+    }
+
     pub fn input(mut self, path: PathBuf) -> Self {
         self.input = Some(path);
         self
@@ -379,7 +389,14 @@ refresh_secs = {refresh}
             if !self.listen_udp {
                 cmd.arg("--no-udp");
             }
-            cmd.args(["--metrics-listen", "", "--log-level", "error", "--log-format", "text"]);
+            cmd.args([
+                "--metrics-listen",
+                self.metrics_listen.as_deref().unwrap_or(""),
+                "--log-level",
+                "error",
+                "--log-format",
+                "text",
+            ]);
         } else {
             let zone = self
                 .zone
@@ -415,7 +432,7 @@ refresh_secs = {refresh}
             }
             cmd.args([
                 "--metrics-listen",
-                "",
+                self.metrics_listen.as_deref().unwrap_or(""),
                 "--log-level",
                 "error",
                 "--log-format",
@@ -489,6 +506,7 @@ refresh_secs = {refresh}
             addr: addr.clone(),
             control_url: control_url.clone(),
             control_token: self.control_token.clone(),
+            metrics_addr: self.metrics_listen.clone(),
             dir,
             _data_dir_keep: self.data_dir.clone(),
         };

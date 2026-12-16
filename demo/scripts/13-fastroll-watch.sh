@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Watch continuous lab rolls on child.fastroll + parent DS in fastroll.
-# Cadence: ZSK ~12s (preferred), KSK ~40s (~2–3 ZSKs then a KSK). Low DNSKEY/DS/RRSIG TTLs.
+# Cadence: ~30s per timing step; ZSK ~4m, KSK ~12m (UI-review pace). See inline.toml.
 #
 #   ./demo/scripts/13-fastroll-watch.sh
 #
-# Pause from the Web UI (zone → strategy → preset manual + reason) or:
+# Pause from the Web UI (Key roll → strategy → preset manual + reason) or:
 #   docker compose exec signer dwg-dnssec-signer-inline ctl \
 #     --token "$(tr -d '\n' </secrets/control.token)" \
 #     rollover-strategy-set --zone child.fastroll. --preset manual --reason 'demo pause'

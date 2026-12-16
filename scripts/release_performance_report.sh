@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate a release performance & compliance PDF under tmp/release-reports/
+# Generate a release performance & compliance report under tmp/release-reports/
 # (gitignored — never commit). Optionally re-run offline gates first.
 #
 # usage:
@@ -7,22 +7,27 @@
 #   ./scripts/release_performance_report.sh --run-gates
 #   ./scripts/release_performance_report.sh --run-integration
 #   ./scripts/release_performance_report.sh --include-inline
-#   ./scripts/release_performance_report.sh --run-gates --include-inline
+#   ./scripts/release_performance_report.sh --run-gates --include-inline --baseline previous
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUN_GATES=0
 RUN_INTEGRATION=0
 INCLUDE_INLINE=0
 MD_ONLY=0
+BASELINE=""
+ALLOW_STALE=0
 EXTRA=()
 
 usage() {
-  echo "usage: $0 [--run-gates] [--run-integration] [--include-inline] [--md-only] [--run-dir DIR]"
-  echo "  Writes Markdown + PDF to tmp/release-reports/<stamp>/ (gitignored)."
+  echo "usage: $0 [--run-gates] [--run-integration] [--include-inline] [--md-only]"
+  echo "          [--baseline previous|vX.Y.Z|PATH] [--allow-stale] [--run-dir DIR]"
+  echo "  Writes HTML + summary.md (+ optional PDF) to tmp/release-reports/<stamp>/."
   echo "  --run-gates         Run cargo integration + stress_rss + bench_com (needs .com zone)"
-  echo "  --run-integration   Run cargo integration only (inline/ZSK/parent-roll; no .com)"
-  echo "  --include-inline    Include latest demo/tmp/bench/*/report.json"
-  echo "  --md-only           Skip pandoc PDF (Markdown only)"
+  echo "  --run-integration   Run cargo integration only (no .com)"
+  echo "  --include-inline    Include SHA-matching demo/tmp/bench/*/report.json"
+  echo "  --baseline SPEC     Compare against release-baselines/ or a path"
+  echo "  --allow-stale       Allow newest-on-disk evidence outside the run dir"
+  echo "  --md-only           Skip Chrome PDF"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -31,6 +36,12 @@ while [[ $# -gt 0 ]]; do
     --run-integration) RUN_INTEGRATION=1 ;;
     --include-inline) INCLUDE_INLINE=1 ;;
     --md-only) MD_ONLY=1 ;;
+    --allow-stale) ALLOW_STALE=1 ;;
+    --baseline)
+      shift
+      [[ $# -gt 0 ]] || { echo "missing --baseline value" >&2; exit 2; }
+      BASELINE="$1"
+      ;;
     --run-dir)
       shift
       [[ $# -gt 0 ]] || { echo "missing --run-dir value" >&2; exit 2; }
@@ -76,9 +87,21 @@ fi
 if [[ "$MD_ONLY" -eq 1 ]]; then
   PY_ARGS+=(--md-only)
 fi
+if [[ "$ALLOW_STALE" -eq 1 ]]; then
+  PY_ARGS+=(--allow-stale)
+fi
+if [[ -n "$BASELINE" ]]; then
+  PY_ARGS+=(--baseline "$BASELINE")
+fi
+PY_ARGS+=(--write-baseline)
 
 echo "==> Assembling report in $RUN_DIR"
 "${PY_ARGS[@]}"
 echo
 echo "Report directory: $RUN_DIR"
 echo "Do not commit files under tmp/release-reports/."
+echo "BEFORE tagging — install + commit the baseline with the version bump:"
+echo "  ./scripts/install_release_baseline.sh vX.Y.Z $RUN_DIR/perf-baseline.json"
+echo "  git add release-baselines/vX.Y.Z.json Cargo.toml Cargo.lock && git commit …"
+echo "AFTER GitHub Release exists:"
+echo "  ./scripts/attach_release_report.sh vX.Y.Z $RUN_DIR"

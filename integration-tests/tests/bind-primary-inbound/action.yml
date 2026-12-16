@@ -1,0 +1,92 @@
+name: "BIND primary → inline inbound XFR"
+description: "Inbound AXFR/IXFR from in-container named (not MockPrimary); verify signed output"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  log-level:
+    required: false
+    default: info
+runs:
+  using: "composite"
+  steps:
+    - name: BIND primary inbound
+      run: |
+        set -euo pipefail
+        ROOT="${GITHUB_WORKSPACE}"
+        SCRIPTS="$ROOT/scripts"
+        export DWG_WORKDIR="$ROOT/work/bind-primary-inbound"
+        mkdir -p "$DWG_WORKDIR/keys" "$DWG_WORKDIR/data" "$DWG_WORKDIR/logs"
+        # shellcheck source=/dev/null
+        source "$SCRIPTS/common.sh"
+        require_systest_tools
+        require_cmd named
+        require_cmd nsupdate
+
+        cleanup() {
+          "$SCRIPTS/stop_inline.sh" "$DWG_WORKDIR/inline.pid" || true
+          "$SCRIPTS/manage_peers.sh" stop-bind-primary || true
+        }
+        trap cleanup EXIT
+
+        "$SCRIPTS/make_zone_keys.sh" example.test. 13 "$DWG_WORKDIR/keys"
+        "$SCRIPTS/manage_peers.sh" setup-bind-primary \
+          "$ROOT/fixtures/zones/example.zone" example.test.
+        "$SCRIPTS/manage_peers.sh" start-bind-primary
+        wait_soa "127.0.0.1:${DWG_BIND_PRIMARY_PORT}" example.test. 30
+
+        # Minimal unsigned placeholder input; real data comes from upstream.
+        cp "$ROOT/fixtures/zones/example.zone" "$DWG_WORKDIR/placeholder.zone"
+        LISTEN="127.0.0.1:${DWG_INLINE_PORT}"
+        "$SCRIPTS/start_inline.sh" \
+          --zone example.test. \
+          --input "$DWG_WORKDIR/placeholder.zone" \
+          --key-dir "$DWG_WORKDIR/keys" \
+          --denial nsec3 --nsec3-opt-out \
+          --listen "$LISTEN" \
+          --data-dir "$DWG_WORKDIR/data" \
+          --pidfile "$DWG_WORKDIR/inline.pid" \
+          --logfile "$DWG_WORKDIR/logs/inline.log" \
+          -- \
+          --upstream "127.0.0.1:${DWG_BIND_PRIMARY_PORT}" \
+          --refresh-secs 2
+
+        # Wait until signed SOA is served (may take a refresh cycle after AXFR-in).
+        for _ in $(seq 1 60); do
+          if dig +tcp +short @"${LISTEN%:*}" -p "${LISTEN##*:}" example.test. DNSKEY | grep -q .; then
+            break
+          fi
+          sleep 1
+        done
+        dig +tcp +short @"${LISTEN%:*}" -p "${LISTEN##*:}" example.test. DNSKEY | grep -q . \
+          || die "inline never published DNSKEY after BIND upstream AXFR"
+
+        "$SCRIPTS/axfr_dump.sh" "$LISTEN" example.test. "$DWG_WORKDIR/axfr1.zone"
+        "$SCRIPTS/verify_zonefile.sh" example.test. "$DWG_WORKDIR/axfr1.zone" "$DWG_WORKDIR/keys"
+        S1="$(soa_serial "$LISTEN" example.test.)"
+
+        # Bump primary via UPDATE, wait for inline to catch IXFR/AXFR.
+        nsupdate -v <<EOF
+        server 127.0.0.1 ${DWG_BIND_PRIMARY_PORT}
+        zone example.test.
+        update add from-bind.example.test. 300 A 192.0.2.88
+        send
+EOF
+        for _ in $(seq 1 60); do
+          S2="$(soa_serial "$LISTEN" example.test. || true)"
+          if [[ -n "${S2:-}" && "$S2" != "$S1" ]]; then
+            break
+          fi
+          sleep 1
+        done
+        S2="$(soa_serial "$LISTEN" example.test.)"
+        [[ "$S2" != "$S1" ]] || die "inline did not advance after BIND UPDATE (s1=$S1)"
+
+        "$SCRIPTS/axfr_dump.sh" "$LISTEN" example.test. "$DWG_WORKDIR/axfr2.zone"
+        "$SCRIPTS/verify_zonefile.sh" example.test. "$DWG_WORKDIR/axfr2.zone" "$DWG_WORKDIR/keys"
+        grep -qi 'from-bind' "$DWG_WORKDIR/axfr2.zone" || die "UPDATE name missing from signed AXFR"
+
+        echo "PASS: bind-primary-inbound (s1=$S1 s2=$S2)"
+    - name: Print log files on failure
+      uses: ./.github/actions/print-logfiles
+      if: failure()

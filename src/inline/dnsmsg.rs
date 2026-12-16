@@ -253,6 +253,15 @@ fn expand_rdata(buf: &[u8], rtype: u16, rdstart: usize, rdlen: usize) -> Result<
             out.extend_from_slice(&buf[after..end]);
             Ok(out)
         }
+        // RFC 9859: RRtype(2) + Scheme(1) + Port(2) + Target(name)
+        types::T_DSYNC => {
+            ensure!(rdstart + 5 <= end, "short DSYNC");
+            let mut out = buf[rdstart..rdstart + 5].to_vec();
+            let (wire, pos) = name_to_uncompressed_wire(buf, rdstart + 5)?;
+            ensure!(pos <= end, "DSYNC target past RDATA");
+            out.extend_from_slice(&wire);
+            Ok(out)
+        }
         _ => Ok(buf[rdstart..end].to_vec()),
     }
 }

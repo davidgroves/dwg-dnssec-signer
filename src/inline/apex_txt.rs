@@ -259,6 +259,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 14 * 86400) as u32,
+        sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();

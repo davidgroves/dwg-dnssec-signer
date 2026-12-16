@@ -1,0 +1,131 @@
+# Model 2 peer A (dual-signer0) — zone dual. only.
+# Continuous lab_fast rolls (ZSK ~4m / KSK ~12m). Peer ZSK/SEP imports are
+# owner-mediated via demo/scripts/31-dual-fastroll-watch.sh (no signer↔signer).
+
+version = 1
+
+[daemon]
+listen = "0.0.0.0:53"
+listen_udp = true
+resign_interval_secs = 5
+log_level = "info"
+log_format = "json"
+metrics_listen = "0.0.0.0:9100"
+memory_limit = "512M"
+control_listen = "0.0.0.0:9101"
+control_token_file = "/secrets/control.token"
+
+# Lab: accept X-Auth-Request-* from compose `ui-proxy` (/dual0/).
+[daemon.proxy_auth]
+enabled = true
+user_header = "X-Auth-Request-Email"
+name_header = "X-Auth-Request-Preferred-Username"
+groups_header = "X-Auth-Request-Groups"
+
+[daemon.authz]
+operator_groups = []
+read_groups = []
+admin_groups = []
+
+[daemon.otlp]
+endpoint = "http://lgtm:4318"
+service_name = "dwg-dual-signer0"
+
+[paths]
+data_root = "/data"
+keys_root = "/keys"
+zones_root = "/zones"
+
+[[tsig.keys]]
+name = "xfer.lab."
+algorithm = "hmac-sha512"
+secret_file = "/secrets/xfer.b64"
+
+[hooks]
+retries = 2
+[[hooks.endpoints]]
+type = "http"
+url = "http://parent-agent-dual0:9200/hook"
+timeout_ms = 5000
+secret_file = "/secrets/hook.secret"
+events = [
+  "rollover.parent_ds_needed",
+  "rollover.parent_ds_remove_needed",
+  "rollover.parent_ds_rollback_needed",
+  "rollover.parent_ds_remove_rollback_needed",
+  "rollover.blocked",
+  "rollover.completed",
+]
+
+[[zones]]
+name = "dual."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+ttl = 10
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+45s"
+refresh = "20s"
+budget = 500
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "10s"
+zonemd = "sha384"
+# Allow peer ZSK/SEP on a different UNIVERSAL algorithm (Model 2 / dual-driver).
+multi_alg_policy = "multi-alg-rules"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 5
+[zones.egress]
+notify = ["distribution-dual0:53"]
+notify_tsig = "xfer.lab."
+[zones.rollover]
+strategy = "lab_fast"
+zsk_interval_secs = 240
+ksk_interval_secs = 720
+method_zsk = "zsk_pre_publication"
+method_ksk = "ksk_double_ds"
+history_max = 10
+[zones.rollover.timing]
+ttl_dnskey = 10
+ttl_ds = 10
+ttl_data = 10
+propagation_delay = 12
+publish_safety = 8
+signature_validity = 10
+retire_safety = 5
+parent_registration_delay = 0
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+# RFC 9859: nudge both Model 2 parent-agents (static; discovery in fake-root
+# points at dual0 only — one DSYNC per RRtype+Scheme).
+[zones.dsync]
+notify = true
+parent_zone = "."
+resolvers = ["fake-root:53"]
+endpoints = ["parent-agent-dual0:5359", "parent-agent-dual1:5359"]
+delay_ms = 500
+# Local distribution only — peer never puts our KSK in its DNSKEY (Model 2).
+[zones.dnskey_evidence]
+servers = ["distribution-dual0:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+[zones.multi_signer]
+enabled = true
+cds_poll_scope = "owned"
+peer_nameservers = ["ns1.dual."]
+# Peer DNSKEYs are API-seeded (00-bootstrap files under /keys/peers + script 30/31)
+# so retired keys can be removed (TOML-origin peers are immutable).

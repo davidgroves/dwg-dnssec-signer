@@ -13,6 +13,7 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectiveKeyState {
+    Spare,
     Future,
     Published,
     Active,
@@ -23,6 +24,7 @@ pub enum EffectiveKeyState {
 impl EffectiveKeyState {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Spare => "spare",
             Self::Future => "future",
             Self::Published => "published",
             Self::Active => "active",
@@ -33,6 +35,9 @@ impl EffectiveKeyState {
 }
 
 pub fn infer_key_effective_state(key: &DnssecKey, now: i64) -> EffectiveKeyState {
+    if key.spare {
+        return EffectiveKeyState::Spare;
+    }
     if let Some(d) = key.delete {
         if now >= d {
             return EffectiveKeyState::Deleted;
@@ -68,6 +73,15 @@ pub struct KeyStatus {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpareInventory {
+    pub zsk: usize,
+    pub ksk: usize,
+    /// True when `min_spare_zsk` / `min_spare_ksk` thresholds are configured and unmet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub under_stocked: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ZoneKeyStatus {
     pub zone: String,
     pub now: i64,
@@ -77,6 +91,9 @@ pub struct ZoneKeyStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<RollStatusView>,
     pub next_timing_boundary: Option<i64>,
+    /// Counts of `Spare: yes` keys by role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spares: Option<SpareInventory>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -434,6 +451,18 @@ pub fn project_status(
     now: i64,
     key_dir: Option<&Path>,
 ) -> Result<ZoneKeyStatus> {
+    project_status_with_thresholds(zone, keys, now, key_dir, 0, 0)
+}
+
+/// Like [`project_status`], with optional spare under-stock thresholds from strategy.
+pub fn project_status_with_thresholds(
+    zone: &str,
+    keys: &[DnssecKey],
+    now: i64,
+    key_dir: Option<&Path>,
+    min_spare_zsk: usize,
+    min_spare_ksk: usize,
+) -> Result<ZoneKeyStatus> {
     let plan = SigningPlan::new(
         keys,
         zone,
@@ -469,6 +498,9 @@ pub fn project_status(
     } else {
         (None, Vec::new())
     };
+    let (zsk, ksk) = crate::crypto::keyfile::count_spares(keys);
+    let under_stocked = (min_spare_zsk > 0 && zsk < min_spare_zsk)
+        || (min_spare_ksk > 0 && ksk < min_spare_ksk);
     Ok(ZoneKeyStatus {
         zone: zone.to_owned(),
         now,
@@ -476,6 +508,11 @@ pub fn project_status(
         roll,
         history,
         next_timing_boundary: next_timing_boundary(keys, now),
+        spares: Some(SpareInventory {
+            zsk,
+            ksk,
+            under_stocked,
+        }),
     })
 }
 
@@ -514,6 +551,7 @@ fn blocker_human(b: &super::state::Blocker, now: i64) -> String {
         }
         Manual { reason } => format!("Manual hold: {reason}"),
         Diverged { detail } => format!("Timings diverged: {detail}"),
+        AwaitingSkr { detail } => format!("Awaiting SKR import: {detail}"),
     }
 }
 
@@ -884,6 +922,19 @@ fn wait_explain_for(
             kind: "diverged".into(),
             title: "Key timings diverged from roll state".into(),
             why: detail.clone(),
+            formula: None,
+            terms: vec![],
+            total_secs: None,
+            eligible_at: None,
+            remaining_secs: None,
+        }),
+        Some(Blocker::AwaitingSkr { detail }) => Some(WaitExplain {
+            kind: "skr".into(),
+            title: "Awaiting SKR from air-gapped KSK ceremony".into(),
+            why: format!(
+                "{detail}. Run `ksk request` on this host, `ksk sign` on the air gap, \
+                 then `ksk import` here before advancing."
+            ),
             formula: None,
             terms: vec![],
             total_secs: None,

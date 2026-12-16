@@ -4,45 +4,70 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>dwg-dnssec-signer</title>
+  <script>
+    // Path-prefix mounts (lab ui-proxy /dual0/ /dual1/): keep assets under the mount.
+    (function () {
+      var m = location.pathname.match(/^(\/dual[01])(?=\/|$)/);
+      var base = m ? m[1] : '';
+      document.write('<link rel="stylesheet" href="' + base + '/assets/app.css" />');
+    })();
+  </script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
-  <link rel="stylesheet" href="/assets/app.css" />
 </head>
 <body>
   <div id="app" x-data="app()" x-init="init()">
     <header class="top">
-      <strong>dwg-dnssec-signer</strong>
-      <nav>
-        <button type="button" @click="go('zones')" :class="{on: view==='zones'}">Zones</button>
-        <button type="button" @click="go('roll')" :class="{on: view==='roll'}" x-show="features.key_rollover">Key roll</button>
-        <button type="button" @click="go('reviews')" :class="{on: view==='reviews'}" x-show="features.review_hold">Reviews</button>
-        <button type="button" @click="go('apikeys')" :class="{on: view==='apikeys'}" x-show="features.api_keys">API keys</button>
-        <button type="button" @click="go('daemon')" :class="{on: view==='daemon'}">Daemon</button>
-        <button type="button" @click="go('dashboard')" :class="{on: view==='dashboard'}">Dashboard</button>
+      <strong class="brand">dwg-dnssec-signer</strong>
+      <nav data-testid="nav">
+        <button type="button" data-testid="nav-zones" @click="go('zones')" :class="{on: view==='zones'}">Zones</button>
+        <button type="button" data-testid="nav-roll" @click="go('roll')" :class="{on: view==='roll'}" x-show="features.key_rollover">Key roll</button>
+        <button type="button" data-testid="nav-reviews" @click="go('reviews')" :class="{on: view==='reviews'}" x-show="features.review_hold">Reviews</button>
+        <button type="button" data-testid="nav-settings" @click="go('settings')" :class="{on: view==='settings'}">Settings</button>
       </nav>
-      <span class="user" x-text="userLabel()"></span>
+      <span class="user" data-testid="user-label" x-text="userLabel()"></span>
+      <div class="status-strip" data-testid="dashboard-grid" x-show="!needLogin && status" x-cloak>
+        <span class="stat tip" tabindex="0" data-tip="Number of zones loaded in this signer">
+          Zones <strong x-text="status?.zones ?? '—'"></strong>
+        </span>
+        <span class="stat tip" tabindex="0" data-tip="Peak resident set size (RSS) of the signer process; page cache excluded">
+          Memory <strong x-text="fmtBytes(status?.rss_bytes)"></strong>
+        </span>
+        <span class="stat tip" tabindex="0" data-tip="Zones with unpublished working changes">
+          Dirty <strong x-text="metrics?.dirty_zones ?? '—'"></strong>
+        </span>
+        <span class="stat tip" tabindex="0" data-tip="Current daemon log level">
+          Log <strong x-text="status?.log_level ?? '—'"></strong>
+        </span>
+        <button type="button" class="linkish" @click="refreshDash()">Refresh</button>
+      </div>
     </header>
 
-    <section x-show="needLogin" class="panel">
+    <section x-show="needLogin" class="panel" data-testid="login-panel">
       <h1>Sign in</h1>
-      <p>Enter the control Bearer token (break-glass) or open this UI behind oauth2-proxy.</p>
-      <input type="password" x-model="tokenInput" placeholder="control token" @keydown.enter="saveToken()" />
-      <button type="button" @click="saveToken()">Continue</button>
-      <p class="err" x-text="error"></p>
+      <p>Enter the control token to continue.</p>
+      <input type="password" data-testid="login-token" x-model="tokenInput" placeholder="control token" @keydown.enter="saveToken()" />
+      <button type="button" data-testid="login-submit" @click="saveToken()">Continue</button>
+      <details class="login-help">
+        <summary>Need a token?</summary>
+        <p class="muted">Use the control Bearer token (break-glass) when not behind a reverse proxy, or open this UI through oauth2-proxy / basic-auth so identity is injected for you.</p>
+      </details>
+      <p class="err" data-testid="login-error" x-text="error"></p>
     </section>
 
     <template x-if="!needLogin">
-      <main>
-        <p class="err" x-show="error" x-text="error"></p>
-        <p class="ok" x-show="okMsg" x-text="okMsg"></p>
+      <main data-testid="main">
+        <p class="err" data-testid="flash-err" x-show="error" x-text="error"></p>
+        <p class="ok" data-testid="flash-ok" x-show="okMsg" x-text="okMsg"></p>
 
-        <div class="modal-backdrop" x-show="confirm" x-cloak @keydown.escape.window="confirmNo()">
-          <div class="modal" role="dialog" aria-modal="true" @click.stop>
-            <h2 x-text="confirm?.title"></h2>
+        <div class="modal-backdrop" data-testid="confirm-modal" x-show="confirm" x-cloak @keydown.escape.window="confirmNo()">
+          <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" @click.stop>
+            <h2 id="confirm-title" data-testid="confirm-title" x-text="confirm?.title"></h2>
             <p class="muted" x-text="confirm?.detail"></p>
             <div class="actions">
-              <button type="button" @click="confirmNo()" :disabled="!!busyKey">Cancel</button>
+              <button type="button" data-testid="confirm-cancel" @click="confirmNo()" :disabled="!!busyKey">Cancel</button>
               <button
                 type="button"
+                data-testid="confirm-yes"
                 class="primary"
                 :class="{ danger: confirm?.danger, busy: !!busyKey }"
                 :disabled="!!busyKey"
@@ -53,24 +78,46 @@
           </div>
         </div>
 
-        <section x-show="view==='dashboard'" class="panel">
-          <h1>Dashboard</h1>
-          <div class="grid" x-show="status">
-            <div><span>Zones</span><strong x-text="status?.zones ?? '—'"></strong></div>
-            <div><span>RSS</span><strong x-text="fmtBytes(status?.rss_bytes)"></strong></div>
-            <div><span>Dirty</span><strong x-text="metrics?.dirty_zones ?? '—'"></strong></div>
-            <div><span>Log</span><strong x-text="status?.log_level ?? '—'"></strong></div>
+        <div class="modal-backdrop" data-testid="mint-modal" x-show="mintOpen" x-cloak @keydown.escape.window="mintOpen=false">
+          <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="mint-title" @click.stop>
+            <h2 id="mint-title">Mint key</h2>
+            <form @submit.prevent="mintZoneKey()">
+              <input x-model="mint.algorithm" placeholder="algorithm (13, 8, 15…)" size="18" required />
+              <label class="field">
+                <span>Role</span>
+                <select x-model="mint.role">
+                  <option value="zsk">ZSK</option>
+                  <option value="ksk">KSK</option>
+                  <option value="csk">CSK</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Engine</span>
+                <select x-model="mint.engine">
+                  <option value="disk">disk</option>
+                  <option value="pkcs11">pkcs11</option>
+                  <option value="kmip">kmip</option>
+                </select>
+              </label>
+              <input x-show="mint.engine !== 'disk'" x-model="mint.hsm_server" placeholder="HSM server id" size="16" />
+              <input type="number" min="512" x-model.number="mint.size" placeholder="RSA bits (optional)" />
+              <div class="actions">
+                <button type="button" @click="mintOpen=false">Cancel</button>
+                <button type="submit" class="primary" :disabled="!!busyKey" :class="btnClass('keys:mint')"
+                  x-text="isBusy('keys:mint') ? 'Working…' : 'Mint key'"></button>
+              </div>
+            </form>
           </div>
-          <button type="button" @click="refreshDash()">Refresh</button>
-        </section>
+        </div>
 
-        <section x-show="view==='zones' && !zoneDetail" class="panel">
+        <section x-show="view==='zones' && !zoneDetail" class="panel" data-testid="view-zones">
           <div class="list-head">
             <h1>Zones</h1>
             <label class="zone-filter">
               <span class="sr-only">Filter zones</span>
               <input
                 type="search"
+                data-testid="zone-filter"
                 x-model="zoneFilter"
                 @input="onZoneFilter()"
                 placeholder="Filter by name…"
@@ -79,60 +126,61 @@
               />
             </label>
           </div>
-          <table>
+          <table data-testid="zones-table">
             <thead>
               <tr>
-                <th>Apex</th>
-                <th>Source</th>
-                <th>Primary</th>
-                <th>Unsigned</th>
-                <th>Signed</th>
-                <th>State</th>
-                <th>Publish</th>
-                <th>Resign</th>
+                <th><span class="tip col-tip" tabindex="0" data-tip="Zone apex name">Zone</span></th>
+                <th><span class="tip col-tip" tabindex="0" data-tip="Unsigned (inbound) → signed/published serial. Hover a row for working serial and source.">Serials</span></th>
+                <th><span class="tip col-tip" tabindex="0" data-tip="Operational gates: blocked, frozen, active key roll, or held review">Status</span></th>
+                <th><span class="tip col-tip" tabindex="0" data-tip="Publish mode and whether unpublished changes are waiting. Stream = each change publishes; periodic = coalesced on an interval.">Publish</span></th>
               </tr>
             </thead>
             <tbody>
               <template x-for="z in filteredZones()" :key="z.apex">
-                <tr @click="openZone(z.apex)" class="click">
+                <tr @click="openZone(z.apex)" class="click" data-testid="zone-row" :data-apex="z.apex" :title="zoneRowTip(z)">
                   <td x-text="z.apex"></td>
-                  <td x-text="zoneSourceLabel(z)"></td>
-                  <td x-text="primaryLabel(z)"></td>
-                  <td x-text="z.unsigned_serial ?? '—'"></td>
-                  <td x-text="z.published_serial"></td>
+                  <td class="serials tip" tabindex="0" :data-tip="serialsTip(z)">
+                    <span x-text="z.unsigned_serial ?? '—'"></span>
+                    <span class="sep">→</span>
+                    <span x-text="z.published_serial ?? '—'"></span>
+                  </td>
                   <td>
-                    <span class="gate-mark block" x-show="z.blocked">BLOCKED</span>
-                    <span class="gate-mark freeze" x-show="z.frozen" x-text="z.blocked ? ' · FROZEN' : 'FROZEN'"></span>
-                    <span class="muted" x-show="!z.blocked && !z.frozen && !z.roll_phase && !z.review_pending">—</span>
-                    <button type="button" class="gate-mark roll linkish" x-show="z.roll_phase" :title="rollBadgeTitle(z)"
+                    <span class="gate-mark block tip" tabindex="0" data-tip="Publish and transfers held (block gate)" x-show="z.blocked">BLOCKED</span>
+                    <span class="gate-mark freeze tip" tabindex="0" data-tip="Auto-publish frozen at the signed serial; XFR still serves that serial"
+                      x-show="z.frozen" x-text="z.blocked ? ' · FROZEN' : 'FROZEN'"></span>
+                    <span class="state-ok" x-show="!z.blocked && !z.frozen && !z.roll_phase && !z.review_pending">OK</span>
+                    <button type="button" class="gate-mark roll linkish tip" x-show="z.roll_phase"
+                      :data-tip="rollBadgeTitle(z)"
                       @click.stop="openRoll(z.apex)"
-                      x-text="((z.blocked || z.frozen) ? ' · ' : '') + 'ROLL ' + z.roll_phase"></button>
-                    <span class="gate-mark review" x-show="z.review_pending"
+                      x-text="rollBadgeText(z)"></button>
+                    <span class="gate-mark review tip" tabindex="0" data-tip="Signed publish held for human review"
+                      x-show="z.review_pending"
                       x-text="((z.blocked || z.frozen || z.roll_phase) ? ' · ' : '') + 'REVIEW'"></span>
                   </td>
                   <td x-text="publishLabel(z)"></td>
-                  <td x-text="z.resign_paused ? 'paused' : 'on'"></td>
                 </tr>
               </template>
             </tbody>
           </table>
-          <p class="muted" x-show="zones.length && !filteredZones().length">No zones match that filter.</p>
+          <p class="muted" data-testid="zones-no-match" x-show="zones.length && !filteredZones().length">No zones match that filter.</p>
           <p class="muted" x-show="!zones.length">No zones loaded.</p>
         </section>
 
-        <section x-show="view==='zones' && zoneDetail" class="panel">
-          <button type="button" @click="closeZone()">← Zones</button>
+        <section x-show="view==='zones' && zoneDetail" class="panel" data-testid="zone-detail">
+          <button type="button" data-testid="zone-back" @click="closeZone()">← Zones</button>
           <h1>
-            <span x-text="zoneDetail?.apex"></span>
-            <span class="live-pill" x-show="zoneLive" x-cloak title="Receiving live SSE updates">Live</span>
+            <span data-testid="zone-detail-apex" x-text="zoneDetail?.apex"></span>
+            <span class="live-pill tip" data-testid="zone-live" x-show="zoneLive" x-cloak tabindex="0"
+              data-tip="Receiving live SSE updates for this zone">Live</span>
           </h1>
           <div class="gate-row">
-            <span class="gate gate-block" x-show="zoneDetail?.blocked">BLOCKED</span>
-            <span class="gate gate-freeze" x-show="zoneDetail?.frozen">FROZEN</span>
-            <span class="gate gate-roll" x-show="zoneDetail?.roll_phase" x-text="'ROLL ' + zoneDetail?.roll_phase"></span>
-            <span class="gate gate-review" x-show="zoneDetail?.review_pending">REVIEW HELD</span>
+            <span class="gate gate-block tip" tabindex="0" data-tip="Publish and transfers held" x-show="zoneDetail?.blocked">BLOCKED</span>
+            <span class="gate gate-freeze tip" tabindex="0" data-tip="Auto-publish frozen at the signed serial" x-show="zoneDetail?.frozen">FROZEN</span>
+            <span class="gate gate-roll tip" tabindex="0" :data-tip="rollBadgeTitle(zoneDetail)"
+              x-show="zoneDetail?.roll_phase" x-text="'ROLL ' + phaseLabel(zoneDetail?.roll_phase)"></span>
+            <span class="gate gate-review tip" tabindex="0" data-tip="Signed publish held for human review" x-show="zoneDetail?.review_pending">REVIEW HELD</span>
           </div>
-          <p class="muted">
+          <p class="muted hero-meta tip" tabindex="0" :data-tip="serialsTip(zoneDetail)">
             unsigned <span x-text="zoneDetail?.unsigned_serial ?? '—'"></span>
             · signed <span x-text="zoneDetail?.published_serial"></span>
             · working <span x-text="zoneDetail?.working_serial"></span>
@@ -140,54 +188,70 @@
           </p>
           <p class="muted" x-text="publishDetailLabel(zoneDetail)"></p>
 
-          <h2>Provenance</h2>
-          <dl class="facts">
-            <div>
-              <dt>Membership</dt>
-              <dd x-text="membershipLabel(zoneDetail)"></dd>
+          <div class="actions zone-actions" x-show="canOps">
+            <div class="actions-primary">
+              <button type="button" class="primary"
+                :disabled="!!busyKey"
+                :class="btnClass('zone:publish')"
+                @click="zoneAction('publish')"
+                x-text="isBusy('zone:publish') ? 'Working…' : 'Publish'"></button>
+              <button type="button"
+                :disabled="!!busyKey"
+                :class="btnClass('zone:refresh')"
+                @click="zoneAction('refresh', {force:false,axfr:false})"
+                x-text="isBusy('zone:refresh') ? 'Working…' : 'Refresh'"></button>
+              <div class="menu">
+                <button type="button" @click="zoneMoreOpen = !zoneMoreOpen" :aria-expanded="zoneMoreOpen">More ▾</button>
+                <div class="menu-panel" x-show="zoneMoreOpen" x-cloak @click.outside="zoneMoreOpen=false">
+                  <button type="button"
+                    :disabled="!!busyKey"
+                    :class="btnClass('zone:refresh')"
+                    @click="zoneMoreOpen=false; zoneAction('refresh', {force:true,axfr:true})"
+                    x-text="isBusy('zone:refresh') ? 'Working…' : 'Force AXFR'"></button>
+                  <button type="button"
+                    :disabled="!!busyKey"
+                    :class="btnClass('zone:notify')"
+                    @click="zoneMoreOpen=false; zoneAction('notify')"
+                    x-text="isBusy('zone:notify') ? 'Working…' : 'Notify secondaries'"></button>
+                  <button type="button"
+                    :disabled="!!busyKey"
+                    :class="btnClass('zone:keys/reload')"
+                    @click="zoneMoreOpen=false; zoneAction('keys/reload')"
+                    x-text="isBusy('zone:keys/reload') ? 'Working…' : 'Reload keys'"></button>
+                  <button type="button"
+                    :disabled="!!busyKey"
+                    :class="btnClass(zoneDetail?.resign_paused ? 'zone:resign/resume' : 'zone:resign/pause')"
+                    @click="zoneMoreOpen=false; zoneAction(zoneDetail?.resign_paused ? 'resign/resume' : 'resign/pause')"
+                    x-text="isBusy(zoneDetail?.resign_paused ? 'zone:resign/resume' : 'zone:resign/pause') ? 'Working…' : (zoneDetail?.resign_paused ? 'Resume resign' : 'Pause resign')"></button>
+                  <button type="button" x-show="features.key_mint"
+                    @click="zoneMoreOpen=false; mintOpen=true">Mint key…</button>
+                </div>
+              </div>
             </div>
-            <div>
-              <dt>Settings</dt>
-              <dd x-text="settingsLabel(zoneDetail)"></dd>
+            <div class="actions-danger">
+              <button type="button" class="warn-block"
+                :disabled="!!busyKey"
+                :class="btnClass(zoneDetail?.blocked ? 'zone:unblock' : 'zone:block')"
+                @click="zoneAction(zoneDetail?.blocked ? 'unblock' : 'block')"
+                x-text="isBusy(zoneDetail?.blocked ? 'zone:unblock' : 'zone:block') ? 'Working…' : (zoneDetail?.blocked ? 'Unblock' : 'Block')"></button>
+              <button type="button" class="warn-freeze"
+                :disabled="!!busyKey"
+                :class="btnClass(zoneDetail?.frozen ? 'zone:unfreeze' : 'zone:freeze')"
+                @click="zoneAction(zoneDetail?.frozen ? 'unfreeze' : 'freeze')"
+                x-text="isBusy(zoneDetail?.frozen ? 'zone:unfreeze' : 'zone:freeze') ? 'Working…' : (zoneDetail?.frozen ? 'Unfreeze' : 'Freeze')"></button>
             </div>
-            <div>
-              <dt>Role</dt>
-              <dd x-text="zoneDetail?.role"></dd>
-            </div>
-            <div x-show="zoneDetail?.catalog">
-              <dt>Catalog</dt>
-              <dd x-text="zoneDetail?.catalog"></dd>
-            </div>
-            <div x-show="zoneDetail?.template">
-              <dt>Template</dt>
-              <dd x-text="zoneDetail?.template"></dd>
-            </div>
-          </dl>
+          </div>
 
-          <h2>Ingress</h2>
-          <dl class="facts">
+          <div class="roll-teaser" x-show="features.key_rollover">
             <div>
-              <dt>Primaries</dt>
-              <dd>
-                <template x-if="!(zoneDetail?.primaries || []).length">
-                  <span class="muted">none (static / bootstrap only)</span>
-                </template>
-                <ul class="plain" x-show="(zoneDetail?.primaries || []).length">
-                  <template x-for="p in (zoneDetail?.primaries || [])" :key="p">
-                    <li x-text="p"></li>
-                  </template>
-                </ul>
-              </dd>
+              <h2>Key roll</h2>
+              <p class="muted" x-show="zoneDetail?.roll_phase"
+                x-text="'In progress: ' + phaseLabel(zoneDetail.roll_phase) + (zoneDetail.roll_method ? ' · ' + methodLabel(zoneDetail.roll_method) : '')"></p>
+              <p class="muted" x-show="!zoneDetail?.roll_phase">No active rollover.</p>
             </div>
-            <div>
-              <dt>Notify peers</dt>
-              <dd x-text="zoneDetail?.notify_peers ?? 0"></dd>
-            </div>
-            <div>
-              <dt>Journal depth</dt>
-              <dd x-text="zoneDetail?.journal_depth ?? 0"></dd>
-            </div>
-          </dl>
+            <button type="button" class="primary" data-testid="zone-open-roll" @click="openRoll(zoneDetail.apex)"
+              x-text="zoneDetail?.roll_phase ? 'Open timeline' : 'Open key roll'"></button>
+          </div>
 
           <h2>Signing keys</h2>
           <p class="muted">
@@ -198,7 +262,7 @@
             Show deleted keys
             <span class="muted" x-text="'(' + zoneKeysDeletedCount() + ')'"></span>
           </label>
-          <table x-show="zoneKeysVisible().length">
+          <table x-show="zoneKeysLocalVisible().length">
             <thead>
               <tr>
                 <th>Tag</th>
@@ -210,7 +274,7 @@
               </tr>
             </thead>
             <tbody>
-              <template x-for="k in zoneKeysVisible()" :key="k.key_tag + '-' + k.key_file">
+              <template x-for="k in zoneKeysLocalVisible()" :key="k.key_tag + '-' + k.key_file">
                 <tr>
                   <td x-text="k.key_tag"></td>
                   <td>
@@ -231,109 +295,160 @@
             </tbody>
           </table>
           <p class="muted" x-show="!(zoneDetail?.keys || []).length">No keys loaded for this zone.</p>
-          <p class="muted" x-show="(zoneDetail?.keys || []).length && !zoneKeysVisible().length">
+          <p class="muted" x-show="(zoneDetail?.keys || []).length && !zoneKeysLocalVisible().length && !zoneKeysPeer().length">
             All keys are deleted — enable “Show deleted keys” to list them.
           </p>
 
-          <div class="roll-teaser" x-show="features.key_rollover">
-            <div>
-              <h2>Key roll</h2>
-              <p class="muted" x-show="zoneDetail?.roll_phase"
-                x-text="'In progress: ' + zoneDetail.roll_phase + (zoneDetail.roll_method ? ' · ' + zoneDetail.roll_method : '')"></p>
-              <p class="muted" x-show="!zoneDetail?.roll_phase">No active rollover.</p>
+          <div x-show="features.multi_signer" data-testid="peer-dnskeys" style="margin-top:1.25rem">
+            <h2>Peer DNSKEYs (multi-signer)</h2>
+            <p class="muted">
+              Public keys from other Model&nbsp;2 providers: ZSK (flag 256) → apex DNSKEY;
+              SEP/KSK (flag 257) → CDS/CDNSKEY only. Never used for local signing.
+            </p>
+            <table x-show="zoneKeysPeer().length">
+              <thead>
+                <tr>
+                  <th>Tag</th>
+                  <th>Role</th>
+                  <th>Alg</th>
+                  <th>Provider</th>
+                  <th>Origin</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="k in zoneKeysPeer()" :key="'peer-' + k.key_tag">
+                  <tr>
+                    <td x-text="k.key_tag"></td>
+                    <td x-text="(k.flags & 1) ? 'SEP' : 'ZSK'"></td>
+                    <td>
+                      <span x-text="k.algorithm_name"></span>
+                      (<span x-text="k.algorithm"></span>)
+                    </td>
+                    <td x-text="k.provider || '—'"></td>
+                    <td x-text="k.origin || 'peer'"></td>
+                    <td>
+                      <button type="button" class="danger"
+                        :disabled="!!busyKey || (k.origin === 'toml')"
+                        :class="btnClass('peer:remove:' + k.key_tag)"
+                        @click="peerDnskeyRemove(k.key_tag)"
+                        x-text="isBusy('peer:remove:' + k.key_tag) ? '…' : 'Remove'"></button>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <p class="muted" x-show="!zoneKeysPeer().length">No peer DNSKEYs imported.</p>
+            <form class="row" style="margin-top:0.75rem;gap:0.5rem;flex-wrap:wrap;align-items:end"
+              @submit.prevent="peerDnskeyAdd">
+              <label>Path to .key
+                <input type="text" x-model="peerKeyPath" placeholder="/path/K….key" size="36">
+              </label>
+              <label>or presentation
+                <input type="text" x-model="peerKeyPres" placeholder="256 3 13 …" size="28">
+              </label>
+              <label>Provider
+                <input type="text" x-model="peerKeyProvider" placeholder="optional" size="12">
+              </label>
+              <button type="submit" class="primary" :disabled="!!busyKey"
+                :class="btnClass('peer:add')"
+                x-text="isBusy('peer:add') ? 'Working…' : 'Add peer key'"></button>
+            </form>
+
+            <h2 style="margin-top:1.5rem">CSYNC (parent NS sync)</h2>
+            <p class="muted">
+              Signer-owned apex CSYNC (RFC 7477). Serial tracks the zone SOA.
+              Use <code>ctl csync-set / csync-clear</code> or the REST API.
+            </p>
+            <div class="row" style="gap:0.5rem;flex-wrap:wrap;align-items:center">
+              <button type="button" class="primary" :disabled="!!busyKey"
+                :class="btnClass('csync:set')"
+                @click="csyncSet()"
+                x-text="isBusy('csync:set') ? '…' : 'Publish CSYNC (NS)'"></button>
+              <button type="button" class="danger" :disabled="!!busyKey"
+                :class="btnClass('csync:clear')"
+                @click="csyncClear()"
+                x-text="isBusy('csync:clear') ? '…' : 'Clear CSYNC'"></button>
+              <span class="muted" x-text="csyncStatus || ''"></span>
             </div>
-            <button type="button" class="primary" @click="openRoll(zoneDetail.apex)"
-              x-text="zoneDetail?.roll_phase ? 'Open timeline' : 'Open key roll'"></button>
           </div>
 
-          <h2 x-show="features.key_mint && canOps">Mint key</h2>
-          <form x-show="features.key_mint && canOps" @submit.prevent="mintZoneKey()">
-            <input x-model="mint.algorithm" placeholder="algorithm (13, 8, 15…)" size="18" required />
-            <label class="field">
-              <span>Role</span>
-              <select x-model="mint.role">
-                <option value="zsk">zsk</option>
-                <option value="ksk">ksk</option>
-                <option value="csk">csk</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Engine</span>
-              <select x-model="mint.engine">
-                <option value="disk">disk</option>
-                <option value="pkcs11">pkcs11</option>
-                <option value="kmip">kmip</option>
-              </select>
-            </label>
-            <input x-show="mint.engine !== 'disk'" x-model="mint.hsm_server" placeholder="HSM server id" size="16" />
-            <input type="number" min="512" x-model.number="mint.size" placeholder="RSA bits (optional)" />
-            <button type="submit" :disabled="!!busyKey" :class="btnClass('keys:mint')"
-              x-text="isBusy('keys:mint') ? 'Working…' : 'Mint key'"></button>
-          </form>
+          <details class="fold" data-testid="zone-about">
+            <summary>About this zone <span class="fold-meta" x-text="membershipLabel(zoneDetail)"></span></summary>
+            <div class="fold-body">
+              <h2>Provenance</h2>
+              <dl class="facts">
+                <div>
+                  <dt>Membership</dt>
+                  <dd x-text="membershipLabel(zoneDetail)"></dd>
+                </div>
+                <div>
+                  <dt>Settings</dt>
+                  <dd x-text="settingsLabel(zoneDetail)"></dd>
+                </div>
+                <div>
+                  <dt>Role</dt>
+                  <dd x-text="zoneDetail?.role"></dd>
+                </div>
+                <div x-show="zoneDetail?.catalog">
+                  <dt>Catalog</dt>
+                  <dd x-text="zoneDetail?.catalog"></dd>
+                </div>
+                <div x-show="zoneDetail?.template">
+                  <dt>Template</dt>
+                  <dd x-text="zoneDetail?.template"></dd>
+                </div>
+              </dl>
 
-          <div class="actions" x-show="canOps">
-            <button type="button"
-              :disabled="!!busyKey"
-              :class="btnClass('zone:refresh')"
-              @click="zoneAction('refresh', {force:false,axfr:false})"
-              x-text="isBusy('zone:refresh') ? 'Working…' : 'Refresh IXFR'"></button>
-            <button type="button"
-              :disabled="!!busyKey"
-              :class="btnClass('zone:refresh')"
-              @click="zoneAction('refresh', {force:true,axfr:true})"
-              x-text="isBusy('zone:refresh') ? 'Working…' : 'Force AXFR'"></button>
-            <button type="button"
-              :disabled="!!busyKey"
-              :class="btnClass('zone:publish')"
-              @click="zoneAction('publish')"
-              x-text="isBusy('zone:publish') ? 'Working…' : 'Publish'"></button>
-            <button type="button" class="warn-block"
-              :disabled="!!busyKey"
-              :class="btnClass(zoneDetail?.blocked ? 'zone:unblock' : 'zone:block')"
-              @click="zoneAction(zoneDetail?.blocked ? 'unblock' : 'block')"
-              x-text="isBusy(zoneDetail?.blocked ? 'zone:unblock' : 'zone:block') ? 'Working…' : (zoneDetail?.blocked ? 'Unblock' : 'Block')"></button>
-            <button type="button" class="warn-freeze"
-              :disabled="!!busyKey"
-              :class="btnClass(zoneDetail?.frozen ? 'zone:unfreeze' : 'zone:freeze')"
-              @click="zoneAction(zoneDetail?.frozen ? 'unfreeze' : 'freeze')"
-              x-text="isBusy(zoneDetail?.frozen ? 'zone:unfreeze' : 'zone:freeze') ? 'Working…' : (zoneDetail?.frozen ? 'Unfreeze' : 'Freeze')"></button>
-            <button type="button"
-              :disabled="!!busyKey"
-              :class="btnClass('zone:notify')"
-              @click="zoneAction('notify')"
-              x-text="isBusy('zone:notify') ? 'Working…' : 'Notify'"></button>
-            <button type="button"
-              :disabled="!!busyKey"
-              :class="btnClass('zone:keys/reload')"
-              @click="zoneAction('keys/reload')"
-              x-text="isBusy('zone:keys/reload') ? 'Working…' : 'Keys reload'"></button>
-            <button type="button"
-              :disabled="!!busyKey"
-              :class="btnClass(zoneDetail?.resign_paused ? 'zone:resign/resume' : 'zone:resign/pause')"
-              @click="zoneAction(zoneDetail?.resign_paused ? 'resign/resume' : 'resign/pause')"
-              x-text="isBusy(zoneDetail?.resign_paused ? 'zone:resign/resume' : 'zone:resign/pause') ? 'Working…' : (zoneDetail?.resign_paused ? 'Resume resign' : 'Pause resign')"></button>
-          </div>
+              <h2>Ingress</h2>
+              <dl class="facts">
+                <div>
+                  <dt>Primaries</dt>
+                  <dd>
+                    <template x-if="!(zoneDetail?.primaries || []).length">
+                      <span class="muted">none (static / bootstrap only)</span>
+                    </template>
+                    <ul class="plain" x-show="(zoneDetail?.primaries || []).length">
+                      <template x-for="p in (zoneDetail?.primaries || [])" :key="p">
+                        <li x-text="p"></li>
+                      </template>
+                    </ul>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Notify peers</dt>
+                  <dd x-text="zoneDetail?.notify_peers ?? 0"></dd>
+                </div>
+                <div>
+                  <dt>Journal depth</dt>
+                  <dd x-text="zoneDetail?.journal_depth ?? 0"></dd>
+                </div>
+              </dl>
+            </div>
+          </details>
         </section>
 
-        <section x-show="view==='roll'" class="panel roll-screen">
+        <section x-show="view==='roll'" class="panel roll-screen" data-testid="view-roll">
           <div class="roll-head">
             <div>
-              <h1>Key roll <span class="live-pill" x-show="rollLive" x-cloak title="Receiving live SSE updates">Live</span></h1>
+              <h1>Key roll <span class="live-pill tip" data-testid="roll-live" x-show="rollLive" x-cloak tabindex="0"
+                data-tip="Receiving live SSE updates for this rollover">Live</span></h1>
               <p class="muted" x-show="!rollApex">Zones with an active rollover, or pick any zone to start one.</p>
             </div>
             <label class="field">
               <span>Zone</span>
-              <select x-model="rollApex" @change="openRoll(rollApex)">
+              <select data-testid="roll-zone-select" x-model="rollApex"
+                @change="openRoll(($event.target && $event.target.value) || '')">
                 <option value="">All active rolls</option>
                 <template x-for="z in zones" :key="z.apex">
-                  <option :value="z.apex" x-text="z.apex + (z.roll_phase ? ' · ' + z.roll_phase : '')"></option>
+                  <option :value="z.apex" x-text="z.apex + (z.roll_phase ? ' · ' + phaseLabel(z.roll_phase) : '')"></option>
                 </template>
               </select>
             </label>
           </div>
-          <p class="err" x-show="rollError" x-text="rollError"></p>
+          <p class="err" data-testid="roll-error" x-show="rollError" x-text="rollError"></p>
 
-          <div class="roll-index" x-show="!rollApex" x-cloak>
+          <div class="roll-index" data-testid="roll-index" x-show="!rollApex" x-cloak>
             <table>
               <thead>
                 <tr><th>Zone</th><th>Phase</th><th>Method</th><th>Strategy</th><th></th></tr>
@@ -342,10 +457,10 @@
                 <template x-for="z in zonesInRoll()" :key="z.apex">
                   <tr>
                     <td><button type="button" class="linkish" @click="openRoll(z.apex)" x-text="z.apex"></button></td>
-                    <td><span class="gate-mark roll" x-text="z.roll_phase"></span></td>
-                    <td class="muted" x-text="z.roll_method || '—'"></td>
-                    <td class="muted"
-                      :title="z.roll_strategy ? strategyLabelTitle(z.roll_strategy, z.strategy_overridden) : ''"
+                    <td><span class="gate-mark roll tip" tabindex="0" :data-tip="z.roll_phase" x-text="phaseLabel(z.roll_phase)"></span></td>
+                    <td class="muted tip" tabindex="0" :data-tip="z.roll_method || ''" x-text="methodLabel(z.roll_method)"></td>
+                    <td class="muted tip" tabindex="0"
+                      :data-tip="z.roll_strategy ? strategyLabelTitle(z.roll_strategy, z.strategy_overridden) : ''"
                       x-text="(z.roll_strategy || '—') + (z.strategy_overridden ? ' (override)' : '')"></td>
                     <td><button type="button" class="primary" @click="openRoll(z.apex)">Open timeline</button></td>
                   </tr>
@@ -358,14 +473,14 @@
 
           <template x-if="rollApex && rollStatus && !rollError">
             <div>
-              <div class="roll-summary" x-show="rollStatus.roll">
+              <div class="roll-summary" data-testid="roll-summary" x-show="rollStatus.roll">
                 <div>
                   <span class="muted">Status</span>
                   <strong x-text="rollPhaseTerminal() ? (rollStatus.roll.phase === 'aborted' ? 'Finished (aborted)' : 'Finished') : 'In progress'"></strong>
                 </div>
                 <div>
                   <span class="muted">Method</span>
-                  <strong x-text="rollStatus.roll.method"></strong>
+                  <strong class="tip" tabindex="0" :data-tip="rollStatus.roll.method" x-text="methodLabel(rollStatus.roll.method)"></strong>
                 </div>
                 <div>
                   <span class="muted">DNSKEY tags</span>
@@ -376,134 +491,142 @@
                   <strong x-text="fmtTs(rollStatus.roll.created_at)"></strong>
                 </div>
                 <div>
-                  <span class="muted">Strategy</span>
-                  <strong
-                    :title="strategyLabelTitle(strategyPresetName(strategyView?.effective), strategyView?.overridden)"
-                    x-text="strategyPresetName(strategyView?.effective) + (strategyView?.overridden ? ' (override)' : '')"></strong>
+                  <span class="muted">Phase</span>
+                  <strong class="tip" tabindex="0" :data-tip="rollStatus.roll.phase" x-text="phaseLabel(rollStatus.roll.phase)"></strong>
                 </div>
               </div>
 
-              <div class="strategy-panel" x-show="strategyView" x-cloak>
-                <div class="strategy-panel-head">
-                  <h2>Strategy</h2>
-                  <p class="muted" x-text="strategyPresetBlurb(strategyPresetName(strategyView.effective))"></p>
+              <details class="fold strategy-panel" data-testid="strategy-panel" x-show="strategyView" x-cloak>
+                <summary>
+                  Strategy
+                  <span class="fold-meta tip" tabindex="0"
+                    :data-tip="strategyLabelTitle(strategyPresetName(strategyView?.effective), strategyView?.overridden)"
+                    x-text="strategySummaryLine()"></span>
+                </summary>
+                <div class="fold-body">
+                  <div class="strategy-panel-head">
+                    <h2>Strategy</h2>
+                    <p class="muted" x-text="strategyPresetBlurb(strategyPresetName(strategyView.effective))"></p>
+                  </div>
+                  <div class="strategy-facts">
+                    <div>
+                      <span class="muted">Preset</span>
+                      <strong x-text="strategyPresetName(strategyView.effective) + (strategyView.overridden ? ' (override)' : '')"></strong>
+                    </div>
+                    <div>
+                      <span class="muted">Auto-advance</span>
+                      <strong x-text="strategyView.effective?.auto_advance ? 'on' : 'off'"></strong>
+                    </div>
+                    <div>
+                      <span class="muted">ZSK interval</span>
+                      <strong x-text="fmtInterval(strategyView.effective?.zsk_interval_secs)"></strong>
+                    </div>
+                    <div>
+                      <span class="muted">KSK interval</span>
+                      <strong x-text="fmtInterval(strategyView.effective?.ksk_interval_secs)"></strong>
+                    </div>
+                    <div x-show="strategyView.effective?.method_zsk">
+                      <span class="muted">Default ZSK method</span>
+                      <strong class="tip" tabindex="0" :data-tip="strategyView.effective.method_zsk"
+                        x-text="methodLabel(strategyView.effective.method_zsk)"></strong>
+                    </div>
+                    <div x-show="strategyView.effective?.method_ksk">
+                      <span class="muted">Default KSK method</span>
+                      <strong class="tip" tabindex="0" :data-tip="strategyView.effective.method_ksk"
+                        x-text="methodLabel(strategyView.effective.method_ksk)"></strong>
+                    </div>
+                    <div>
+                      <span class="muted">History kept</span>
+                      <strong x-text="(strategyView.effective?.history_max ?? 10) + ' finished rolls'"></strong>
+                    </div>
+                  </div>
+                  <p class="muted strategy-override-meta" x-show="strategyView.overridden" x-cloak>
+                    Operator override
+                    <span x-show="strategyView.override_meta?.reason" x-text="'· ' + strategyView.override_meta.reason"></span>
+                    <span x-show="strategyView.override_meta?.set_by" x-text="'· by ' + strategyView.override_meta.set_by"></span>
+                    <span x-show="strategyView.override_meta?.set_at" x-text="'· ' + fmtTs(strategyView.override_meta.set_at)"></span>
+                    — overrides TOML <code>[zones.rollover]</code> and survives soft reload.
+                  </p>
+                  <table class="strategy-gates" aria-label="Strategy gates">
+                    <thead>
+                      <tr><th>Gate</th><th>Policy</th></tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="g in strategyGateEntries(strategyView.effective)" :key="g.id">
+                        <tr :class="{
+                          current: strategyCurrentGateName() === g.id,
+                          inactive: g.inactive,
+                        }">
+                          <td>
+                            <span x-text="g.label"></span>
+                            <button type="button" class="strategy-gate-info tip" x-show="g.tip" x-cloak
+                              :data-tip="g.tip" :aria-label="'About ' + g.label + ' gate: ' + g.tip">i</button>
+                            <span class="muted" x-show="strategyCurrentGateName() === g.id"> · current</span>
+                            <span class="muted strategy-gate-idle" x-show="g.inactive" x-cloak> · emergency revoke only</span>
+                          </td>
+                          <td>
+                            <span class="gate-mark" :class="g.policy === 'auto' ? 'auto' : 'manual'" x-text="g.policy"></span>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <div class="strategy-edit" x-show="canOps" x-cloak>
+                    <p class="muted">Set a durable operator override (preset / auto-advance / intervals). Full gates and timing stay in TOML.</p>
+                    <form @submit.prevent="strategySave()">
+                      <label class="field">
+                        <span>Preset</span>
+                        <select x-model="strategyPreset">
+                          <option value="">Keep configured / leave unset</option>
+                          <template x-for="p in strategyPresets" :key="p">
+                            <option :value="p" x-text="p + ' — ' + strategyPresetBlurb(p)"></option>
+                          </template>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span>Auto-advance</span>
+                        <select x-model="strategyAuto">
+                          <option value="">Leave unchanged</option>
+                          <option value="true">on</option>
+                          <option value="false">off</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span>ZSK interval (secs)</span>
+                        <input type="number" min="0" step="1" x-model.number="strategyZsk" placeholder="blank = unchanged" />
+                      </label>
+                      <label class="field">
+                        <span>KSK interval (secs)</span>
+                        <input type="number" min="0" step="1" x-model.number="strategyKsk" placeholder="blank = unchanged" />
+                      </label>
+                      <label class="field strategy-reason">
+                        <span>Reason (required)</span>
+                        <input type="text" x-model="strategyReason" placeholder="Why change the strategy?" autocomplete="off" required />
+                      </label>
+                      <button type="submit" class="primary"
+                        :disabled="!!busyKey || !strategyReason.trim()" :class="btnClass('roll:strategy')"
+                        x-text="isBusy('roll:strategy') ? 'Working…' : 'Save override'"></button>
+                      <button type="button" x-show="strategyView.overridden"
+                        :disabled="!!busyKey" :class="btnClass('roll:strategy-clear')"
+                        @click="strategyClear()"
+                        x-text="isBusy('roll:strategy-clear') ? 'Working…' : 'Clear override'"></button>
+                    </form>
+                  </div>
                 </div>
-                <div class="strategy-facts">
-                  <div>
-                    <span class="muted">Preset</span>
-                    <strong x-text="strategyPresetName(strategyView.effective) + (strategyView.overridden ? ' (override)' : '')"></strong>
-                  </div>
-                  <div>
-                    <span class="muted">Auto-advance</span>
-                    <strong x-text="strategyView.effective?.auto_advance ? 'on' : 'off'"></strong>
-                  </div>
-                  <div>
-                    <span class="muted">ZSK interval</span>
-                    <strong x-text="fmtInterval(strategyView.effective?.zsk_interval_secs)"></strong>
-                  </div>
-                  <div>
-                    <span class="muted">KSK interval</span>
-                    <strong x-text="fmtInterval(strategyView.effective?.ksk_interval_secs)"></strong>
-                  </div>
-                  <div x-show="strategyView.effective?.method_zsk">
-                    <span class="muted">Default ZSK method</span>
-                    <strong x-text="strategyView.effective.method_zsk"></strong>
-                  </div>
-                  <div x-show="strategyView.effective?.method_ksk">
-                    <span class="muted">Default KSK method</span>
-                    <strong x-text="strategyView.effective.method_ksk"></strong>
-                  </div>
-                  <div>
-                    <span class="muted">History kept</span>
-                    <strong x-text="(strategyView.effective?.history_max ?? 10) + ' finished rolls'"></strong>
-                  </div>
-                </div>
-                <p class="muted strategy-override-meta" x-show="strategyView.overridden" x-cloak>
-                  Operator override
-                  <span x-show="strategyView.override_meta?.reason" x-text="'· ' + strategyView.override_meta.reason"></span>
-                  <span x-show="strategyView.override_meta?.set_by" x-text="'· by ' + strategyView.override_meta.set_by"></span>
-                  <span x-show="strategyView.override_meta?.set_at" x-text="'· ' + fmtTs(strategyView.override_meta.set_at)"></span>
-                  — overrides TOML <code>[zones.rollover]</code> and survives soft reload.
-                </p>
-                <table class="strategy-gates" aria-label="Strategy gates">
-                  <thead>
-                    <tr><th>Gate</th><th>Policy</th></tr>
-                  </thead>
-                  <tbody>
-                    <template x-for="g in strategyGateEntries(strategyView.effective)" :key="g.id">
-                      <tr :class="{
-                        current: strategyCurrentGateName() === g.id,
-                        inactive: g.inactive,
-                      }">
-                        <td>
-                          <span x-text="g.label"></span>
-                          <button type="button" class="strategy-gate-info" x-show="g.tip" x-cloak
-                            :title="g.tip" :aria-label="'About ' + g.label + ' gate: ' + g.tip">i</button>
-                          <span class="muted" x-show="strategyCurrentGateName() === g.id"> · current</span>
-                          <span class="muted strategy-gate-idle" x-show="g.inactive" x-cloak> · emergency_revoke only</span>
-                        </td>
-                        <td>
-                          <span class="gate-mark" :class="g.policy === 'auto' ? 'auto' : 'manual'" x-text="g.policy"></span>
-                        </td>
-                      </tr>
-                    </template>
-                  </tbody>
-                </table>
-                <div class="strategy-edit" x-show="canOps" x-cloak>
-                  <p class="muted">Set a durable operator override (preset / auto-advance / intervals). Full gates and timing stay in TOML.</p>
-                  <form @submit.prevent="strategySave()">
-                    <label class="field">
-                      <span>Preset</span>
-                      <select x-model="strategyPreset">
-                        <option value="">Keep configured / leave unset</option>
-                        <template x-for="p in strategyPresets" :key="p">
-                          <option :value="p" :title="strategyPresetBlurb(p)" x-text="p"></option>
-                        </template>
-                      </select>
-                    </label>
-                    <label class="field">
-                      <span>Auto-advance</span>
-                      <select x-model="strategyAuto">
-                        <option value="">Leave unchanged</option>
-                        <option value="true">on</option>
-                        <option value="false">off</option>
-                      </select>
-                    </label>
-                    <label class="field">
-                      <span>ZSK interval (secs)</span>
-                      <input type="number" min="0" step="1" x-model.number="strategyZsk" placeholder="blank = unchanged" />
-                    </label>
-                    <label class="field">
-                      <span>KSK interval (secs)</span>
-                      <input type="number" min="0" step="1" x-model.number="strategyKsk" placeholder="blank = unchanged" />
-                    </label>
-                    <label class="field strategy-reason">
-                      <span>Reason (required)</span>
-                      <input type="text" x-model="strategyReason" placeholder="Why change the strategy?" autocomplete="off" required />
-                    </label>
-                    <button type="submit" class="primary"
-                      :disabled="!!busyKey || !strategyReason.trim()" :class="btnClass('roll:strategy')"
-                      x-text="isBusy('roll:strategy') ? 'Working…' : 'Save override'"></button>
-                    <button type="button" x-show="strategyView.overridden"
-                      :disabled="!!busyKey" :class="btnClass('roll:strategy-clear')"
-                      @click="strategyClear()"
-                      x-text="isBusy('roll:strategy-clear') ? 'Working…' : 'Clear override'"></button>
-                  </form>
-                </div>
-              </div>
+              </details>
 
-              <div class="roll-idle" x-show="canOps && rollCanStart()" x-cloak>
+              <div class="roll-idle" data-testid="roll-idle" x-show="canOps && rollCanStart()" x-cloak>
                 <p x-show="!rollStatus.roll" class="muted">No rollover in progress for this zone.</p>
                 <p x-show="rollStatus.roll && rollPhaseTerminal()" class="muted">
-                  Last roll is <strong x-text="rollStatus.roll.phase"></strong>. Start another when ready — prior rolls stay in history below.
+                  Last roll is <strong x-text="phaseLabel(rollStatus.roll.phase)"></strong>. Start another when ready — prior rolls stay in history below.
                 </p>
                 <form @submit.prevent="rollStart()">
                   <label class="field">
                     <span>Method</span>
-                    <select x-model="rollMethod">
+                    <select data-testid="roll-method" x-model="rollMethod">
                       <option value="" disabled>Select method…</option>
                       <template x-for="m in rollMethods" :key="m">
-                        <option :value="m" x-text="m"></option>
+                        <option :value="m" x-text="methodLabel(m)"></option>
                       </template>
                     </select>
                   </label>
@@ -524,167 +647,189 @@
                     <input type="checkbox" x-model="rollAlgorithmCsk" />
                     Force CSK (ignore split KSK+ZSK)
                   </label>
-                  <button type="submit" :disabled="!!busyKey || !rollMethod || (rollMethod === 'algorithm' && !String(rollAlgorithm || '').trim())" :class="btnClass('roll:start')"
+                  <button type="submit" data-testid="roll-start" :disabled="!!busyKey || !rollMethod || (rollMethod === 'algorithm' && !String(rollAlgorithm || '').trim())" :class="btnClass('roll:start')"
                     x-text="isBusy('roll:start') ? 'Working…' : (rollStatus.roll ? 'Start next rollover' : 'Start rollover')"></button>
                 </form>
               </div>
 
-              <ol class="roll-timeline" aria-label="Rollover timeline">
+              <ol class="roll-timeline" data-testid="roll-timeline" aria-label="Rollover timeline">
                 <template x-for="step in (rollStatus.roll?.timeline || [])" :key="step.phase">
-                  <li :class="'tl-' + step.status">
+                  <li :class="'tl-' + step.status + (step.status === 'current' ? '' : ' tl-compact')"
+                    data-testid="roll-step" :data-phase="step.phase" :data-status="step.status">
                     <div class="tl-marker" aria-hidden="true"></div>
                     <div class="tl-body">
                       <div class="tl-title">
-                        <strong x-text="step.phase"></strong>
+                        <strong class="tip" tabindex="0" :data-tip="step.phase" x-text="phaseLabel(step.phase)"></strong>
                         <span class="tl-badge" x-text="step.status"></span>
                       </div>
-                      <p class="muted" x-text="step.description"></p>
-                      <ul class="tl-actions" x-show="(step.actions || []).length">
-                        <template x-for="(a, ai) in (step.actions || [])" :key="ai">
-                          <li x-text="a"></li>
-                        </template>
-                      </ul>
-                      <div class="tl-ds" x-show="(step.ds_add || []).length" x-cloak>
-                        <div class="tl-ds-label">Parent DS to add</div>
-                        <template x-for="(line, di) in (step.ds_add || [])" :key="'add'+di">
-                          <code class="tl-ds-line" x-text="line"></code>
-                        </template>
-                      </div>
-                      <div class="tl-ds tl-ds-remove" x-show="(step.ds_remove || []).length" x-cloak>
-                        <div class="tl-ds-label">Parent DS to remove</div>
-                        <template x-for="(line, di) in (step.ds_remove || [])" :key="'rm'+di">
-                          <code class="tl-ds-line" x-text="line"></code>
-                        </template>
-                      </div>
-                      <p class="tl-times muted" x-show="step.status === 'done'">
+
+                      <template x-if="step.status === 'current'">
+                        <div>
+                          <p class="muted" x-text="step.description"></p>
+                          <ul class="tl-actions" x-show="(step.actions || []).length">
+                            <template x-for="(a, ai) in (step.actions || [])" :key="ai">
+                              <li x-text="a"></li>
+                            </template>
+                          </ul>
+                          <div class="tl-ds" x-show="(step.ds_add || []).length" x-cloak>
+                            <div class="tl-ds-label">Parent DS to add</div>
+                            <template x-for="(line, di) in (step.ds_add || [])" :key="'add'+di">
+                              <div class="ds-row">
+                                <code class="tl-ds-line tip" tabindex="0" :data-tip="line" x-text="truncDs(line)"></code>
+                                <button type="button" @click="copyText(line)">Copy</button>
+                              </div>
+                            </template>
+                          </div>
+                          <div class="tl-ds tl-ds-remove" x-show="(step.ds_remove || []).length" x-cloak>
+                            <div class="tl-ds-label">Parent DS to remove</div>
+                            <template x-for="(line, di) in (step.ds_remove || [])" :key="'rm'+di">
+                              <div class="ds-row">
+                                <code class="tl-ds-line tip" tabindex="0" :data-tip="line" x-text="truncDs(line)"></code>
+                                <button type="button" @click="copyText(line)">Copy</button>
+                              </div>
+                            </template>
+                          </div>
+                          <p class="tl-times">
+                            <span x-text="'In progress since ' + fmtTs(step.started_at)"></span>
+                            <span class="muted" x-show="!rollWaitExplain() && step.eligible_at"
+                              x-text="' · Next action ' + fmtRelative(step.eligible_at)"></span>
+                            <span class="muted" x-show="rollStatus.roll?.resign_percent != null && rollStatus.roll.resign_percent < 100"
+                              x-text="' · Resign ' + rollStatus.roll.resign_percent + '%'"></span>
+                          </p>
+
+                          <!-- Always-visible wait card; formula/terms collapse so timer vs parent/resign waits look the same -->
+                          <div class="tl-wait-why" x-show="rollWaitExplain()" x-cloak data-testid="roll-wait-why">
+                            <div class="tl-wait-head">
+                              <div class="tl-ds-label">Why this wait</div>
+                              <span class="tl-wait-kind muted" x-show="rollWaitExplain().kind"
+                                x-text="rollWaitExplain().kind"></span>
+                            </div>
+                            <p class="tl-wait-title" x-text="rollWaitExplain().title"></p>
+                            <p class="tl-wait-why-body" x-text="rollWaitExplain().why"></p>
+                            <p class="tl-wait-remaining"
+                              x-show="rollWaitExplain().remaining_secs != null"
+                              x-text="rollWaitRemainingLabel()"></p>
+                            <details class="wait-fold" x-show="rollWaitExplain().formula || (rollWaitExplain().terms || []).length" x-cloak>
+                              <summary>Timing breakdown</summary>
+                              <p class="tl-wait-formula" x-show="rollWaitExplain().formula"
+                                x-text="rollWaitExplain().formula"></p>
+                              <ul class="tl-wait-terms" x-show="(rollWaitExplain().terms || []).length">
+                                <template x-for="t in (rollWaitExplain().terms || [])" :key="t.name">
+                                  <li>
+                                    <code x-text="t.name"></code>
+                                    <strong x-text="fmtDuration(t.seconds)"></strong>
+                                    <span class="muted" x-text="' — ' + t.note"></span>
+                                  </li>
+                                </template>
+                              </ul>
+                            </details>
+                          </div>
+
+                          <div class="tl-evidence" x-show="rollWaitingOnParent()" x-cloak
+                            :class="rollEvidencePanelClass()">
+                            <div class="tl-ds-label" x-text="rollParentEvidenceLabel()"></div>
+                            <p class="tl-evidence-status" x-text="rollEvidenceStatusText()"></p>
+                            <ul class="tl-evidence-details" x-show="rollEvidence()?.details?.length">
+                              <template x-for="line in (rollEvidence()?.details || [])" :key="line">
+                                <li x-text="line"></li>
+                              </template>
+                            </ul>
+                            <p class="muted tl-evidence-meta" x-show="rollEvidence()?.checked_at"
+                              x-text="'Last probed ' + fmtTs(rollEvidence().checked_at)"></p>
+                            <button type="button" x-show="canOps && rollEvidence()"
+                              :disabled="!!busyKey" :class="btnClass('roll:refresh-ds')"
+                              @click="rollRefreshDs()"
+                              x-text="isBusy('roll:refresh-ds') ? 'Checking…' : 'Refresh DS check'"></button>
+                          </div>
+
+                          <div class="tl-evidence" x-show="rollShowDnskeyEvidence()" x-cloak
+                            :class="rollDnskeyEvidencePanelClass()">
+                            <div class="tl-ds-label">DNSKEY publish check</div>
+                            <p class="tl-evidence-status" x-text="rollDnskeyEvidenceStatusText()"></p>
+                            <ul class="tl-evidence-details" x-show="rollDnskeyEvidence()?.details?.length">
+                              <template x-for="line in (rollDnskeyEvidence()?.details || [])" :key="line">
+                                <li x-text="line"></li>
+                              </template>
+                            </ul>
+                            <p class="muted tl-evidence-meta" x-show="rollDnskeyEvidence()?.checked_at"
+                              x-text="'Last probed ' + fmtTs(rollDnskeyEvidence().checked_at)"></p>
+                            <button type="button" x-show="canOps && rollDnskeyEvidence()"
+                              :disabled="!!busyKey" :class="btnClass('roll:refresh-dnskey')"
+                              @click="rollRefreshDnskey()"
+                              x-text="isBusy('roll:refresh-dnskey') ? 'Checking…' : 'Refresh DNSKEY check'"></button>
+                          </div>
+
+                          <div class="tl-controls" data-testid="roll-controls" x-show="canOps && rollStatus.roll && !rollPhaseTerminal()" x-cloak>
+                            <button type="button" class="primary" data-testid="roll-approve" x-show="rollNeedsApproval()"
+                              :disabled="!!busyKey || rollApproveBlockedByEvidence()" :class="btnClass('roll:approve')"
+                              @click="rollApprove()"
+                              x-text="isBusy('roll:approve') ? 'Working…' : rollApprovalLabel()"></button>
+
+                            <button type="button" class="advance-go" data-testid="roll-advance" x-show="rollShowAdvanceButton()"
+                              :disabled="!!busyKey" :class="btnClass('roll:advance')"
+                              @click="rollAdvance()"
+                              x-text="isBusy('roll:advance') ? 'Working…' : (strategyCurrentGateName() ? ('Click to Advance (' + gateLabel(strategyCurrentGateName()) + ')') : 'Click to Advance')"></button>
+
+                            <p class="muted tl-auto-hint" x-show="rollShowAutoAdvanceHint()" x-cloak>
+                              Strategy will auto-advance this step
+                              <span x-show="strategyCurrentGateName()" x-text="' (' + gateLabel(strategyCurrentGateName()) + ')'"></span>
+                              — no click needed.
+                            </p>
+                            <p class="muted tl-auto-hint" x-show="!rollNeedsApproval() && !rollCanAdvance() && !rollNeedsManualAdvance()" x-cloak>
+                              Waiting for auto-advance
+                              <span x-show="strategyCurrentGateName()" x-text="' (' + gateLabel(strategyCurrentGateName()) + ')'"></span>:
+                              <span x-text="rollAdvanceBlockedReason()"></span>
+                            </p>
+
+                            <details class="tl-advanced">
+                              <summary>Advanced…</summary>
+                              <div class="jfdi-panel" x-show="rollShowJfdiPanel()">
+                                <p class="jfdi-warn">
+                                  <strong>WARNING:</strong>
+                                  <span x-text="rollAdvanceBlockedReason()"></span>
+                                </p>
+                                <p class="muted" x-show="rollNeedsApproval()">Parent ack is the normal path above. Or force past this gate:</p>
+                                <p class="muted" x-show="!rollNeedsApproval()">Force the next phase anyway (logged as JFDI). Type a reason:</p>
+                                <form class="jfdi-form" @submit.prevent="rollJfdi()">
+                                  <input x-model="jfdiReason" placeholder="Why force this advance?" autocomplete="off" />
+                                  <button type="submit" class="warn-block"
+                                    :disabled="!!busyKey || !jfdiReason.trim()" :class="btnClass('roll:jfdi')"
+                                    x-text="isBusy('roll:jfdi') ? 'Working…' : 'Force advance (JFDI)'"></button>
+                                </form>
+                              </div>
+
+                              <button type="button" class="warn-block" data-testid="roll-rollback" x-show="rollCanRollback()"
+                                :disabled="!!busyKey" :class="btnClass('roll:rollback')"
+                                @click="rollRollback()"
+                                x-text="isBusy('roll:rollback') ? 'Working…' : 'Roll back one step'"></button>
+
+                              <button type="button" class="warn-block tl-abort" data-testid="roll-safe-abort"
+                                :disabled="!!busyKey" :class="btnClass('roll:safe-abort')"
+                                @click="rollSafeAbort()"
+                                x-text="isBusy('roll:safe-abort') ? 'Working…' : 'Safe abort'"></button>
+
+                              <details class="tl-raw-abort">
+                                <summary class="muted">Stop without undoing key/parent state</summary>
+                                <button type="button" class="warn-block tl-abort"
+                                  :disabled="!!busyKey" :class="btnClass('roll:abort')"
+                                  @click="rollAbort()"
+                                  x-text="isBusy('roll:abort') ? 'Working…' : 'Raw abort'"></button>
+                              </details>
+                            </details>
+                          </div>
+                        </div>
+                      </template>
+
+                      <p class="muted" x-show="step.status === 'done'">
                         <span x-show="step.started_at" x-text="'Started ' + fmtTs(step.started_at)"></span>
                         <span x-show="step.ended_at" x-text="' · Finished ' + fmtTs(step.ended_at)"></span>
                         <span x-show="!step.started_at && !step.ended_at">Completed</span>
                       </p>
-                      <p class="tl-times" x-show="step.status === 'current'">
-                        <span x-text="'In progress since ' + fmtTs(step.started_at)"></span>
-                        <span x-show="step.eligible_at" x-text="' · Next action ' + fmtRelative(step.eligible_at)"></span>
-                        <span class="muted" x-show="rollStatus.roll?.resign_percent != null && rollStatus.roll.resign_percent < 100"
-                          x-text="' · Resign ' + rollStatus.roll.resign_percent + '%'"></span>
-                      </p>
-
-                      <!-- Why this wait is as long as it is (RFC 7583 timing breakdown) -->
-                      <div class="tl-wait-why" x-show="step.status === 'current' && rollWaitExplain()" x-cloak>
-                        <div class="tl-ds-label">Why this wait</div>
-                        <p class="tl-wait-title" x-text="rollWaitExplain().title"></p>
-                        <p class="tl-wait-why-body" x-text="rollWaitExplain().why"></p>
-                        <p class="tl-wait-formula" x-show="rollWaitExplain().formula"
-                          x-text="rollWaitExplain().formula"></p>
-                        <ul class="tl-wait-terms" x-show="(rollWaitExplain().terms || []).length">
-                          <template x-for="t in (rollWaitExplain().terms || [])" :key="t.name">
-                            <li>
-                              <code x-text="t.name"></code>
-                              <strong x-text="fmtDuration(t.seconds)"></strong>
-                              <span class="muted" x-text="' — ' + t.note"></span>
-                            </li>
-                          </template>
-                        </ul>
-                        <p class="muted tl-wait-remaining"
-                          x-show="rollWaitExplain().remaining_secs != null && rollWaitExplain().remaining_secs > 0"
-                          x-text="'Remaining ' + fmtDuration(rollWaitExplain().remaining_secs)
-                            + (rollWaitExplain().eligible_at ? (' · clears ' + fmtTs(rollWaitExplain().eligible_at)) : '')"></p>
-                      </div>
-                      <p class="tl-times muted" x-show="step.status === 'upcoming'">
+                      <p class="muted" x-show="step.status === 'upcoming'">
                         <span x-show="step.estimated_at" x-text="'Estimated ~' + fmtTs(step.estimated_at)"></span>
-                        <span x-show="step.estimated"> (estimate)</span>
+                        <span x-show="!step.estimated_at && step.estimated">Estimate</span>
+                        <span x-show="!step.estimated_at && !step.estimated" x-text="step.description"></span>
                       </p>
-
-                      <!-- Live parent-DS / DNSKEY probes (visible on current step; not ops-only) -->
-                      <div class="tl-evidence" x-show="step.status === 'current' && rollWaitingOnParent()" x-cloak
-                        :class="rollEvidencePanelClass()">
-                        <div class="tl-ds-label" x-text="rollParentEvidenceLabel()"></div>
-                        <p class="tl-evidence-status" x-text="rollEvidenceStatusText()"></p>
-                        <ul class="tl-evidence-details" x-show="rollEvidence()?.details?.length">
-                          <template x-for="line in (rollEvidence()?.details || [])" :key="line">
-                            <li x-text="line"></li>
-                          </template>
-                        </ul>
-                        <p class="muted tl-evidence-meta" x-show="rollEvidence()?.checked_at"
-                          x-text="'Last probed ' + fmtTs(rollEvidence().checked_at)"></p>
-                        <button type="button" x-show="canOps && rollEvidence()"
-                          :disabled="!!busyKey" :class="btnClass('roll:refresh-ds')"
-                          @click="rollRefreshDs()"
-                          x-text="isBusy('roll:refresh-ds') ? 'Checking…' : 'Refresh DS check'"></button>
-                      </div>
-
-                      <div class="tl-evidence" x-show="step.status === 'current' && rollShowDnskeyEvidence()" x-cloak
-                        :class="rollDnskeyEvidencePanelClass()">
-                        <div class="tl-ds-label">DNSKEY publish check</div>
-                        <p class="tl-evidence-status" x-text="rollDnskeyEvidenceStatusText()"></p>
-                        <ul class="tl-evidence-details" x-show="rollDnskeyEvidence()?.details?.length">
-                          <template x-for="line in (rollDnskeyEvidence()?.details || [])" :key="line">
-                            <li x-text="line"></li>
-                          </template>
-                        </ul>
-                        <p class="muted tl-evidence-meta" x-show="rollDnskeyEvidence()?.checked_at"
-                          x-text="'Last probed ' + fmtTs(rollDnskeyEvidence().checked_at)"></p>
-                        <button type="button" x-show="canOps && rollDnskeyEvidence()"
-                          :disabled="!!busyKey" :class="btnClass('roll:refresh-dnskey')"
-                          @click="rollRefreshDnskey()"
-                          x-text="isBusy('roll:refresh-dnskey') ? 'Checking…' : 'Refresh DNSKEY check'"></button>
-                      </div>
-
-                      <!-- Current-step controls: Approve / Advance / JFDI -->
-                      <div class="tl-controls" x-show="canOps && step.status === 'current' && rollStatus.roll && !rollPhaseTerminal()" x-cloak>
-                        <button type="button" class="primary" x-show="rollNeedsApproval()"
-                          :disabled="!!busyKey || rollApproveBlockedByEvidence()" :class="btnClass('roll:approve')"
-                          @click="rollApprove()"
-                          x-text="isBusy('roll:approve') ? 'Working…' : rollApprovalLabel()"></button>
-
-                        <button type="button" class="advance-go" x-show="rollShowAdvanceButton()"
-                          :disabled="!!busyKey" :class="btnClass('roll:advance')"
-                          @click="rollAdvance()"
-                          x-text="isBusy('roll:advance') ? 'Working…' : (strategyCurrentGateName() ? ('Click to Advance (' + strategyCurrentGateName() + ')') : 'Click to Advance')"></button>
-
-                        <p class="muted tl-auto-hint" x-show="rollShowAutoAdvanceHint()" x-cloak>
-                          Strategy will auto-advance this step
-                          <span x-show="strategyCurrentGateName()" x-text="' (' + strategyCurrentGateName() + ')'"></span>
-                          — no click needed.
-                        </p>
-                        <p class="muted tl-auto-hint" x-show="!rollNeedsApproval() && !rollCanAdvance() && !rollNeedsManualAdvance()" x-cloak>
-                          Waiting for auto-advance
-                          <span x-show="strategyCurrentGateName()" x-text="' (' + strategyCurrentGateName() + ')'"></span>:
-                          <span x-text="rollAdvanceBlockedReason()"></span>
-                        </p>
-
-                        <div class="jfdi-panel" x-show="rollShowJfdiPanel()">
-                          <p class="jfdi-warn">
-                            <strong>WARNING:</strong>
-                            <span x-text="rollAdvanceBlockedReason()"></span>
-                          </p>
-                          <p class="muted" x-show="rollNeedsApproval()">Parent ack is the normal path above. Or force past this gate:</p>
-                          <p class="muted" x-show="!rollNeedsApproval()">Force the next phase anyway (logged as JFDI). Type a reason:</p>
-                          <form class="jfdi-form" @submit.prevent="rollJfdi()">
-                            <input x-model="jfdiReason" placeholder="Why force this advance?" autocomplete="off" />
-                            <button type="submit" class="warn-block"
-                              :disabled="!!busyKey || !jfdiReason.trim()" :class="btnClass('roll:jfdi')"
-                              x-text="isBusy('roll:jfdi') ? 'Working…' : 'JFDI advance'"></button>
-                          </form>
-                        </div>
-
-                        <button type="button" class="warn-block" x-show="rollCanRollback()"
-                          :disabled="!!busyKey" :class="btnClass('roll:rollback')"
-                          @click="rollRollback()"
-                          x-text="isBusy('roll:rollback') ? 'Working…' : 'Roll back one step'"></button>
-
-                        <button type="button" class="warn-block tl-abort"
-                          :disabled="!!busyKey" :class="btnClass('roll:safe-abort')"
-                          @click="rollSafeAbort()"
-                          x-text="isBusy('roll:safe-abort') ? 'Working…' : 'Safe abort'"></button>
-
-                        <details class="tl-raw-abort">
-                          <summary class="muted">Stop without undoing key/parent state</summary>
-                          <button type="button" class="warn-block tl-abort"
-                            :disabled="!!busyKey" :class="btnClass('roll:abort')"
-                            @click="rollAbort()"
-                            x-text="isBusy('roll:abort') ? 'Working…' : 'Raw abort'"></button>
-                        </details>
-                      </div>
                     </div>
                   </li>
                 </template>
@@ -704,18 +849,18 @@
                 <template x-for="(past, pi) in (rollStatus.history || [])" :key="past.id || pi">
                   <details class="roll-history-item">
                     <summary>
-                      <strong x-text="past.method"></strong>
-                      <span class="muted" x-text="' · ' + past.phase"></span>
+                      <strong class="tip" tabindex="0" :data-tip="past.method" x-text="methodLabel(past.method)"></strong>
+                      <span class="muted tip" tabindex="0" :data-tip="past.phase" x-text="' · ' + phaseLabel(past.phase)"></span>
                       <span class="muted" x-text="' · old ' + ((past.old_key_tags || []).join(', ') || '—') + ' → new ' + ((past.new_key_tags || []).join(', ') || '—')"></span>
                       <span class="muted" x-text="' · ' + fmtTs(past.created_at)"></span>
                     </summary>
                     <ol class="roll-timeline roll-timeline-past" aria-label="Past rollover timeline">
                       <template x-for="step in (past.timeline || [])" :key="past.id + '-' + step.phase">
-                        <li :class="'tl-' + step.status">
+                        <li :class="'tl-' + step.status + ' tl-compact'">
                           <div class="tl-marker" aria-hidden="true"></div>
                           <div class="tl-body">
                             <div class="tl-title">
-                              <strong x-text="step.phase"></strong>
+                              <strong class="tip" tabindex="0" :data-tip="step.phase" x-text="phaseLabel(step.phase)"></strong>
                               <span class="tl-badge" x-text="step.status"></span>
                             </div>
                             <p class="muted" x-text="step.description"></p>
@@ -730,21 +875,32 @@
           </template>
         </section>
 
-        <section x-show="view==='reviews'" class="panel">
+        <section x-show="view==='reviews'" class="panel" data-testid="view-reviews">
           <h1>Reviews</h1>
-          <p class="muted">Signed publishes held by <code>review.mode = "hold"</code>. Approve publishes once with the gate bypassed (re-signed from current state); reject discards the candidate.</p>
-          <button type="button" @click="loadReviews()">Refresh</button>
+          <p class="muted">
+            Signed publishes waiting for a human decision.
+            <span class="tip" tabindex="0" data-tip="Configured with review.mode = hold. Approve publishes once with the gate bypassed (re-signed from current state); reject discards the candidate.">What is this?</span>
+          </p>
+          <button type="button" data-testid="reviews-refresh" @click="loadReviews()">Refresh</button>
           <table>
-            <thead><tr><th>Zone</th><th>Serial</th><th>Held</th><th>Dump</th><th></th></tr></thead>
+            <thead>
+              <tr>
+                <th>Zone</th>
+                <th>Serial</th>
+                <th>Held</th>
+                <th><span class="tip col-tip" tabindex="0" data-tip="On-disk dump of the held signed candidate">Dump</span></th>
+                <th></th>
+              </tr>
+            </thead>
             <tbody>
               <template x-for="r in reviews" :key="r.id">
                 <tr>
                   <td x-text="r.zone"></td>
                   <td x-text="r.serial"></td>
                   <td x-text="fmtTs(r.created_at)"></td>
-                  <td><code class="path" x-text="r.path"></code></td>
+                  <td><code class="path tip" tabindex="0" :data-tip="r.path" x-text="basename(r.path)"></code></td>
                   <td class="actions" x-show="canOps">
-                    <button type="button" :disabled="!!busyKey" :class="btnClass('review:approve:' + r.id)"
+                    <button type="button" class="primary" :disabled="!!busyKey" :class="btnClass('review:approve:' + r.id)"
                       @click="reviewDecide(r, 'approve')"
                       x-text="isBusy('review:approve:' + r.id) ? 'Working…' : 'Approve'"></button>
                     <button type="button" class="warn-block" :disabled="!!busyKey" :class="btnClass('review:reject:' + r.id)"
@@ -755,72 +911,82 @@
               </template>
             </tbody>
           </table>
-          <p class="muted" x-show="!reviews.length">No held reviews.</p>
+          <p class="muted" data-testid="reviews-empty" x-show="!reviews.length">No held reviews.</p>
         </section>
 
-        <section x-show="view==='apikeys'" class="panel">
-          <h1>API keys</h1>
-          <form @submit.prevent="mintKey()" x-show="canOps || privileges.includes('read')">
-            <input x-model="newKeyName" placeholder="name" required />
-            <label><input type="checkbox" x-model="newKeyRead" /> read</label>
-            <label><input type="checkbox" x-model="newKeyOps" /> operator</label>
-            <button type="submit" :disabled="!!busyKey" :class="btnClass('apikey:mint')"
-              x-text="isBusy('apikey:mint') ? 'Working…' : 'Mint'"></button>
-          </form>
-          <p x-show="mintedSecret" class="secret">
-            Copy now: <code x-text="mintedSecret"></code>
-            <button type="button" @click="copySecret()">Copy</button>
-          </p>
-          <table>
-            <thead><tr><th>Name</th><th>Prefix</th><th>Privs</th><th></th></tr></thead>
-            <tbody>
-              <template x-for="k in apiKeys" :key="k.id">
-                <tr>
-                  <td x-text="k.name"></td>
-                  <td x-text="k.key_prefix"></td>
-                  <td x-text="(k.privileges||[]).join(', ')"></td>
-                  <td>
-                    <button type="button" x-show="!k.revoked_at"
-                      :disabled="!!busyKey"
-                      :class="btnClass('apikey:revoke:' + k.id)"
-                      @click="revokeKey(k.id)"
-                      x-text="isBusy('apikey:revoke:' + k.id) ? 'Working…' : 'Revoke'"></button>
-                    <span x-show="k.revoked_at">revoked</span>
-                  </td>
-                </tr>
-              </template>
-            </tbody>
-          </table>
-        </section>
+        <section x-show="view==='settings'" class="panel" data-testid="view-settings">
+          <h1>Settings</h1>
 
-        <section x-show="view==='daemon'" class="panel">
-          <h1>Daemon</h1>
-          <p class="muted">Operator controls for config reload and logging.</p>
-          <div class="actions daemon-controls" x-show="canOps">
-            <button type="button"
-              :disabled="!!busyKey"
-              :class="btnClass('daemon:reload')"
-              @click="daemonReload()"
-              x-text="isBusy('daemon:reload') ? 'Working…' : 'Soft reload'"></button>
-            <label class="field">
-              <span>Log level</span>
-              <select
+          <div class="settings-section" data-testid="view-daemon">
+            <h2>Daemon</h2>
+            <p class="muted">Operator controls for config reload and logging.</p>
+            <div class="actions daemon-controls" data-testid="daemon-controls" x-show="canOps">
+              <button type="button"
                 :disabled="!!busyKey"
-                :class="btnClass('daemon:log')"
-                x-model="logLevel"
-                @change="setLevel($event.target.value)"
-              >
-                <option value="error">ERROR</option>
-                <option value="warn">WARN</option>
-                <option value="info">INFO</option>
-                <option value="debug">DEBUG</option>
-              </select>
-            </label>
+                :class="btnClass('daemon:reload')"
+                @click="daemonReload()"
+                x-text="isBusy('daemon:reload') ? 'Working…' : 'Soft reload'"></button>
+              <label class="field">
+                <span>Log level</span>
+                <select
+                  :disabled="!!busyKey"
+                  :class="btnClass('daemon:log')"
+                  x-model="logLevel"
+                  @change="setLevel($event.target.value)"
+                >
+                  <option value="error">ERROR</option>
+                  <option value="warn">WARN</option>
+                  <option value="info">INFO</option>
+                  <option value="debug">DEBUG</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-section" data-testid="view-apikeys" x-show="features.api_keys" x-cloak>
+            <h2>API keys</h2>
+            <form @submit.prevent="mintKey()" x-show="canOps || privileges.includes('read')">
+              <input x-model="newKeyName" placeholder="name" required />
+              <label><input type="checkbox" x-model="newKeyRead" /> read</label>
+              <label><input type="checkbox" x-model="newKeyOps" /> operator</label>
+              <button type="submit" :disabled="!!busyKey" :class="btnClass('apikey:mint')"
+                x-text="isBusy('apikey:mint') ? 'Working…' : 'Mint'"></button>
+            </form>
+            <p x-show="mintedSecret" class="secret">
+              Copy now: <code x-text="mintedSecret"></code>
+              <button type="button" @click="copySecret()">Copy</button>
+            </p>
+            <table>
+              <thead><tr><th>Name</th><th>Prefix</th><th>Privileges</th><th></th></tr></thead>
+              <tbody>
+                <template x-for="k in apiKeys" :key="k.id">
+                  <tr>
+                    <td x-text="k.name"></td>
+                    <td x-text="k.key_prefix"></td>
+                    <td x-text="(k.privileges||[]).join(', ')"></td>
+                    <td>
+                      <button type="button" x-show="!k.revoked_at"
+                        :disabled="!!busyKey"
+                        :class="btnClass('apikey:revoke:' + k.id)"
+                        @click="revokeKey(k.id)"
+                        x-text="isBusy('apikey:revoke:' + k.id) ? 'Working…' : 'Revoke'"></button>
+                      <span x-show="k.revoked_at">revoked</span>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
           </div>
         </section>
       </main>
     </template>
   </div>
-  <script src="/assets/app.js"></script>
+  <script>
+    // Sync load so `app()` exists before deferred Alpine boots.
+    (function () {
+      var m = location.pathname.match(/^(\/dual[01])(?=\/|$)/);
+      document.write('<script src="' + (m ? m[1] : '') + '/assets/app.js"><\/script>');
+    })();
+  </script>
 </body>
 </html>

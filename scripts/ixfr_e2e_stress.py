@@ -51,9 +51,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / "demo"
-ZONE = "ixfrstress.example."
-ZONE_BARE = "ixfrstress.example"
-TSIG_NAME = "xfer.example.com."
+# Defaults match the demo lab (demo/config/signer/inline.toml, demo/scripts/lib.sh).
+DEFAULT_ZONE = "ixfrstress."
+DEFAULT_TSIG_NAME = "xfer.lab."
+ZONE = DEFAULT_ZONE
+ZONE_BARE = DEFAULT_ZONE.rstrip(".")
+TSIG_NAME = DEFAULT_TSIG_NAME
 
 
 @dataclass
@@ -498,16 +501,21 @@ def drain_inflight(state: RunState, timeout: float) -> None:
 
 
 def exit_status(*, broke: bool, samples: int, allow_break: bool) -> int:
-    """Release-gate exit code: break fails unless explicitly waived."""
+    """Release-gate exit code: break fails unless explicitly waived.
+
+    Zero samples is always a failure (no evidence collected).
+    """
+    if samples == 0:
+        return 1
     if not broke:
         return 0
-    if allow_break and samples > 0:
+    if allow_break:
         return 0
     return 1
 
 
 def _self_test() -> int:
-    assert exit_status(broke=False, samples=0, allow_break=False) == 0
+    assert exit_status(broke=False, samples=0, allow_break=False) == 1
     assert exit_status(broke=False, samples=10, allow_break=False) == 0
     assert exit_status(broke=True, samples=0, allow_break=False) == 1
     assert exit_status(broke=True, samples=5, allow_break=False) == 1
@@ -557,6 +565,16 @@ def main() -> int:
         ),
     )
     p.add_argument(
+        "--zone",
+        default=os.environ.get("IXFR_ZONE", DEFAULT_ZONE),
+        help=f"Zone apex (default: {DEFAULT_ZONE}; env IXFR_ZONE)",
+    )
+    p.add_argument(
+        "--tsig-name",
+        default=os.environ.get("IXFR_TSIG_NAME", DEFAULT_TSIG_NAME),
+        help=f"TSIG key name (default: {DEFAULT_TSIG_NAME}; env IXFR_TSIG_NAME)",
+    )
+    p.add_argument(
         "--self-test",
         action="store_true",
         help="Run exit-status assertions and exit (no demo stack needed)",
@@ -565,6 +583,11 @@ def main() -> int:
 
     if args.self_test:
         return _self_test()
+
+    global ZONE, ZONE_BARE, TSIG_NAME
+    ZONE = args.zone if args.zone.endswith(".") else f"{args.zone}."
+    ZONE_BARE = ZONE.rstrip(".")
+    TSIG_NAME = args.tsig_name if args.tsig_name.endswith(".") else f"{args.tsig_name}."
 
     allow_break = args.allow_break or os.environ.get("IXFR_ALLOW_BREAK", "") == "1"
 
@@ -700,6 +723,12 @@ def main() -> int:
     print(f"wrote {report_path}", flush=True)
     print(f"wrote {csv_path}", flush=True)
 
+    if not samples:
+        print(
+            "FAIL: zero samples collected (no E2E evidence)",
+            file=sys.stderr,
+        )
+        return rc
     if state.break_info:
         print(
             f"BREAK: {state.break_info.reason}: {state.break_info.detail}",

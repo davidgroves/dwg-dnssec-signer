@@ -85,11 +85,27 @@ impl DsRecord {
 }
 
 pub fn compute_ds(key: &DnssecKey, digest: DigestType) -> Result<DsRecord> {
-    let owner_wire = to_wire_name(&key.name)?;
-    let mut msg = Vec::new();
-    // lowercase owner already in wire
+    compute_ds_from_dnskey_rdata(
+        &key.name,
+        key.key_tag,
+        key.algorithm.number(),
+        &key.dnskey_rdata(),
+        digest,
+    )
+}
+
+/// DS/CDS digest over `owner_wire ‖ DNSKEY RDATA` (RFC 4034 §5.1.4).
+pub fn compute_ds_from_dnskey_rdata(
+    owner: &str,
+    key_tag: u16,
+    algorithm: u8,
+    dnskey_rdata: &[u8],
+    digest: DigestType,
+) -> Result<DsRecord> {
+    let owner_wire = to_wire_name(owner)?;
+    let mut msg = Vec::with_capacity(owner_wire.len() + dnskey_rdata.len());
     msg.extend_from_slice(&owner_wire);
-    msg.extend_from_slice(&key.dnskey_rdata());
+    msg.extend_from_slice(dnskey_rdata);
 
     let dig = match digest {
         DigestType::Sha256 => digest::digest(&SHA256, &msg).as_ref().to_vec(),
@@ -97,12 +113,29 @@ pub fn compute_ds(key: &DnssecKey, digest: DigestType) -> Result<DsRecord> {
     };
 
     Ok(DsRecord {
-        name: key.name.clone(),
-        key_tag: key.key_tag,
-        algorithm: key.algorithm.number(),
+        name: owner.to_string(),
+        key_tag,
+        algorithm,
         digest_type: digest as u8,
         digest: dig,
     })
+}
+
+/// CDS RDATA (`key_tag algorithm digest_type digest`) for a DNSKEY RDATA blob.
+pub fn cds_rdata_from_dnskey(
+    owner: &str,
+    key_tag: u16,
+    algorithm: u8,
+    dnskey_rdata: &[u8],
+    digest: DigestType,
+) -> Result<Vec<u8>> {
+    let ds = compute_ds_from_dnskey_rdata(owner, key_tag, algorithm, dnskey_rdata, digest)?;
+    let mut rdata = Vec::with_capacity(4 + ds.digest.len());
+    rdata.extend_from_slice(&ds.key_tag.to_be_bytes());
+    rdata.push(ds.algorithm);
+    rdata.push(ds.digest_type);
+    rdata.extend_from_slice(&ds.digest);
+    Ok(rdata)
 }
 
 #[cfg(test)]

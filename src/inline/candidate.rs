@@ -103,9 +103,14 @@ fn sweep_keyset_clean(
     resign: &ResignPolicy,
     now: i64,
 ) -> Result<()> {
-    let mut cursor = None;
-    let mut passes = 0u32;
-    loop {
+    // One-shot full-index sweeps (cursor always starts at None). The live
+    // resign path uses a ring cursor with bounded budgets per tick; the
+    // candidate path must run to completion and must not wait for
+    // `cursor.is_none()` — after a non-empty index the ring leaves
+    // `cursor = Some(last)`.
+    const MAX_PASSES: u32 = 64;
+    for pass in 1..=MAX_PASSES {
+        let mut cursor = None;
         let (_diff, stats) = keyset_sweep_shard(
             shadow,
             resign,
@@ -114,24 +119,22 @@ fn sweep_keyset_clean(
             usize::MAX / 4,
             now,
             false,
+            crate::serial::SerialPolicy::Increment,
         )?;
-        if cursor.is_none() {
-            if stats.mismatched > 0 {
-                // Full index walk still saw mismatches that hit resign_limit; retry.
-                passes += 1;
-                if passes > 64 {
-                    bail!(
-                        "candidate still has {} mismatched RRsets after full sweep",
-                        stats.mismatched
-                    );
-                }
-                continue;
-            }
-            break;
+        if stats.mismatched == 0 {
+            return Ok(());
         }
-        passes += 1;
-        if passes > 10_000 {
-            bail!("candidate resign did not converge");
+        if stats.resigned == 0 {
+            bail!(
+                "candidate still has {} mismatched RRsets that could not be resigned",
+                stats.mismatched
+            );
+        }
+        if pass == MAX_PASSES {
+            bail!(
+                "candidate still has {} mismatched RRsets after {MAX_PASSES} full sweeps",
+                stats.mismatched
+            );
         }
     }
     Ok(())
@@ -196,7 +199,11 @@ pub fn build_roll_candidate(
     sweep_keyset_clean(&mut shadow, resign, now)?;
 
     let unsigned = shadow.unsigned_soa_serial();
-    let to_serial = base_serial.wrapping_add(1);
+    let to_serial = crate::serial::next_serial(
+        crate::serial::SerialPolicy::Increment,
+        base_serial,
+        now,
+    );
     if to_serial != base_serial {
         let mut bump = SignedDiff {
             from_serial: base_serial,

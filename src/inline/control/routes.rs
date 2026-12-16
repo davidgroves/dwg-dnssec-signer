@@ -18,11 +18,13 @@ use super::openapi::ApiDoc;
 use super::ops;
 use super::rollover_stream;
 use super::types::{
-    ErrorBody, EventOkResponse, EventsResponse, HealthResponse, KeysMintBody, KeysReloadResponse,
-    LogLevelBody, LogLevelResponse, MetricsSnapshot, NotifyResponse, PublishResponse, RefreshBody,
-    RefreshQueued, ReloadResponse, ResignToggleResponse, ReviewDecisionResponse,
-    ReviewListResponse, RolloverAckBody, RolloverAdvanceBody, RolloverStartBody,
-    RolloverStrategyPutBody, ShutdownBody, ShutdownResponse, StatusResponse, UiConfigResponse,
+    CsyncMutateResponse, CsyncSetBody, CsyncStatusResponse, ErrorBody, EventOkResponse,
+    EventsResponse, HealthResponse, KeysMintBody, KeysReloadResponse, LogLevelBody,
+    LogLevelResponse, MetricsSnapshot, NotifyResponse, PeerDnskeyAddBody, PeerDnskeyListResponse,
+    PeerDnskeyMutateResponse, PublishResponse, RefreshBody, RefreshQueued, ReloadResponse,
+    ResignToggleResponse, ReviewDecisionResponse, ReviewListResponse, RolloverAckBody,
+    RolloverAdvanceBody, RolloverStartBody, RolloverStrategyPutBody, ShutdownBody, ShutdownResponse,
+    SkrImportBody, SkrImportResponse, SkrStatusResponse, StatusResponse, UiConfigResponse,
     UiFeatures, UiUser, ZoneGateResponse, ZoneListResponse, ZoneSummary,
 };
 use super::{ui, ControlState};
@@ -106,6 +108,22 @@ pub fn router(state: ControlState) -> Router {
             get(strategy_get).put(strategy_put).delete(strategy_delete),
         )
         .route("/v1/zones/{apex}/keys", post(keys_mint))
+        .route(
+            "/v1/zones/{apex}/peer-dnskeys",
+            get(peer_dnskeys_list).post(peer_dnskey_add),
+        )
+        .route(
+            "/v1/zones/{apex}/peer-dnskeys/{key_tag}",
+            delete(peer_dnskey_remove),
+        )
+        .route(
+            "/v1/zones/{apex}/csync",
+            get(csync_get).put(csync_set).delete(csync_clear),
+        )
+        .route(
+            "/v1/zones/{apex}/skr",
+            get(skr_status).post(skr_import),
+        )
         .route("/v1/reviews", get(list_reviews))
         .route("/v1/reviews/{id}/approve", post(review_approve))
         .route("/v1/reviews/{id}/reject", post(review_reject))
@@ -192,6 +210,7 @@ pub async fn ui_config(
             key_rollover: true,
             key_mint: true,
             review_hold: true,
+            multi_signer: true,
         },
     })
 }
@@ -1638,6 +1657,261 @@ pub async fn keys_mint(
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::keys_mint_zone(&serve, &apex_c, body)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/peer-dnskeys",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Peer DNSKEYs (RFC 8901 Model 2)", body = PeerDnskeyListResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn peer_dnskeys_list(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::peer_dnskeys_list(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/peer-dnskeys",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = PeerDnskeyAddBody,
+    responses(
+        (status = 200, description = "Peer DNSKEY added and apex synced", body = PeerDnskeyMutateResponse),
+        (status = 400, description = "Invalid key / collision / algorithm", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn peer_dnskey_add(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<Json<PeerDnskeyAddBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::peer_dnskey_add(&serve, &apex_c, body)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/zones/{apex}/peer-dnskeys/{key_tag}",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("apex" = String, Path, description = "Zone apex"),
+        ("key_tag" = u16, Path, description = "Peer DNSKEY key tag")
+    ),
+    responses(
+        (status = 200, description = "Peer DNSKEY removed", body = PeerDnskeyMutateResponse),
+        (status = 400, description = "TOML-owned peer or missing", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn peer_dnskey_remove(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path((apex, key_tag)): Path<(String, u16)>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::peer_dnskey_remove(&serve, &apex_c, key_tag))
+        .await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/csync",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Signer-owned apex CSYNC (RFC 7477)", body = CsyncStatusResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn csync_get(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::csync_get(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/v1/zones/{apex}/csync",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = CsyncSetBody,
+    responses(
+        (status = 200, description = "CSYNC published", body = CsyncMutateResponse),
+        (status = 400, description = "Invalid CSYNC", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn csync_set(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<Json<CsyncSetBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::csync_set(&serve, &apex_c, body)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/zones/{apex}/csync",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "CSYNC cleared", body = CsyncMutateResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn csync_clear(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::csync_clear(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/skr",
+    tag = "offline-ksk",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Offline-KSK SKR status", body = SkrStatusResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn skr_status(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::skr_status(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/skr",
+    tag = "offline-ksk",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = SkrImportBody,
+    responses(
+        (status = 200, description = "SKR imported into key_dir store", body = SkrImportResponse),
+        (status = 400, description = "Bad request", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn skr_import(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    Json(body): Json<crate::inline::control::types::SkrImportBody>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::skr_import(&serve, &apex_c, body)).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&apex, &e),
         Err(_) => internal("join error"),

@@ -18,6 +18,7 @@ RFCs and drafts, and the [RFC Editor](https://www.rfc-editor.org/) for errata.
 | [draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05](https://datatracker.ietf.org/doc/html/draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05) | DNSSEC algorithm **19** (MTL-ML-DSA-44 / `MTLMLDSA44`) |
 | [draft-aklpdw-dnsop-zonemd-incremental-00](https://datatracker.ietf.org/doc/html/draft-aklpdw-dnsop-zonemd-incremental-00) | Experimental ZONEMD **MERKLE3** collation (private-use scheme **240**) |
 | [draft-axu-dnsop-catalog-zone-xfr-properties-02](https://datatracker.ietf.org/doc/html/draft-axu-dnsop-catalog-zone-xfr-properties-02) | Catalog XFR properties (`primaries`, `notify`, `allow-transfer`, …) for the inline daemon |
+| [draft-ietf-dnsop-multi-alg-rules-00](https://datatracker.ietf.org/doc/html/draft-ietf-dnsop-multi-alg-rules-00) | Opt-in selective RRSIG coverage (`--multi-alg-policy multi-alg-rules` / `signing.multi_alg_policy`); see § Multi-algorithm coverage |
 
 Underlying ML-DSA crypto for algs 18/19: [NIST FIPS 204](https://csrc.nist.gov/pubs/fips/204/final).
 
@@ -43,6 +44,39 @@ Underlying ML-DSA crypto for algs 18/19: [NIST FIPS 204](https://csrc.nist.gov/p
 | 19 | MTLMLDSA44 | [draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05](https://datatracker.ietf.org/doc/html/draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05) |
 
 Multi-algorithm signing (several algorithms in one zone) is supported.
+
+### Multi-algorithm coverage
+
+Default signing follows RFC 4035: every published DNSKEY algorithm must
+produce RRSIGs (`--multi-alg-policy all`).
+
+Opt-in **draft-ietf-dnsop-multi-alg-rules** (`multi-alg-rules`) relaxes that
+when the DS/trust-anchor algorithm set (default: published local DNSKEY
+algorithms) contains at least one **UNIVERSAL** algorithm (currently **8** and
+**13**) and no **FORMERLY-UNIVERSAL** algorithm: the signer must emit RRSIGs
+for ≥1 UNIVERSAL algorithm; RRSIGs for other advertised algorithms are
+optional. Verify with `verify --multi-alg-rules` (conflicts with
+`--publication`).
+
+**What this is for**
+
+- Multi-signer / provider transfer where each side signs with its own
+  algorithm while the shared DNSKEY (or DS) set advertises more than one
+  (Model 2 disjoint UNIVERSAL peers; see § Multi-signer DNSSEC)
+- Pre-publishing a DNSKEY for an algorithm that is not yet signing
+- Explicitly limiting RRSIGs with `--rrsig-algorithms` / `signing.rrsig_algorithms`
+  (for example `13` only while a peer’s public key uses another algorithm)
+
+**What this is not**
+
+Publishing a NEVER-UNIVERSAL DNSKEY (e.g. algorithm 18/19) on a single signer
+and never emitting matching RRSIGs does **not** make the zone “PQC-ready.”
+Resolvers need a DS/TA path and RRSIGs. Orphan DNSKEYs are ballast unless a
+peer signs with them or you are mid-rollover toward using them.
+
+CLI: `--multi-alg-policy`, `--rrsig-algorithms`, `--ds-algorithms`.  
+Inline TOML: `signing.multi_alg_policy`, `signing.rrsig_algorithms`,
+`signing.ds_algorithms`. Implementation: [`src/crypto/multi_alg.rs`](src/crypto/multi_alg.rs).
 
 ## Denial of existence
 
@@ -84,6 +118,11 @@ Digest types **1** (SHA-1) and others are not offered for DS/CDS generation.
 | [RFC 8078](https://datatracker.ietf.org/doc/html/rfc8078) | CDS/CDNSKEY-driven parent DS add/remove during KSK/CSK rolls |
 | [RFC 6840](https://datatracker.ietf.org/doc/html/rfc6840) | Algorithm rollover clarifications |
 
+**Opt-in offline (air-gapped) KSK:** own KSR/SKR ceremony (`ksk request` / `sign` /
+`import`); online host holds `Engine: offline` SEP stubs only; offline `sign --skr`
+and inline `[zones.offline_ksk]` splice DNSKEY/CDS/CDNSKEY RRSIGs from the SKR.
+Not BIND/`dnssec-ksr` interop. See [docs/src/guides/offline-ksk.md](docs/src/guides/offline-ksk.md).
+
 ## Master files, names, and RR presentation
 
 | Document | Support |
@@ -112,6 +151,7 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 | [RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936) | AXFR |
 | [RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995) | IXFR |
 | [RFC 1996](https://datatracker.ietf.org/doc/html/rfc1996) | NOTIFY (UDP/TCP; optional TLS on TCP leg) |
+| [RFC 9859](https://datatracker.ietf.org/doc/html/rfc9859) | **DSYNC** (type 66) + generalized **NOTIFY(CDS)** / **NOTIFY(CSYNC)**; child discovery under `_dsync`; parent-agent `--dsync-listen` nudges CDS/CSYNC polls (timing only) |
 | [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) | DNS over TCP (length-prefixed messages) |
 | [RFC 9103](https://datatracker.ietf.org/doc/html/rfc9103) | DNS Zone Transfer over TLS (**XoT**); ALPN as in [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) |
 | [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250) | DNS over QUIC (**DoQ** / **XoQ**); inbound AXFR/IXFR/NOTIFY via `[daemon.quic]` (ALPN `doq`; shares `[daemon.tls]` material) |
@@ -147,6 +187,31 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 | [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) | Unknown-type presentation on output |
 | [RFC 3123](https://datatracker.ietf.org/doc/html/rfc3123) | APL |
 | [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) | DNAME (parsed / signed; occlusion rules in zone scan) |
+
+## Multi-signer DNSSEC (experimental)
+
+| Document | Support |
+|----------|---------|
+| [RFC 8901](https://datatracker.ietf.org/doc/html/rfc8901) | **Model 2** peer: import other providers’ **public ZSKs** into apex DNSKEY and **SEP/KSKs** into CDS/CDNSKEY (`[zones.multi_signer]`, `ctl peer-dnskey-*`, offline `--extra-dnskey` / `--dnskey keep`). Local KSK/CSK signs the merged DNSKEY RRset; peers are never used as data signers. |
+| [RFC 7477](https://datatracker.ietf.org/doc/html/rfc7477) | Signer-owned apex **CSYNC** publish/clear (`ctl csync-set` / `csync-clear`, `PUT/DELETE /v1/zones/{apex}/csync`). Parent-agent `--csync-poll` copies child **NS** (+ in-bailiwick A/AAAA) to the parent via UPDATE. |
+| [RFC 9859](https://datatracker.ietf.org/doc/html/rfc9859) | After CDS/CDNSKEY/CSYNC changes, optional child `[zones.dsync]` sends NOTIFY to discovered (or static) endpoints; parent-agent listens and preempts poll timers. |
+| [RFC 8078](https://datatracker.ietf.org/doc/html/rfc8078) | CDS/CDNSKEY: union CDS with peer SEPs; **delete-all sentinel refused** while peer keys are configured. Parent CDS-poll: `--cds-owned-tags` bootstraps ownership; each poll **refreshes** from the signer’s `owned_sep_key_tags` so KSK rolls stay correct. Removals stay scoped to owned tags; adds still follow full CDS. |
+| [draft-ietf-dnsop-dnssec-automation](https://datatracker.ietf.org/doc/html/draft-ietf-dnsop-dnssec-automation) | Caps 1–4 + CSYNC publish (caps 5–6) for Model 2 peer. Join/leave orchestration and NS merge remain later. |
+
+**Algorithm coupling:** under the default signing policy (`multi-alg-policy=all` /
+RFC 4035), peer DNSKEYs must share an algorithm with a published local key.
+With **`multi-alg-policy=multi-alg-rules`** (and selective rules allowed — DS/TA
+has ≥1 UNIVERSAL and no FORMERLY-UNIVERSAL), peers may use a **different**
+algorithm (typically another UNIVERSAL such as 8 vs 13). Each provider still
+signs only with its own keys; the peer public key is apex/CDS ballast for the
+Model 2 union. Orphan NEVER-UNIVERSAL peer keys without a signing peer remain
+useless for validation. Sketch: `demo/scripts/32-dual-disjoint-alg-sketch.sh`.
+
+Keytags must not collide locally; **do not rely on reserved keytag ranges across
+providers** — track owned SEP tags instead. Empty `owned_key_tags` keeps legacy
+exact-match CDS-poll (unsafe with multi-DS).
+
+Providers do **not** communicate with each other. ZSK (and peer SEP) imports are zone-owner mediated (`ctl peer-dnskey-*` / lab `31-dual-fastroll-watch.sh`). Private keys never leave the owning signer.
 
 ## Explicitly out of scope (unless later requested)
 

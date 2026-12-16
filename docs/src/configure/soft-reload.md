@@ -1,0 +1,19 @@
+# Soft reload
+
+With `--config`, `POST /v1/reload`, `ctl reload`, and **SIGHUP** re-read the
+TOML and soft-apply changes. Parse/load failure leaves running state unchanged.
+CLI-only `serve` (no `--config`) returns **409** for reload.
+
+Soft reload never rebinds listen / control / metrics sockets.
+
+| Class | Examples | Soft reload | How to apply |
+|-------|----------|-------------|--------------|
+| Soft | add/remove static zones, templates, TSIG keys, refresh/notify/DDNS peers, ACLs, resign timers, `signing.serial_policy`, `signing.publish_interval` (same periodic mode), log level | Applied live | — |
+| Daemon restart | `listen`, `control_listen`, `metrics_listen`, `memory_limit`, `max_connections`, `tcp_idle_secs`, `log_format`, OTLP | Skipped (WARN) | Restart `serve` |
+| Zone-disruptive | `data_dir`, denial/NSEC3 params, `key_dir`, `publish_mode`, `rebootstrap` on non-empty store | Skipped (WARN) | Restart; for denial/store rebuild set `rebootstrap = true` (or clear `data_dir`) first |
+
+Skipped settings appear in the reload JSON (`skipped[].class` / `setting` /
+`action`) and as WARNING `daemon.reload_skipped` wide events.
+
+Strategy **overrides** in `state.redb` are kept across soft reload; configured
+TOML strategy is refreshed underneath them.

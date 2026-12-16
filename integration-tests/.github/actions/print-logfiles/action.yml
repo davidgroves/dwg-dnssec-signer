@@ -1,0 +1,27 @@
+name: "Print logfiles"
+description: "Dump systest workdir logs and process state on failure"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  workdir:
+    description: "Work directory containing logs/"
+    required: false
+    default: ${{ github.workspace }}/work
+runs:
+  using: "composite"
+  steps:
+    - name: Dump logs and runtime state
+      run: |
+        WD="${{ inputs.workdir }}"
+        echo ">>> workdir listing" >&2
+        find "$WD" -type f 2>/dev/null | head -200 >&2 || true
+        for f in "$WD"/logs/* "$WD"/*.log; do
+          [[ -f "$f" ]] || continue
+          echo ">>> logfile $f" >&2
+          tail -n 200 "$f" >&2 || true
+        done
+        echo ">>> processes" >&2
+        ps -ef >&2 || true
+        echo ">>> sockets" >&2
+        ss -tulnp >&2 || true

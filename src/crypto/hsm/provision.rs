@@ -61,6 +61,19 @@ pub fn write_engine_key_pair(
     public_key: &[u8],
     engine: &EngineFields,
 ) -> Result<PathBuf> {
+    write_engine_key_pair_spare(out_dir, zone, alg, flags, public_key, engine, false)
+}
+
+/// Like [`write_engine_key_pair`], optionally marking the key as a spare.
+pub fn write_engine_key_pair_spare(
+    out_dir: &Path,
+    zone: &str,
+    alg: Algorithm,
+    flags: u16,
+    public_key: &[u8],
+    engine: &EngineFields,
+    spare: bool,
+) -> Result<PathBuf> {
     if zone.contains(std::path::is_separator) || zone.contains(char::is_whitespace) {
         bail!("invalid zone for key file name");
     }
@@ -126,7 +139,11 @@ pub fn write_engine_key_pair(
     if let Some(s) = &engine.public_id {
         priv_body.push_str(&format!("PublicId: {s}\n"));
     }
-    priv_body.push_str(&format!("Created: {ts}\nPublish: {ts}\nActivate: {ts}\n"));
+    if spare {
+        priv_body.push_str(&format!("Created: {ts}\nSpare: yes\n"));
+    } else {
+        priv_body.push_str(&format!("Created: {ts}\nPublish: {ts}\nActivate: {ts}\n"));
+    }
 
     write_pair(&base, key_body.as_bytes(), priv_body.as_bytes())?;
     Ok(base)

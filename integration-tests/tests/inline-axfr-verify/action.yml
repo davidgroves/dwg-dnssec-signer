@@ -1,0 +1,58 @@
+name: "Inline AXFR + independent verify"
+description: "Serve small zones via inline daemon; AXFR then BIND+ldns verify"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  log-level:
+    required: false
+    default: info
+runs:
+  using: "composite"
+  steps:
+    - name: Inline serve and verify AXFR
+      run: |
+        set -euo pipefail
+        ROOT="${GITHUB_WORKSPACE}"
+        SCRIPTS="$ROOT/scripts"
+        FIX="$ROOT/fixtures/zones/example.zone"
+        export DWG_WORKDIR="$ROOT/work/inline-axfr-verify"
+        mkdir -p "$DWG_WORKDIR"
+        # shellcheck source=/dev/null
+        source "$SCRIPTS/common.sh"
+        require_systest_tools
+        require_cmd dwg-dnssec-signer-inline
+
+        cleanup() { "$SCRIPTS/stop_inline.sh" "$DWG_WORKDIR/inline.pid" || true; }
+        trap cleanup EXIT
+
+        run_one() {
+          local denial="$1" optout="$2"
+          local tag="${denial}${optout:+-optout}"
+          local dir="$DWG_WORKDIR/$tag"
+          mkdir -p "$dir/keys" "$dir/data"
+          "$SCRIPTS/make_zone_keys.sh" example.test. 13 "$dir/keys"
+          local port=$((DWG_INLINE_PORT + ${#tag}))
+          local listen="127.0.0.1:$port"
+          local args=(
+            --zone example.test. --input "$FIX" --key-dir "$dir/keys"
+            --denial "$denial" --listen "$listen" --data-dir "$dir/data"
+            --pidfile "$DWG_WORKDIR/inline.pid" --logfile "$DWG_WORKDIR/logs/inline-$tag.log"
+          )
+          if [[ -n "$optout" ]]; then
+            args+=(--nsec3-opt-out)
+          fi
+          cleanup
+          "$SCRIPTS/start_inline.sh" "${args[@]}"
+          "$SCRIPTS/axfr_dump.sh" "$listen" example.test. "$dir/axfr.zone"
+          "$SCRIPTS/verify_zonefile.sh" example.test. "$dir/axfr.zone" "$dir/keys"
+          cleanup
+        }
+
+        run_one nsec ""
+        run_one nsec3 ""
+        run_one nsec3 optout
+        echo "PASS: inline-axfr-verify"
+    - name: Print log files on failure
+      uses: ./.github/actions/print-logfiles
+      if: failure()

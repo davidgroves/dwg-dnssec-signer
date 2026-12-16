@@ -39,7 +39,19 @@ pub fn generate_key(
     bits: u32,
     out_dir: &Path,
 ) -> Result<PathBuf> {
-    generate_key_format(zone, alg, sep, bits, out_dir, KeyFormat::Bind)
+    generate_key_format(zone, alg, sep, bits, out_dir, KeyFormat::Bind, false)
+}
+
+/// Generate a BIND key pair, optionally as a spare (`Spare: yes`, not published).
+pub fn generate_key_spare(
+    zone: &str,
+    alg: Algorithm,
+    sep: bool,
+    bits: u32,
+    out_dir: &Path,
+    spare: bool,
+) -> Result<PathBuf> {
+    generate_key_format(zone, alg, sep, bits, out_dir, KeyFormat::Bind, spare)
 }
 
 /// Generate a key pair in the requested on-disk format.
@@ -50,6 +62,7 @@ pub fn generate_key_format(
     bits: u32,
     out_dir: &Path,
     format: KeyFormat,
+    spare: bool,
 ) -> Result<PathBuf> {
     if zone.contains(std::path::is_separator) || zone.contains(char::is_whitespace) {
         bail!("invalid zone for key file name");
@@ -107,20 +120,20 @@ pub fn generate_key_format(
             for (k, v) in &generated.bind_fields {
                 priv_body.push_str(&format!("{k}: {v}\n"));
             }
-            priv_body.push_str(&format!("Created: {ts}\nPublish: {ts}\nActivate: {ts}\n"));
+            priv_body.push_str(&timing_footer(&ts, spare));
             write_pair(&base, key_body.as_bytes(), priv_body.as_bytes())?;
         }
         KeyFormat::Pkcs8 => {
             let pem_name = format!("{base_name}.pem");
-            let priv_body = format!(
+            let mut priv_body = format!(
                 "Private-key-format: v1.3\n\
                  Algorithm: {} ({})\n\
                  Engine: pkcs8\n\
-                 Path: {pem_name}\n\
-                 Created: {ts}\nPublish: {ts}\nActivate: {ts}\n",
+                 Path: {pem_name}\n",
                 alg.number(),
                 alg.mnemonic()
             );
+            priv_body.push_str(&timing_footer(&ts, spare));
             let pem = pkcs8::encode_pem(&generated.pkcs8_der);
             write_pkcs8_triple(
                 &base,
@@ -131,6 +144,14 @@ pub fn generate_key_format(
         }
     }
     Ok(base)
+}
+
+fn timing_footer(ts: &str, spare: bool) -> String {
+    if spare {
+        format!("Created: {ts}\nSpare: yes\n")
+    } else {
+        format!("Created: {ts}\nPublish: {ts}\nActivate: {ts}\n")
+    }
 }
 
 struct Generated {
@@ -556,6 +577,7 @@ mod tests {
             0,
             dir.path(),
             KeyFormat::Pkcs8,
+            false,
         )
         .unwrap();
         let pem = with_suffix(&base, ".pem");

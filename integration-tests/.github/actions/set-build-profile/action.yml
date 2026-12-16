@@ -1,0 +1,39 @@
+name: "Set dwg-dnssec-signer build profile"
+description: "Point /usr/local/bin at host-mounted or build-inside cargo profile bins"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  build-profile:
+    description: "debug or release"
+    required: false
+    default: debug
+runs:
+  using: "composite"
+  steps:
+    - name: Symlink profile binaries into PATH
+      run: |
+        BUILD_PROFILE="${{ inputs.build-profile }}"
+        [[ "$BUILD_PROFILE" =~ ^(debug|release)$ ]]
+        mkdir -p /root/cargo-${BUILD_PROFILE}/bin
+        # Prefer profile bins; fall back to the other profile if only one was mounted.
+        for bin in dwg-dnssec-signer dwg-dnssec-signer-inline dwg-dnssec-parent-agent; do
+          src="/root/cargo-${BUILD_PROFILE}/bin/${bin}"
+          if [[ ! -x "$src" ]]; then
+            other=debug
+            [[ "$BUILD_PROFILE" == debug ]] && other=release
+            src="/root/cargo-${other}/bin/${bin}"
+          fi
+          [[ -x "$src" ]] || { echo "missing binary $bin under /root/cargo-*/bin" >&2; ls -la /root/cargo-*/bin || true; exit 1; }
+          ln -sfn "$src" "/usr/local/bin/${bin}"
+        done
+        echo "::notice:: using $(readlink -f /usr/local/bin/dwg-dnssec-signer)"
+        dwg-dnssec-signer --version
+        dwg-dnssec-signer-inline --version
+        # Hard-require independent tools from the image (never soft-skip).
+        command -v dnssec-verify
+        command -v ldns-verify-zone
+        command -v named-checkzone
+        command -v named
+        command -v knotd
+        command -v nsd

@@ -30,6 +30,8 @@ pub const T_CSYNC: RrType = 62;
 pub const T_ZONEMD: RrType = 63;
 pub const T_SVCB: RrType = 64;
 pub const T_HTTPS: RrType = 65;
+/// Generalized NOTIFY endpoint discovery ([RFC 9859](https://www.rfc-editor.org/rfc/rfc9859.html)).
+pub const T_DSYNC: RrType = 66;
 pub const T_CAA: RrType = 257;
 pub const T_ANY: RrType = 255;
 
@@ -53,6 +55,7 @@ pub fn rdata_has_dname(t: RrType) -> bool {
             | T_DNAME
             | T_RRSIG
             | T_NSEC
+            | T_DSYNC
     )
 }
 
@@ -87,6 +90,7 @@ pub fn rr_type_from_str(s: &str) -> Option<RrType> {
         "ZONEMD" => T_ZONEMD,
         "SVCB" => T_SVCB,
         "HTTPS" => T_HTTPS,
+        "DSYNC" => T_DSYNC,
         "CAA" => T_CAA,
         _ => {
             if let Some(rest) = u.strip_prefix("TYPE") {
@@ -127,6 +131,7 @@ pub fn rr_type_to_str(t: RrType) -> String {
         T_ZONEMD => "ZONEMD".into(),
         T_SVCB => "SVCB".into(),
         T_HTTPS => "HTTPS".into(),
+        T_DSYNC => "DSYNC".into(),
         T_CAA => "CAA".into(),
         other => format!("TYPE{other}"),
     }

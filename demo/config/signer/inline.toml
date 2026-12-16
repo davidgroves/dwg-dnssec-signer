@@ -9,6 +9,13 @@ resign_interval_secs = 30
 log_level = "info"
 log_format = "json"
 metrics_listen = "0.0.0.0:9100"
+# Cap RSS so the 100k bench zone uses redb + streaming AXFR (requires data_root).
+memory_limit = "2G"
+# Control REST API for bench refresh / status (Bearer token in secrets).
+# (These keys must stay under [daemon]; below a [daemon.quic] header they are ignored.)
+control_listen = "0.0.0.0:9101"
+control_token_file = "/secrets/control.token"
+# API keys / live state persist under {paths.data_root}/state.redb
 
 # Lab XoT (TCP/853) + DoQ/XoQ (UDP/853); PEMs from demo/scripts/00-bootstrap.sh.
 [daemon.tls]
@@ -18,12 +25,6 @@ key_file = "/tls/server.key"
 
 [daemon.quic]
 listen = "0.0.0.0:853"
-# Cap RSS so the 100k bench zone uses redb + streaming AXFR (requires data_root).
-memory_limit = "2G"
-# Control REST API for bench refresh / status (Bearer token in secrets).
-control_listen = "0.0.0.0:9101"
-control_token_file = "/secrets/control.token"
-# API keys persist under {paths.data_root}/control/control.redb
 
 # Lab: accept X-Auth-Request-* from compose `ui-proxy` (Caddy basic auth).
 # Do not expose control_listen beyond a trusted proxy in production.
@@ -220,10 +221,89 @@ servers = ["distribution:53"]
 tsig = "xfer.lab."
 require_dnskey_evidence = true
 
-# Continuous lab rolls: ~2–3 ZSKs (~12s) then a KSK (~40s). Low TTLs + short RRSIGs.
-# parent-agent-fastroll UPDATEs DS in fastroll with --ds-ttl 2.
+# Continuous lab rolls tuned for UI review: ~30s per timing step (ipublish/ids),
+# ZSK every ~4m then occasional KSK. parent-agent-fastroll --ds-ttl must match ttl_ds.
+# Ultra-fast ZSK/KSK cadence lives on child.veryfastroll. (old timers).
 [[zones]]
 name = "child.fastroll."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+ttl = 10
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+45s"
+refresh = "20s"
+resign_interval_secs = 5
+budget = 200
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "10s"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 5
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[zones.rollover]
+strategy = "lab_fast"
+zsk_interval_secs = 240
+ksk_interval_secs = 720
+method_zsk = "zsk_pre_publication"
+method_ksk = "ksk_double_ds"
+# Cap finished-roll history (default 10); continuous lab rolls would grow forever.
+history_max = 10
+[zones.rollover.timing]
+# ipublish/ids ≈ prop + ttl + publish_safety ≈ 30s; iretire a bit longer (~37s).
+ttl_dnskey = 10
+ttl_ds = 10
+ttl_data = 10
+propagation_delay = 12
+publish_safety = 8
+signature_validity = 10
+retire_safety = 5
+parent_registration_delay = 0
+# Zone-local hooks so only the fastroll parent-agent sees these events.
+[zones.hooks]
+retries = 2
+[[zones.hooks.endpoints]]
+type = "http"
+url = "http://parent-agent-fastroll:9200/hook"
+timeout_ms = 5000
+secret_file = "/secrets/hook.secret"
+events = [
+  "rollover.parent_ds_needed",
+  "rollover.parent_ds_remove_needed",
+  "rollover.parent_ds_rollback_needed",
+  "rollover.parent_ds_remove_rollback_needed",
+  "rollover.blocked",
+  "rollover.completed",
+]
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "fastroll."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+# Ultra-fast continuous ZSK/KSK rolls (former child.fastroll timers): ~2–3 ZSKs
+# (~12s) then a KSK (~40s). Low TTLs + short RRSIGs. parent-agent-veryfastroll
+# UPDATEs DS in veryfastroll with --ds-ttl 2.
+[[zones]]
+name = "child.veryfastroll."
 [zones.denial]
 mode = "nsec3"
 opt_out = true
@@ -257,7 +337,6 @@ zsk_interval_secs = 12
 ksk_interval_secs = 40
 method_zsk = "zsk_pre_publication"
 method_ksk = "ksk_double_ds"
-# Cap finished-roll history (default 10); continuous lab rolls would grow forever.
 history_max = 10
 [zones.rollover.timing]
 ttl_dnskey = 2
@@ -267,12 +346,11 @@ publish_safety = 1
 signature_validity = 8
 retire_safety = 1
 parent_registration_delay = 0
-# Zone-local hooks so only the fastroll parent-agent sees these events.
 [zones.hooks]
 retries = 2
 [[zones.hooks.endpoints]]
 type = "http"
-url = "http://parent-agent-fastroll:9200/hook"
+url = "http://parent-agent-veryfastroll:9200/hook"
 timeout_ms = 5000
 secret_file = "/secrets/hook.secret"
 events = [
@@ -285,7 +363,7 @@ events = [
 ]
 [zones.parent_ds]
 servers = ["fake-root:53"]
-parent_zone = "fastroll."
+parent_zone = "veryfastroll."
 tsig = "xfer.lab."
 timeout_ms = 5000
 require_parent_evidence = true

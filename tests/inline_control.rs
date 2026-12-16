@@ -520,3 +520,255 @@ fn control_backup_mutate_restore_roundtrip() {
     assert_eq!(live4["blocked"], true);
     assert_eq!(live4["frozen"], true);
 }
+
+fn post_json(
+    agent: &ureq::Agent,
+    url: &str,
+    auth: (&str, &str),
+    body: &str,
+) -> ureq::http::Response<ureq::Body> {
+    agent
+        .post(url)
+        .header(auth.0, auth.1)
+        .header("Content-Type", "application/json")
+        .send(body)
+        .unwrap()
+}
+
+/// Minted API keys: privilege subset enforcement, read-only vs operator routes,
+/// no key-from-key minting, and revocation.
+#[test]
+fn control_api_key_privileges_and_revocation() {
+    let work = TempDir::new().unwrap();
+    let data = work.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let d = DaemonBuilder::new()
+        .zone("example.com.")
+        .data_dir(data)
+        .work_dir(work)
+        .control("127.0.0.1:0", "key-token")
+        .start();
+    let url = d.control_url.as_ref().unwrap();
+    let bearer = format!("Bearer {}", d.control_token.as_ref().unwrap());
+    let agent = agent();
+    let keys_url = format!("{url}/v1/api-keys");
+
+    // Unauthenticated mint/list are rejected.
+    let r = agent.get(&keys_url).call().unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+
+    // Empty name is rejected.
+    let mut r = post_json(&agent, &keys_url, ("Authorization", &bearer), r#"{"name":" "}"#);
+    assert_eq!(r.status().as_u16(), 400, "{}", read_json(&mut r));
+
+    // Mint a read-only key.
+    let mut r = post_json(
+        &agent,
+        &keys_url,
+        ("Authorization", &bearer),
+        r#"{"name":"ro","privileges":["read"]}"#,
+    );
+    assert_eq!(r.status().as_u16(), 200, "{}", read_json(&mut r));
+    let minted = read_json(&mut r);
+    let secret = minted["secret"].as_str().unwrap().to_string();
+    let id = minted["key"]["id"].as_str().unwrap().to_string();
+    assert!(secret.starts_with("dwg_"));
+    assert_eq!(minted["key"]["privileges"], serde_json::json!(["read"]));
+    // Only a prefix of the secret is ever stored/listed.
+    assert!(secret.starts_with(minted["key"]["key_prefix"].as_str().unwrap()));
+    assert_ne!(minted["key"]["key_prefix"].as_str().unwrap(), secret);
+
+    // Read-only key: GET works via X-API-Key and as Bearer; operator routes are 403.
+    let r = agent
+        .get(&format!("{url}/v1/status"))
+        .header("X-API-Key", &secret)
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let r = agent
+        .get(&format!("{url}/v1/reviews"))
+        .header("Authorization", format!("Bearer {secret}"))
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let r = post_json(
+        &agent,
+        &format!("{url}/v1/shutdown"),
+        ("X-API-Key", &secret),
+        "{}",
+    );
+    assert_eq!(r.status().as_u16(), 403);
+    let r = post_json(
+        &agent,
+        &format!("{url}/v1/reviews/nope/approve"),
+        ("X-API-Key", &secret),
+        "",
+    );
+    assert_eq!(r.status().as_u16(), 403);
+
+    // Minted keys cannot mint further keys.
+    let r = post_json(
+        &agent,
+        &keys_url,
+        ("X-API-Key", &secret),
+        r#"{"name":"child","privileges":["read"]}"#,
+    );
+    assert_eq!(r.status().as_u16(), 403);
+
+    // An unknown key is 401, not a fall-through to anything.
+    let r = agent
+        .get(&format!("{url}/v1/status"))
+        .header("X-API-Key", "dwg_deadbeef")
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+
+    // Break-glass can list keys; the minted one is present and never leaks its secret.
+    let mut r = agent
+        .get(&format!("{keys_url}?all=true"))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let listed = read_json(&mut r);
+    let rows = listed["keys"].as_array().unwrap();
+    assert!(rows.iter().any(|k| k["id"] == id.as_str()));
+    assert!(!listed.to_string().contains(&secret));
+
+    // A read-only key cannot list all keys (admin only).
+    let r = agent
+        .get(&format!("{keys_url}?all=true"))
+        .header("X-API-Key", &secret)
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+
+    // Revoke → immediately unauthorized; revoking unknown id is 404.
+    let r = agent
+        .delete(&format!("{keys_url}/{id}"))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+    let r = agent
+        .get(&format!("{url}/v1/status"))
+        .header("X-API-Key", &secret)
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+    let r = agent
+        .delete(&format!("{keys_url}/ffffffffffffffffffffffffffffffff"))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+
+    // The break-glass token itself keeps working.
+    let r = agent
+        .get(&format!("{url}/v1/status"))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+}
+
+/// `/v1/reviews` smoke without a review gate configured: auth enforced, list
+/// empty, decisions on unknown ids are 404.
+#[test]
+fn control_reviews_empty_and_unknown_id() {
+    let d = DaemonBuilder::new()
+        .zone("example.com.")
+        .control("127.0.0.1:0", "review-token")
+        .start();
+    let url = d.control_url.as_ref().unwrap();
+    let bearer = format!("Bearer {}", d.control_token.as_ref().unwrap());
+    let agent = agent();
+
+    let r = agent.get(&format!("{url}/v1/reviews")).call().unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+
+    let mut r = agent
+        .get(&format!("{url}/v1/reviews"))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(read_json(&mut r)["reviews"], serde_json::json!([]));
+
+    for verb in ["approve", "reject"] {
+        let r = post_json(
+            &agent,
+            &format!("{url}/v1/reviews/no-such-review/{verb}"),
+            ("Authorization", &bearer),
+            "",
+        );
+        assert_eq!(r.status().as_u16(), 404, "{verb}");
+        let r = post_json(
+            &agent,
+            &format!("{url}/v1/reviews/no-such-review/{verb}"),
+            ("Authorization", "Bearer wrong"),
+            "",
+        );
+        assert_eq!(r.status().as_u16(), 401, "{verb} unauth");
+    }
+}
+
+/// `POST /v1/shutdown`: auth, malformed body, then a drain that stops accepting
+/// TCP and lets the process exit cleanly.
+///
+/// Uses `wait:true` so the response must flush before process exit.
+#[test]
+fn control_shutdown_drains_and_exits() {
+    let mut d = DaemonBuilder::new()
+        .zone("example.com.")
+        .control("127.0.0.1:0", "shutdown-token")
+        .start();
+    let url = d.control_url.clone().unwrap();
+    let bearer = format!("Bearer {}", d.control_token.as_ref().unwrap());
+    let agent = agent();
+
+    let r = post_json(
+        &agent,
+        &format!("{url}/v1/shutdown"),
+        ("Authorization", "Bearer wrong"),
+        "{}",
+    );
+    assert_eq!(r.status().as_u16(), 401);
+    let r = post_json(
+        &agent,
+        &format!("{url}/v1/shutdown"),
+        ("Authorization", &bearer),
+        "not json",
+    );
+    assert_eq!(r.status().as_u16(), 400);
+    // Still serving after a rejected request.
+    assert!(d.child.try_wait().unwrap().is_none());
+    assert!(query_soa(&d.addr, "example.com.", None).1 >= 1);
+
+    let mut r = post_json(
+        &agent,
+        &format!("{url}/v1/shutdown"),
+        ("Authorization", &bearer),
+        r#"{"wait":true,"timeout_secs":15}"#,
+    );
+    assert_eq!(r.status().as_u16(), 200, "wait:true must return before process exit");
+    let body = read_json(&mut r);
+    assert_eq!(body["shutting_down"], true, "{body}");
+    assert_eq!(body["complete"], true, "wait:true should report complete: {body}");
+
+    // Process exits on its own (no kill from the harness).
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(st) = d.child.try_wait().unwrap() {
+            break st;
+        }
+        assert!(std::time::Instant::now() < deadline, "daemon did not exit after shutdown");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "unclean exit: {status}");
+    assert!(
+        std::net::TcpStream::connect_timeout(&d.addr.parse().unwrap(), Duration::from_millis(200))
+            .is_err(),
+        "listener still accepting after shutdown"
+    );
+}

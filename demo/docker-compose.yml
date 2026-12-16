@@ -31,7 +31,7 @@ services:
       retries: 20
     restart: unless-stopped
 
-  # Fake root + parent of lab TLDs (writable . / fastroll. / algcycle. for parent-agent DS UPDATEs).
+  # Fake root + parent of lab TLDs (writable . / fastroll. / veryfastroll. / algcycle.).
   fake-root:
     <<: *bind_image
     hostname: fake-root
@@ -277,6 +277,41 @@ services:
           --signer-token "$$T" \
           --hook-secret-file /secrets/hook.secret \
           --tsig "xfer.lab.:hmac-sha512:$$S" \
+          --confirm-timeout-secs 90 \
+          --ds-ttl 10
+    depends_on:
+      fake-root:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Parent-agent for child.veryfastroll → DS UPDATEs in fake-root `veryfastroll.`.
+  parent-agent-veryfastroll:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: parent-agent-veryfastroll
+    networks:
+      lab:
+        ipv4_address: 10.66.0.24
+    volumes:
+      - ./secrets:/secrets:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S=$$(tr -d '\n' </secrets/xfer.b64)
+        T=$$(tr -d '\n' </secrets/control.token)
+        exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --listen 0.0.0.0:9200 \
+          --parent fake-root:53 \
+          --parent-zone veryfastroll. \
+          --child child.veryfastroll. \
+          --signer-url http://signer:9101 \
+          --signer-token "$$T" \
+          --hook-secret-file /secrets/hook.secret \
+          --tsig "xfer.lab.:hmac-sha512:$$S" \
           --confirm-timeout-secs 60 \
           --ds-ttl 2
     depends_on:
@@ -318,6 +353,243 @@ services:
       fake-root:
         condition: service_healthy
       signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Model 2 dual-signer peers (zone dual.) — separate from the main `signer`.
+  # ---------------------------------------------------------------------------
+  dual-signer0:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: dual-signer0
+    networks:
+      lab:
+        ipv4_address: 10.66.0.21
+    volumes:
+      - ./config/dual-signer0/inline.toml:/config/inline.toml:ro
+      - ./keys/dual-signer0:/keys
+      - ./secrets:/secrets:ro
+      - ./zones/signer-bootstrap:/zones:ro
+      - dual-signer0-data:/data
+      - ../ui/dist:/ui:ro
+    environment:
+      DWG_LOG_LEVEL: info
+      DWG_UI_DIR: /ui
+    command:
+      - serve
+      - --config
+      - /config/inline.toml
+      - --listen
+      - 0.0.0.0:53
+      - --ui-dir
+      - /ui
+    ports:
+      - "${DUAL0_DNS_PORT:-15361}:53/tcp"
+      - "${DUAL0_DNS_PORT:-15361}:53/udp"
+      - "${DUAL0_METRICS_PORT:-19102}:9100"
+      - "${DUAL0_CONTROL_PORT:-19104}:9101"
+    depends_on:
+      primary:
+        condition: service_healthy
+      fake-root:
+        condition: service_healthy
+      lgtm:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "S=$$(tr -d '\\n' </secrets/xfer.b64) && dig +time=2 +tries=2 -y hmac-sha512:xfer.lab.:$$S @127.0.0.1 dual SOA >/dev/null",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 25s
+    restart: unless-stopped
+
+  dual-signer1:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: dual-signer1
+    networks:
+      lab:
+        ipv4_address: 10.66.0.22
+    volumes:
+      - ./config/dual-signer1/inline.toml:/config/inline.toml:ro
+      - ./keys/dual-signer1:/keys
+      - ./secrets:/secrets:ro
+      - ./zones/signer-bootstrap:/zones:ro
+      - dual-signer1-data:/data
+      - ../ui/dist:/ui:ro
+    environment:
+      DWG_LOG_LEVEL: info
+      DWG_UI_DIR: /ui
+    command:
+      - serve
+      - --config
+      - /config/inline.toml
+      - --listen
+      - 0.0.0.0:53
+      - --ui-dir
+      - /ui
+    ports:
+      - "${DUAL1_DNS_PORT:-15362}:53/tcp"
+      - "${DUAL1_DNS_PORT:-15362}:53/udp"
+      - "${DUAL1_METRICS_PORT:-19103}:9100"
+      - "${DUAL1_CONTROL_PORT:-19105}:9101"
+    depends_on:
+      primary:
+        condition: service_healthy
+      fake-root:
+        condition: service_healthy
+      lgtm:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "S=$$(tr -d '\\n' </secrets/xfer.b64) && dig +time=2 +tries=2 -y hmac-sha512:xfer.lab.:$$S @127.0.0.1 dual SOA >/dev/null",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 25s
+    restart: unless-stopped
+
+  distribution-dual0:
+    <<: *bind_image
+    hostname: distribution-dual0
+    networks:
+      lab:
+        ipv4_address: 10.66.0.33
+    volumes:
+      - ./config/distribution-dual0/named.conf:/etc/bind/named.conf:ro
+      - ./secrets:/etc/bind/secrets:ro
+      - distribution-dual0-data:/var/cache/bind
+    ports:
+      - "${DISTRIBUTION_DUAL0_DNS_PORT:-15363}:53/tcp"
+      - "${DISTRIBUTION_DUAL0_DNS_PORT:-15363}:53/udp"
+    depends_on:
+      dual-signer0:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 dual SOA >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 15s
+    restart: unless-stopped
+
+  distribution-dual1:
+    <<: *bind_image
+    hostname: distribution-dual1
+    networks:
+      lab:
+        ipv4_address: 10.66.0.34
+    volumes:
+      - ./config/distribution-dual1/named.conf:/etc/bind/named.conf:ro
+      - ./secrets:/etc/bind/secrets:ro
+      - distribution-dual1-data:/var/cache/bind
+    ports:
+      - "${DISTRIBUTION_DUAL1_DNS_PORT:-15364}:53/tcp"
+      - "${DISTRIBUTION_DUAL1_DNS_PORT:-15364}:53/udp"
+    depends_on:
+      dual-signer1:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 dual SOA >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 15s
+    restart: unless-stopped
+
+  parent-agent-dual0:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: parent-agent-dual0
+    networks:
+      lab:
+        ipv4_address: 10.66.0.35
+    volumes:
+      - ./secrets:/secrets:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S=$$(tr -d '\n' </secrets/xfer.b64)
+        T=$$(tr -d '\n' </secrets/control.token)
+        TAGS=$$(tr -d '\n' </secrets/dual-owned-tags-0.txt)
+        exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --listen 0.0.0.0:9200 \
+          --parent fake-root:53 \
+          --parent-zone . \
+          --child dual. \
+          --signer-url http://dual-signer0:9101 \
+          --signer-token "$$T" \
+          --hook-secret-file /secrets/hook.secret \
+          --tsig "xfer.lab.:hmac-sha512:$$S" \
+          --confirm-timeout-secs 120 \
+          --ds-ttl 10 \
+          --cds-poll \
+          --child-server dual-signer0:53 \
+          --cds-owned-tags "$$TAGS" \
+          --cds-poll-interval-secs 10 \
+          --csync-poll \
+          --csync-poll-interval-secs 10 \
+          --csync-ttl 10 \
+          --dsync-listen 0.0.0.0:5359
+    depends_on:
+      fake-root:
+        condition: service_healthy
+      dual-signer0:
+        condition: service_healthy
+    restart: unless-stopped
+
+  parent-agent-dual1:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: parent-agent-dual1
+    networks:
+      lab:
+        ipv4_address: 10.66.0.36
+    volumes:
+      - ./secrets:/secrets:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S=$$(tr -d '\n' </secrets/xfer.b64)
+        T=$$(tr -d '\n' </secrets/control.token)
+        TAGS=$$(tr -d '\n' </secrets/dual-owned-tags-1.txt)
+        exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --listen 0.0.0.0:9200 \
+          --parent fake-root:53 \
+          --parent-zone . \
+          --child dual. \
+          --signer-url http://dual-signer1:9101 \
+          --signer-token "$$T" \
+          --hook-secret-file /secrets/hook.secret \
+          --tsig "xfer.lab.:hmac-sha512:$$S" \
+          --confirm-timeout-secs 120 \
+          --ds-ttl 10 \
+          --cds-poll \
+          --child-server dual-signer1:53 \
+          --cds-owned-tags "$$TAGS" \
+          --cds-poll-interval-secs 10 \
+          --csync-poll \
+          --csync-poll-interval-secs 10 \
+          --csync-ttl 10 \
+          --dsync-listen 0.0.0.0:5359
+    depends_on:
+      fake-root:
+        condition: service_healthy
+      dual-signer1:
         condition: service_healthy
     restart: unless-stopped
 
@@ -467,6 +739,47 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Model 2 dual.: continuous peer sync + coordinated algorithm rolls.
+  # dual-signer0 also runs lab_fast ZSK/KSK; dual-signer1 auto-advances only.
+  dual-driver:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: dual-driver
+    networks:
+      lab:
+        ipv4_address: 10.66.0.73
+    entrypoint: ["/bin/sh", "/scripts/dual-driver-loop.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+    environment:
+      DUAL_ZONE: dual.
+      DUAL_ALGS: ${DUAL_ALGS:-15,13,14}
+      DUAL_BITS: ${DUAL_BITS:-2048}
+      DUAL_INTERVAL_SECS: ${DUAL_INTERVAL_SECS:-8}
+      DUAL_CONTROL_URL_0: http://dual-signer0:9101
+      DUAL_CONTROL_URL_1: http://dual-signer1:9101
+      DUAL_DNSKEY_SERVER_0: distribution-dual0
+      DUAL_DNSKEY_SERVER_1: distribution-dual1
+      DUAL_TOKEN_FILE: /secrets/control.token
+      DUAL_TSIG_SECRET_FILE: /secrets/xfer.b64
+      DUAL_TSIG_NAME: xfer.lab.
+    depends_on:
+      dual-signer0:
+        condition: service_healthy
+      dual-signer1:
+        condition: service_healthy
+      distribution-dual0:
+        condition: service_healthy
+      distribution-dual1:
+        condition: service_healthy
+      parent-agent-dual0:
+        condition: service_started
+      parent-agent-dual1:
+        condition: service_started
+    restart: unless-stopped
+
   # Lab fiction: cycle DNSSEC algorithms on child.algcycle via ctl rollover-start.
   algcycle-driver:
     build:
@@ -500,8 +813,8 @@ services:
     restart: unless-stopped
 
   # Web UI auth front (Caddy basic auth → X-Auth-Request-* headers).
-  # Open http://127.0.0.1:19180/ (demo / demo). Mint API keys in the UI for ctl.
-  # Direct :19101 remains break-glass Bearer (control.token).
+  # Open http://127.0.0.1:19180/ (demo / demo). Paths: /dual0/ /dual1/ for Model 2 peers.
+  # Direct :19101 / :19104 / :19105 remain break-glass Bearer (control.token).
   ui-proxy:
     image: ${CADDY_IMAGE:-caddy:2.8-alpine}
     hostname: ui-proxy
@@ -514,6 +827,8 @@ services:
       - ./config/ui-auth/Caddyfile:/etc/caddy/Caddyfile:ro
     depends_on:
       - signer
+      - dual-signer0
+      - dual-signer1
     restart: unless-stopped
 
   # Cosmian/Eviden KMS — KMIP face for kmip (mTLS certs from 12-hsm-kmip.sh).
@@ -545,7 +860,11 @@ networks:
 
 volumes:
   signer-data:
+  dual-signer0-data:
+  dual-signer1-data:
   distribution-data:
+  distribution-dual0-data:
+  distribution-dual1-data:
   distribution-knot-xot-data:
   distribution-knot-xot-rundir:
   distribution-knot-doq-data:

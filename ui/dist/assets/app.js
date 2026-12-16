@@ -1,6 +1,8 @@
 function app() {
   return {
     view: 'zones',
+    /** Mount prefix when served under a reverse-proxy path (e.g. `/dual0`). */
+    basePath: '',
     needLogin: true,
     tokenInput: '',
     token: sessionStorage.getItem('dwg_control_token') || '',
@@ -16,6 +18,10 @@ function app() {
     zoneFilter: '',
     zoneDetail: null,
     showDeletedKeys: false,
+    peerKeyPath: '',
+    peerKeyPres: '',
+    peerKeyProvider: '',
+    csyncStatus: '',
     zoneLive: false,
     _zoneAbort: null,
     zonesFetchedAt: 0,
@@ -30,6 +36,7 @@ function app() {
       zone_block: true,
       zone_freeze: true,
       key_rollover: true,
+      multi_signer: true,
       key_mint: true,
       review_hold: true,
     },
@@ -63,11 +70,99 @@ function app() {
     newKeyName: '',
     newKeyRead: true,
     newKeyOps: false,
+    mintOpen: false,
+    zoneMoreOpen: false,
     get canOps() { return this.privileges.includes('operator') || this.privileges.includes('admin'); },
     userLabel() {
       if (this.user) return this.user.email || this.user.id;
       if (this.token) return 'break-glass';
       return '';
+    },
+    /** Map legacy deep links (dashboard / daemon / apikeys) onto the thinner nav. */
+    normalizeView(v) {
+      if (v === 'dashboard') return 'zones';
+      if (v === 'daemon' || v === 'apikeys') return 'settings';
+      return v || 'zones';
+    },
+    async copyText(text) {
+      const s = String(text || '');
+      if (!s) return;
+      try {
+        await navigator.clipboard.writeText(s);
+        this.flashOk('Copied', 'copy');
+      } catch (_) {
+        this.error = 'Clipboard unavailable';
+      }
+    },
+    phaseLabel(phase) {
+      const map = {
+        prepublish: 'Pre-publish DNSKEY',
+        cds_publish: 'Publish CDS',
+        wait_parent_ds: 'Wait for parent DS',
+        activate_new: 'Activate new key',
+        cds_remove_old: 'Update CDS (drop old)',
+        wait_parent_ds_remove: 'Wait for old DS removal',
+        retire_old: 'Retire old key',
+        remove_old: 'Remove old key',
+        done: 'Done',
+        aborted: 'Aborted',
+        diverged: 'Diverged',
+        revoking: 'Revoking',
+        wait_trust_anchor: 'Wait for trust anchor',
+      };
+      return map[phase] || phase || '—';
+    },
+    methodLabel(method) {
+      const map = {
+        zsk_pre_publication: 'ZSK pre-publication',
+        zsk_double_signature: 'ZSK double signature',
+        ksk_double_ds: 'KSK double DS',
+        ksk_double_ksk: 'KSK double KSK',
+        ksk_double_rrset: 'KSK double RRset',
+        csk: 'CSK',
+        algorithm: 'Algorithm roll',
+        emergency_revoke: 'Emergency revoke',
+      };
+      return map[method] || method || '—';
+    },
+    gateLabel(id) {
+      const map = {
+        start: 'Start',
+        propagation: 'Propagation',
+        resign: 'Resign',
+        parent_ds: 'Parent DS add',
+        parent_ds_remove: 'Parent DS remove',
+        trust_anchor: 'Trust anchor',
+        remove_old: 'Remove old',
+      };
+      return map[id] || id || '—';
+    },
+    truncDs(line) {
+      const s = String(line || '');
+      if (s.length <= 72) return s;
+      return s.slice(0, 36) + '…' + s.slice(-24);
+    },
+    serialsLabel(z) {
+      if (!z) return '—';
+      const u = z.unsigned_serial != null ? z.unsigned_serial : '—';
+      const s = z.published_serial != null ? z.published_serial : '—';
+      return u + ' → ' + s;
+    },
+    serialsTip(z) {
+      if (!z) return '';
+      return 'Unsigned (inbound) ' + (z.unsigned_serial ?? '—')
+        + ' · signed/published ' + (z.published_serial ?? '—')
+        + (z.working_serial != null ? (' · working ' + z.working_serial) : '');
+    },
+    zoneRowTip(z) {
+      if (!z) return '';
+      const parts = [];
+      const src = this.zoneSourceLabel(z);
+      if (src && src !== '—') parts.push('Source: ' + src);
+      const prim = this.primaryLabel(z);
+      if (prim && prim !== '—') parts.push('Primary: ' + prim);
+      parts.push(z.resign_paused ? 'Resign paused' : 'Resign on');
+      return parts.join(' · ');
     },
     isBusy(key) { return this.busyKey === key; },
     btnClass(key) {
@@ -113,19 +208,31 @@ function app() {
         this.busyKey = '';
       }
     },
+    /** Infer reverse-proxy mount (lab: `/dual0`, `/dual1`); empty at site root. */
+    inferMountPrefix() {
+      const m = (location.pathname || '/').match(/^(\/dual[01])(?=\/|$)/);
+      return m ? m[1] : '';
+    },
+    /** Prefix an absolute control path with `basePath` when mounted under a subpath. */
+    url(path) {
+      if (!path) return this.basePath || '/';
+      if (!path.startsWith('/')) path = '/' + path;
+      return (this.basePath || '') + path;
+    },
     async init() {
+      this.basePath = this.inferMountPrefix();
       const q = new URLSearchParams(location.search);
-      this.view = q.get('view') || 'zones';
+      this.view = this.normalizeView(q.get('view') || 'zones');
       this.zoneFilter = q.get('q') || '';
       await this.loadConfig();
       if (!this.needLogin) {
-        if (this.view === 'dashboard' || this.view === 'daemon') await this.refreshDash();
+        await this.refreshDash();
         if (this.view === 'zones') {
           await this.loadZones();
           const apex = q.get('apex') || '';
           if (apex) await this.openZone(apex);
         }
-        if (this.view === 'apikeys') await this.loadKeys();
+        if (this.view === 'settings') await this.loadKeys();
         if (this.view === 'reviews') await this.loadReviews();
         if (this.view === 'roll') {
           await this.loadZones();
@@ -133,6 +240,7 @@ function app() {
           if (apex) await this.openRoll(apex);
           else this.startRollIndexWatch();
         }
+        this.syncUrl(q.get('apex') ? { apex: q.get('apex') } : {});
       }
       this._tick = setInterval(() => { this.nowMs = Date.now(); }, 1000);
     },
@@ -145,34 +253,39 @@ function app() {
       for (const [k, v] of [...qs.entries()]) {
         if (v === '' || v == null) qs.delete(k);
       }
-      history.replaceState(null, '', '?' + qs.toString());
+      // Keep path-prefix mounts (e.g. /dual0/) when rewriting the query string.
+      const path = (this.basePath || '') + '/';
+      history.replaceState(null, '', path + '?' + qs.toString());
     },
     go(v) {
-      this.view = v;
-      if (v !== 'zones') {
+      const next = this.normalizeView(v);
+      this.view = next;
+      this.zoneMoreOpen = false;
+      this.mintOpen = false;
+      if (next !== 'zones') {
         this.stopZoneStream();
         this.zoneDetail = null;
       }
-      if (v !== 'roll') this.stopRollStream();
+      if (next !== 'roll') this.stopRollStream();
       // Key roll nav lands on the active-rolls index; deep links keep ?apex=.
-      if (v === 'roll') {
+      if (next === 'roll') {
         this.rollApex = '';
         this.rollStatus = null;
         this.strategyView = null;
         this.rollError = '';
       }
       this.syncUrl();
-      if (v === 'zones') this.loadZones();
-      if (v === 'apikeys') this.loadKeys();
-      if (v === 'reviews') this.loadReviews();
-      if (v === 'roll') {
+      this.refreshDash();
+      if (next === 'zones') this.loadZones();
+      if (next === 'settings') this.loadKeys();
+      if (next === 'reviews') this.loadReviews();
+      if (next === 'roll') {
         this.loadZones().then(() => this.startRollIndexWatch());
       }
-      if (v === 'dashboard' || v === 'daemon') this.refreshDash();
     },
     async loadConfig() {
       try {
-        const r = await fetch('/ui/config', { credentials: 'include' });
+        const r = await fetch(this.url('/ui/config'), { credentials: 'include' });
         const c = await r.json();
         this.proxyAuthEnabled = !!c.proxy_auth_enabled;
         this.features = c.features || this.features;
@@ -195,11 +308,11 @@ function app() {
       sessionStorage.setItem('dwg_control_token', this.token);
       this.needLogin = false;
       this.privileges = ['read', 'operator', 'admin'];
-      if (this.view === 'dashboard' || this.view === 'daemon') this.refreshDash();
+      this.refreshDash();
       if (this.view === 'zones') this.loadZones();
       if (this.view === 'roll') this.loadZones().then(() => this.startRollIndexWatch());
       if (this.view === 'reviews') this.loadReviews();
-      if (this.view === 'apikeys') this.loadKeys();
+      if (this.view === 'settings') this.loadKeys();
     },
     filteredZones() {
       const q = (this.zoneFilter || '').trim().toLowerCase();
@@ -223,7 +336,7 @@ function app() {
     },
     async api(path, opts = {}) {
       this.error = '';
-      const r = await fetch(path, {
+      const r = await fetch(this.url(path), {
         credentials: 'include',
         ...opts,
         headers: { ...this.headers(), ...(opts.headers || {}) },
@@ -268,6 +381,8 @@ function app() {
     closeZone() {
       this.stopZoneStream();
       this.zoneDetail = null;
+      this.zoneMoreOpen = false;
+      this.mintOpen = false;
       this.view = 'zones';
       this.syncUrl();
     },
@@ -315,7 +430,7 @@ function app() {
       this[abortKey] = ac;
       this[liveKey] = true;
       try {
-        const r = await fetch(url, {
+        const r = await fetch(this.url(url), {
           credentials: 'include',
           headers: this.headers(),
           signal: ac.signal,
@@ -515,22 +630,33 @@ function app() {
       return roll.method === 'emergency_revoke';
     },
     strategyGateTooltip(id, policy, eff) {
-      if (id !== 'trust_anchor') return '';
       const preset = this.strategyPresetName(eff);
-      let tip =
-        'Only applies to method emergency_revoke (phases revoking / wait_trust_anchor). '
-        + 'Ordinary ZSK, KSK, CSK, and algorithm rolls never use this gate — those wait on '
-        + 'parent_ds / parent_ds_remove (parent publishes or removes DS), not trust anchors. '
-        + 'RFC 5011 is about resolvers that pin a DNSKEY as a trust anchor (e.g. the root); '
-        + 'this signer cannot observe whether those validators have accepted a new TA, so an '
-        + 'operator must ack trust_anchor_seen before the roll can leave that phase.';
-      if (policy === 'manual' && (preset === 'automatic' || preset === 'lab_fast')) {
-        tip += ' Kept manual even on ' + preset + ' for that reason (not a misconfiguration).';
+      const mode = policy === 'auto' ? 'Advances automatically.' : 'Waits for an operator.';
+      const tips = {
+        start: 'Gate before the roll leaves its first phase. ' + mode,
+        propagation: 'Wait until signatures / DNSKEY have propagated (RFC 7583 timing). ' + mode,
+        resign: 'Wait until zone resign progress reaches the threshold for this step. ' + mode,
+        parent_ds: 'Parent must publish DS for the successor key (probe + ack / parent agent). ' + mode,
+        parent_ds_remove: 'Parent must remove DS for the predecessor key. ' + mode,
+        remove_old: 'Retire and unpublish the old DNSKEY from the child. ' + mode,
+      };
+      if (id === 'trust_anchor') {
+        let tip =
+          'Only applies to method emergency_revoke (phases revoking / wait_trust_anchor). '
+          + 'Ordinary ZSK, KSK, CSK, and algorithm rolls never use this gate — those wait on '
+          + 'parent_ds / parent_ds_remove (parent publishes or removes DS), not trust anchors. '
+          + 'RFC 5011 is about resolvers that pin a DNSKEY as a trust anchor (e.g. the root); '
+          + 'this signer cannot observe whether those validators have accepted a new TA, so an '
+          + 'operator must ack trust_anchor_seen before the roll can leave that phase.';
+        if (policy === 'manual' && (preset === 'automatic' || preset === 'lab_fast')) {
+          tip += ' Kept manual even on ' + preset + ' for that reason (not a misconfiguration).';
+        }
+        if (!this.strategyTrustAnchorActive()) {
+          tip += ' Greyed out until an emergency_revoke roll is in progress.';
+        }
+        return tip;
       }
-      if (!this.strategyTrustAnchorActive()) {
-        tip += ' Greyed out until an emergency_revoke roll is in progress.';
-      }
-      return tip;
+      return tips[id] || mode;
     },
     strategyGateEntries(eff) {
       const gates = (eff && eff.gates) || {};
@@ -543,12 +669,20 @@ function app() {
         const inactive = id === 'trust_anchor' && !this.strategyTrustAnchorActive();
         return {
           id,
-          label: id,
+          label: this.gateLabel(id),
           policy,
           inactive,
           tip: this.strategyGateTooltip(id, policy, eff),
         };
       });
+    },
+    strategySummaryLine() {
+      const eff = this.strategyView && this.strategyView.effective;
+      if (!eff && !this.strategyView) return '';
+      const name = this.strategyPresetName(eff);
+      const auto = eff && eff.auto_advance ? 'auto-advance on' : 'auto-advance off';
+      const ov = this.strategyView && this.strategyView.overridden ? ' · override' : '';
+      return name + ' · ' + auto + ov;
     },
     /**
      * Which logical gate the current roll step maps to (for matrix highlight + hints).
@@ -577,9 +711,17 @@ function app() {
     },
     rollBadgeTitle(z) {
       const parts = [];
-      if (z.roll_method) parts.push(z.roll_method);
-      if (z.roll_strategy) parts.push('strategy ' + z.roll_strategy + (z.strategy_overridden ? ' (override)' : ''));
+      if (z.roll_method) parts.push(this.methodLabel(z.roll_method));
+      if (z.roll_phase) parts.push(this.phaseLabel(z.roll_phase) + ' (' + z.roll_phase + ')');
+      if (z.roll_strategy) {
+        parts.push('strategy ' + z.roll_strategy + (z.strategy_overridden ? ' (override)' : ''));
+      }
       return parts.join(' · ') || this.strategyLabelTitle(z.roll_strategy, z.strategy_overridden);
+    },
+    rollBadgeText(z) {
+      if (!z || !z.roll_phase) return '';
+      const prefix = (z.blocked || z.frozen) ? ' · ' : '';
+      return prefix + 'ROLL ' + this.phaseLabel(z.roll_phase);
     },
     /** Zones with a non-terminal roll_phase (active key roll). */
     zonesInRoll() {
@@ -686,6 +828,18 @@ function app() {
         return Object.assign({}, w, { remaining_secs: left });
       }
       return w;
+    },
+    /** One-line countdown / cleared status for the wait card. */
+    rollWaitRemainingLabel() {
+      const w = this.rollWaitExplain();
+      if (!w || w.remaining_secs == null) return '';
+      if (w.remaining_secs > 0) {
+        return 'Remaining ' + this.fmtDuration(w.remaining_secs)
+          + (w.eligible_at ? (' · clears ' + this.fmtTs(w.eligible_at)) : '');
+      }
+      return w.eligible_at
+        ? ('Timer cleared ' + this.fmtTs(w.eligible_at))
+        : 'Timer cleared';
     },
     rollAdvanceBlockedReason() {
       void this.nowMs;
@@ -1088,6 +1242,7 @@ function app() {
       const body = { algorithm: String(m.algorithm).trim(), role: m.role, engine: m.engine };
       if (m.engine !== 'disk' && m.hsm_server) body.hsm_server = m.hsm_server.trim();
       if (typeof m.size === 'number') body.size = m.size;
+      this.mintOpen = false;
       this.askConfirm({
         title: 'Mint ' + m.role.toUpperCase() + ' for ' + apex + '?',
         detail: 'Generates a new ' + m.engine + ' key (alg ' + body.algorithm + ') in the zone key directory and reloads keys.',
@@ -1305,9 +1460,71 @@ function app() {
       if (this.showDeletedKeys) return keys;
       return keys.filter((k) => k.state !== 'deleted');
     },
+    zoneKeysLocalVisible() {
+      return this.zoneKeysVisible().filter((k) => (k.origin || 'local') !== 'peer');
+    },
+    zoneKeysPeer() {
+      return ((this.zoneDetail && this.zoneDetail.keys) || [])
+        .filter((k) => k.origin === 'peer');
+    },
     zoneKeysDeletedCount() {
       return ((this.zoneDetail && this.zoneDetail.keys) || [])
         .filter((k) => k.state === 'deleted').length;
+    },
+    async peerDnskeyAdd() {
+      const apex = this.zoneDetail && this.zoneDetail.apex;
+      if (!apex) return;
+      const body = {};
+      if (this.peerKeyPath.trim()) body.path = this.peerKeyPath.trim();
+      if (this.peerKeyPres.trim()) body.presentation = this.peerKeyPres.trim();
+      if (this.peerKeyProvider.trim()) body.provider = this.peerKeyProvider.trim();
+      await this.withBusy('peer:add', async () => {
+        await this.api(
+          '/v1/zones/' + encodeURIComponent(apex) + '/peer-dnskeys',
+          { method: 'POST', body: JSON.stringify(body) },
+        );
+        this.peerKeyPath = '';
+        this.peerKeyPres = '';
+        this.peerKeyProvider = '';
+        this.zoneDetail = await this.api('/v1/zones/' + encodeURIComponent(apex));
+        this.okMsg = 'Peer DNSKEY added';
+      });
+    },
+    async peerDnskeyRemove(tag) {
+      const apex = this.zoneDetail && this.zoneDetail.apex;
+      if (!apex) return;
+      await this.withBusy('peer:remove:' + tag, async () => {
+        await this.api(
+          '/v1/zones/' + encodeURIComponent(apex) + '/peer-dnskeys/' + tag,
+          { method: 'DELETE' },
+        );
+        this.zoneDetail = await this.api('/v1/zones/' + encodeURIComponent(apex));
+        this.okMsg = 'Peer DNSKEY removed';
+      });
+    },
+    async csyncSet() {
+      const apex = this.zoneDetail && this.zoneDetail.apex;
+      if (!apex) return;
+      await this.withBusy('csync:set', async () => {
+        const r = await this.api(
+          '/v1/zones/' + encodeURIComponent(apex) + '/csync',
+          { method: 'PUT', body: JSON.stringify({ immediate: true, types: ['NS'] }) },
+        );
+        this.csyncStatus = (r && r.presentation) ? ('CSYNC ' + r.presentation) : 'CSYNC published';
+        this.okMsg = 'CSYNC published';
+      });
+    },
+    async csyncClear() {
+      const apex = this.zoneDetail && this.zoneDetail.apex;
+      if (!apex) return;
+      await this.withBusy('csync:clear', async () => {
+        await this.api(
+          '/v1/zones/' + encodeURIComponent(apex) + '/csync',
+          { method: 'DELETE' },
+        );
+        this.csyncStatus = 'CSYNC cleared';
+        this.okMsg = 'CSYNC cleared';
+      });
     },
     primaryLabel(z) {
       const primaries = (z && z.primaries) || [];

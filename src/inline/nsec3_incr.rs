@@ -108,7 +108,10 @@ fn bitmap_for(zone: &InlineZone, data: &OwnerData, class: OwnerClass) -> Result<
 }
 
 fn empty_bitmap() -> TypeBitmap {
-    TypeBitmap::from_types(&[types::T_RRSIG, types::T_NSEC3])
+    // RFC 5155 §3.2.1 / §7.1: ENT bitmap lists types at the *original* name —
+    // an empty non-terminal has none. NSEC3/RRSIG never describe the hashed
+    // owner's own denial RR.
+    TypeBitmap::from_types(&[])
 }
 
 /// Insert or refresh the NSEC3 for `owner` (and required ENTs toward apex).

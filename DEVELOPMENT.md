@@ -120,6 +120,7 @@ RSS accounting or performance. Run the commands above on each device.
 | Delegation matrix | `tests/delegation_matrix.rs` | Cuts, glue, ENTs, DNAME × denial modes; in-tree `verify` negative tests; **independent** ISC BIND 9.21 container `dnssec-verify` (required unless `DWG_SKIP_BIND_CONTAINER=1`); optional dnspython ZONEMD |
 | BIND / ldns interop | `tests/interop_bind.rs` | **Independent** host `dnssec-verify` **and** `ldns-verify-zone` for algs 8+13; soft-skip unless `DWG_REQUIRE_BIND_TOOLS=1` (prep-release) |
 | Inline demo lab | [`demo/`](demo/README.md) | docker-compose lab (BIND primary → signer → distribution + validator + tools + Grafana LGTM); `bench-03` / alg18 scripts use tools-container `dnssec-verify` — not a substitute for `cargo test` |
+| Container system tests | [`integration-tests/`](integration-tests/TESTING.md) | Cascade-style `./act-wrapper` suite: in-image BIND/Knot/NSD + hard `dnssec-verify`/`ldns-verify-zone` on **small zones**; IXFR apply-and-compare; mid-roll verify. Required Track B stage via `scripts/run_system_tests.sh`. Not PR CI. |
 
 Synthetic com-like zones (SIMD emit; ~2.5% secure DS by default):
 
@@ -147,12 +148,58 @@ not that. Where each tool is required for tagged release: [RELEASE.md](RELEASE.m
 |------|------|-------|-------------|
 | CI (commits / PRs) | Every PR / push to `main` | Unit + integration (BIND skipped) | `.github/workflows/ci.yml` — see [RELEASE.md](RELEASE.md) Track A |
 | Normal (inline) | Anytime you change incremental paths | ~100k owners | `demo/scripts/bench-0*.sh` |
-| Tagged release (cargo + offline) | Before tagging `v*.*.*` | Integration + 6M stress + real `.com` | `scripts/release_gates.sh` — [RELEASE.md](RELEASE.md) Track B |
+| Tagged release (cargo + system tests + offline) | Before tagging `v*.*.*` | Integration + **container system tests** (small zones) + 6M stress + real `.com` | `scripts/release_gates.sh` — [RELEASE.md](RELEASE.md) Track B |
 | Tagged release (IXFR E2E) | Before tagging when inline/IXFR changed | Large synthetic (default **25M** owners) | `scripts/ixfr_e2e_stress.py` |
-| PDF report | After gates / benches | Assembles evidence | `scripts/release_performance_report.sh` |
+| Performance report + baseline | **Required before tag**; commit baseline | Assembles evidence + history | § Cutting a release below |
+
+Container system tests (independent DNSSEC + XFR correctness on small zones):
+
+```bash
+./act-wrapper +release                    # all jobs
+./act-wrapper --job ixfr-content          # one job
+./scripts/run_system_tests.sh             # Track B entry (release bins)
+# See integration-tests/TESTING.md — tools are in-image, not host packages.
+```
 
 Prep-release checklist, prerequisites, and “what each gate is for”:
-[RELEASE.md](RELEASE.md) Track B.
+[RELEASE.md](RELEASE.md) Track B. Agent-facing release order:
+[AGENTS.md](AGENTS.md) § HOW TO CUT A RELEASE.
+
+### Cutting a release
+
+**The performance baseline is mandatory.** Generate the report *before* tagging,
+install `release-baselines/vX.Y.Z.json`, and **commit that file as part of the
+release** (same commit as the Cargo version bump, or immediately before the
+tag). Do not tag a release that lacks the new baseline in git. Do not invent
+metrics. Never commit `tmp/release-reports/` (gitignored evidence only).
+
+```bash
+# 1) Track B report (gates + scorecard). Must PASS. Keep the stamp dir.
+./scripts/release_performance_report.sh --run-gates --include-inline --baseline previous
+# → tmp/release-reports/<stamp>/{summary.md,manifest.json,perf-baseline.json,…}
+
+# 2) Install baseline into the tree BEFORE tag / publish
+./scripts/install_release_baseline.sh vX.Y.Z tmp/release-reports/<stamp>/perf-baseline.json
+# → release-baselines/vX.Y.Z.json
+
+# 3) Version bump + commit baseline WITH the release
+#    (edit Cargo.toml version to X.Y.Z first)
+git add Cargo.toml Cargo.lock release-baselines/vX.Y.Z.json
+git commit -m "Release vX.Y.Z"
+
+# 4) Pre-tag guard, then tag (release.yml publishes crates / tarballs / GHCR)
+REPORT_DIR=tmp/release-reports/<stamp> ./scripts/release_check.sh vX.Y.Z
+# git tag / push tag as usual
+
+# 5) After the GitHub Release exists: upload the zip asset (baseline already in git)
+./scripts/attach_release_report.sh vX.Y.Z tmp/release-reports/<stamp>
+```
+
+`--baseline previous` compares against the highest-semver file already under
+[`release-baselines/`](release-baselines/). The first release that adds a
+baseline seeds history; every later release must add its own. Attaching the
+zip in step 5 is for the GitHub Release asset — it does **not** replace
+committing the baseline in step 3.
 
 ### Normal: inline ~100k (demo stack)
 
@@ -189,7 +236,8 @@ Control API for forced refresh: http://127.0.0.1:19101 (Bearer token in
 ### Tagged release: knobs (details in RELEASE.md)
 
 Full checklist, prerequisites, and suite catalogue:
-[RELEASE.md](RELEASE.md) Track B. Quick re-entry points:
+[RELEASE.md](RELEASE.md) Track B. **Release order (baseline before tag):**
+§ Cutting a release above and [AGENTS.md](AGENTS.md). Quick re-entry points:
 
 ```bash
 ./scripts/release_gates.sh
@@ -198,7 +246,11 @@ RELEASE_INTEGRATION_DEBUG=1 ./scripts/release_integration.sh
 python3 -B scripts/stress_rss.py
 python3 -B scripts/stress_rss.py --quick   # not the 6M gate; see Native ARM above
 ./scripts/bench_com.sh
-./scripts/release_performance_report.sh --run-gates --include-inline
+./scripts/release_performance_report.sh --run-gates --include-inline --baseline previous
+./scripts/install_release_baseline.sh vX.Y.Z tmp/release-reports/<stamp>/perf-baseline.json
+# commit release-baselines/vX.Y.Z.json WITH the version bump, then tag
+# AFTER GitHub Release exists:
+./scripts/attach_release_report.sh vX.Y.Z tmp/release-reports/<stamp>
 ```
 
 IXFR pipeline stress (large synthetic; volume reset after genzone): see
@@ -265,7 +317,11 @@ serve (--config | single-zone CLI)
 
 Publish modes (`signing.publish_mode`): **stream** (default) journals and
 NOTIFYs on every mutation; **periodic** keeps a secondary-visible snapshot
-and coalesces SOA/IXFR/NOTIFY on `publish_interval`. UPDATE / resign /
+and coalesces SOA/IXFR/NOTIFY on `publish_interval`. Short periodic
+intervals (especially `1s`) are **highly recommended** for production /
+distributor-fed zones and for `signing.serial_policy = "unixtime"`.
+Serial policies (`keep` / `increment` / `unixtime` / `yyyymmdd`) live in
+`src/serial.rs` and are shared with offline `--serial`. UPDATE / resign /
 ingress all go through `ZoneRuntime::after_mutation`. With
 `[daemon].memory_limit`, zones must use redb; AXFR streams via store
 cursors; periodic publish uses durable published tables (`pdata`/…) instead
@@ -331,7 +387,9 @@ family so IPv6 peers work. See README § Addressing.
 | `examples/` | Sample inline TOML (`inline-multizone.toml`) |
 | `demo/` | Interactive compose lab + scripts ([`demo/README.md`](demo/README.md)) |
 | `benches/` | Criterion: parse, sort, SHA-1 |
-| `scripts/` | `bench_com.sh`, `release_integration.sh`, `release_gates.sh`, `release_performance_report.sh`, `ixfr_e2e_stress.py`, `stress_rss.py`, `measure_rss.py`, `gen_synthetic_zone.py` (wraps `genzone`) |
+| `scripts/` | `bench_com.sh`, `release_integration.sh`, `release_gates.sh`, `run_system_tests.sh`, `release_performance_report.sh`, `attach_release_report.sh`, `install_release_baseline.sh`, `ixfr_e2e_stress.py`, `stress_rss.py`, `measure_rss.py`, `gen_synthetic_zone.py` (wraps `genzone`) |
+| `integration-tests/` | Cascade-style act system suite (`TESTING.md`, `system-tests.yml`, systest image) |
+| `act-wrapper` | Build systest image + run `integration-tests/system-tests.yml` via act |
 | `clean.sh` | Wipe `tmp/`, `spill/`, and leftover OS spill dirs |
 | `tests/` | Integration-style suites and fixtures |
 

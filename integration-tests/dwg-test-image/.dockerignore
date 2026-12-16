@@ -1,0 +1,3 @@
+# Default context is this directory only (host-mounted bins). Empty on purpose.
+*
+!Dockerfile

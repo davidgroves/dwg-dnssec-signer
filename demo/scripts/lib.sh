@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared helpers for demo scripts. Sourced by 01–16.
+# Shared helpers for demo scripts. Sourced by numbered demo scripts and smoke.sh.
 # shellcheck disable=SC2034
 
 set -euo pipefail

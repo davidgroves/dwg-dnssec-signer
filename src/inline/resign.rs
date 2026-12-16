@@ -91,6 +91,7 @@ pub fn resign_shard(
     cursor: &mut Option<(SortKey, RrType)>,
     now: i64,
     bump_serial: bool,
+    serial_policy: crate::serial::SerialPolicy,
 ) -> Result<(Option<SignedDiff>, ResignTickStats)> {
     if !policy.enabled || policy.examine_budget == 0 {
         return Ok((None, ResignTickStats::default()));
@@ -139,7 +140,7 @@ pub fn resign_shard(
 
     let from = zone.soa_serial();
     let to = if bump_serial {
-        from.wrapping_add(1)
+        crate::serial::next_serial(serial_policy, from, now)
     } else {
         from
     };
@@ -229,6 +230,7 @@ pub fn resign_shard_for_keyset(
     resign_limit: usize,
     now: i64,
     bump_serial: bool,
+    serial_policy: crate::serial::SerialPolicy,
 ) -> Result<(Option<SignedDiff>, crate::inline::keys::KeysetSweepStats)> {
     use crate::inline::keys::KeysetSweepStats;
     if examine_budget == 0 {
@@ -251,7 +253,12 @@ pub fn resign_shard_for_keyset(
         Ok(stats.examined < examine_budget && to_resign.len() < resign_limit)
     })?;
 
-    if stats.examined < examine_budget && to_resign.len() < resign_limit {
+    // Ring wrap: only when we started mid-index. A start of `None` already
+    // scanned from the beginning; wrapping would double-count mismatches.
+    if start_cursor.is_some()
+        && stats.examined < examine_budget
+        && to_resign.len() < resign_limit
+    {
         let stop = start_cursor.clone();
         zone.store.for_each_rrsig_from(None, &mut |k, sigs| {
             if let Some(ref s) = stop {
@@ -277,7 +284,7 @@ pub fn resign_shard_for_keyset(
 
     let from = zone.soa_serial();
     let to = if bump_serial {
-        from.wrapping_add(1)
+        crate::serial::next_serial(serial_policy, from, now)
     } else {
         from
     };
@@ -398,6 +405,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration,
+        sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -441,7 +449,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             resign_limit: 1000,
         };
         let mut cursor = None;
-        let (diff, stats) = resign_shard(&mut zone, &policy, &mut cursor, now, true).unwrap();
+        let (diff, stats) = resign_shard(&mut zone, &policy, &mut cursor, now, true, crate::serial::SerialPolicy::Increment).unwrap();
         assert!(diff.is_some(), "expected resign diff");
         assert!(stats.resigned > 0);
         assert_eq!(zone.soa_serial(), 2);
@@ -470,13 +478,37 @@ ns.example.com. 3600 IN A 192.0.2.1
             ..ResignPolicy::default()
         };
         let mut cursor = None;
-        let (_d1, s1) = resign_shard(&mut zone, &policy, &mut cursor, now, true).unwrap();
+        let (_d1, s1) = resign_shard(&mut zone, &policy, &mut cursor, now, true, crate::serial::SerialPolicy::Increment).unwrap();
         assert_eq!(s1.examined, 1);
         assert!(cursor.is_some());
         let cur1 = cursor.clone();
-        let (_d2, s2) = resign_shard(&mut zone, &policy, &mut cursor, now, true).unwrap();
+        let (_d2, s2) = resign_shard(&mut zone, &policy, &mut cursor, now, true, crate::serial::SerialPolicy::Increment).unwrap();
         assert_eq!(s2.examined, 1);
         // Cursor should advance (or wrap).
         assert!(cursor != cur1 || s2.wrapped);
+    }
+
+    #[test]
+    fn keyset_shard_from_none_does_not_double_scan() {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let (_dir, mut zone) = setup_zone((now + 3600) as u32);
+        let index_len = zone.store.iter_rrsigs().unwrap().len();
+        assert!(index_len > 0);
+        let policy = ResignPolicy::default();
+        let mut cursor = None;
+        let (_diff, stats) = resign_shard_for_keyset(
+            &mut zone,
+            &policy,
+            &mut cursor,
+            usize::MAX / 4,
+            usize::MAX / 4,
+            now,
+            false,
+            crate::serial::SerialPolicy::Increment,
+        )
+        .unwrap();
+        // A start of None must scan the index once, not wrap and double-count.
+        assert_eq!(stats.examined, index_len);
+        assert_eq!(stats.mismatched, 0);
     }
 }

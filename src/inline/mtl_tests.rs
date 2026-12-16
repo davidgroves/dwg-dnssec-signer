@@ -52,6 +52,7 @@ fn make_zone(denial: DenialMode) -> (TempDir, InlineZone) {
         nsec_ttl: 3600,
         inception: (now - 3600) as u32,
         expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
     };
     let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
     let zpath = dir.path().join("zone");
@@ -218,7 +219,7 @@ fn mtl_refresh_tick_shares_sid() {
         resign_limit: 10_000,
     };
     let mut cursor = None;
-    let (diff, stats) = resign_shard(&mut zone, &policy, &mut cursor, now, true).unwrap();
+    let (diff, stats) = resign_shard(&mut zone, &policy, &mut cursor, now, true, crate::serial::SerialPolicy::Increment).unwrap();
     assert!(diff.is_some());
     assert!(stats.resigned > 1);
     // All RRSIGs produced in this tick share one SID (one flush).

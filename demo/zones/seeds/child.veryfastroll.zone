@@ -1,0 +1,11 @@
+$TTL 2
+@	IN SOA	ns.child.veryfastroll. admin.child.veryfastroll. (
+			1          ; serial
+			30         ; refresh
+			10         ; retry
+			300        ; expire
+			2          ; minimum
+			)
+		NS	ns.child.veryfastroll.
+ns.child.veryfastroll.	A	10.66.0.10
+www.child.veryfastroll.	A	192.0.2.82

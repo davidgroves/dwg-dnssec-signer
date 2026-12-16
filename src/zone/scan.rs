@@ -282,18 +282,8 @@ impl ZoneScan {
                 continue;
             }
             let old = u32::from_be_bytes(r.rdata[i..i + 4].try_into().unwrap());
-            let new = match self.cfg.serial_policy {
-                SerialPolicy::Keep => old,
-                SerialPolicy::Increment => old.wrapping_add(1),
-                SerialPolicy::Unixtime => {
-                    let t = self.cfg.now_unix as u32;
-                    if t <= old {
-                        old.wrapping_add(1)
-                    } else {
-                        t
-                    }
-                }
-            };
+            let new =
+                crate::serial::next_serial(self.cfg.serial_policy, old, self.cfg.now_unix);
             r.rdata[i..i + 4].copy_from_slice(&new.to_be_bytes());
             self.soa_serial = Some(new);
         }
@@ -330,7 +320,9 @@ pub fn bitmap_for_block(
     if has_zonemd && class == OwnerClass::Apex {
         types.push(types::T_ZONEMD);
     }
-    // NSEC/NSEC3 and RRSIG will be added by denial/signing layer
+    // NSEC/NSEC3 and RRSIG will be added by denial/signing layer.
+    // For NSEC3, include RRSIG only when something at this owner is signed
+    // (insecure cuts have no signed RRsets → bitmap is NS only).
     if matches!(
         class,
         OwnerClass::Apex
@@ -338,10 +330,12 @@ pub fn bitmap_for_block(
             | OwnerClass::SecureDelegation
             | OwnerClass::InsecureDelegation
     ) {
-        types.push(types::T_RRSIG);
         if nsec3 {
-            // NSEC3 bitmap is on the hashed owner, not here
+            if !sign_types_for(block, class).is_empty() {
+                types.push(types::T_RRSIG);
+            }
         } else {
+            types.push(types::T_RRSIG);
             types.push(types::T_NSEC);
         }
     }
@@ -777,6 +771,15 @@ mod tests {
             bm,
             TypeBitmap::from_types(&[types::T_NS, types::T_RRSIG, types::T_NSEC])
         );
+    }
+
+    #[test]
+    fn insecure_delegation_bitmap_nsec3_is_ns_only() {
+        let b = block("example.com.", &[types::T_A, types::T_NS]);
+        let bm = bitmap_for_block(&b, OwnerClass::InsecureDelegation, true, false);
+        assert_eq!(bm, TypeBitmap::from_types(&[types::T_NS]));
+        assert!(!bm.contains(types::T_RRSIG));
+        assert!(!bm.contains(types::T_A));
     }
 
     #[test]

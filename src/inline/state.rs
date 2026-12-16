@@ -1,6 +1,9 @@
 //! Incremental zone state: config + ZoneStore backend.
 
+use crate::crypto::peer_dnskey::PeerDnskey;
 use crate::crypto::DnssecKey;
+use crate::inline::csync::CsyncDesire;
+use crate::crypto::multi_alg::SignAlgOpts;
 use crate::denial::nsec3::Nsec3Params;
 use crate::inline::sign_queue::{self, SignQueue};
 use crate::inline::store::{MemoryStore, RedbStore, ZoneStore};
@@ -26,6 +29,8 @@ pub struct InlineConfig {
     /// RRSIG inception / expiration used when (re)signing touched RRsets.
     pub inception: u32,
     pub expiration: u32,
+    /// Which algorithms produce RRSIGs (default: every published algorithm).
+    pub sign_alg: SignAlgOpts,
 }
 
 /// Unsigned RRset content at one owner (DNSSEC meta excluded).
@@ -102,10 +107,16 @@ pub struct StoredRrsig {
 pub struct InlineZone {
     pub cfg: InlineConfig,
     pub keys: Vec<DnssecKey>,
+    /// RFC 8901 Model 2 peer public ZSKs/SEPs (not in [`SigningPlan`]).
+    pub peer_dnskeys: Vec<PeerDnskey>,
+    /// Signer-owned apex CSYNC (RFC 7477); `None` = not managing CSYNC.
+    pub csync: Option<CsyncDesire>,
     pub plan: SigningPlan,
     pub store: Box<dyn ZoneStore>,
     /// Deferred RRSIG work for batch-signed algorithms (and limit-1 passthrough).
     pub(crate) sign_queue: SignQueue,
+    /// Opt-in imported SKR when using Engine: offline KSKs.
+    pub skr: Option<crate::crypto::offline_ksk::Skr>,
 }
 
 impl InlineZone {
@@ -132,20 +143,24 @@ impl InlineZone {
         if cfg.denial == DenialMode::Nsec3 && cfg.nsec3.is_none() {
             bail!("NSEC3 denial requires Nsec3Params");
         }
-        let plan = SigningPlan::new(
+        let plan = SigningPlan::with_opts(
             &keys,
             &cfg.apex,
             now,
             cfg.inception,
             cfg.expiration,
             /*jitter*/ 0,
+            &cfg.sign_alg,
         )?;
         Ok(Self {
             cfg,
             keys,
+            peer_dnskeys: Vec::new(),
+            csync: None,
             plan,
             store,
             sign_queue: SignQueue::default(),
+            skr: None,
         })
     }
 

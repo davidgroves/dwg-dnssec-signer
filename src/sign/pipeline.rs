@@ -2,6 +2,7 @@
 
 use crate::cli::{DenialMode, DnskeyPolicy, OutputOrder, SignArgs, ZonemdHash, ZonemdScheme};
 use crate::crypto::keyfile::{load_key_pair, load_keys_from_dir, DnssecKey};
+use crate::crypto::multi_alg::SignAlgOpts;
 use crate::denial::nsec::NsecRecord;
 use crate::denial::nsec3::{Nsec3ChainBuilder, Nsec3Params};
 use crate::mem::{format_bytes, parse_memory_limit, MemoryBudget};
@@ -44,6 +45,8 @@ pub struct SignConfig {
     pub threads: usize,
     pub serial: crate::cli::SerialPolicy,
     pub dnskey_policy: DnskeyPolicy,
+    /// Peer public ZSKs from `--extra-dnskey` (RFC 8901 Model 2).
+    pub extra_dnskeys: Vec<crate::crypto::peer_dnskey::PeerDnskey>,
     pub cds: bool,
     pub cdnskey: bool,
     /// Key directory used for roll-aware CDS when `--cds` is set (optional).
@@ -72,6 +75,10 @@ pub struct SignConfig {
     pub segment_owners: usize,
     /// Min estimated bytes per scan segment.
     pub segment_bytes: usize,
+    /// Opt-in offline-KSK SKR (None = default local DNSKEY signing).
+    pub skr: Option<crate::crypto::offline_ksk::Skr>,
+    /// Which algorithms produce RRSIGs (RFC 4035 all vs multi-alg-rules).
+    pub sign_alg: SignAlgOpts,
 }
 
 /// Where a generated record's TTL comes from.
@@ -292,6 +299,83 @@ impl SignConfig {
             bail!("--segment-bytes must be >= 1");
         }
 
+        let sign_alg = {
+            use crate::crypto::multi_alg::parse_algorithm_list;
+            let mut opts = SignAlgOpts {
+                coverage: args.multi_alg_policy.into(),
+                rrsig_algorithms: None,
+                ds_algorithms: None,
+            };
+            if let Some(s) = &args.rrsig_algorithms {
+                opts.rrsig_algorithms = Some(parse_algorithm_list(s).context("--rrsig-algorithms")?);
+            }
+            if let Some(s) = &args.ds_algorithms {
+                opts.ds_algorithms = Some(parse_algorithm_list(s).context("--ds-algorithms")?);
+            }
+            if opts.rrsig_algorithms.is_some()
+                && opts.coverage == crate::crypto::SignCoverage::All
+            {
+                // Explicit subset only makes sense under selective policy; the
+                // resolver still accepts `all` when the list equals published.
+                opts.coverage = crate::crypto::SignCoverage::MultiAlgRules;
+            }
+            opts
+        };
+
+        let extra_dnskeys = {
+            use crate::crypto::peer_dnskey::{
+                validate_peers_against_local, PeerDnskey, PeerDnskeyOrigin,
+            };
+            let mut peers = Vec::with_capacity(args.extra_dnskey.len());
+            for (i, path) in args.extra_dnskey.iter().enumerate() {
+                peers.push(
+                    PeerDnskey::from_key_file(path, None, PeerDnskeyOrigin::Api)
+                        .with_context(|| format!("--extra-dnskey[{i}] {}", path.display()))?,
+                );
+            }
+            validate_peers_against_local(&keys, &peers, now, &sign_alg)
+                .context("--extra-dnskey validation")?;
+            peers
+        };
+
+        let offline = crate::crypto::offline_ksk::require_offline_ksk_mode(&keys)?;
+        let skr = if let Some(path) = &args.skr {
+            ensure!(
+                offline,
+                "--skr requires Engine: offline KSK stub(s) in --key-dir / --key \
+                 (see docs/guides/offline-ksk.md)"
+            );
+            let txt = std::fs::read_to_string(path)
+                .with_context(|| format!("reading --skr {}", path.display()))?;
+            let skr = crate::crypto::offline_ksk::parse_skr(&txt)
+                .with_context(|| format!("parsing --skr {}", path.display()))?;
+            let skr_apex = skr.zone.trim_end_matches('.').to_ascii_lowercase();
+            let arg_apex = args.zone.trim_end_matches('.').to_ascii_lowercase();
+            ensure!(
+                skr_apex == arg_apex,
+                "--skr zone {} does not match --zone {}",
+                skr.zone,
+                args.zone
+            );
+            crate::crypto::offline_ksk::verify_skr_against_keys(
+                &skr,
+                &keys
+                    .iter()
+                    .filter(|k| k.signer.is_offline())
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+            .context("--skr signature verification")?;
+            Some(skr)
+        } else {
+            ensure!(
+                !offline,
+                "Engine: offline KSK present but --skr was not set; \
+                 offline KSK is opt-in (pass --skr <file> or remove the stub)"
+            );
+            None
+        };
+
         Ok(Self {
             zone,
             input: args.input.clone(),
@@ -312,6 +396,7 @@ impl SignConfig {
             threads,
             serial: args.serial,
             dnskey_policy: args.dnskey,
+            extra_dnskeys,
             cds: args.cds,
             cdnskey: args.cdnskey,
             key_dir: args.key_dir.clone(),
@@ -341,6 +426,8 @@ impl SignConfig {
             sign_batch_tasks: args.sign_batch_tasks,
             segment_owners: args.segment_owners,
             segment_bytes,
+            skr,
+            sign_alg,
         })
     }
 }
@@ -546,24 +633,60 @@ pub struct SignPipeline {
     /// Queued after apex inject when `--backend-version` is set; drained in
     /// canonical owner order.
     pending_backend_version: std::sync::Mutex<Option<OwnerBlock>>,
+    /// Matched SKR bundle RRSIGs for apex DNSKEY/CDS/CDNSKEY (opt-in offline KSK).
+    skr_bundle: std::sync::OnceLock<crate::crypto::offline_ksk::SkrBundle>,
 }
 
 impl SignPipeline {
     pub fn new(cfg: SignConfig) -> Result<Self> {
-        let plan = SigningPlan::new(
+        if cfg.skr.is_some() {
+            ensure!(
+                crate::crypto::offline_ksk::has_offline_ksk(&cfg.keys),
+                "internal: SKR set without Engine: offline keys"
+            );
+        } else {
+            ensure!(
+                !crate::crypto::offline_ksk::has_offline_ksk(&cfg.keys),
+                "Engine: offline KSK requires --skr (opt-in)"
+            );
+        }
+        let plan = SigningPlan::with_opts(
             &cfg.keys,
             &cfg.zone,
             cfg.now,
             cfg.inception,
             cfg.expiration,
             cfg.jitter,
+            &cfg.sign_alg,
         )?;
+        if plan.dnskey_is_offline() {
+            ensure!(
+                cfg.skr.is_some(),
+                "offline KSK signing plan requires an SKR"
+            );
+        }
         Ok(Self {
             cfg,
             plan,
             apex_ttls: std::sync::OnceLock::new(),
             pending_backend_version: std::sync::Mutex::new(None),
+            skr_bundle: std::sync::OnceLock::new(),
         })
+    }
+
+    fn skr_rrsigs_for(&self, rtype: RrType) -> Option<Vec<crate::crypto::offline_ksk::SkrRrsig>> {
+        let b = self.skr_bundle.get()?;
+        let covered = rtype;
+        Some(
+            b.rrsigs
+                .iter()
+                .filter(|s| {
+                    s.rdata.len() >= 2
+                        && u16::from_be_bytes([s.rdata[0], s.rdata[1]]) == covered
+                })
+                .cloned()
+                .collect(),
+        )
     }
 
     fn take_pending_backend_version_before(&self, next: &crate::name::SortKey) -> Option<OwnerBlock> {
@@ -608,6 +731,7 @@ impl SignPipeline {
             &self.cfg.keys,
             self.cfg.now,
             self.cfg.dnskey_policy,
+            &self.cfg.extra_dnskeys,
             self.cfg.cds,
             self.cfg.cdnskey,
             self.cfg.key_dir.as_deref(),
@@ -657,6 +781,19 @@ impl SignPipeline {
             *self.pending_backend_version.lock().unwrap() = Some(bv);
         }
         self.plan.check_apex(&block)?;
+        if self.plan.dnskey_is_offline() {
+            let skr = self
+                .cfg
+                .skr
+                .as_ref()
+                .context("offline KSK mode missing SKR")?;
+            let want = apex_rrset_from_block(&block)?;
+            let bundle = crate::crypto::offline_ksk::match_bundle(skr, &want, self.cfg.now, 0)
+                .context("matching SKR bundle to apex")?;
+            self.skr_bundle
+                .set(bundle.clone())
+                .map_err(|_| anyhow::anyhow!("duplicate SKR bundle install"))?;
+        }
         Ok(block)
     }
 
@@ -1957,16 +2094,38 @@ impl SignPipeline {
                 });
             }
             if sign_types.contains(&rtype) {
-                for k in self.plan.keys(&self.cfg.keys, rtype) {
-                    job.push_task(SignTask {
-                        owner: block.owner.clone(),
+                let splice_offline = self.plan.dnskey_is_offline()
+                    && block.owner == self.cfg.zone
+                    && matches!(
                         rtype,
-                        ttl,
-                        rdatas: rdatas.iter().map(|r| r.to_vec()).collect(),
-                        key: k.clone(),
-                        inception: self.cfg.inception,
-                        expiration: self.expiration_for(&block.owner, rtype),
-                    });
+                        types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY
+                    );
+                    if splice_offline {
+                    // RRSIGs come from the matched SKR bundle (set in inject_apex).
+                    if let Some(sigs) = self.skr_rrsigs_for(rtype) {
+                        for sig in sigs {
+                            let line = rrsig_to_presentation(&block.owner, sig.ttl, &sig.rdata)?;
+                            job.push_unsigned(WireRr {
+                                owner: block.owner.clone(),
+                                ttl: sig.ttl,
+                                rtype: types::T_RRSIG,
+                                rdata: sig.rdata.clone(),
+                                line,
+                            });
+                        }
+                    }
+                } else {
+                    for k in self.plan.keys(&self.cfg.keys, rtype) {
+                        job.push_task(SignTask {
+                            owner: block.owner.clone(),
+                            rtype,
+                            ttl,
+                            rdatas: rdatas.iter().map(|r| r.to_vec()).collect(),
+                            key: k.clone(),
+                            inception: self.cfg.inception,
+                            expiration: self.expiration_for(&block.owner, rtype),
+                        });
+                    }
                 }
             }
         }
@@ -2731,11 +2890,75 @@ fn resolve_offline_cds(
     Ok((mode, cdnskey))
 }
 
+fn apex_rrset_from_block(
+    block: &OwnerBlock,
+) -> Result<crate::crypto::offline_ksk::ApexRrset> {
+    use crate::crypto::offline_ksk::{ApexRrset, SkrRr};
+    let mut dnskeys = Vec::new();
+    let mut cds = Vec::new();
+    let mut cdnskey = Vec::new();
+    let mut dnskey_ttl = 0u32;
+    let mut cds_ttl = 0u32;
+    for r in &block.records {
+        match r.rtype {
+            types::T_DNSKEY => {
+                dnskey_ttl = r.ttl;
+                dnskeys.push(SkrRr {
+                    rtype: r.rtype,
+                    ttl: r.ttl,
+                    rdata: r.rdata.clone(),
+                });
+            }
+            types::T_CDS => {
+                cds_ttl = r.ttl;
+                cds.push(SkrRr {
+                    rtype: r.rtype,
+                    ttl: r.ttl,
+                    rdata: r.rdata.clone(),
+                });
+            }
+            types::T_CDNSKEY => {
+                cds_ttl = r.ttl;
+                cdnskey.push(SkrRr {
+                    rtype: r.rtype,
+                    ttl: r.ttl,
+                    rdata: r.rdata.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+    ensure!(!dnskeys.is_empty(), "apex has no DNSKEY for SKR match");
+    Ok(ApexRrset {
+        dnskey: {
+            let mut v: Vec<_> = dnskeys.into_iter().map(|r| r.rdata).collect();
+            v.sort();
+            v.dedup();
+            v
+        },
+        cds: {
+            let mut v: Vec<_> = cds.into_iter().map(|r| r.rdata).collect();
+            v.sort();
+            v.dedup();
+            v
+        },
+        cdnskey: {
+            let mut v: Vec<_> = cdnskey.into_iter().map(|r| r.rdata).collect();
+            v.sort();
+            v.dedup();
+            v
+        },
+        dnskey_ttl,
+        cds_ttl,
+    })
+}
+
 fn inject_apex_dnssec(
     mut block: OwnerBlock,
     keys: &[DnssecKey],
     now: i64,
     policy: DnskeyPolicy,
+    extra_dnskeys: &[crate::crypto::peer_dnskey::PeerDnskey],
     cds: bool,
     cdnskey: bool,
     key_dir: Option<&std::path::Path>,
@@ -2765,7 +2988,7 @@ fn inject_apex_dnssec(
         &block.owner,
         keys,
         now,
-        cds_mode,
+        cds_mode.clone(),
         emit_cdnskey,
         dnskey_ttl,
         cds_ttl,
@@ -2781,6 +3004,48 @@ fn inject_apex_dnssec(
             continue;
         }
         block.push(t, ttl, rd);
+    }
+    for peer in extra_dnskeys {
+        let rd = peer.dnskey_rdata();
+        if peer.is_zsk() {
+            if block
+                .records
+                .iter()
+                .any(|r| r.rtype == types::T_DNSKEY && r.rdata == rd)
+            {
+                continue;
+            }
+            block.push(types::T_DNSKEY, dnskey_ttl, rd);
+        } else if peer.is_sep() {
+            if !matches!(
+                cds_mode,
+                crate::zone::scan::CdsMode::SepKeys { .. }
+            ) {
+                continue;
+            }
+            if emit_cdnskey
+                && !block
+                    .records
+                    .iter()
+                    .any(|r| r.rtype == types::T_CDNSKEY && r.rdata == rd)
+            {
+                block.push(types::T_CDNSKEY, cds_ttl, rd.clone());
+            }
+            let ds = crate::crypto::ds::cds_rdata_from_dnskey(
+                &block.owner,
+                peer.key_tag,
+                peer.algorithm,
+                &rd,
+                crate::crypto::ds::DigestType::Sha256,
+            )?;
+            if !block
+                .records
+                .iter()
+                .any(|r| r.rtype == types::T_CDS && r.rdata == ds)
+            {
+                block.push(types::T_CDS, cds_ttl, ds);
+            }
+        }
     }
     if let Some((rd, ttl)) = nsec3param {
         block.push(types::T_NSEC3PARAM, ttl, rd);

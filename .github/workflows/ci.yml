@@ -27,6 +27,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.89
+          components: rustfmt, clippy
 
       - name: Install Linux build tools
         run: |
@@ -36,11 +37,32 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
       - name: Check all targets
         run: cargo check --all-targets --locked
+
+      - name: Check HSM feature compile
+        run: cargo check --all-targets --locked --features hsm
+
+      - name: Lib tests (force-scalar)
+        run: cargo test --lib --features force-scalar --locked
 
       - name: Test (offline + inline; BIND soft-skipped)
         run: cargo test --locked
 
       - name: Build inline daemon
         run: cargo build --locked --bin dwg-dnssec-signer-inline
+
+  playwright-note:
+    name: Playwright (lab only)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Policy
+        run: |
+          echo "Playwright UI E2E stays local/lab-only (see ui/README.md and RELEASE.md)."
+          echo "Not a Track A gate."

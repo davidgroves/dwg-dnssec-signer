@@ -26,7 +26,12 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$FAKE_ROOT" \
   "$KEYS/manual-ksk-roll" \
   "$KEYS/manual-csk-roll" \
   "$KEYS/child.fastroll" \
-  "$KEYS/child.algcycle"
+  "$KEYS/child.veryfastroll" \
+  "$KEYS/child.algcycle" \
+  "$KEYS/dual-signer0/dual" \
+  "$KEYS/dual-signer0/peers" \
+  "$KEYS/dual-signer1/dual" \
+  "$KEYS/dual-signer1/peers"
 
 echo "==> Lab secrets (committed under demo/secrets/ — not for production)"
 if [[ ! -f "$SECRETS/xfer.b64" ]]; then
@@ -108,7 +113,7 @@ for zone in demo catalog member newmember churn1 churn2 bench ixfrstress; do
   fi
 done
 
-# Fastroll child: KSK + ZSK (scheduled ZSK/KSK rolls + parent DS updates).
+# Fastroll child: KSK + ZSK (~30s steps; UI-review pace).
 FAST_CHILD=child.fastroll
 FAST_DIR="$KEYS/$FAST_CHILD"
 if compgen -G "$FAST_DIR/K${FAST_CHILD}+*" >/dev/null 2>&1; then
@@ -118,6 +123,18 @@ else
   "$BIN" keygen --zone "${FAST_CHILD}." --algorithm ed25519 --role ksk --out-dir "$FAST_DIR"
   "$BIN" keygen --zone "${FAST_CHILD}." --algorithm ed25519 --role zsk --out-dir "$FAST_DIR"
   echo "    generated KSK+ZSK in $FAST_DIR"
+fi
+
+# Veryfastroll child: KSK + ZSK (ultra-fast ~12s ZSK / ~40s KSK cadence).
+VF_CHILD=child.veryfastroll
+VF_DIR="$KEYS/$VF_CHILD"
+if compgen -G "$VF_DIR/K${VF_CHILD}+*" >/dev/null 2>&1; then
+  echo "    keep keys in $VF_DIR"
+else
+  mkdir -p "$VF_DIR"
+  "$BIN" keygen --zone "${VF_CHILD}." --algorithm ed25519 --role ksk --out-dir "$VF_DIR"
+  "$BIN" keygen --zone "${VF_CHILD}." --algorithm ed25519 --role zsk --out-dir "$VF_DIR"
+  echo "    generated KSK+ZSK in $VF_DIR"
 fi
 
 # Algcycle child: CSK (continuous algorithm rolls via algcycle-driver).
@@ -152,23 +169,67 @@ else
   echo "    generated CSK in $CSK_DIR"
 fi
 
+pick_sep_key() {
+  local dir="$1" zone="$2"
+  local k
+  k="$(ls "$dir"/K${zone}+*.key 2>/dev/null | while read -r f; do
+    grep -E -q '[[:space:]]257[[:space:]]' "$f" && echo "$f" && break
+  done | head -1)"
+  if [[ -z "${k:-}" ]]; then
+    k="$(ls "$dir"/K${zone}+*.key 2>/dev/null | head -1)"
+  fi
+  echo "$k"
+}
+
+pick_zsk_key() {
+  local dir="$1" zone="$2"
+  local k
+  k="$(ls "$dir"/K${zone}+*.key 2>/dev/null | while read -r f; do
+    grep -E -q '[[:space:]]256[[:space:]]' "$f" && echo "$f" && break
+  done | head -1)"
+  if [[ -z "${k:-}" ]]; then
+    k="$(ls "$dir"/K${zone}+*.key 2>/dev/null | head -1)"
+  fi
+  echo "$k"
+}
+
+key_tag_from_path() {
+  # Kname.+ALG+TAG.key → TAG
+  local base
+  base="$(basename "$1" .key)"
+  echo "${base##*+}"
+}
+
+echo "==> Model 2 dual-signer keys (alg 13 KSK+ZSK per peer)"
+for peer in dual-signer0 dual-signer1; do
+  dir="$KEYS/$peer/dual"
+  if compgen -G "$dir/Kdual+*" >/dev/null 2>&1; then
+    echo "    keep keys in $dir"
+  else
+    mkdir -p "$dir"
+    "$BIN" keygen --zone "dual." --algorithm 13 --role ksk --out-dir "$dir"
+    "$BIN" keygen --zone "dual." --algorithm 13 --role zsk --out-dir "$dir"
+    echo "    generated KSK+ZSK in $dir"
+  fi
+done
+# Exchange public peer keys (stable names for TOML).
+D0="$KEYS/dual-signer0/dual"
+D1="$KEYS/dual-signer1/dual"
+cp -f "$(pick_zsk_key "$D1" dual)" "$KEYS/dual-signer0/peers/peer-zsk.key"
+cp -f "$(pick_sep_key "$D1" dual)" "$KEYS/dual-signer0/peers/peer-ksk.key"
+cp -f "$(pick_zsk_key "$D0" dual)" "$KEYS/dual-signer1/peers/peer-zsk.key"
+cp -f "$(pick_sep_key "$D0" dual)" "$KEYS/dual-signer1/peers/peer-ksk.key"
+TAG0="$(key_tag_from_path "$(pick_sep_key "$D0" dual)")"
+TAG1="$(key_tag_from_path "$(pick_sep_key "$D1" dual)")"
+printf '%s\n' "$TAG0" >"$SECRETS/dual-owned-tags-0.txt"
+printf '%s\n' "$TAG1" >"$SECRETS/dual-owned-tags-1.txt"
+echo "    peer publics exchanged; owned SEP tags: dual0=$TAG0 dual1=$TAG1"
+
 echo "==> SoftHSM CSK for pkcs11 (PKCS#11)"
 "$DEMO/scripts/11-hsm-pkcs11.sh"
 
 echo "==> Cosmian CSK for kmip (KMIP; starts compose kms)"
 "$DEMO/scripts/12-hsm-kmip.sh"
-
-pick_sep_key() {
-  local dir="$1" zone="$2"
-  local k
-  k="$(ls "$dir"/K${zone}+015+*.key 2>/dev/null | while read -r f; do
-    grep -q '257' "$f" && echo "$f" && break
-  done | head -1)"
-  if [[ -z "${k:-}" ]]; then
-    k="$(ls "$dir"/K${zone}+015+*.key | head -1)"
-  fi
-  echo "$k"
-}
 
 echo "==> Validator trust-anchor (static-ds SHA-256)"
 KEYFILE="$(pick_sep_key "$KEYS/demo" demo)"
@@ -185,6 +246,29 @@ trust-anchors {
 EOF
 echo "    wrote $TA/demo.keys"
 echo "    $DS"
+
+echo "==> Validator trust-anchor for dual. (both Model 2 SEPs)"
+D0_SEP="$(pick_sep_key "$KEYS/dual-signer0/dual" dual)"
+D1_SEP="$(pick_sep_key "$KEYS/dual-signer1/dual" dual)"
+D0_DS="$("$BIN" ds --key "${D0_SEP%.key}" --digest sha256)"
+D1_DS="$("$BIN" ds --key "${D1_SEP%.key}" --digest sha256)"
+D0_tag="$(echo "$D0_DS" | awk '{print $5}')"
+D0_alg="$(echo "$D0_DS" | awk '{print $6}')"
+D0_dtype="$(echo "$D0_DS" | awk '{print $7}')"
+D0_digest="$(echo "$D0_DS" | awk '{print $8}')"
+D1_tag="$(echo "$D1_DS" | awk '{print $5}')"
+D1_alg="$(echo "$D1_DS" | awk '{print $6}')"
+D1_dtype="$(echo "$D1_DS" | awk '{print $7}')"
+D1_digest="$(echo "$D1_DS" | awk '{print $8}')"
+cat >"$TA/dual.keys" <<EOF
+trust-anchors {
+    dual. static-ds $D0_tag $D0_alg $D0_dtype "$D0_digest";
+    dual. static-ds $D1_tag $D1_alg $D1_dtype "$D1_digest";
+};
+EOF
+echo "    wrote $TA/dual.keys"
+echo "    $D0_DS"
+echo "    $D1_DS"
 
 echo "==> Restore primary zones from committed seeds (runtime dir is gitignored)"
 "$DEMO/scripts/reset-primary-zones.sh"
@@ -238,9 +322,27 @@ bench.			NS	ns.bench.
 ns.bench.		A	10.66.0.10
 ixfrstress.		NS	ns.ixfrstress.
 ns.ixfrstress.		A	10.66.0.10
+; Model 2 dual. — deliberate incomplete NS (CSYNC poll repairs to ns0/ns1).
+dual.			NS	ns-stale.dual.
+ns-stale.dual.		A	10.66.0.11
+$D0_DS
+$D1_DS
+; RFC 9859 DSYNC (TYPE66): parent-agent-dual0/1 listen UDP+TCP :5359.
+; Child-specific + catch-all point at dual0; signers also static-notify both agents.
+dsync-dual0.root.lab.	A	10.66.0.35
+dsync-dual1.root.lab.	A	10.66.0.36
+; CDS NOTIFY → dsync-dual0.root.lab.:5359
+dual._dsync.		TYPE66	\# 27 003b0114ef0b6473796e632d6475616c3004726f6f74036c616200
+; CSYNC NOTIFY → same target
+dual._dsync.		TYPE66	\# 27 003e0114ef0b6473796e632d6475616c3004726f6f74036c616200
+*._dsync.		TYPE66	\# 27 003b0114ef0b6473796e632d6475616c3004726f6f74036c616200
+*._dsync.		TYPE66	\# 27 003e0114ef0b6473796e632d6475616c3004726f6f74036c616200
 ; Parent TLD for child.fastroll (DS lives in zone fastroll. on this host).
 fastroll.		NS	ns.fastroll.
 ns.fastroll.		A	10.66.0.11
+; Parent TLD for child.veryfastroll (DS lives in zone veryfastroll. on this host).
+veryfastroll.		NS	ns.veryfastroll.
+ns.veryfastroll.		A	10.66.0.11
 ; Parent TLD for child.algcycle (DS lives in zone algcycle. on this host).
 algcycle.		NS	ns.algcycle.
 ns.algcycle.		A	10.66.0.11
@@ -271,6 +373,30 @@ EOF
 echo "    wrote $FAKE_ROOT/fastroll.zone (serial $FAST_SERIAL)"
 echo "    $FAST_DS"
 chmod a+rw "$FAKE_ROOT/fastroll.zone" || true
+
+echo "==> Seed fake-root zone veryfastroll. (DS for child.veryfastroll)"
+VF_KSK="$(pick_sep_key "$VF_DIR" "$VF_CHILD")"
+VF_BASE="${VF_KSK%.key}"
+VF_DS="$("$BIN" ds --key "$VF_BASE" --digest sha256)"
+VF_SERIAL="$(date +%s)"
+cat >"$FAKE_ROOT/veryfastroll.zone" <<EOF
+\$TTL 2
+veryfastroll.		IN SOA	ns.veryfastroll. admin.veryfastroll. (
+				${VF_SERIAL} ; serial
+				30         ; refresh
+				10         ; retry
+				300        ; expire
+				2          ; minimum
+				)
+			NS	ns.veryfastroll.
+ns.veryfastroll.		A	10.66.0.11
+child.veryfastroll.		NS	ns.child.veryfastroll.
+ns.child.veryfastroll.	A	10.66.0.10
+$VF_DS
+EOF
+echo "    wrote $FAKE_ROOT/veryfastroll.zone (serial $VF_SERIAL)"
+echo "    $VF_DS"
+chmod a+rw "$FAKE_ROOT/veryfastroll.zone" || true
 
 echo "==> Seed fake-root zone algcycle. (DS for child.algcycle)"
 ALG_CSK="$(pick_sep_key "$ALG_DIR" "$ALG_CHILD")"

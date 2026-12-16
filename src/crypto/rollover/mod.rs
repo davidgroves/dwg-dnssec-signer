@@ -18,7 +18,8 @@ mod timing;
 pub use cds::roll_cds_overlay;
 pub use hooks::{
     dispatch_hooks, ds_cds_for_keys, hook_payload, hook_signature_hex, verify_hook_signature,
-    AckKind, HookConfig, HookDelivery, HookEndpoint, HookEvent, HookPayload, HOOK_SIGNATURE_HEADER,
+    AckKind, HookConfig, HookDelivery, HookEndpoint, HookEvent, HookKeyInfo, HookPayload,
+    HOOK_SIGNATURE_HEADER,
 };
 pub use live::{with_zone_live_state, SidecarLiveState, ZoneLiveState};
 pub use method::RolloverMethod;
@@ -41,14 +42,14 @@ pub(crate) use state::{
 };
 pub use status::{
     explain_ds_ttl_soak, infer_key_effective_state, next_timing_boundary, project_status,
-    DnskeyEvidenceIssue, DnskeyEvidenceReport, EffectiveKeyState, KeyStatus, ParentEvidenceIssue,
-    ParentEvidenceReport, RollStatusView, TimelineStep, WaitExplain, WaitTerm, WaitingOnParent,
-    ZoneKeyStatus,
+    project_status_with_thresholds, DnskeyEvidenceIssue, DnskeyEvidenceReport, EffectiveKeyState,
+    KeyStatus, ParentEvidenceIssue, ParentEvidenceReport, RollStatusView, SpareInventory,
+    TimelineStep, WaitExplain, WaitTerm, WaitingOnParent, ZoneKeyStatus,
 };
 pub use strategy::{
     clear_strategy_override, due_scheduled_roll, effective_strategy, load_schedule_state,
     load_strategy_override, save_schedule_state, save_strategy_override, strategy_override_path,
-    GatePolicies, GatePoliciesPatch, GatePolicy, RollCheck, RolloverStrategy,
+    GatePolicies, GatePoliciesPatch, GatePolicy, MintPolicy, RollCheck, RolloverStrategy,
     RolloverStrategyPatch, ScheduledRollKind, StrategyOverride, StrategyScheduleState,
     STRATEGY_OVERRIDE_FILE, STRATEGY_SCHEDULE_FILE,
 };

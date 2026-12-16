@@ -24,6 +24,7 @@ fn main() -> Result<()> {
         Some(Commands::Ds(args)) => dwg_dnssec_signer::cli::ds::run(args),
         Some(Commands::Settime(args)) => dwg_dnssec_signer::cli::settime::run(args),
         Some(Commands::Rollover(args)) => dwg_dnssec_signer::cli::rollover::run(args),
+        Some(Commands::Ksk(args)) => dwg_dnssec_signer::cli::ksk::run(args),
         Some(Commands::Genzone(args)) => dwg_dnssec_signer::cli::genzone::run(args),
         None => unreachable!("clap requires a subcommand or --setup-autocomplete"),
     }

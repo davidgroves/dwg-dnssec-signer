@@ -609,6 +609,8 @@ mod tests {
                 activate: None,
                 inactive: None,
                 delete: None,
+                created: None,
+                spare: false,
                 key_file: "key.key".into(),
                 private_file: "key.private".into(),
             },

@@ -130,8 +130,9 @@ fn collect_key_dir(key_dir: &Path, redact: bool) -> Result<BTreeMap<String, Stri
     {
         let ent = ent?;
         let name = ent.file_name().to_string_lossy().into_owned();
-        // Skip legacy sidecars (live state lives in state.redb).
-        if name.starts_with(".dwg-") {
+        // Skip live-state sidecars (state.redb owns them). Keep the offline-KSK
+        // SKR store — it is ceremony material, not live roll state.
+        if name.starts_with(".dwg-") && name != crate::crypto::offline_ksk::SKR_STORE_FILE {
             continue;
         }
         if !ent.file_type()?.is_file() {
@@ -403,6 +404,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
         };
         let zone = InlineZone::new(cfg, keys, now).unwrap();
         ZoneRuntime {
@@ -416,6 +418,7 @@ mod tests {
                 require_dnskey_evidence: false,
                 ..Default::default()
             },
+            dsync: None,
             configured_strategy: RolloverStrategy::default(),
             journal: DiffJournal::new(8),
             upstreams: Vec::new(),
@@ -436,6 +439,7 @@ mod tests {
             keyset_cursor: None,
             resign_last_tick: None,
             publish: PublishPolicy::stream(),
+            serial_policy: crate::serial::SerialPolicy::Increment,
             published: None,
             pending: PendingPublish::default(),
             zonemd: None,
@@ -453,6 +457,8 @@ mod tests {
             pending_candidate: None,
             working_gen: 0,
             live_store: Some(live),
+            multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
+            offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
         }
     }
 

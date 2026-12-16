@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Build the systest container image and run integration-tests/system-tests.yml via act.
+# Host needs: Docker or Podman, act, and (unless +build-inside / +nobuild) a Rust toolchain.
+# Peer servers and dnssec-verify/ldns-verify-zone live in the image — not on the host.
+set -euo pipefail
+
+CHDIR_PATH="integration-tests"
+WORKFLOW_PATH="system-tests.yml"
+IMAGE_TAG="dwg/dnssec-signer-systest"
+ACT_EXTRA_ARGS=()
+
+usage() {
+  cat <<EOF
+Usage: $0 [+flags] [act-args...]
+
+Flags (must come first; combinable):
+  +nobuild       Skip image/binary rebuild; use existing $IMAGE_TAG
+  +build-inside  Compile signer bins inside the image (no host cargo needed)
+  +release       Use release-profile binaries / build
+  -h, --help     This help
+
+Examples:
+  $0                         # debug build on host, all jobs
+  $0 +release --job offline-sign-verify
+  $0 +build-inside +release --job test-version
+
+Inputs (act --input):
+  build-profile=debug|release
+  log-level=error|warn|info|debug|trace
+EOF
+}
+
+if [[ "${1:-}" =~ ^(-h|--help)$ ]]; then
+  usage
+  exit 0
+fi
+
+cd "$(dirname "$0")"
+test -d .github
+test -d integration-tests
+test -d src
+test -f Cargo.toml
+
+DOCKER_IS_PODMAN=false
+if docker context list --help 2>/dev/null | grep -qi podman; then
+  DOCKER_IS_PODMAN=true
+fi
+
+build_args=()
+act_args=()
+if [[ "$DOCKER_IS_PODMAN" == true ]]; then
+  build_args+=(--format docker)
+  act_args+=(--network podman)
+else
+  act_args+=(--network default)
+fi
+
+build_profile=debug
+no_build=false
+build_inside=false
+
+while [[ "${1:-}" =~ ^\+ ]]; do
+  case "$1" in
+    +nobuild) no_build=true ;;
+    +build-inside) build_inside=true ;;
+    +release)
+      build_profile=release
+      act_args+=(--input build-profile=release)
+      ;;
+    *)
+      echo "Unrecognized +flag: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
+
+RUST_VERSION="$(grep -E '^rust-version' Cargo.toml | head -1 | sed -E 's/.*"([0-9.]+)".*/\1/')"
+RUST_VERSION="${RUST_VERSION:-1.89}"
+
+# Host-mounted bins: always attach volumes (including +nobuild), unless +build-inside.
+if [[ "$build_inside" != true ]]; then
+  for bin in dwg-dnssec-signer dwg-dnssec-signer-inline dwg-dnssec-parent-agent; do
+    [[ -x "$PWD/target/$build_profile/$bin" ]] \
+      || { echo "ERROR: missing $PWD/target/$build_profile/$bin — build first or drop +nobuild" >&2; exit 1; }
+  done
+  volume_opts=(
+    -v "$PWD/target/$build_profile/dwg-dnssec-signer:/root/cargo-$build_profile/bin/dwg-dnssec-signer:ro"
+    -v "$PWD/target/$build_profile/dwg-dnssec-signer-inline:/root/cargo-$build_profile/bin/dwg-dnssec-signer-inline:ro"
+    -v "$PWD/target/$build_profile/dwg-dnssec-parent-agent:/root/cargo-$build_profile/bin/dwg-dnssec-parent-agent:ro"
+  )
+  act_args+=(--container-options "${volume_opts[*]}")
+fi
+
+if [[ "$no_build" != true ]]; then
+  if [[ "$build_inside" != true ]]; then
+    case "$build_profile" in
+      debug) cargo build --locked \
+        --bin dwg-dnssec-signer \
+        --bin dwg-dnssec-signer-inline \
+        --bin dwg-dnssec-parent-agent ;;
+      release) cargo build --release --locked \
+        --bin dwg-dnssec-signer \
+        --bin dwg-dnssec-signer-inline \
+        --bin dwg-dnssec-parent-agent ;;
+    esac
+    context_dir="integration-tests/dwg-test-image"
+  else
+    context_dir="."
+    build_args+=(--build-arg REBUILD_INSIDE=true)
+  fi
+
+  echo "==> building $IMAGE_TAG (profile=$build_profile build_inside=$build_inside)"
+  docker buildx build \
+    "$context_dir" \
+    -f integration-tests/dwg-test-image/Dockerfile \
+    -t "$IMAGE_TAG" \
+    --build-arg BUILD_PROFILE="$build_profile" \
+    --build-arg RUST_VERSION="$RUST_VERSION" \
+    "${build_args[@]+"${build_args[@]}"}"
+fi
+
+if ! command -v act >/dev/null 2>&1; then
+  echo "ERROR: 'act' not found on PATH (https://nektosact.com). Host needs act + Docker/Podman." >&2
+  exit 1
+fi
+
+echo "==> running system tests via act"
+set +e
+act "${act_args[@]}" \
+  --log-prefix-job-id \
+  --pull=false \
+  -P "ubuntu-latest=$IMAGE_TAG" \
+  -C "$CHDIR_PATH" \
+  -W "$WORKFLOW_PATH" \
+  "${ACT_EXTRA_ARGS[@]+"${ACT_EXTRA_ARGS[@]}"}" \
+  "$@"
+ACT_EXIT=$?
+set -e
+
+if docker container ls --format '{{.Names}}' --all 2>/dev/null | grep -q '^act-'; then
+  echo "NOTE: act left containers named act-*; clean up if needed." >&2
+fi
+
+exit "$ACT_EXIT"

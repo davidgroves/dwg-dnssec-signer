@@ -1,4 +1,4 @@
-//! RFC 2136 UPDATE builders for parent DS add / specific delete.
+//! RFC 2136 UPDATE builders for parent DS / NS / glue.
 
 use super::ds::DsSpec;
 use super::wire::tcp_exchange;
@@ -70,6 +70,63 @@ pub fn build_ds_update(
                 msg.extend_from_slice(&0u16.to_be_bytes());
             }
         }
+    }
+    Ok(msg)
+}
+
+/// One UPDATE section RR (owner / type / class / ttl / rdata).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RrUpdateOp {
+    pub owner: String,
+    pub rtype: u16,
+    /// CLASS IN = add; CLASS NONE = delete specific; CLASS ANY = delete RRset.
+    pub class: u16,
+    pub ttl: u32,
+    pub rdata: Vec<u8>,
+}
+
+impl RrUpdateOp {
+    pub fn add(owner: impl Into<String>, rtype: u16, ttl: u32, rdata: Vec<u8>) -> Self {
+        Self {
+            owner: owner.into(),
+            rtype,
+            class: CLASS_IN,
+            ttl,
+            rdata,
+        }
+    }
+
+    pub fn delete_rrset(owner: impl Into<String>, rtype: u16) -> Self {
+        Self {
+            owner: owner.into(),
+            rtype,
+            class: CLASS_ANY,
+            ttl: 0,
+            rdata: Vec::new(),
+        }
+    }
+}
+
+/// Build an UPDATE with arbitrary RRset ops (NS / glue / etc.).
+pub fn build_rr_update(id: u16, parent_zone: &str, ops: &[RrUpdateOp]) -> Result<Vec<u8>> {
+    ensure!(!ops.is_empty(), "no UPDATE operations");
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&id.to_be_bytes());
+    msg.extend_from_slice(&((u16::from(OPCODE_UPDATE) & 0x0f) << 11).to_be_bytes());
+    msg.extend_from_slice(&1u16.to_be_bytes()); // ZOCOUNT
+    msg.extend_from_slice(&0u16.to_be_bytes()); // PRCOUNT
+    msg.extend_from_slice(&(ops.len() as u16).to_be_bytes()); // UPCOUNT
+    msg.extend_from_slice(&0u16.to_be_bytes()); // ADCOUNT
+    msg.extend(to_wire_name(parent_zone)?);
+    msg.extend_from_slice(&QTYPE_SOA.to_be_bytes());
+    msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+    for op in ops {
+        msg.extend(to_wire_name(&op.owner)?);
+        msg.extend_from_slice(&op.rtype.to_be_bytes());
+        msg.extend_from_slice(&op.class.to_be_bytes());
+        msg.extend_from_slice(&op.ttl.to_be_bytes());
+        msg.extend_from_slice(&(op.rdata.len() as u16).to_be_bytes());
+        msg.extend_from_slice(&op.rdata);
     }
     Ok(msg)
 }

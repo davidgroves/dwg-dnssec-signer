@@ -24,6 +24,10 @@ pub struct DnssecKey {
     pub activate: Option<i64>,
     pub inactive: Option<i64>,
     pub delete: Option<i64>,
+    /// `Created:` from the `.private` file (unix seconds), when present.
+    pub created: Option<i64>,
+    /// `Spare: yes` — pre-generated for-later; never published until claimed.
+    pub spare: bool,
     /// `.key` file this key was loaded from (as given / discovered).
     pub key_file: PathBuf,
     /// `.private` file this key was loaded from.
@@ -50,6 +54,9 @@ impl DnssecKey {
     }
 
     pub fn is_published(&self, now: i64) -> bool {
+        if self.spare {
+            return false;
+        }
         if let Some(d) = self.delete {
             if now >= d {
                 return false;
@@ -62,6 +69,9 @@ impl DnssecKey {
     }
 
     pub fn is_active(&self, now: i64) -> bool {
+        if self.spare {
+            return false;
+        }
         if !self.is_published(now) {
             return false;
         }
@@ -73,6 +83,16 @@ impl DnssecKey {
         match self.activate {
             Some(a) => now >= a,
             None => true,
+        }
+    }
+
+    /// Key base path (without `.key` / `.private` suffix).
+    pub fn base_path(&self) -> PathBuf {
+        let s = self.private_file.to_string_lossy();
+        if let Some(b) = s.strip_suffix(".private") {
+            PathBuf::from(b)
+        } else {
+            self.key_file.with_extension("")
         }
     }
 
@@ -166,9 +186,22 @@ fn load_for_zone(base: &Path, zone: Option<&str>) -> Result<Option<DnssecKey>> {
     let activate = timing("Activate")?;
     let inactive = timing("Inactive")?;
     let delete = timing("Delete")?;
+    let created = timing("Created")?;
+    let spare = parse_spare_flag(fields.get("Spare").map(String::as_str));
 
     let key_tag = compute_key_tag(flags, protocol, alg_num, &public_key);
     let signer: Arc<dyn Signer> = match fields.get("Engine").map(|s| s.to_ascii_lowercase()) {
+        Some(engine) if engine == "offline" => {
+            Arc::new(
+                crate::crypto::offline_ksk::OfflineSigner::new(
+                    algorithm,
+                    flags,
+                    key_tag,
+                    public_key.clone(),
+                )
+                .with_context(|| format!("Engine: offline in {}", priv_path.display()))?,
+            )
+        }
         Some(engine) if engine == "pkcs8" => {
             crate::crypto::pkcs8::load_signer_from_private_fields(
                 &priv_path,
@@ -224,6 +257,8 @@ fn load_for_zone(base: &Path, zone: Option<&str>) -> Result<Option<DnssecKey>> {
         activate,
         inactive,
         delete,
+        created,
+        spare,
         key_file: key_path,
         private_file: priv_path,
     };
@@ -370,6 +405,8 @@ pub fn parse_private_file(txt: &str) -> Result<BTreeMap<String, String>> {
             "TlsCa",
             "Path",
             "Pkcs8File",
+            "Spare",
+            "Created",
         ]
         .into_iter()
         .find(|name| name.eq_ignore_ascii_case(k))
@@ -383,6 +420,92 @@ pub fn parse_private_file(txt: &str) -> Result<BTreeMap<String, String>> {
         bail!("private key missing Algorithm");
     }
     Ok(map)
+}
+
+/// Parse `Spare:` private-file values (`yes` / `true` / `1`).
+pub fn parse_spare_flag(raw: Option<&str>) -> bool {
+    match raw.map(|s| s.trim().to_ascii_lowercase()) {
+        Some(s) if matches!(s.as_str(), "yes" | "true" | "1") => true,
+        _ => false,
+    }
+}
+
+/// Count spare keys by SEP role (ZSK = non-SEP, KSK/CSK = SEP).
+pub fn count_spares(keys: &[DnssecKey]) -> (usize, usize) {
+    let mut zsk = 0usize;
+    let mut ksk = 0usize;
+    for k in keys {
+        if !k.spare {
+            continue;
+        }
+        if k.signer.is_sep() {
+            ksk += 1;
+        } else {
+            zsk += 1;
+        }
+    }
+    (zsk, ksk)
+}
+
+/// Storage affinity for matching spares to an active peer key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StorageAffinity {
+    Disk,
+    Pkcs8,
+    Hsm { engine: String, server: Option<String> },
+}
+
+impl StorageAffinity {
+    pub fn from_key(key: &DnssecKey) -> Result<Self> {
+        let base = key.base_path();
+        if let Some(eng) = crate::crypto::hsm::EngineFields::read_from_base(&base)? {
+            return Ok(Self::Hsm {
+                engine: eng.engine,
+                server: eng.server,
+            });
+        }
+        if crate::crypto::pkcs8::private_is_pkcs8(&base)? {
+            return Ok(Self::Pkcs8);
+        }
+        Ok(Self::Disk)
+    }
+
+    pub fn matches_key(&self, key: &DnssecKey) -> Result<bool> {
+        Ok(Self::from_key(key)? == *self)
+    }
+}
+
+/// Pick the oldest matching spare (FIFO by `Created:`, then key tag, then path).
+///
+/// Match: spare + SEP role + algorithm + optional storage affinity.
+pub fn find_oldest_spare<'a>(
+    keys: &'a [DnssecKey],
+    sep: bool,
+    alg: Algorithm,
+    affinity: Option<&StorageAffinity>,
+) -> Result<Option<&'a DnssecKey>> {
+    let mut candidates: Vec<&DnssecKey> = Vec::new();
+    for k in keys {
+        if !k.spare {
+            continue;
+        }
+        if k.signer.is_sep() != sep || k.algorithm != alg {
+            continue;
+        }
+        if let Some(aff) = affinity {
+            if !aff.matches_key(k)? {
+                continue;
+            }
+        }
+        candidates.push(k);
+    }
+    candidates.sort_by(|a, b| {
+        a.created
+            .cmp(&b.created)
+            .then_with(|| a.key_tag.cmp(&b.key_tag))
+            .then_with(|| a.private_file.cmp(&b.private_file))
+    });
+    Ok(candidates.into_iter().next())
 }
 
 pub fn parse_bind_time(s: &str) -> Option<i64> {
@@ -563,4 +686,376 @@ pub fn compute_key_tag(flags: u16, protocol: u8, algorithm: u8, public_key: &[u8
     }
     ac += ac >> 16;
     (ac & 0xffff) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::keygen::{generate_key, generate_key_format, KeyFormat};
+    use std::fs;
+
+    // 1024-bit RSA fixture (BIND field names); aws-lc must refuse it.
+    const RSA1024_PUB: &str = "AwEAAb9sk14rHUnncc7S2hPAs6zZ7zan2K5k2Sl5iVHgjLFgvsQ0GTaMzAlYth+4Kh/BSc/IJeTOfSqo/t+KLQjv6oseIhoEboYpAZqI6vAkDO15RDyqIngRpPVH9OMPtcasQVmjv+9pwtObwS6kZnTY2mCuOUNwIuw/352MTjgWB1qR";
+    const RSA1024_PRIV: &str = "Private-key-format: v1.3\n\
+Algorithm: 8 (RSASHA256)\n\
+Modulus: v2yTXisdSedxztLaE8CzrNnvNqfYrmTZKXmJUeCMsWC+xDQZNozMCVi2H7gqH8FJz8gl5M59Kqj+34otCO/qix4iGgRuhikBmojq8CQM7XlEPKoieBGk9Uf04w+1xqxBWaO/72nC05vBLqRmdNjaYK45Q3Ai7D/fnYxOOBYHWpE=\n\
+PublicExponent: AQAB\n\
+PrivateExponent: OANkZ/TDwEFqSvPl/kuwB89JsTuSKw21ge5fYUcMxEaj67O3AQBYIBAGUufH47zihVtywy4s8BO9aNn87ZWOkp6f+zqBdiw0clzMON6ROdUCzmzVTYPQPs6id56tA1kLTU/dCywxAVw/YjzNgWG+XRXSWsi2U6+++1480ilTz8U=\n\
+Prime1: 80ssO/wIWAE0ow1Gm5q9eUMIn45Zddiw0n3LS9DXaMQIPgRgWOx/ZervWcQBGJ7W7YePmXOXPTZ1BpP1v2IqXw==\n\
+Prime2: yWvoxT9eK2vuwH5JJ1d/MspU7O7xl9YcZi0zb7tPpR4owoThKTXxWuy7/5n5Dc8TvgFL4vORiQayC0/OaTOBDw==\n\
+Exponent1: RQbU/Afbziw5ZPGFUOysSVVNgwd+NkNOl8n8/fu4wg6sT/wp4dDnrGDlm9BSh0u5qxbFFUKIbGOg/EbKeIw/fQ==\n\
+Exponent2: XeebO+qRIrlNNB0sSdU3DhzafyPfKqS91L0aD+tJ9HcdFaMRvj7R6UwZUc8dF90FHT5JfOOFZFbkxvVMDCvg7Q==\n\
+Coefficient: Vw0YnciS9EYGzkvfMI0e5b4UpCpEy+48VeJJbzpT7bW8WqWGiL8iQpg8TByHR0yrsT1eKOEZa90mH9wme+49RQ==\n";
+
+    fn write_pair(dir: &Path, stem: &str, key: &str, private: &str) -> PathBuf {
+        let base = dir.join(stem);
+        fs::write(with_suffix(&base, ".key"), key).unwrap();
+        fs::write(with_suffix(&base, ".private"), private).unwrap();
+        base
+    }
+
+    fn err_text(r: Result<DnssecKey>) -> String {
+        format!("{:#}", r.err().expect("expected error"))
+    }
+
+    /// Generate an Ed25519 pair and return (dir, base).
+    fn ed25519_pair(format: KeyFormat) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let base =
+            generate_key_format("example.com.", Algorithm::Ed25519, false, 0, dir.path(), format, false)
+                .unwrap();
+        (dir, base)
+    }
+
+    #[test]
+    fn bind_ed25519_roundtrip_loads() {
+        let (_dir, base) = ed25519_pair(KeyFormat::Bind);
+        let k = load_key_pair(&base).unwrap();
+        assert_eq!(k.algorithm, Algorithm::Ed25519);
+        assert_eq!(k.flags, 256);
+        assert_eq!(k.name, "example.com.");
+        assert_eq!(k.key_tag, compute_key_tag(256, 3, 15, &k.public_key));
+        assert_eq!(k.signer.public_key_bytes(), k.public_key.as_slice());
+        assert!(!k.spare);
+        assert!(k.is_published(k.created.unwrap_or(0)));
+    }
+
+    #[test]
+    fn spare_key_is_never_published_and_fifo_order() {
+        use crate::crypto::keygen::generate_key_spare;
+        use crate::crypto::settime::{set_key_timing, KeyTimingUpdate};
+        let dir = tempfile::tempdir().unwrap();
+        let a = generate_key_spare(
+            "example.com.",
+            Algorithm::Ed25519,
+            false,
+            0,
+            dir.path(),
+            true,
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let b = generate_key_spare(
+            "example.com.",
+            Algorithm::Ed25519,
+            false,
+            0,
+            dir.path(),
+            true,
+        )
+        .unwrap();
+        let keys = load_keys_from_dir(dir.path(), "example.com.").unwrap();
+        assert_eq!(count_spares(&keys), (2, 0));
+        let ka = load_key_pair(&a).unwrap();
+        let kb = load_key_pair(&b).unwrap();
+        assert!(ka.spare && kb.spare);
+        assert!(!ka.is_published(1_700_000_000));
+        assert!(!ka.is_active(1_700_000_000));
+        let oldest = find_oldest_spare(&keys, false, Algorithm::Ed25519, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(oldest.key_tag, ka.key_tag);
+        assert!(ka.created.unwrap() <= kb.created.unwrap());
+        // Claim clears Spare: when publish/activate are set.
+        set_key_timing(
+            &a,
+            &KeyTimingUpdate::default()
+                .set_publish(1_700_000_000)
+                .set_activate(1_700_000_000)
+                .clear_spare(),
+        )
+        .unwrap();
+        let claimed = load_key_pair(&a).unwrap();
+        assert!(!claimed.spare);
+        assert!(claimed.is_published(1_700_000_000));
+        let keys2 = load_keys_from_dir(dir.path(), "example.com.").unwrap();
+        assert_eq!(count_spares(&keys2), (1, 0));
+    }
+
+    #[test]
+    fn key_file_without_dnskey_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = write_pair(
+            dir.path(),
+            "Kbad.+015+00001",
+            "; only a comment\n",
+            "Private-key-format: v1.3\nAlgorithm: 15 (ED25519)\n",
+        );
+        let e = err_text(load_key_pair(&base));
+        assert!(e.contains("no DNSKEY record"), "{e}");
+    }
+
+    #[test]
+    fn key_file_bad_base64_or_fields_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let priv_ok = "Private-key-format: v1.3\nAlgorithm: 15 (ED25519)\n";
+        let base = write_pair(
+            dir.path(),
+            "Kb64.+015+00001",
+            "example.com. IN DNSKEY 256 3 15 !!!notbase64!!!\n",
+            priv_ok,
+        );
+        assert!(load_key_pair(&base).is_err());
+        let base = write_pair(
+            dir.path(),
+            "Kflags.+015+00002",
+            "example.com. IN DNSKEY x 3 15 AAAA\n",
+            priv_ok,
+        );
+        assert!(load_key_pair(&base).is_err());
+        // Incomplete record is skipped, then "no DNSKEY record".
+        let base = write_pair(
+            dir.path(),
+            "Kshort.+015+00003",
+            "example.com. IN DNSKEY 256\n",
+            priv_ok,
+        );
+        assert!(err_text(load_key_pair(&base)).contains("no DNSKEY record"));
+    }
+
+    #[test]
+    fn missing_key_or_private_file_reports_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Knone.+015+00001");
+        let e = err_text(load_key_pair(&base));
+        assert!(e.contains(".key"), "{e}");
+        fs::write(
+            with_suffix(&base, ".key"),
+            "example.com. IN DNSKEY 256 3 15 AAAA\n",
+        )
+        .unwrap();
+        let e = err_text(load_key_pair(&base));
+        assert!(e.contains(".private"), "{e}");
+    }
+
+    #[test]
+    fn protocol_and_flags_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        let priv_ok = "Private-key-format: v1.3\nAlgorithm: 15 (ED25519)\n";
+        let base = write_pair(
+            dir.path(),
+            "Kproto.+015+00001",
+            "example.com. IN DNSKEY 256 2 15 AAAA\n",
+            priv_ok,
+        );
+        assert!(err_text(load_key_pair(&base)).contains("protocol must be 3"));
+        let base = write_pair(
+            dir.path(),
+            "Kflags.+015+00001",
+            "example.com. IN DNSKEY 512 3 15 AAAA\n",
+            priv_ok,
+        );
+        assert!(err_text(load_key_pair(&base)).contains("unsupported DNSKEY flags"));
+    }
+
+    #[test]
+    fn unsupported_algorithm_number_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = write_pair(
+            dir.path(),
+            "Kalg.+007+00001",
+            "example.com. IN DNSKEY 256 3 7 AAAA\n",
+            "Private-key-format: v1.3\nAlgorithm: 7 (NSEC3RSASHA1)\n",
+        );
+        assert!(err_text(load_key_pair(&base)).contains("unsupported DNSSEC algorithm 7"));
+    }
+
+    #[test]
+    fn private_algorithm_mismatch_rejected() {
+        let (_dir, base) = ed25519_pair(KeyFormat::Bind);
+        let priv_path = with_suffix(&base, ".private");
+        let txt = fs::read_to_string(&priv_path)
+            .unwrap()
+            .replace("Algorithm: 15 (ED25519)", "Algorithm: 13 (ECDSAP256SHA256)");
+        fs::write(&priv_path, txt).unwrap();
+        assert!(err_text(load_key_pair(&base)).contains("does not match DNSKEY algorithm"));
+    }
+
+    #[test]
+    fn malformed_private_files_rejected() {
+        // Line without a colon.
+        assert!(parse_private_file("Algorithm: 15\nnonsense\n").is_err());
+        // Missing Algorithm.
+        let e = parse_private_file("Private-key-format: v1.3\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("missing Algorithm"), "{e}");
+        // Duplicate field (case-insensitive canonical names).
+        let e = parse_private_file("Algorithm: 15\nalgorithm: 13\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("duplicate"), "{e}");
+        // Comments / blank lines are fine.
+        let m = parse_private_file("; c\n\nAlgorithm: 15 (ED25519)\nEngine: pkcs8\n").unwrap();
+        assert_eq!(m["Engine"], "pkcs8");
+    }
+
+    #[test]
+    fn invalid_timing_and_lifecycle_rejected() {
+        let (_dir, base) = ed25519_pair(KeyFormat::Bind);
+        let priv_path = with_suffix(&base, ".private");
+        let orig = fs::read_to_string(&priv_path).unwrap();
+        fs::write(&priv_path, format!("{orig}Delete: 2024-01-01\n")).unwrap();
+        assert!(err_text(load_key_pair(&base)).contains("invalid Delete time"));
+        // Inactive after Delete.
+        fs::write(
+            &priv_path,
+            format!("{orig}Inactive: 20300101000000\nDelete: 20290101000000\n"),
+        )
+        .unwrap();
+        let e = err_text(load_key_pair(&base));
+        assert!(e.contains("Inactive must not follow Delete"), "{e}");
+    }
+
+    #[test]
+    fn bind_time_parse_and_format() {
+        assert_eq!(parse_bind_time("20000101000000"), Some(946_684_800));
+        assert_eq!(parse_bind_time("946684800"), Some(946_684_800));
+        // 13 digits: neither a Unix time that fits u32 nor a calendar stamp.
+        assert_eq!(parse_bind_time("2000010100000"), None);
+        assert_eq!(parse_bind_time("20001301000000"), None);
+        assert_eq!(parse_bind_time("2000-01-01"), None);
+        assert_eq!(parse_bind_time("-1"), None);
+        assert_eq!(format_bind_time(946_684_800).unwrap(), "20000101000000");
+    }
+
+    #[test]
+    fn engine_dispatch_errors() {
+        let (_dir, base) = ed25519_pair(KeyFormat::Bind);
+        let priv_path = with_suffix(&base, ".private");
+        let orig = fs::read_to_string(&priv_path).unwrap();
+
+        fs::write(&priv_path, format!("{orig}Engine: nonesuch\n")).unwrap();
+        let e = err_text(load_key_pair(&base));
+        assert!(e.contains("unsupported private key Engine"), "{e}");
+
+        // pkcs8 without Path:
+        fs::write(&priv_path, format!("{orig}Engine: pkcs8\n")).unwrap();
+        let e = err_text(load_key_pair(&base));
+        assert!(e.contains("PKCS#8 Engine") && e.contains("requires Path"), "{e}");
+
+        // pkcs8 pointing at a missing sidecar
+        fs::write(&priv_path, format!("{orig}Engine: pkcs8\nPath: missing.pem\n")).unwrap();
+        let e = err_text(load_key_pair(&base));
+        assert!(e.contains("missing.pem"), "{e}");
+
+        // HSM engines fail without registry / feature / required fields; never succeed.
+        for engine in ["pkcs11", "kmip"] {
+            fs::write(&priv_path, format!("{orig}Engine: {engine}\n")).unwrap();
+            let e = err_text(load_key_pair(&base));
+            assert!(e.contains(&format!("HSM Engine={engine}")), "{e}");
+        }
+    }
+
+    #[test]
+    fn engine_name_is_case_insensitive() {
+        let (_dir, base) = ed25519_pair(KeyFormat::Pkcs8);
+        let priv_path = with_suffix(&base, ".private");
+        let txt = fs::read_to_string(&priv_path)
+            .unwrap()
+            .replace("Engine: pkcs8", "Engine: PKCS8");
+        fs::write(&priv_path, txt).unwrap();
+        assert!(load_key_pair(&base).is_ok());
+    }
+
+    #[test]
+    fn pkcs8_sidecar_loads_and_signs() {
+        let (_dir, base) = ed25519_pair(KeyFormat::Pkcs8);
+        assert!(crate::crypto::pkcs8::private_is_pkcs8(&base).unwrap());
+        let k = load_key_pair(&base).unwrap();
+        let sig = k.signer.sign(b"hello").unwrap();
+        assert_eq!(sig.len(), 64);
+        let info = crate::verify::DnskeyInfo {
+            algorithm: 15,
+            key_tag: k.key_tag,
+            flags: k.flags,
+            public_key: k.public_key.clone(),
+            approved: true,
+        };
+        crate::verify::verify_sig(&info, b"hello", &sig).unwrap();
+        assert!(crate::verify::verify_sig(&info, b"HELLO", &sig).is_err());
+    }
+
+    #[test]
+    fn pkcs8_sidecar_must_match_dnskey() {
+        let (_d1, a) = ed25519_pair(KeyFormat::Pkcs8);
+        let (_d2, b) = ed25519_pair(KeyFormat::Pkcs8);
+        // Swap in the other key's PEM.
+        fs::copy(with_suffix(&b, ".pem"), with_suffix(&a, ".pem")).unwrap();
+        let e = err_text(load_key_pair(&a));
+        assert!(e.contains("PKCS#8"), "{e}");
+    }
+
+    #[test]
+    fn rsa_below_2048_is_rejected() {
+        // Keygen refuses small sizes outright.
+        let dir = tempfile::tempdir().unwrap();
+        for bits in [0, 512, 1024] {
+            assert!(
+                generate_key("example.com.", Algorithm::Rsasha256, false, bits, dir.path())
+                    .is_err(),
+                "bits={bits}"
+            );
+        }
+        // Loading an existing 1024-bit BIND key fails in aws-lc.
+        let base = write_pair(
+            dir.path(),
+            "Krsa.+008+00001",
+            &format!("example.com. IN DNSKEY 256 3 8 {RSA1024_PUB}\n"),
+            RSA1024_PRIV,
+        );
+        let e = err_text(load_key_pair(&base));
+        assert!(e.contains("RSA"), "{e}");
+    }
+
+    #[test]
+    fn load_keys_from_dir_filters_zone_and_surfaces_broken_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        generate_key("example.com.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();
+        generate_key("example.com.", Algorithm::Ed25519, true, 0, dir.path()).unwrap();
+        generate_key("other.test.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();
+        let keys = load_keys_from_dir(dir.path(), "example.com").unwrap();
+        assert_eq!(keys.len(), 2);
+        assert!(keys.iter().all(|k| k.name == "example.com."));
+        assert!(load_keys_from_dir(dir.path(), "absent.test.").unwrap().is_empty());
+
+        // A broken key for the zone must fail the whole load.
+        write_pair(
+            dir.path(),
+            "Kexample.com.+015+99999",
+            "example.com. IN DNSKEY 256 3 15 AAAA\n",
+            "Private-key-format: v1.3\nAlgorithm: 15 (ED25519)\nPrivateKey: AAAA\n",
+        );
+        assert!(load_keys_from_dir(dir.path(), "example.com.").is_err());
+        // ...but not for a different zone.
+        assert_eq!(load_keys_from_dir(dir.path(), "other.test.").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn purge_removes_pkcs8_sidecar() {
+        let (dir, base) = ed25519_pair(KeyFormat::Pkcs8);
+        assert!(with_suffix(&base, ".pem").exists());
+        purge_key_files(&base).unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 }

@@ -245,6 +245,7 @@ pub fn member_to_resolved_zone_with_props(
         resign_enabled: tpl.resign_enabled,
         publish_mode: tpl.publish_mode,
         publish_interval_secs: tpl.publish_interval_secs,
+        serial_policy: tpl.serial_policy,
         zonemd: tpl.zonemd,
         zonemd_scheme: tpl.zonemd_scheme,
         zonemd_ttl: tpl.zonemd_ttl,
@@ -277,11 +278,15 @@ pub fn member_to_resolved_zone_with_props(
             require_dnskey_evidence: false,
             ..Default::default()
         },
+        dsync: None,
         apex_txt: tpl.apex_txt.clone(),
         provide_zoneversion: tpl.provide_zoneversion,
         provide_backend_version: tpl.provide_backend_version,
         backend_version_rr: tpl.backend_version_rr,
         rollover_strategy: tpl.rollover_strategy.clone(),
+        multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
+        offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+        sign_alg: tpl.sign_alg.clone(),
     })
 }
 
@@ -352,6 +357,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("cat.zone");

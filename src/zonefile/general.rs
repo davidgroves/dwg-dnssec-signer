@@ -555,6 +555,20 @@ pub(crate) fn parse_rdata_general(rtype: RrType, text: &str, origin: &str) -> Re
             out.extend(hex::decode(digest)?);
             return Ok(out);
         }
+        types::T_DSYNC => {
+            // Presentation: <RRtype> <Scheme> <Port> <Target>
+            let rrtype_tok = fields.next().context("missing DSYNC RRtype")?;
+            let scheme_tok = fields.next().context("missing DSYNC Scheme")?;
+            let port_tok = fields.next().context("missing DSYNC Port")?;
+            let target = fields.next().context("missing DSYNC Target")?;
+            let parsed = crate::inline::dsync::parse_presentation_parts(
+                rrtype_tok,
+                scheme_tok,
+                port_tok,
+                &absolute_name(target, origin)?,
+            )?;
+            return Ok(parsed.encode());
+        }
         _ => bail!(
             "unsupported RDATA for type {}",
             types::rr_type_to_str(rtype)

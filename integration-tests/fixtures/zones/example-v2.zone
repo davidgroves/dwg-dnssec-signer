@@ -1,0 +1,22 @@
+$TTL 300
+$ORIGIN example.test.
+@       IN SOA ns1.example.test. hostmaster.example.test. (
+            2          ; serial
+            3600       ; refresh
+            600        ; retry
+            86400      ; expire
+            300        ; minimum
+            )
+@       IN NS  ns1.example.test.
+ns1     IN A   192.0.2.1
+www     IN A   192.0.2.10
+mail    IN A   192.0.2.20
+a       IN A   192.0.2.30
+b.b     IN A   192.0.2.31
+newhost IN A   192.0.2.99
+child   IN NS  ns.child.example.test.
+ns.child IN A  192.0.2.50
+secure-child IN NS ns.secure-child.example.test.
+secure-child IN DS 12345 13 2 AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899
+ns.secure-child IN A 192.0.2.51
+txt     IN TXT "systest-v2"

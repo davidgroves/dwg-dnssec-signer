@@ -26,13 +26,44 @@ use crate::sort::{merge_runs_bounded, SortArena};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 
+use crate::crypto::SignCoverage;
+
+/// Per-RRset algorithm coverage required during verify.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AlgorithmCoverage {
+    /// Any one valid RRSIG suffices (default local consistency).
+    #[default]
+    Any,
+    /// Every apex DNSKEY algorithm must cover each authoritative RRset.
+    AllPublished,
+    /// draft-ietf-dnsop-multi-alg-rules: UNIVERSAL-only when selective rules apply.
+    MultiAlgRules,
+}
+
+impl AlgorithmCoverage {
+    pub fn from_flags(publication: bool, multi_alg_rules: bool) -> Self {
+        match (publication, multi_alg_rules) {
+            (true, _) => Self::AllPublished,
+            (_, true) => Self::MultiAlgRules,
+            _ => Self::Any,
+        }
+    }
+
+    pub fn from_sign_coverage(coverage: SignCoverage) -> Self {
+        match coverage {
+            SignCoverage::All => Self::AllPublished,
+            SignCoverage::MultiAlgRules => Self::MultiAlgRules,
+        }
+    }
+}
+
 /// Local consistency requires a valid signature on each authoritative RRset.
-/// Publication additionally requires coverage by every published algorithm.
-/// In either mode an anchor must authenticate the DNSKEY RRset itself.
+/// Optional algorithm coverage tightens that to every published algorithm or
+/// multi-alg-rules. An anchor authenticates the DNSKEY RRset when provided.
 #[derive(Clone, Copy, Debug)]
 pub struct VerifyPolicy<'a> {
     pub now: u32,
-    pub publication: bool,
+    pub algorithm_coverage: AlgorithmCoverage,
     pub trust_anchor: Option<&'a Path>,
     pub allow_nonstandard_denial_ttl: bool,
     pub direct_io: bool,
@@ -53,7 +84,7 @@ pub fn verify_signed_zone(
         threads,
         VerifyPolicy {
             now: time::OffsetDateTime::now_utc().unix_timestamp() as u32,
-            publication: false,
+            algorithm_coverage: AlgorithmCoverage::Any,
             trust_anchor: None,
             allow_nonstandard_denial_ttl: false,
             direct_io: false,
@@ -103,10 +134,10 @@ pub fn verify_with_policy(
         } else {
             "local consistency (unanchored)"
         },
-        if policy.publication {
-            ", publication coverage"
-        } else {
-            ""
+        match policy.algorithm_coverage {
+            AlgorithmCoverage::Any => "",
+            AlgorithmCoverage::AllPublished => ", publication coverage",
+            AlgorithmCoverage::MultiAlgRules => ", multi-alg-rules coverage",
         },
         census.records,
         checker.summary()

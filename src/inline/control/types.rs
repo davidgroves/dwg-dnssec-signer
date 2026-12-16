@@ -102,12 +102,145 @@ pub struct ZoneKeySummary {
     pub inactive: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete: Option<i64>,
-    /// `disk` | `pkcs11` | `kmip` | `unknown`
+    /// `disk` | `pkcs11` | `kmip` | `unknown` | `external` (peer)
     pub storage: String,
     /// Optional HSM server id from `Server=` in the `.private` file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hsm_server: Option<String>,
     pub key_file: String,
+    /// `local` | `peer` — peer keys are public-only multi-signer imports.
+    pub origin: String,
+    /// Peer provider label when `origin == "peer"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PeerDnskeyListResponse {
+    pub apex: String,
+    pub multi_signer_enabled: bool,
+    /// Local published SEP key tags — pass to parent-agent `--cds-owned-tags`.
+    pub owned_sep_key_tags: Vec<u16>,
+    pub peers: Vec<PeerDnskeySummary>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PeerDnskeySummary {
+    pub key_tag: u16,
+    pub algorithm: u8,
+    pub flags: u16,
+    /// `zsk` (apex DNSKEY) or `sep` (CDS/CDNSKEY only).
+    pub role: String,
+    pub origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// DNSKEY RDATA as `flags protocol algorithm base64`.
+    pub presentation: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CsyncStatusResponse {
+    pub apex: String,
+    pub present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flags: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub types: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soa_serial: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CsyncSetBody {
+    /// RFC 7477 flags (default 1 = immediate).
+    #[serde(default)]
+    pub flags: Option<u16>,
+    /// Types to sync (default `["NS"]`).
+    #[serde(default)]
+    pub types: Option<Vec<String>>,
+    #[serde(default)]
+    pub ttl: Option<u32>,
+    /// When true, set soaminimum flag (0x0002) in addition to flags.
+    #[serde(default)]
+    pub soaminimum: bool,
+    /// When true (default), set immediate flag (0x0001) unless flags is explicit.
+    #[serde(default = "default_true_bool")]
+    pub immediate: bool,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CsyncMutateResponse {
+    pub apex: String,
+    pub present: bool,
+    pub apex_changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
+}
+
+/// Status of the opt-in offline-KSK SKR for a zone.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SkrStatusResponse {
+    pub apex: String,
+    /// `[zones.offline_ksk] enabled`
+    pub offline_ksk_enabled: bool,
+    pub present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skr_id: Option<String>,
+    /// Seconds of remaining coverage from bundles that include `now`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage_remaining_secs: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warn: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SkrImportBody {
+    /// Absolute path to an SKR presentation file readable by the daemon.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Or raw SKR presentation text.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SkrImportResponse {
+    pub apex: String,
+    pub skr_id: String,
+    pub coverage_remaining_secs: i64,
+    pub apex_changed: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PeerDnskeyAddBody {
+    /// Path to a BIND `.key` file readable by the daemon.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Or `flags protocol algorithm base64…`.
+    #[serde(default)]
+    pub presentation: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PeerDnskeyMutateResponse {
+    pub apex: String,
+    pub key_tag: u16,
+    pub peers: Vec<PeerDnskeySummary>,
+    pub apex_changed: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -177,6 +310,8 @@ pub struct UiFeatures {
     pub key_rollover: bool,
     pub key_mint: bool,
     pub review_hold: bool,
+    /// Zone peer-DNSKEY multi-signer UI (RFC 8901 Model 2).
+    pub multi_signer: bool,
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -384,6 +519,9 @@ pub struct KeysMintBody {
     /// Key size in bits (RSA only; ignored otherwise).
     #[serde(default)]
     pub size: Option<u32>,
+    /// When true, write `Spare: yes` (for-later); not published until claimed.
+    #[serde(default)]
+    pub spare: bool,
 }
 
 /// A signed publish candidate parked by `review.mode = "hold"`.

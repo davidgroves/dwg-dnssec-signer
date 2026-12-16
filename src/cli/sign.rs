@@ -4,7 +4,7 @@ use crate::output::OutputWriter;
 use crate::review::{ReviewDecision, ReviewRequest, ReviewStage};
 use crate::sign::pipeline::{PhaseMetric, SignConfig};
 use crate::sign::SignPipeline;
-use crate::verify::{verify_with_policy, VerifyPolicy};
+use crate::verify::{verify_with_policy, AlgorithmCoverage, VerifyPolicy};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -107,6 +107,7 @@ pub fn run(args: SignArgs) -> Result<()> {
 
     let mut config = SignConfig::from_args(&args, budget, work.path_buf(), threads)?;
     let now = config.now as u32;
+    let verify_coverage = AlgorithmCoverage::from_sign_coverage(config.sign_alg.coverage);
     let staged = OutputWriter::stage(&args.output)?;
     config.output = staged.path().to_owned();
     let (mut stats, mut progress) = SignPipeline::new(config)?.run()?;
@@ -142,7 +143,7 @@ pub fn run(args: SignArgs) -> Result<()> {
             threads,
             VerifyPolicy {
                 now,
-                publication: true,
+                algorithm_coverage: verify_coverage,
                 trust_anchor: args.trust_anchor.as_deref(),
                 allow_nonstandard_denial_ttl: args.allow_nonstandard_denial_ttl,
                 direct_io: args.direct_io,

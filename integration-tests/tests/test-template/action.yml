@@ -1,0 +1,20 @@
+name: "<NAME>"
+description: "<DESCRIPTION>"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  log-level:
+    description: Log level (reserved)
+    required: false
+    default: info
+runs:
+  using: "composite"
+  steps:
+    - name: Implement the test
+      run: |
+        echo "Replace this step with the real test body."
+        exit 1
+    - name: Print log files on failure
+      uses: ./.github/actions/print-logfiles
+      if: failure()

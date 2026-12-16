@@ -12,6 +12,7 @@ use std::time::Duration;
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
     KeyGenerated,
+    KeyClaimedSpare,
     KeySettime,
     RolloverStarted,
     RolloverPhase,
@@ -33,6 +34,7 @@ impl HookEvent {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::KeyGenerated => "key.generated",
+            Self::KeyClaimedSpare => "key.claimed_spare",
             Self::KeySettime => "key.settime",
             Self::RolloverStarted => "rollover.started",
             Self::RolloverPhase => "rollover.phase",
@@ -54,6 +56,7 @@ impl HookEvent {
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "key.generated" => Self::KeyGenerated,
+            "key.claimed_spare" => Self::KeyClaimedSpare,
             "key.settime" => Self::KeySettime,
             "rollover.started" => Self::RolloverStarted,
             "rollover.phase" => Self::RolloverPhase,

@@ -31,6 +31,8 @@ pub enum Blocker {
     WaitingParentDsRemoveRollback,
     Manual { reason: String },
     Diverged { detail: String },
+    /// Opt-in offline KSK: need an SKR covering the next apex DNSKEY/CDS state.
+    AwaitingSkr { detail: String },
 }
 
 impl Blocker {
@@ -45,6 +47,7 @@ impl Blocker {
             Self::WaitingParentDsRemoveRollback => "waiting_parent_ds_remove_rollback".into(),
             Self::Manual { reason } => format!("manual:{reason}"),
             Self::Diverged { detail } => format!("diverged:{detail}"),
+            Self::AwaitingSkr { detail } => format!("awaiting_skr:{detail}"),
         }
     }
 }
@@ -193,6 +196,12 @@ impl RollState {
                 Blocker::Manual { reason } => format!("Resolve manually: {reason}"),
                 Blocker::Diverged { detail } => {
                     format!("Timings diverged ({detail}); rollover.reconcile or rollover.abort")
+                }
+                Blocker::AwaitingSkr { detail } => {
+                    format!(
+                        "Import an SKR covering the next apex DNSKEY/CDS state ({detail}); \
+                         see `dwg-dnssec-signer ksk --help`"
+                    )
                 }
             };
         }

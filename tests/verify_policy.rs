@@ -11,7 +11,7 @@ use dwg_dnssec_signer::denial::nsec3::{base32hex_encode, nsec3_hash_owner};
 use dwg_dnssec_signer::name::to_wire_name;
 use dwg_dnssec_signer::rr::{types::*, TypeBitmap};
 use dwg_dnssec_signer::sign::rrsig::{rrsig_to_presentation, sign_rrset};
-use dwg_dnssec_signer::verify::{verify_with_policy, VerifyPolicy};
+use dwg_dnssec_signer::verify::{verify_with_policy, AlgorithmCoverage, VerifyPolicy};
 use std::fs;
 use tempfile::{tempdir, TempDir};
 
@@ -20,7 +20,7 @@ const START: u32 = 1_750_000_000;
 const END: u32 = START + 3600;
 const LOCAL: VerifyPolicy<'static> = VerifyPolicy {
     now: START,
-    publication: false,
+    algorithm_coverage: AlgorithmCoverage::Any,
     trust_anchor: None,
     allow_nonstandard_denial_ttl: false,
     direct_io: false,
@@ -149,7 +149,7 @@ fn publication_requires_every_algorithm_on_each_authoritative_rrset() -> Result<
     let f = Fixture::new()?;
     let text = f.zone(300, true, |_| false)?;
     let publication = VerifyPolicy {
-        publication: true,
+        algorithm_coverage: AlgorithmCoverage::AllPublished,
         ..LOCAL
     };
     f.verify(&text, publication)?;

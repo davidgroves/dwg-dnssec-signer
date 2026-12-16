@@ -1,7 +1,7 @@
 use crate::cli::{resolve_memory_limit, workdir::check_scratch_paths, VerifyArgs, WorkDir};
 use crate::mem::RssWatchdog;
 use crate::sign::pipeline::parse_time_arg;
-use crate::verify::{verify_with_policy, VerifyPolicy};
+use crate::verify::{verify_with_policy, AlgorithmCoverage, VerifyPolicy};
 use anyhow::{Context, Result};
 use std::time::Instant;
 
@@ -15,7 +15,7 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     let policy = VerifyPolicy {
         now: u32::try_from(parse_time_arg(args.now.as_deref(), wall)?.unwrap_or(wall))
             .context("--now outside DNSSEC time range")?,
-        publication: args.publication,
+        algorithm_coverage: AlgorithmCoverage::from_flags(args.publication, args.multi_alg_rules),
         trust_anchor: args.trust_anchor.as_deref(),
         allow_nonstandard_denial_ttl: args.allow_nonstandard_denial_ttl,
         direct_io: args.direct_io,

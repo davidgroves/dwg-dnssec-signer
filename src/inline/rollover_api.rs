@@ -5,7 +5,7 @@ use crate::crypto::rollover::{
     abort_rollover, ack_rollover, advance_rollover, clear_strategy_override, due_scheduled_roll,
     rollback_rollover, safe_abort_rollover,
     ds_cds_for_keys, effective_strategy, hook_payload, load_roll_state, load_schedule_state,
-    load_strategy_override, project_status, reconcile_rollover, save_schedule_state,
+    load_strategy_override, project_status_with_thresholds, reconcile_rollover, save_schedule_state,
     save_strategy_override, start_rollover, suggest_ds_for_roll, trim_roll_history, AckKind,
     HookEvent, HookPayload, RolloverMethod, RolloverStrategy, RolloverStrategyPatch, RollState,
     ScheduledRollKind, StartRolloverOpts, StrategyOverride, TimingPolicy, ZoneKeyStatus,
@@ -22,8 +22,20 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
 pub fn list_keys(zone: &str, key_dir: &Path, now: i64) -> Result<ZoneKeyStatus> {
+    list_keys_with_strategy(zone, key_dir, now, None)
+}
+
+pub fn list_keys_with_strategy(
+    zone: &str,
+    key_dir: &Path,
+    now: i64,
+    strategy: Option<&RolloverStrategy>,
+) -> Result<ZoneKeyStatus> {
     let keys = load_keys_from_dir(key_dir, zone)?;
-    project_status(zone, &keys, now, Some(key_dir))
+    let (min_zsk, min_ksk) = strategy
+        .map(|s| (s.min_spare_zsk, s.min_spare_ksk))
+        .unwrap_or((0, 0));
+    project_status_with_thresholds(zone, &keys, now, Some(key_dir), min_zsk, min_ksk)
 }
 
 pub fn settime(base: &Path, update: &KeyTimingUpdate) -> Result<DnssecKey> {
@@ -158,9 +170,10 @@ pub fn zone_reload_keys(
     key_dir: &Path,
     now: i64,
     base_policy: ApexDnssecPolicy,
+    serial_policy: crate::serial::SerialPolicy,
 ) -> Result<(ZoneKeyStatus, Option<crate::inline::diff::SignedDiff>)> {
     let policy = policy_for_roll(key_dir, base_policy)?;
-    reload_keys(zone, key_dir, now, &policy)
+    reload_keys(zone, key_dir, now, &policy, serial_policy)
 }
 
 pub fn zone_keyset_sweep(
@@ -172,6 +185,7 @@ pub fn zone_keyset_sweep(
     resign_limit: usize,
     now: i64,
     bump_serial: bool,
+    serial_policy: crate::serial::SerialPolicy,
 ) -> Result<(Option<crate::inline::diff::SignedDiff>, KeysetSweepStats)> {
     let out = keyset_sweep_shard(
         zone,
@@ -181,6 +195,7 @@ pub fn zone_keyset_sweep(
         resign_limit,
         now,
         bump_serial,
+        serial_policy,
     )?;
     let percent = if out.1.examined == 0 {
         100
@@ -246,17 +261,35 @@ pub fn mint_zone_key(
     engine: Option<&str>,
     hsm_server: Option<&str>,
 ) -> Result<PathBuf> {
+    mint_zone_key_spare(zone, key_dir, alg, role, bits, engine, hsm_server, false)
+}
+
+/// Mint a key into `key_dir`, optionally as a spare (`Spare: yes`).
+pub fn mint_zone_key_spare(
+    zone: &str,
+    key_dir: &Path,
+    alg: Algorithm,
+    role: &str,
+    bits: u32,
+    engine: Option<&str>,
+    hsm_server: Option<&str>,
+    spare: bool,
+) -> Result<PathBuf> {
     let sep = matches!(role, "ksk" | "csk");
     std::fs::create_dir_all(key_dir)
         .with_context(|| format!("creating {}", key_dir.display()))?;
     if let Some(engine) = engine {
         if engine == "disk" {
-            return crate::crypto::keygen::generate_key(zone, alg, sep, bits, key_dir);
+            return crate::crypto::keygen::generate_key_spare(
+                zone, alg, sep, bits, key_dir, spare,
+            );
         }
         let server = hsm_server.context("hsm_server required for pkcs11|kmip")?;
-        crate::crypto::hsm::generate_hsm_key(zone, alg, sep, bits, key_dir, engine, server)
+        crate::crypto::hsm::generate_hsm_key_spare(
+            zone, alg, sep, bits, key_dir, engine, server, spare,
+        )
     } else {
-        crate::crypto::keygen::generate_key(zone, alg, sep, bits, key_dir)
+        crate::crypto::keygen::generate_key_spare(zone, alg, sep, bits, key_dir, spare)
     }
 }
 
@@ -400,7 +433,13 @@ pub fn zone_strategy_tick(
                         ev.set_str("roll_id", new_state.id.as_str());
                         ev.finish();
                         let policy = apex_policy_from_strategy(&strategy);
-                        let _ = zone_reload_keys(zone, key_dir, now, policy)?;
+                        let _ = zone_reload_keys(
+                            zone,
+                            key_dir,
+                            now,
+                            policy,
+                            crate::serial::SerialPolicy::Increment,
+                        )?;
                         reloaded = true;
                     }
                     Err(e) => {
@@ -431,6 +470,7 @@ pub fn zone_strategy_tick(
             algorithm_csk: false,
             purge_deleted_keys: Some(strategy.purge_deleted_keys),
             history_max: Some(strategy.history_max),
+            mint_policy: strategy.mint_policy,
             ..Default::default()
         };
         match rollover_start(&zone.cfg.apex, key_dir, now, opts, hooks) {
@@ -456,7 +496,13 @@ pub fn zone_strategy_tick(
                 });
                 ev.finish();
                 let policy = apex_policy_from_strategy(&strategy);
-                let _ = zone_reload_keys(zone, key_dir, now, policy)?;
+                let _ = zone_reload_keys(
+                    zone,
+                    key_dir,
+                    now,
+                    policy,
+                    crate::serial::SerialPolicy::Increment,
+                )?;
                 reloaded = true;
             }
             Err(e) => {
@@ -467,7 +513,18 @@ pub fn zone_strategy_tick(
             }
         }
     }
+    // Refresh spare inventory gauges (and under-stock alert) after each tick.
+    refresh_spare_metrics(&zone.cfg.apex, &zone.keys, &strategy);
     Ok(reloaded)
+}
+
+fn refresh_spare_metrics(apex: &str, keys: &[DnssecKey], strategy: &RolloverStrategy) {
+    let (zsk, ksk) = crate::crypto::keyfile::count_spares(keys);
+    let under = (strategy.min_spare_zsk > 0 && zsk < strategy.min_spare_zsk)
+        || (strategy.min_spare_ksk > 0 && ksk < strategy.min_spare_ksk);
+    if let Some(m) = crate::inline::observe::metrics() {
+        m.set_spare_keys(apex, zsk, ksk, under);
+    }
 }
 
 pub fn load_override_for_status(key_dir: &Path) -> Result<Option<StrategyOverride>> {

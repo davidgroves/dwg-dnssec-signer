@@ -10,14 +10,21 @@
 
 pub mod cds;
 pub mod confirm;
+pub mod csync;
 pub mod ds;
+pub mod dsync_listen;
 pub mod server;
 pub mod signer;
 pub mod task;
 pub mod update;
 pub mod wire;
 
-pub use cds::{plan_from_cds, run_cds_poll, CdsPlan, CdsPollConfig};
+pub use cds::{plan_from_cds, plan_from_cds_scoped, run_cds_poll, CdsPlan, CdsPollConfig};
+pub use csync::{plan_from_csync, run_csync_poll, CsyncPlan, CsyncPollConfig};
+pub use dsync_listen::{
+    spawn_dsync_listener, take_nudge, wait_interval_or_nudge, DsyncNudge, DsyncNudgeBus,
+    DsyncNudgeRx,
+};
 pub use confirm::{ds_expectation_met, wait_for_ds};
 pub use ds::DsSpec;
 pub use server::{run_hook_server, spawn_hook_server, HookServer};
@@ -104,7 +111,7 @@ pub struct ParentAgent {
     pub signer: SignerClient,
     inflight: Mutex<HashSet<String>>,
     outcomes: Mutex<Vec<TaskOutcome>>,
-    next_id: AtomicU16,
+    pub(crate) next_id: AtomicU16,
 }
 
 pub fn normalize_name(n: &str) -> String {

@@ -1,0 +1,20 @@
+[book]
+title = "dwg-dnssec-signer"
+description = "Operator documentation for the offline DNSSEC signer and experimental inline daemon"
+authors = ["dwg"]
+language = "en"
+src = "docs/src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/davidgroves/dwg-dnssec-signer"
+edit-url-template = "https://github.com/davidgroves/dwg-dnssec-signer/edit/main/{path}"
+site-url = "/dwg-dnssec-signer/"
+
+[output.html.search]
+enable = true

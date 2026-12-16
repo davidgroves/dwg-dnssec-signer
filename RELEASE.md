@@ -9,7 +9,7 @@ Day-to-day build, Native ARM validation, and the full test-suite table live in
 | Track | When | Where | Scale | Entry |
 |-------|------|-------|-------|-------|
 | **Commits / PRs** | Every push to `main` and every PR | GitHub Actions [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Unit + integration; BIND soft-skipped | Automatic |
-| **Tagged release** | Before tagging `v*.*.*` | Capable local (or dedicated) host | BIND-required cargo suite + 6M stress + real `.com` + IXFR follow-on | Manual scripts below |
+| **Tagged release** | Before tagging `v*.*.*` | Capable local (or dedicated) host | Cargo suite + **container system tests** + 6M stress + real `.com` + IXFR follow-on | Manual scripts below |
 
 A middle tier that is **neither** CI nor a full tagged-release run: Normal
 ~100k demo benches (`demo/scripts/bench-0*.sh`) when you change incremental
@@ -52,17 +52,19 @@ How those show up in the two tracks:
 | Where | Independent tools | Notes |
 |-------|-------------------|--------|
 | Track A CI | **None required** | `DWG_SKIP_BIND_CONTAINER=1`; local BIND/ldns soft-skip |
+| Track B **container system tests** | **In-image** BIND **9.21** (Debian experimental) + `ldns-verify-zone` (+ Knot/NSD from sid) | [`./act-wrapper`](act-wrapper) / [`scripts/run_system_tests.sh`](scripts/run_system_tests.sh); `debian:sid-slim` systest image; **small zones only** (≤ ~5k owners); never `.com` |
 | Track B `interop_bind` | Host `dnssec-verify` **and** `ldns-verify-zone` | Headline algs **8** and **13**; hard-required via `DWG_REQUIRE_BIND_TOOLS=1` |
 | Track B `inline_xfr_notify` (and AXFR validate helper) | Container `named-checkzone` + `dnssec-verify -z` | After in-tree verify; hard-required via `DWG_REQUIRE_BIND_CONTAINER=1` |
-| Track B `inline_parent_roll` | Container `dnssec-verify` of child | Soft-skip if container missing (still preferred) |
+| Track B `inline_parent_roll` | Container `dnssec-verify` of child | Hard-required via `DWG_REQUIRE_BIND_CONTAINER=1` |
+| Track B `delegation_matrix` | Container `dnssec-verify` (+ dnspython when present) | Included in `release_integration.sh` |
 | Demo ~100k `bench-03` | `dnssec-verify` in lab `tools` container | Not part of `release_gates.sh` |
 | `stress_rss.py` | **In-tree only** (`verify --publication`) | Plus `cmp` / record counts — not BIND/ldns |
-| `bench_com.sh` (`.com`) | Full-zone **in-tree** `verify --publication` @ 8 GiB **plus** independent **dnspython** RRSIG samples | Not BIND/ldns full-zone (those OOM on multi‑GiB `.com` even on ~96 GiB hosts) |
-| `delegation_matrix` | Container `dnssec-verify` (+ dnspython when present) | **Not** run by `release_integration.sh` (CI / day-to-day) |
+| `bench_com.sh` (`.com`) | Full-zone **in-tree** `verify --publication` @ 8 GiB **plus** independent **dnspython** RRSIG samples | **Never** full-zone BIND/ldns (they do not scale to `.com`) |
 
-When reading a green Track B run, treat **interop_bind** and **inline_xfr_notify**
-BIND/ldns steps as the independent acceptance evidence for signed output.
-In-tree verify alone is not that.
+When reading a green Track B run, treat the **container system tests** plus
+**interop_bind** / **inline_xfr_notify** as the independent acceptance evidence
+for signed output on small zones. In-tree verify alone is not that. Scale gates
+(`.com` / 6M stress) stay in-tree (+ samples) by design.
 
 ---
 
@@ -73,13 +75,18 @@ In-tree verify alone is not that.
 On every push to `main` and every pull request:
 
 ```text
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
 cargo check --all-targets --locked
+cargo check --all-targets --locked --features hsm
+cargo test --lib --features force-scalar --locked
 cargo test --locked
 cargo build --locked --bin dwg-dnssec-signer-inline
 ```
 
 Environment: `DWG_SKIP_BIND_CONTAINER=1`. Soft-skipped steps that need Docker
-or a BIND image do not fail the job.
+or a BIND image do not fail the job. Playwright UI E2E is lab-only (not this
+workflow).
 
 ### What this track is for
 
@@ -116,11 +123,12 @@ same commit first.
 
 | Need | Notes |
 |------|--------|
-| Rust 1.89+, C toolchain | Locked deps; `build-essential` / Xcode CLT |
+| Rust 1.89+, C toolchain | Locked deps; `build-essential` / Xcode CLT (or `SYSTEM_TESTS_BUILD_INSIDE=1`) |
 | Python 3.9+, `cmp` | Stress and measurement scripts |
-| Docker or Podman | BIND image for integration soft-verify |
+| Docker or Podman | Cargo BIND container + **systest image** (`dwg/dnssec-signer-systest`) |
+| [nektos/act](https://nektosact.com) | Runs [`integration-tests/system-tests.yml`](integration-tests/system-tests.yml) locally |
 | BIND image | Default `internetsystemsconsortium/bind9:9.21` (`DWG_BIND_IMAGE`); ≥ 9.21.28 for alg 18 |
-| Host `dnssec-verify`, `ldns-verify-zone` | Independent interop (`DWG_REQUIRE_BIND_TOOLS=1`); not our binaries |
+| Host `dnssec-verify`, `ldns-verify-zone` | Still used by cargo `interop_bind` (`DWG_REQUIRE_BIND_TOOLS=1`); system tests use **in-image** tools instead |
 | `.com` snapshot | `zones/com.unsigned` (preferred) or `comzone/com.txt` (both gitignored) |
 | Disk for stress | ~12 GiB free under `tmp/stress` (default `OUT_DIR`) |
 | Disk for `.com` | Free space ≥ 4× input size under `tmp/bench` |
@@ -138,7 +146,7 @@ docker pull "$DWG_BIND_IMAGE"
 
 1. **Track A green** on the commit you intend to tag (CI on `main` / the PR).
 
-2. **Release gates** (integration → synthetic RSS stress → `.com`):
+2. **Release gates** (integration → **system tests** → synthetic RSS stress → `.com`):
 
    ```bash
    ./scripts/release_gates.sh
@@ -147,16 +155,21 @@ docker pull "$DWG_BIND_IMAGE"
    Stages inside:
 
    - [`scripts/release_integration.sh`](scripts/release_integration.sh)
-   - `python3 -B scripts/stress_rss.py` (6M-owner cases)
+   - [`scripts/run_system_tests.sh`](scripts/run_system_tests.sh) (`./act-wrapper +release`) —
+     small-zone independent DNSSEC + XFR correctness inside the systest image
+     (BIND/Knot/NSD + `dnssec-verify` / `ldns-verify-zone`). **Not** for `.com`.
+   - `python3 -B scripts/stress_rss.py` (6M-owner cases; in-tree verify only)
    - [`scripts/bench_com.sh`](scripts/bench_com.sh) — NSEC3 opt-out, alg 13,
-     16 threads, peak RSS ≤ 8 GiB
+     16 threads, peak RSS ≤ 8 GiB (in-tree + RRSIG samples; never full-zone BIND/ldns)
 
    Escapes (not the release default):
 
    ```bash
    SKIP_INTEGRATION=1 ./scripts/release_gates.sh          # offline-only re-run
+   SKIP_SYSTEM_TESTS=1 ./scripts/release_gates.sh         # leaves verdict INCOMPLETE
    RELEASE_INTEGRATION_DEBUG=1 ./scripts/release_integration.sh  # debug cargo
    DWG_SKIP_BIND_CONTAINER=1 ./scripts/release_integration.sh    # soft-skip BIND
+   ./act-wrapper --job offline-sign-verify                # single system-test job
    ```
 
    Pass: script exits 0. Missing input, insufficient space, or missing RSS
@@ -179,7 +192,7 @@ docker pull "$DWG_BIND_IMAGE"
    docker compose rm -f -v distribution
    docker volume rm dwg-inline-lab_distribution-data dwg-inline-lab_signer-data 2>/dev/null || true
    docker compose up --build -d
-   # Wait until dig @distribution ixfrstress.example SOA works
+   # Wait until dig @secondary ixfrstress SOA works
    cd ..
 
    ./demo/scripts/ixfr-stress-run.sh
@@ -196,21 +209,62 @@ docker pull "$DWG_BIND_IMAGE"
    Limit-finding only: `--allow-break` or `IXFR_ALLOW_BREAK=1` (still records
    `"broke": true`; do not use for tagged-release smoke).
 
-4. **Optional evidence**
+4. **Performance report + baseline (required before tag)**
 
-   - ~100k demo benches: `demo/scripts/bench-0*.sh` (see DEVELOPMENT.md)
-   - Scorecard PDF / HTML:
+   The Track B scorecard is **not optional** for a tagged release. Run it
+   *before* bumping/tagging so the baseline can land in the release commit:
+
+   ```bash
+   ./scripts/release_performance_report.sh --run-gates --include-inline --baseline previous
+   ```
+
+   Output under `tmp/release-reports/<stamp>/` — **never commit** that directory.
+   Verdict must be **PASS**. The report writes `perf-baseline.json` and a
+   **Performance history** table in `summary.md`.
+
+   Install the baseline into the tree, then commit it **with** the version bump
+   (same commit, or immediately before the tag). A release without
+   `release-baselines/vX.Y.Z.json` in git is incomplete:
+
+   ```bash
+   ./scripts/install_release_baseline.sh vX.Y.Z tmp/release-reports/<stamp>/perf-baseline.json
+   # bump Cargo.toml → X.Y.Z, then:
+   git add Cargo.toml Cargo.lock release-baselines/vX.Y.Z.json
+   git commit -m "Release vX.Y.Z"
+   ```
+
+   Do not invent metrics. Optional ~100k demo benches:
+   `demo/scripts/bench-0*.sh` (see DEVELOPMENT.md). Agent summary:
+   [AGENTS.md](AGENTS.md) § HOW TO CUT A RELEASE.
+
+5. **Pre-tag guard + publish + attach zip**
+
+   ```bash
+   REPORT_DIR=tmp/release-reports/<stamp> ./scripts/release_check.sh vX.Y.Z
+   ```
+
+   Checks: Cargo.toml ↔ tag, clean tree, `manifest.json` verdict **PASS** for
+   the same SHA (integration + stress + `.com`), `cargo package --locked`, and
+   (when `gh` is available) a successful CI run for the SHA. Prefer a clean
+   tree that already includes `release-baselines/vX.Y.Z.json`.
+
+   - Tag the commit; `release.yml` publishes crates, release tarballs, and GHCR
+   - **After** the GitHub Release exists, attach the report zip (durable asset;
+     Actions artifacts expire). The baseline must already be in git from step 4:
 
      ```bash
-     ./scripts/release_performance_report.sh --run-gates --include-inline
+     ./scripts/attach_release_report.sh vX.Y.Z tmp/release-reports/<stamp>
      ```
 
-     Output under `tmp/release-reports/` — **never commit** (gitignored).
+     Uploads `dwg-dnssec-signer-vX.Y.Z-release-report.zip`. Attach does not
+     replace committing the baseline.
 
-5. **Tag and publish**
+### Approaching v1.0 (still experimental)
 
-   - `Cargo.toml` / crate version matches the intended `v*.*.*` tag
-   - Tag the commit; `release.yml` publishes crates, release tarballs, and GHCR
+Inline (`dwg-dnssec-signer-inline`) and the parent agent remain **experimental**
+through the next few tags. Use Track B + attach on each pre-1.0 release to
+accumulate baselines and confidence; do **not** treat a green attach as a
+v1.0.0 cut by itself. Cut `v1.0.0` only when product readiness is explicit.
 
 ### What the tagged-release tests are for
 
@@ -220,27 +274,32 @@ Fail-fast correctness before expensive offline work. Builds
 `dwg-dnssec-signer`, `dwg-dnssec-signer-inline`, and
 `dwg-dnssec-parent-agent` (`--release --locked` unless
 `RELEASE_INTEGRATION_DEBUG=1`), sets `DWG_REQUIRE_BIND_CONTAINER=1` (unless
-skipped) and `DWG_REQUIRE_BIND_TOOLS=1`, then runs only these suites:
+skipped) and `DWG_REQUIRE_BIND_TOOLS=1`, fails on soft-skip markers in the
+log, then runs these suites:
 
 | Suite | Protects against | Independent tools? |
 |-------|------------------|---------------------|
+| `--lib --features force-scalar` | SIMD scalar-fallback regressions | No |
 | `--lib inline::` | Incremental store / NSEC / resign / catalog / config / serve unit regressions | No (in-tree) |
 | `--lib crypto::rollover` | RFC 6781/7583 rollover state-machine bugs | No |
 | `--lib crypto::ed448` | Drift in the pinned Ed448 provider / KATs | No (our KATs) |
 | `--test vectors` | Broken RFC / draft crypto vectors (ECDSA, Ed25519/Ed448, NSEC3, ML-DSA, MTL) | No (vector tables) |
 | `--test interop_bind` | Signed zones rejected by **host** ISC `dnssec-verify` and NLnet Labs `ldns-verify-zone` for algs **8** and **13** | **Yes — both required** |
+| `--test master_file` / `signing_plan` / `verify_policy` / `publication` | Parse, key plan, verify policy, atomic publish | No |
+| `--test forced_spill` | Tiny `--memory-limit` spill / merge bugs | No |
+| `--test denial_ttl` | Generated / covering TTLs | Soft host BIND when present |
+| `--test e2e_sign` | Full offline pipeline (incl. review gates, apex TXT, alg 18/19) | No (in-tree) |
+| `--test algorithm_roll_offline` | Offline algorithm CSK roll | No |
+| `--test delegation_matrix` | Cuts, glue, ENTs, DNAME across denial modes | **Yes — BIND container** (+ optional dnspython ZONEMD) |
 | `--test inline_serve` | SOA / AXFR / UPDATE / IXFR and redb serial persistence across restart | No |
 | `--test inline_xfr_notify` | Transfer / NOTIFY / TSIG / NSEC3 wire / catalogs / multi-zone; after in-tree verify, ISC container `named-checkzone` + `dnssec-verify -z` | **Yes — BIND container required** |
 | `--test inline_control` | Control REST API regressions | No |
 | `--test zsk_roll_offline` | Offline ZSK pre-publication roll failures | No (in-tree) |
 | `--test inline_zsk_roll` | Inline ZSK roll via control API | No (in-tree) |
-| `--test inline_parent_roll` | KSK/CSK parent DS handoff (hooks + parent-agent auto-ack); run with `--test-threads=1` | Soft BIND `dnssec-verify` of child when container present |
+| `--test inline_parent_roll` | KSK/CSK parent DS handoff (hooks + parent-agent auto-ack); run with `--test-threads=1` | **Yes — BIND container required** |
 
-**Not part of this script** (still covered by Track A `cargo test` or
-day-to-day DEVELOPMENT.md suites): e.g. `delegation_matrix` (BIND container
-`dnssec-verify` + optional dnspython ZONEMD), `forced_spill`, `e2e_sign`,
-`publication`, full `--lib` outside the filters above. Do not assume
-prep-release re-runs the entire CI matrix under BIND-required flags.
+**Not part of this script:** `mtl_interop` (alg 19; requires `DWG_REQUIRE_PQC_LDNS=1`
+and a `pqc_ldns` image). Soft-skip lines under require flags fail the suite.
 
 #### Offline gates (`release_gates.sh` after integration)
 
@@ -248,7 +307,7 @@ prep-release re-runs the entire CI matrix under BIND-required flags.
 |------|----------------|---------------------|
 | `stress_rss.py` | Synthetic **6M-owner** zones (full NSEC3; one large cut with NSEC and with NSEC3). Sign + **in-tree** `verify --publication` at **4 GiB** and **1 GiB**, peak RSS measured, outputs compared with `cmp`, record counts checked so dropped glue or wrong opt-out show up. Failures under a tiny limit usually mean merge / tuple-spill bugs — not “raise the limit”. | No BIND/ldns — in-tree verify + `cmp` |
 | `bench_com.sh` | Real **`.com`** (or `ZONE_FILE`) under the headline config: NSEC3 **with opt-out**, alg **13**, **16** threads, peak RSS **≤ 8 GiB**. After sign: (1) full-zone **in-tree** `verify --publication` under the same 8 GiB cap; (2) **independent** sampled RRSIG checks via `scripts/verify_com_independent_sample.py` (dnspython — streams the file, never loads it into BIND/ldns). Set `SKIP_VERIFY=1` to keep the old sign-only gate. | Full-zone BIND/`ldns-verify-zone` is **not** used: those tools cannot load multi‑GiB `.com` even on ~96 GiB hosts. Independence comes from dnspython’s crypto path on a reproducible sample (`SAMPLE_COUNT`, default 64). |
-| `ixfr_e2e_stress.py` (optional) | Primary→signer→distribution pipeline under overlap. Enabled with **`RUN_IXFR=1`** after the demo `ixfrstress.example` lab is up (`IXFR_STRESS_ARGS` for knobs). Does **not** run genzone or compose. BREAK → non-zero exit. | Demo compose dig/nsupdate + signer Prometheus metrics |
+| `ixfr_e2e_stress.py` (optional) | Primary→signer→secondary pipeline under overlap. Enabled with **`RUN_IXFR=1`** after the demo `ixfrstress.` lab is up (`IXFR_STRESS_ARGS` / `--zone` / `--tsig-name` for knobs; defaults match lab). Does **not** run genzone or compose. BREAK or zero samples → non-zero exit. | Demo compose dig/nsupdate + signer Prometheus metrics |
 
 `stress_rss.py --quick` (~4k owners, forced-spill parity) is useful on ARM /
 scalar checks (DEVELOPMENT.md). It does **not** replace the 6M stress gate.
@@ -265,11 +324,24 @@ explicit (`--allow-break` / `IXFR_ALLOW_BREAK=1`). Optional
 (`IXFR_STRESS_ARGS` for knobs). `python3 -B scripts/ixfr_e2e_stress.py --self-test`
 checks exit-status rules without a stack.
 
-#### Performance PDF (`release_performance_report.sh`)
+#### Performance report (`release_performance_report.sh`)
 
 Assembles PASS/FAIL evidence (gates JSON, stress/bench logs, optional inline
-bench JSON) into HTML/PDF under `tmp/release-reports/`. Evidence packaging
-only — not a substitute for running the gates.
+bench JSON) into HTML/PDF + `summary.md` under `tmp/release-reports/`. Required
+for a tagged release: install `perf-baseline.json` into
+[`release-baselines/vX.Y.Z.json`](release-baselines/) and **commit it before
+the tag** (`install_release_baseline.sh`). After the GitHub Release exists,
+[`scripts/attach_release_report.sh`](scripts/attach_release_report.sh) uploads
+the zip asset only.
+
+#### Control UI browser E2E (`demo/scripts/ui-e2e.sh`) — optional, lab-only
+
+Middle tier between cargo tests and a human click-through: Playwright (Chromium)
+drives `ui/dist` through the lab `ui-proxy` (`:19180`, basic auth `demo`/`demo`),
+including a manual ZSK roll step on `manual-zsk-roll.`. Needs the demo lab up;
+**not** a Track A or `release_gates.sh` gate and not run in CI (`playwright-note`
+job). Skips (exit 0) when the lab is down unless `UI_E2E_REQUIRE=1`. Reports land
+under `tmp/release-reports/ui-e2e/`. See [ui/README.md](ui/README.md).
 
 ---
 

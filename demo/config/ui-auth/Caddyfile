@@ -1,13 +1,41 @@
 # Lab Web UI front: HTTP basic auth, then inject oauth2-proxy-style identity headers.
 # User / password: demo / demo
+#
+# Paths:
+#   /          → main signer control UI
+#   /dual0/    → dual-signer0 (Model 2 peer A)
+#   /dual1/    → dual-signer1 (Model 2 peer B)
+# Direct :19101 / :19104 / :19105 remain break-glass Bearer (control.token).
+
+(proxy_headers) {
+	header_up X-Auth-Request-Email {http.auth.user.id}@lab.local
+	header_up X-Auth-Request-User {http.auth.user.id}
+	header_up X-Auth-Request-Preferred-Username {http.auth.user.id}
+}
+
 :80 {
 	basicauth {
 		demo $2a$14$EYYRhJMJOH1yzsOy1WajjO203oSiODW5inNk6/.QjUcSD/i8m3z0W
 	}
 
-	reverse_proxy signer:9101 {
-		header_up X-Auth-Request-Email {http.auth.user.id}@lab.local
-		header_up X-Auth-Request-User {http.auth.user.id}
-		header_up X-Auth-Request-Preferred-Username {http.auth.user.id}
+	redir /dual0 /dual0/ 308
+	redir /dual1 /dual1/ 308
+
+	handle_path /dual0/* {
+		reverse_proxy dual-signer0:9101 {
+			import proxy_headers
+		}
+	}
+
+	handle_path /dual1/* {
+		reverse_proxy dual-signer1:9101 {
+			import proxy_headers
+		}
+	}
+
+	handle {
+		reverse_proxy signer:9101 {
+			import proxy_headers
+		}
 	}
 }

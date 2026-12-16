@@ -14,6 +14,11 @@ pub trait Signer: Send + Sync {
     fn is_sep(&self) -> bool {
         self.flags() & 0x0001 != 0
     }
+    /// Air-gapped KSK stub (`Engine: offline`): never holds private material
+    /// and cannot produce signatures on this host.
+    fn is_offline(&self) -> bool {
+        false
+    }
 }
 
 pub trait Verifier: Send + Sync {

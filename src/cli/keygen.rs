@@ -25,7 +25,7 @@ pub fn run(args: KeygenArgs) -> Result<()> {
         } else if crate::crypto::hsm::global_hsm().is_none() {
             bail!("--engine requires --hsm-config (or an already-installed HSM registry)");
         }
-        crate::crypto::hsm::generate_hsm_key(
+        crate::crypto::hsm::generate_hsm_key_spare(
             &args.zone,
             args.algorithm,
             sep,
@@ -33,6 +33,7 @@ pub fn run(args: KeygenArgs) -> Result<()> {
             &args.out_dir,
             engine,
             server,
+            args.spare,
         )?
     } else {
         if args.hsm_server.is_some() || args.hsm_config.is_some() {
@@ -45,6 +46,7 @@ pub fn run(args: KeygenArgs) -> Result<()> {
             args.bits,
             &args.out_dir,
             format,
+            args.spare,
         )?
     };
     println!("{}", base.display());

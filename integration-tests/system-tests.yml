@@ -1,0 +1,163 @@
+# System/integration tests for dwg-dnssec-signer (Cascade-style).
+# Run via ./act-wrapper from the repo root — NOT on every PR.
+# Peer servers + dnssec-verify/ldns-verify-zone live in the systest image.
+#
+# TL;DR: ./act-wrapper
+#         ./act-wrapper --job offline-sign-verify
+#         ./act-wrapper +release --job test-version
+#
+# New test: ./integration-tests/scripts/add-test.sh <name> "<description>"
+
+name: System/Integration tests
+on:
+  workflow_dispatch:
+    inputs:
+      build-profile:
+        description: debug or release binaries
+        required: false
+        default: debug
+        type: choice
+        options:
+          - debug
+          - release
+      log-level:
+        description: reserved log level input
+        required: false
+        default: info
+        type: choice
+        options:
+          - error
+          - warn
+          - info
+          - debug
+          - trace
+
+env:
+  CARGO_TERM_VERBOSE: ${{ github.actor != 'nektos/act' }}
+  RUST_BACKTRACE: 1
+  DWG_SYSTEST_MAX_OWNERS: "5000"
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+
+jobs:
+  test-version:
+    name: Version / tooling smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/test-version
+        with:
+          log-level: ${{ inputs.log-level }}
+
+  offline-sign-verify:
+    name: Offline sign + BIND/ldns verify (small zones)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/offline-sign-verify
+        with:
+          log-level: ${{ inputs.log-level }}
+
+  inline-axfr-verify:
+    name: Inline AXFR + BIND/ldns verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/inline-axfr-verify
+        with:
+          log-level: ${{ inputs.log-level }}
+
+  denial-mutations:
+    name: Denial mutation fixtures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/denial-mutations
+        with:
+          log-level: ${{ inputs.log-level }}
+
+  mid-roll-verify:
+    name: Mid-roll independent verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/mid-roll-verify
+        with:
+          log-level: ${{ inputs.log-level }}
+
+  ixfr-content:
+    name: IXFR apply-and-compare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/ixfr-content
+        with:
+          log-level: ${{ inputs.log-level }}
+
+  axfr-fallback:
+    name: IXFR miss → AXFR fallback
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/axfr-fallback
+        with:
+          log-level: ${{ inputs.log-level }}
+
+  bind-primary-inbound:
+    name: BIND primary → inline inbound XFR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/bind-primary-inbound
+        with:
+          log-level: ${{ inputs.log-level }}
+
+  knot-secondary-outbound:
+    name: Inline → Knot/NSD secondary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/knot-secondary-outbound
+        with:
+          log-level: ${{ inputs.log-level }}
+
+  restart-persist:
+    name: Restart / persistence
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/set-build-profile
+        with:
+          build-profile: ${{ inputs.build-profile }}
+      - uses: ./tests/restart-persist
+        with:
+          log-level: ${{ inputs.log-level }}

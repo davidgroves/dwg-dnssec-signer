@@ -1,7 +1,7 @@
 //! Start / advance / ack / abort / reconcile rollovers.
 
 use super::hooks::{
-    ds_cds_for_keys, hook_payload, AckKind, HookConfig, HookEvent, HookKeyInfo,
+    dispatch_hooks, ds_cds_for_keys, hook_payload, AckKind, HookConfig, HookEvent, HookKeyInfo,
 };
 use super::method::RolloverMethod;
 use super::phase::{next_phase, RolloverPhase};
@@ -9,19 +9,21 @@ use super::state::{
     clear_roll_state, load_roll_state, save_roll_state, Blocker, KeyTimingSnap, RollState,
     UndoFrame,
 };
+use super::strategy::MintPolicy;
 use super::timing::TimingPolicy;
-use crate::crypto::keyfile::load_key_pair;
+use crate::crypto::keyfile::{find_oldest_spare, load_key_pair, StorageAffinity};
 use crate::crypto::keygen::generate_key;
 use crate::crypto::settime::{apply_timing_to_key, set_key_timing, KeyTimingUpdate};
 use crate::crypto::{Algorithm, DnssecKey};
 use crate::sign::rrsig::SigningPlan;
 use anyhow::{bail, Context, Result};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default)]
 pub struct StartRolloverOpts {
     pub method: Option<RolloverMethod>,
-    /// Existing successor key base (without suffix). If absent, a new key is generated.
+    /// Existing successor key base (without suffix). If absent, policy may claim a spare or mint.
     pub successor: Option<PathBuf>,
     pub algorithm: Option<Algorithm>,
     pub timing: Option<TimingPolicy>,
@@ -39,6 +41,8 @@ pub struct StartRolloverOpts {
     pub prefer_method_zsk: Option<RolloverMethod>,
     /// When `method` is omitted: prefer this for KSK/CSK-shaped zones (from strategy).
     pub prefer_method_ksk: Option<RolloverMethod>,
+    /// How to obtain a successor when [`Self::successor`] is unset.
+    pub mint_policy: MintPolicy,
 }
 
 fn new_roll_id(now: i64) -> String {
@@ -117,10 +121,46 @@ pub fn start_rollover(
     let method = opts.method.map(Ok).unwrap_or_else(|| {
         default_method_for_keys(keys, now, opts.prefer_method_zsk, opts.prefer_method_ksk)
     })?;
+    let offline_ksk = crate::crypto::offline_ksk::has_offline_ksk(keys);
+    if offline_ksk {
+        match method {
+            RolloverMethod::Csk
+            | RolloverMethod::Algorithm
+            | RolloverMethod::EmergencyRevoke => {
+                bail!(
+                    "method {} is not supported with Engine: offline KSKs; \
+                     use ksk_double_ds / ksk_double_ksk with --successor from the air gap",
+                    method.as_str()
+                );
+            }
+            _ => {}
+        }
+    }
     let timing = opts.timing.unwrap_or_default();
     let intervals = timing.intervals();
 
-    let (old_keys, new_bases, initial_phase) = match method {
+    let pick = |successor: &Option<PathBuf>,
+                alg: Algorithm,
+                sep: bool,
+                peer: Option<&DnssecKey>,
+                policy: MintPolicy|
+     -> Result<SuccessorPick> {
+        ensure_successor(
+            zone,
+            key_dir,
+            keys,
+            successor,
+            alg,
+            sep,
+            opts.bits,
+            peer,
+            policy,
+            hooks,
+            now,
+        )
+    };
+
+    let (old_keys, picks, initial_phase) = match method {
         RolloverMethod::ZskPrePublication => {
             // Publishing an inactive ZSK next to a CSK-only zone leaves alg N
             // with no active data signer (SigningPlan treats any published
@@ -136,29 +176,19 @@ pub fn start_rollover(
                 }
                 bail!("no active ZSK for pre-publication roll");
             }
-            let alg = opts
-                .algorithm
-                .unwrap_or(old[0].algorithm);
-            let sep = false;
-            let base = ensure_successor(
-                zone,
-                key_dir,
-                &opts.successor,
-                alg,
-                sep,
-                opts.bits,
-                old.first().copied(),
-            )?;
+            let alg = opts.algorithm.unwrap_or(old[0].algorithm);
+            let succ = pick(&opts.successor, alg, false, old.first().copied(), opts.mint_policy)?;
             // New: publish now, activate after ipublish. Old: unchanged until activate.
             set_key_timing(
-                &base,
+                &succ.base,
                 &KeyTimingUpdate::default()
                     .set_publish(now)
                     .set_activate(now + i64::from(intervals.ipublish))
                     .clear_inactive()
-                    .clear_delete(),
+                    .clear_delete()
+                    .clear_spare(),
             )?;
-            (old, vec![base], RolloverPhase::Prepublish)
+            (old, vec![succ], RolloverPhase::Prepublish)
         }
         RolloverMethod::ZskDoubleSignature => {
             let old = active_keys(keys, now, Some(false));
@@ -166,24 +196,17 @@ pub fn start_rollover(
                 bail!("no active ZSK for double-signature roll");
             }
             let alg = opts.algorithm.unwrap_or(old[0].algorithm);
-            let base = ensure_successor(
-                zone,
-                key_dir,
-                &opts.successor,
-                alg,
-                false,
-                opts.bits,
-                old.first().copied(),
-            )?;
+            let succ = pick(&opts.successor, alg, false, old.first().copied(), opts.mint_policy)?;
             set_key_timing(
-                &base,
+                &succ.base,
                 &KeyTimingUpdate::default()
                     .set_publish(now)
                     .set_activate(now)
                     .clear_inactive()
-                    .clear_delete(),
+                    .clear_delete()
+                    .clear_spare(),
             )?;
-            (old, vec![base], RolloverPhase::DoubleSign)
+            (old, vec![succ], RolloverPhase::DoubleSign)
         }
         RolloverMethod::KskDoubleDs
         | RolloverMethod::KskDoubleKsk
@@ -197,35 +220,29 @@ pub fn start_rollover(
                 method,
                 RolloverMethod::KskDoubleKsk | RolloverMethod::KskDoubleRrset
             );
-            let base = ensure_successor(
-                zone,
-                key_dir,
-                &opts.successor,
-                alg,
-                true,
-                opts.bits,
-                old.first().copied(),
-            )?;
+            let succ = pick(&opts.successor, alg, true, old.first().copied(), opts.mint_policy)?;
             if double {
                 set_key_timing(
-                    &base,
+                    &succ.base,
                     &KeyTimingUpdate::default()
                         .set_publish(now)
                         .set_activate(now)
                         .clear_inactive()
-                        .clear_delete(),
+                        .clear_delete()
+                        .clear_spare(),
                 )?;
-                (old, vec![base], RolloverPhase::DoubleSign)
+                (old, vec![succ], RolloverPhase::DoubleSign)
             } else {
                 set_key_timing(
-                    &base,
+                    &succ.base,
                     &KeyTimingUpdate::default()
                         .set_publish(now)
                         .set_activate(now + i64::from(intervals.ipublish))
                         .clear_inactive()
-                        .clear_delete(),
+                        .clear_delete()
+                        .clear_spare(),
                 )?;
-                (old, vec![base], RolloverPhase::Prepublish)
+                (old, vec![succ], RolloverPhase::Prepublish)
             }
         }
         RolloverMethod::Csk => {
@@ -234,24 +251,17 @@ pub fn start_rollover(
                 bail!("no active CSK/KSK for CSK roll");
             }
             let alg = opts.algorithm.unwrap_or(old[0].algorithm);
-            let base = ensure_successor(
-                zone,
-                key_dir,
-                &opts.successor,
-                alg,
-                true,
-                opts.bits,
-                old.first().copied(),
-            )?;
+            let succ = pick(&opts.successor, alg, true, old.first().copied(), opts.mint_policy)?;
             set_key_timing(
-                &base,
+                &succ.base,
                 &KeyTimingUpdate::default()
                     .set_publish(now)
                     .set_activate(now + i64::from(intervals.ipublish))
                     .clear_inactive()
-                    .clear_delete(),
+                    .clear_delete()
+                    .clear_spare(),
             )?;
-            (old, vec![base], RolloverPhase::Prepublish)
+            (old, vec![succ], RolloverPhase::Prepublish)
         }
         RolloverMethod::Algorithm => {
             // Liberal RFC 6781 §4.1.4 path: publish and activate the new
@@ -273,56 +283,41 @@ pub fn start_rollover(
                     alg
                 );
             }
-            let mut bases = Vec::new();
-            let bits = opts.bits;
+            let mut picks = Vec::new();
             if opts.algorithm_csk || active_keys(keys, now, Some(false)).is_empty() {
-                let base = ensure_successor(
-                    zone,
-                    key_dir,
-                    &opts.successor,
-                    alg,
-                    true,
-                    bits,
-                    old.first().copied(),
-                )?;
+                let succ = pick(&opts.successor, alg, true, old.first().copied(), opts.mint_policy)?;
                 set_key_timing(
-                    &base,
+                    &succ.base,
                     &KeyTimingUpdate::default()
                         .set_publish(now)
                         .set_activate(now)
                         .clear_inactive()
-                        .clear_delete(),
+                        .clear_delete()
+                        .clear_spare(),
                 )?;
-                bases.push(base);
+                picks.push(succ);
             } else {
                 // Algorithm roll with split KSK/ZSK: HSM mint needs a same-engine
                 // peer; use the first old key as template when it is HSM-backed.
-                // Optional `--successor` is the new KSK; the ZSK is always minted.
+                // Optional `--successor` is the new KSK; the ZSK follows mint_policy.
                 let peer = old.first().copied();
-                let ksk = ensure_successor(
-                    zone,
-                    key_dir,
-                    &opts.successor,
-                    alg,
-                    true,
-                    bits,
-                    peer,
-                )?;
-                let zsk = ensure_successor(zone, key_dir, &None, alg, false, bits, peer)?;
-                for b in [&ksk, &zsk] {
+                let ksk = pick(&opts.successor, alg, true, peer, opts.mint_policy)?;
+                let zsk = pick(&None, alg, false, peer, opts.mint_policy)?;
+                for s in [&ksk, &zsk] {
                     set_key_timing(
-                        b,
+                        &s.base,
                         &KeyTimingUpdate::default()
                             .set_publish(now)
                             .set_activate(now)
                             .clear_inactive()
-                            .clear_delete(),
+                            .clear_delete()
+                            .clear_spare(),
                     )?;
                 }
-                bases.push(ksk);
-                bases.push(zsk);
+                picks.push(ksk);
+                picks.push(zsk);
             }
-            (old, bases, RolloverPhase::DoubleSign)
+            (old, picks, RolloverPhase::DoubleSign)
         }
         RolloverMethod::EmergencyRevoke => {
             // Successor should already exist, be SEP, matching algorithm, and active.
@@ -353,10 +348,19 @@ pub fn start_rollover(
                     old_alg
                 );
             }
-            (old, vec![base], RolloverPhase::Revoking)
+            (
+                old,
+                vec![SuccessorPick {
+                    base,
+                    created_by_roll: false,
+                    claimed_spare: false,
+                }],
+                RolloverPhase::Revoking,
+            )
         }
     };
 
+    let new_bases: Vec<PathBuf> = picks.iter().map(|p| p.base.clone()).collect();
     let new_keys: Vec<DnssecKey> = new_bases
         .iter()
         .map(|b| load_key_pair(b))
@@ -398,9 +402,10 @@ pub fn start_rollover(
     };
 
     // Snapshot timings before revoke / as-of start for undo of the Planned→initial step.
+    // Supplied / claimed-spare successors are not `created_by_roll` (rollback must not Delete them).
     let mut start_snaps: Vec<KeyTimingSnap> = old_keys.iter().map(|k| snap_key(k, false)).collect();
-    for k in &new_keys {
-        start_snaps.push(snap_key(k, true));
+    for (k, p) in new_keys.iter().zip(picks.iter()) {
+        start_snaps.push(snap_key(k, p.created_by_roll));
     }
     let start_frame = UndoFrame {
         from_phase: RolloverPhase::Planned,
@@ -507,6 +512,7 @@ fn restore_key_timing(snap: &KeyTimingSnap, now: i64) -> Result<()> {
             activate: Some(snap.activate),
             inactive: Some(snap.inactive),
             delete: Some(snap.delete),
+            clear_spare: None,
         },
     )?;
     Ok(())
@@ -547,15 +553,33 @@ fn push_advance_undo_frame(state: &mut RollState, from: RolloverPhase, to: Rollo
     Ok(())
 }
 
+/// Result of resolving a successor: path, whether this roll minted it, whether a spare was claimed.
+struct SuccessorPick {
+    base: PathBuf,
+    created_by_roll: bool,
+    #[allow(dead_code)]
+    claimed_spare: bool,
+}
+
 fn ensure_successor(
     zone: &str,
     key_dir: &Path,
+    keys: &[DnssecKey],
     successor: &Option<PathBuf>,
     alg: Algorithm,
     sep: bool,
     bits: Option<u32>,
     hsm_peer: Option<&DnssecKey>,
-) -> Result<PathBuf> {
+    mint_policy: MintPolicy,
+    hooks: Option<&HookConfig>,
+    now: i64,
+) -> Result<SuccessorPick> {
+    if sep && crate::crypto::offline_ksk::has_offline_ksk(keys) && successor.is_none() {
+        bail!(
+            "offline KSK mode refuses to mint a SEP successor on this host; \
+             generate the KSK on the air gap, `ksk export-public`, and pass --successor"
+        );
+    }
     if let Some(base) = successor {
         let k = load_key_pair(base)?;
         if k.signer.is_sep() != sep {
@@ -571,8 +595,57 @@ fn ensure_successor(
                 alg
             );
         }
-        return Ok(base.clone());
+        let claimed_spare = k.spare;
+        if claimed_spare {
+            emit_key_lifecycle_hook(
+                hooks,
+                HookEvent::KeyClaimedSpare,
+                zone,
+                &k,
+                now,
+                json!({ "key_base": base.display().to_string() }),
+            );
+        }
+        return Ok(SuccessorPick {
+            base: base.clone(),
+            created_by_roll: false,
+            claimed_spare,
+        });
     }
+
+    let affinity = match hsm_peer {
+        Some(peer) => Some(StorageAffinity::from_key(peer)?),
+        None => None,
+    };
+    let spare = find_oldest_spare(keys, sep, alg, affinity.as_ref())?;
+    match (mint_policy, spare) {
+        (MintPolicy::RequireSpare, None) => {
+            bail!(
+                "mint_policy=require_spare but no matching spare key \
+                 (role={}, alg={})",
+                if sep { "ksk" } else { "zsk" },
+                alg.number()
+            );
+        }
+        (MintPolicy::PreferSpare | MintPolicy::RequireSpare, Some(k)) => {
+            let base = k.base_path();
+            emit_key_lifecycle_hook(
+                hooks,
+                HookEvent::KeyClaimedSpare,
+                zone,
+                k,
+                now,
+                json!({ "key_base": base.display().to_string() }),
+            );
+            return Ok(SuccessorPick {
+                base,
+                created_by_roll: false,
+                claimed_spare: true,
+            });
+        }
+        (MintPolicy::AlwaysMint, Some(_)) | (MintPolicy::AlwaysMint | MintPolicy::PreferSpare, None) => {}
+    }
+
     // RSA requires an explicit size; default 2048 when the caller omitted --bits.
     let bits = match (alg, bits) {
         (Algorithm::Rsasha256, Some(b)) => b,
@@ -581,25 +654,63 @@ fn ensure_successor(
         (_, None) => 0,
     };
     // Automatic HSM / PKCS#8 mint when the peer key uses the same storage engine.
-    if let Some(peer) = hsm_peer {
-        let base = key_base_from(peer);
-        if crate::crypto::hsm::EngineFields::read_from_base(&base)?.is_some() {
-            return crate::crypto::hsm::generate_hsm_successor(
-                zone, alg, sep, bits, key_dir, &base,
-            );
-        }
-        if crate::crypto::pkcs8::private_is_pkcs8(&base)? {
-            return crate::crypto::keygen::generate_key_format(
+    let base = if let Some(peer) = hsm_peer {
+        let peer_base = key_base_from(peer);
+        if crate::crypto::hsm::EngineFields::read_from_base(&peer_base)?.is_some() {
+            crate::crypto::hsm::generate_hsm_successor(
+                zone, alg, sep, bits, key_dir, &peer_base,
+            )?
+        } else if crate::crypto::pkcs8::private_is_pkcs8(&peer_base)? {
+            crate::crypto::keygen::generate_key_format(
                 zone,
                 alg,
                 sep,
                 bits,
                 key_dir,
                 crate::crypto::keygen::KeyFormat::Pkcs8,
-            );
+                false,
+            )?
+        } else {
+            generate_key(zone, alg, sep, bits, key_dir)?
         }
+    } else {
+        generate_key(zone, alg, sep, bits, key_dir)?
+    };
+    if let Ok(k) = load_key_pair(&base) {
+        emit_key_lifecycle_hook(
+            hooks,
+            HookEvent::KeyGenerated,
+            zone,
+            &k,
+            now,
+            json!({ "key_base": base.display().to_string() }),
+        );
     }
-    generate_key(zone, alg, sep, bits, key_dir)
+    Ok(SuccessorPick {
+        base,
+        created_by_roll: true,
+        claimed_spare: false,
+    })
+}
+
+fn emit_key_lifecycle_hook(
+    hooks: Option<&HookConfig>,
+    event: HookEvent,
+    zone: &str,
+    key: &DnssecKey,
+    now: i64,
+    extra: serde_json::Value,
+) {
+    let Some(cfg) = hooks else { return };
+    let role = if key.signer.is_sep() { "ksk" } else { "zsk" };
+    let infos = vec![HookKeyInfo {
+        key_tag: key.key_tag,
+        algorithm: key.algorithm.number(),
+        role: role.into(),
+        dnskey: key.to_presentation(),
+    }];
+    let payload = hook_payload(event, zone, None, &infos, &[], &[], None, now, extra);
+    let _ = dispatch_hooks(cfg, event, &payload);
 }
 
 fn key_base_from(k: &DnssecKey) -> PathBuf {
@@ -838,6 +949,28 @@ fn load_roll_keys(state: &RollState) -> Result<Vec<DnssecKey>> {
     Ok(out)
 }
 
+/// When `Engine: offline` KSKs are present, refuse advances without a covering SKR.
+fn skr_coverage_blocker(key_dir: &Path, zone: &str, now: i64) -> Result<Option<Blocker>> {
+    use crate::crypto::keyfile::load_keys_from_dir;
+    use crate::crypto::offline_ksk::{coverage_remaining, has_offline_ksk, load_skr_store};
+    let keys = load_keys_from_dir(key_dir, zone)?;
+    if !has_offline_ksk(&keys) {
+        return Ok(None);
+    }
+    let Some(store) = load_skr_store(key_dir)? else {
+        return Ok(Some(Blocker::AwaitingSkr {
+            detail: "no .dwg-skr.json — run ksk import or ctl skr-import".into(),
+        }));
+    };
+    let skr = store.skr()?;
+    if coverage_remaining(&skr, now) <= 0 {
+        return Ok(Some(Blocker::AwaitingSkr {
+            detail: "SKR has no bundle covering now — run a new ceremony".into(),
+        }));
+    }
+    Ok(None)
+}
+
 /// Advance one phase when local gates pass. External gates require [`ack_rollover`] first.
 ///
 /// When `jfdi_reason` is `Some`, the **single next** phase transition is forced with
@@ -866,6 +999,18 @@ pub fn advance_rollover(
 
     // Refresh blockers for current phase.
     refresh_blocker(&mut state, now, resign_percent)?;
+    // Offline KSK: SKR coverage is fail-closed (not JFDI-able).
+    if let Some(b) = skr_coverage_blocker(key_dir, &state.zone, now)? {
+        state.blocker = Some(b);
+        state.updated_at = now;
+        save_roll_state(key_dir, &state)?;
+        let keys = load_roll_keys(&state)?;
+        emit_roll_hook(hooks, HookEvent::RolloverBlocked, &mut state, &keys, now);
+        bail!(
+            "cannot advance: {}",
+            state.blocker.as_ref().unwrap().as_label()
+        );
+    }
     if state.blocker.is_some() && jfdi.is_none() {
         state.updated_at = now;
         save_roll_state(key_dir, &state)?;
@@ -987,6 +1132,13 @@ pub fn propose_advance_rollover(
     };
 
     refresh_blocker(&mut state, now, resign_percent)?;
+    if let Some(b) = skr_coverage_blocker(key_dir, &state.zone, now)? {
+        state.blocker = Some(b);
+        bail!(
+            "cannot propose advance: {}",
+            state.blocker.as_ref().unwrap().as_label()
+        );
+    }
     if state.blocker.is_some() && jfdi.is_none() {
         bail!(
             "cannot propose advance: {}",
@@ -1821,6 +1973,69 @@ mod tests {
     }
 
     #[test]
+    fn require_spare_claims_fifo_and_refuses_when_empty() {
+        use crate::crypto::keygen::generate_key_spare;
+        use super::super::strategy::MintPolicy;
+        let dir = tempdir().unwrap();
+        let zone = "example.com.";
+        let now = 1_700_000_000_i64;
+        generate_key(zone, Algorithm::Ed25519, false, 0, dir.path()).unwrap();
+        generate_key(zone, Algorithm::Ed25519, true, 0, dir.path()).unwrap();
+        activate_all(dir.path(), zone, now);
+        let timing = TimingPolicy {
+            ttl_dnskey: 1,
+            propagation_delay: 1,
+            publish_safety: 1,
+            signature_validity: 10,
+            retire_safety: 1,
+            ttl_ds: 1,
+            parent_registration_delay: 0,
+            ttl_data: 0,
+        };
+        let keys = load_keys_from_dir(dir.path(), zone).unwrap();
+        let err = start_rollover(
+            zone,
+            dir.path(),
+            &keys,
+            now,
+            StartRolloverOpts {
+                method: Some(RolloverMethod::ZskPrePublication),
+                timing: Some(timing.clone()),
+                mint_policy: MintPolicy::RequireSpare,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("require_spare"),
+            "unexpected: {err:#}"
+        );
+        let spare = generate_key_spare(zone, Algorithm::Ed25519, false, 0, dir.path(), true)
+            .unwrap();
+        let spare_tag = load_key_pair(&spare).unwrap().key_tag;
+        let keys = load_keys_from_dir(dir.path(), zone).unwrap();
+        let state = start_rollover(
+            zone,
+            dir.path(),
+            &keys,
+            now,
+            StartRolloverOpts {
+                method: Some(RolloverMethod::ZskPrePublication),
+                timing: Some(timing),
+                mint_policy: MintPolicy::RequireSpare,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(state.new_key_tags, vec![spare_tag]);
+        let claimed = load_key_pair(&spare).unwrap();
+        assert!(!claimed.spare);
+        assert_eq!(claimed.publish, Some(now));
+    }
+
+    #[test]
     fn ksk_waits_for_parent_ack() {
         let dir = tempdir().unwrap();
         let zone = "example.com.";
@@ -1986,7 +2201,6 @@ mod tests {
         assert!(!old.is_active(t3));
     }
 
-    #[test]
     #[test]
     fn algorithm_split_zone_mints_ksk_and_zsk() {
         let dir = tempdir().unwrap();
@@ -2558,5 +2772,68 @@ mod tests {
         assert!(new_after.is_active(t));
         assert_eq!(new_after.activate, Some(t));
         assert_ne!(new_after.activate, activate_before);
+    }
+
+    #[test]
+    fn offline_ksk_refuses_csk_and_awaits_skr_on_advance() {
+        let air = tempdir().unwrap();
+        let online = tempdir().unwrap();
+        let zone = "example.com.";
+        let now = 1_700_000_000_i64;
+        let ksk = generate_key(zone, Algorithm::Ed25519, true, 0, air.path()).unwrap();
+        let zsk = generate_key(zone, Algorithm::Ed25519, false, 0, air.path()).unwrap();
+        // Online: ZSK private + offline KSK stub.
+        for ext in [".key", ".private"] {
+            std::fs::copy(
+                format!("{}{ext}", zsk.display()),
+                online.path().join(format!(
+                    "{}{ext}",
+                    zsk.file_name().unwrap().to_string_lossy()
+                )),
+            )
+            .unwrap();
+        }
+        crate::crypto::offline_ksk::export_public_stub(&ksk, online.path()).unwrap();
+        activate_all(online.path(), zone, now);
+        let keys = load_keys_from_dir(online.path(), zone).unwrap();
+        assert!(crate::crypto::offline_ksk::has_offline_ksk(&keys));
+        let err = start_rollover(
+            zone,
+            online.path(),
+            &keys,
+            now,
+            StartRolloverOpts {
+                method: Some(RolloverMethod::Csk),
+                timing: Some(tiny_timing()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("offline"),
+            "unexpected: {err:#}"
+        );
+
+        // ZSK pre-pub starts, but advance without SKR hits AwaitingSkr.
+        start_rollover(
+            zone,
+            online.path(),
+            &keys,
+            now,
+            StartRolloverOpts {
+                method: Some(RolloverMethod::ZskPrePublication),
+                timing: Some(tiny_timing()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let err = advance_rollover(online.path(), now + 100, 100, None, None).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("awaiting_skr") || msg.contains("SKR") || msg.contains("skr"),
+            "unexpected: {msg}"
+        );
     }
 }

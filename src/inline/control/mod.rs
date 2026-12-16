@@ -76,7 +76,33 @@ impl ControlState {
     }
 }
 
-/// Spawn the control HTTP server on a background thread. Returns immediately.
+/// Handle for a running control HTTP server (graceful stop + join).
+pub struct ControlHandle {
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl ControlHandle {
+    /// Signal graceful shutdown and join the control thread (best-effort).
+    pub fn shutdown_and_join(mut self, timeout: std::time::Duration) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.join.take() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let _ = handle.join();
+                let _ = done_tx.send(());
+            });
+            let _ = done_rx.recv_timeout(timeout);
+        }
+    }
+}
+
+/// Spawn the control HTTP server on a background thread.
+///
+/// Call [`ControlHandle::shutdown_and_join`] after DNS serve returns so
+/// in-flight `/v1/shutdown?wait=true` responses can flush before process exit.
 pub fn serve_control(
     listen: &str,
     token: &str,
@@ -84,7 +110,7 @@ pub fn serve_control(
     serve: Arc<Mutex<ServeState>>,
     reload: Option<Arc<ReloadContext>>,
     opts: ServeControlOpts,
-) -> Result<()> {
+) -> Result<ControlHandle> {
     let addr: SocketAddr = listen
         .parse()
         .with_context(|| format!("parse control_listen {listen}"))?;
@@ -98,7 +124,8 @@ pub fn serve_control(
         ui_dir: opts.ui_dir,
     };
     let bind = listen.to_string();
-    thread::Builder::new()
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let join = thread::Builder::new()
         .name("control-api".into())
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -141,7 +168,12 @@ pub fn serve_control(
                     ],
                 );
                 let app = routes::router(state);
-                if let Err(e) = axum::serve(listener, app).await {
+                if let Err(e) = axum::serve(listener, app)
+                    .with_graceful_shutdown(async {
+                        let _ = shutdown_rx.await;
+                    })
+                    .await
+                {
                     emit_lifecycle(
                         "daemon.control_error",
                         &[("error", json!(format!("serve: {e}")))],
@@ -150,7 +182,10 @@ pub fn serve_control(
             });
         })
         .context("spawn control-api thread")?;
-    Ok(())
+    Ok(ControlHandle {
+        shutdown: Some(shutdown_tx),
+        join: Some(join),
+    })
 }
 
 #[cfg(test)]

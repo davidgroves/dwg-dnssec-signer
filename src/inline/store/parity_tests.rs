@@ -8,7 +8,11 @@ use crate::inline::apply::{apply_rr_delta, UnsignedDelta};
 use crate::inline::bootstrap::bootstrap_from_zonefile;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
 use crate::inline::verify_chain::{denial_snapshot, verify_denial_chain};
-use crate::rr::types::T_A;
+use crate::inline::state::{NsecNode, OwnerData, StoredRrsig};
+use crate::inline::store::{MemoryStore, RedbStore, ZoneStore};
+use crate::name::{encode_sort_key, SortKey};
+use crate::rr::types::{T_A, T_NSEC, T_RRSIG, T_TXT};
+use crate::rr::TypeBitmap;
 use std::fs;
 use tempfile::TempDir;
 
@@ -33,6 +37,7 @@ fn cfg(now: i64) -> InlineConfig {
         nsec_ttl: 3600,
         inception: (now - 3600) as u32,
         expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
     }
 }
 
@@ -192,4 +197,270 @@ fn descendant_prefix_scan() {
     let www_parent = zone.owner_key("example.com.").unwrap();
     assert!(zone.store.has_descendants(&www_parent).unwrap());
     let _ = b_key;
+}
+
+// ---- raw store parity (no signing): range semantics on adjacent keys ----
+
+const APEX: &str = "example.com.";
+
+fn sk(name: &str) -> SortKey {
+    encode_sort_key(name, APEX).unwrap()
+}
+
+fn owner_data(name: &str) -> OwnerData {
+    let mut d = OwnerData {
+        owner: name.into(),
+        records: Vec::new(),
+    };
+    d.upsert_rr(T_A, 300, vec![192, 0, 2, 1]);
+    d
+}
+
+fn sig(owner: &str, covered: u16, tag: u8) -> StoredRrsig {
+    StoredRrsig {
+        owner: owner.into(),
+        type_covered: covered,
+        ttl: 300,
+        rdata: vec![tag; 4],
+    }
+}
+
+/// Owners chosen so prefix/range bugs show up: `a` is an ancestor of `a.a` /
+/// `b.a` but only a *textual* prefix of `ab`; `a.a.a` nests deeper.
+const OWNERS: &[&str] = &[
+    "example.com.",
+    "a.example.com.",
+    "a.a.example.com.",
+    "a.a.a.example.com.",
+    "b.a.example.com.",
+    "ab.example.com.",
+    "b.example.com.",
+    "c.b.example.com.",
+];
+
+fn populated_pair() -> (MemoryStore, RedbStore, TempDir) {
+    let dir = TempDir::new().unwrap();
+    let mut mem = MemoryStore::new();
+    let mut disk = RedbStore::open(dir.path().join("raw.redb")).unwrap();
+    let bm = TypeBitmap::from_types(&[T_A, T_RRSIG, T_NSEC]);
+    let stores: [&mut dyn ZoneStore; 2] = [&mut mem, &mut disk];
+    for st in stores {
+        st.begin_write().unwrap();
+        for (i, name) in OWNERS.iter().enumerate() {
+            let k = sk(name);
+            st.insert_data(k.clone(), owner_data(name)).unwrap();
+            let next = OWNERS[(i + 1) % OWNERS.len()];
+            st.insert_nsec(
+                k.clone(),
+                NsecNode {
+                    next: next.into(),
+                    bitmap: bm.clone(),
+                    ttl: 3600,
+                },
+            )
+            .unwrap();
+            // Two RRSIG rows for some owners; one for others.
+            st.insert_rrsigs(k.clone(), T_A, vec![sig(name, T_A, i as u8)])
+                .unwrap();
+            if i % 2 == 0 {
+                st.insert_rrsigs(k, T_NSEC, vec![sig(name, T_NSEC, i as u8)])
+                    .unwrap();
+            }
+        }
+        st.commit_write().unwrap();
+    }
+    (mem, disk, dir)
+}
+
+fn descendants(st: &dyn ZoneStore, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    st.for_each_descendant(&sk(name), &mut |_, v| {
+        out.push(v.owner.clone());
+        Ok(true)
+    })
+    .unwrap();
+    out
+}
+
+#[test]
+fn raw_descendants_match_and_exclude_textual_prefix_siblings() {
+    let (mem, disk, _dir) = populated_pair();
+    for name in OWNERS {
+        let m = descendants(&mem, name);
+        let d = descendants(&disk, name);
+        assert_eq!(m, d, "descendants of {name}");
+        assert_eq!(
+            mem.has_descendants(&sk(name)).unwrap(),
+            disk.has_descendants(&sk(name)).unwrap(),
+            "has_descendants {name}"
+        );
+        assert_eq!(!m.is_empty(), disk.has_descendants(&sk(name)).unwrap());
+    }
+    // `ab.example.com.` is not under `a.example.com.`.
+    let under_a = descendants(&disk, "a.example.com.");
+    assert!(!under_a.contains(&"ab.example.com.".to_string()), "{under_a:?}");
+    assert_eq!(
+        under_a,
+        vec![
+            "a.a.example.com.",
+            "a.a.a.example.com.",
+            "b.a.example.com."
+        ]
+    );
+    // Leaves have no descendants; apex has all others.
+    assert!(!disk.has_descendants(&sk("ab.example.com.")).unwrap());
+    assert_eq!(descendants(&disk, APEX).len(), OWNERS.len() - 1);
+    // Early stop is honoured.
+    let mut seen = 0;
+    disk.for_each_descendant(&sk(APEX), &mut |_, _| {
+        seen += 1;
+        Ok(seen < 2)
+    })
+    .unwrap();
+    assert_eq!(seen, 2);
+}
+
+#[test]
+fn raw_rrsig_owner_range_and_cursor_parity() {
+    let (mem, disk, _dir) = populated_pair();
+    for name in OWNERS {
+        let k = sk(name);
+        let m = mem.rrsig_keys_for_owner(&k).unwrap();
+        let d = disk.rrsig_keys_for_owner(&k).unwrap();
+        assert_eq!(m, d, "{name}");
+        assert!(d.iter().all(|(kk, _)| kk == &k));
+        assert!(d.windows(2).all(|w| w[0].1 < w[1].1), "type order");
+    }
+    // `a` has A + NSEC rows; sibling `ab` shares a textual prefix but not rows.
+    assert_eq!(disk.rrsig_keys_for_owner(&sk("ab.example.com.")).unwrap().len(), 1);
+    assert!(disk
+        .rrsig_keys_for_owner(&sk("nope.example.com."))
+        .unwrap()
+        .is_empty());
+
+    // Resumable cursor walk equals a full walk, in the same order.
+    let mut all_mem = Vec::new();
+    mem.for_each_rrsig(&mut |k, v| {
+        all_mem.push((k.clone(), v.len()));
+        Ok(true)
+    })
+    .unwrap();
+    let mut all_disk = Vec::new();
+    disk.for_each_rrsig(&mut |k, v| {
+        all_disk.push((k.clone(), v.len()));
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(all_mem, all_disk);
+
+    let mut cursor: Option<(SortKey, u16)> = None;
+    let mut paged = Vec::new();
+    loop {
+        let mut page = Vec::new();
+        disk.for_each_rrsig_from(cursor.as_ref(), &mut |k, v| {
+            page.push((k.clone(), v.len()));
+            Ok(page.len() < 3)
+        })
+        .unwrap();
+        if page.is_empty() {
+            break;
+        }
+        cursor = Some(page.last().unwrap().0.clone());
+        paged.extend(page);
+    }
+    assert_eq!(paged, all_mem);
+}
+
+#[test]
+fn raw_pred_next_and_wraparound_parity() {
+    let (mem, disk, _dir) = populated_pair();
+    assert_eq!(mem.nsec_first_key().unwrap(), disk.nsec_first_key().unwrap());
+    assert_eq!(mem.nsec_last_key().unwrap(), disk.nsec_last_key().unwrap());
+    assert_eq!(mem.nsec_first_key().unwrap(), Some(sk(APEX)));
+
+    for name in OWNERS {
+        let k = sk(name);
+        assert_eq!(
+            mem.nsec_predecessor(&k).unwrap(),
+            disk.nsec_predecessor(&k).unwrap(),
+            "pred {name}"
+        );
+        assert_eq!(
+            mem.next_data_key(Some(&k)).unwrap(),
+            disk.next_data_key(Some(&k)).unwrap(),
+            "next data {name}"
+        );
+        assert_eq!(
+            mem.next_nsec_key(Some(&k)).unwrap(),
+            disk.next_nsec_key(Some(&k)).unwrap(),
+            "next nsec {name}"
+        );
+    }
+    // First key has no predecessor (callers wrap to last).
+    assert_eq!(disk.nsec_predecessor(&sk(APEX)).unwrap(), None);
+    // Predecessor of a key not in the chain is the nearest lower key.
+    for probe in ["aa.example.com.", "zz.example.com.", "a.b.example.com."] {
+        let k = sk(probe);
+        assert_eq!(
+            mem.nsec_predecessor(&k).unwrap(),
+            disk.nsec_predecessor(&k).unwrap(),
+            "pred of absent {probe}"
+        );
+        assert!(disk.nsec_predecessor(&k).unwrap().is_some());
+    }
+    // `a.a.a` is the immediate canonical predecessor of `b.a`.
+    assert_eq!(
+        disk.nsec_predecessor(&sk("b.a.example.com.")).unwrap(),
+        Some(sk("a.a.a.example.com."))
+    );
+    assert_eq!(disk.next_data_key(None).unwrap(), Some(sk(APEX)));
+    assert_eq!(disk.next_data_key(Some(&sk("c.b.example.com."))).unwrap(), None);
+}
+
+#[test]
+fn raw_mutation_parity_remove_retain_and_redb_abort() {
+    let (mut mem, mut disk, _dir) = populated_pair();
+    let victim = sk("a.a.example.com.");
+    let stores: [&mut dyn ZoneStore; 2] = [&mut mem, &mut disk];
+    for st in stores {
+        st.begin_write().unwrap();
+        assert!(st.remove_data(&victim).unwrap().is_some());
+        assert!(st.remove_nsec(&victim).unwrap().is_some());
+        assert!(st.remove_rrsigs(&victim, T_A).unwrap().is_some());
+        assert!(st.remove_rrsigs(&victim, T_A).unwrap().is_none());
+        // Drop all NSEC RRSIGs.
+        st.retain_rrsigs(&mut |(_, t)| *t != T_NSEC).unwrap();
+        st.commit_write().unwrap();
+    }
+    assert_eq!(mem.data_len().unwrap(), disk.data_len().unwrap());
+    assert_eq!(mem.nsecs_len().unwrap(), disk.nsecs_len().unwrap());
+    assert_eq!(
+        mem.iter_rrsigs().unwrap().len(),
+        disk.iter_rrsigs().unwrap().len()
+    );
+    assert!(disk.iter_rrsigs().unwrap().iter().all(|((_, t), _)| *t != T_NSEC));
+    assert_eq!(
+        descendants(&mem, "a.example.com."),
+        descendants(&disk, "a.example.com.")
+    );
+    assert_eq!(
+        mem.nsec_predecessor(&sk("a.a.a.example.com.")).unwrap(),
+        disk.nsec_predecessor(&sk("a.a.a.example.com.")).unwrap()
+    );
+
+    // redb staged writes are visible to range reads, and vanish on abort.
+    let n = disk.data_len().unwrap();
+    disk.begin_write().unwrap();
+    let new_key = sk("z.a.example.com.");
+    let mut d = owner_data("z.a.example.com.");
+    d.upsert_rr(T_TXT, 60, vec![1, b'x']);
+    disk.insert_data(new_key.clone(), d).unwrap();
+    disk.insert_rrsigs(new_key.clone(), T_A, vec![sig("z.a.example.com.", T_A, 9)])
+        .unwrap();
+    assert!(descendants(&disk, "a.example.com.").contains(&"z.a.example.com.".to_string()));
+    assert_eq!(disk.rrsig_keys_for_owner(&new_key).unwrap().len(), 1);
+    disk.abort_write();
+    assert_eq!(disk.data_len().unwrap(), n);
+    assert!(!descendants(&disk, "a.example.com.").contains(&"z.a.example.com.".to_string()));
+    assert!(disk.rrsig_keys_for_owner(&new_key).unwrap().is_empty());
 }

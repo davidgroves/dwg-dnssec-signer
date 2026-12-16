@@ -4,6 +4,7 @@ use crate::inline::apply::{apply_rr_delta_with, bump_soa_serial, ApplyOpts};
 use crate::inline::bootstrap::read_soa_serial;
 use crate::inline::client::{self, ConnectOpts, IxfrResult};
 use crate::inline::diff::SignedDiff;
+use crate::inline::keys::{sync_apex_dnssec, ApexDnssecPolicy};
 use crate::inline::nsec3_incr;
 use crate::inline::nsec_incr;
 use crate::inline::state::{DenialMode, InlineZone, OwnerData};
@@ -11,7 +12,6 @@ use crate::inline::tls::ClientTlsOpts;
 use crate::inline::tsig::TsigKey;
 use crate::inline::view::{soa_rr, WireRr};
 use crate::rr::types;
-use crate::zone::scan::apex_dnssec_records;
 use anyhow::{bail, ensure, Context, Result};
 use std::net::ToSocketAddrs;
 
@@ -360,6 +360,7 @@ pub fn apply_upstream_ixfr(
             // Defer SOA bump so the published tip matches upstream's serial.
             bump_serial: false,
             max_batch: None,
+            ..Default::default()
         },
     )?;
     zone.begin_write()?;
@@ -418,23 +419,18 @@ pub fn load_axfr_into_zone(
         .store
         .get_data(&apex_key)?
         .context("AXFR missing apex")?;
+    // Strip upstream DNSSEC meta; local keys + Model 2 peers are re-injected via
+    // sync_apex_dnssec (apex_dnssec_records alone omits peer ZSK/SEP → CDS).
     entry.records.retain(|r| {
         !matches!(
             r.rtype,
-            types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY | types::T_ZONEMD
+            types::T_DNSKEY
+                | types::T_CDS
+                | types::T_CDNSKEY
+                | types::T_CSYNC
+                | types::T_ZONEMD
         )
     });
-    for (rtype, ttl, rdata) in apex_dnssec_records(
-        &zone.cfg.apex,
-        &zone.keys,
-        now,
-        crate::zone::scan::CdsMode::None,
-        false,
-        3600,
-        3600,
-    )? {
-        entry.upsert_rr(rtype, ttl, rdata);
-    }
 
     if zone.cfg.denial == DenialMode::Nsec3 {
         let p = zone
@@ -455,6 +451,9 @@ pub fn load_axfr_into_zone(
 
     zone.set_soa_serial(serial)?;
     zone.set_unsigned_soa_serial(serial)?;
+    // Default policy: CdsMode::None; sync_apex promotes to SepKeys when peer
+    // SEPs are present (Model 2 union CDS) and injects peer ZSKs into DNSKEY.
+    let _ = sync_apex_dnssec(zone, now, &ApexDnssecPolicy::default())?;
 
     match zone.cfg.denial {
         DenialMode::Nsec => {
@@ -519,6 +518,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 14 * 86400) as u32,
+        sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();

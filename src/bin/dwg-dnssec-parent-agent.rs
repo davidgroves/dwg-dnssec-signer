@@ -1,15 +1,18 @@
 //! Parent agent: receives signer rollover hooks, updates the parent's DS RRset
 //! via RFC 2136 UPDATE, confirms with DS queries, then acks the signer.
 //!
-//! Default mode is hook-server only. `--cds-poll` additionally reconciles the
-//! parent DS set with the child's CDS RRset (opt-in).
+//! Default mode is hook-server only. `--cds-poll` / `--csync-poll` additionally
+//! reconcile parent DS (from CDS) and NS/glue (from CSYNC). Optional
+//! `--dsync-listen` accepts RFC 9859 NOTIFY(CDS|CSYNC) and nudges those polls.
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use dwg_dnssec_signer::inline::parent_agent::{
-    normalize_name, run_cds_poll, run_hook_server, AgentConfig, CdsPollConfig, ParentAgent,
+    normalize_name, run_cds_poll, run_csync_poll, run_hook_server, spawn_dsync_listener,
+    AgentConfig, CdsPollConfig, CsyncPollConfig, DsyncNudgeBus, ParentAgent,
 };
 use dwg_dnssec_signer::inline::tsig::TsigKey;
+use std::net::ToSocketAddrs;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,11 +51,26 @@ struct Cli {
     /// Also poll the child's CDS and reconcile parent DS (off by default)
     #[arg(long)]
     cds_poll: bool,
-    /// Child server HOST:PORT for CDS AXFR (required with --cds-poll)
+    /// Child server HOST:PORT for CDS/CSYNC AXFR (required with --cds-poll / --csync-poll)
     #[arg(long)]
     child_server: Option<String>,
     #[arg(long, default_value_t = 30)]
     cds_poll_interval_secs: u64,
+    /// Multi-signer: only remove parent DS for these key tags (comma-separated).
+    /// Leave empty for legacy exact-match CDS→DS. Required for Model 2 peers.
+    #[arg(long, value_delimiter = ',')]
+    cds_owned_tags: Vec<u16>,
+    /// Also poll child CSYNC and sync parent NS + in-bailiwick A/AAAA (RFC 7477)
+    #[arg(long)]
+    csync_poll: bool,
+    #[arg(long, default_value_t = 30)]
+    csync_poll_interval_secs: u64,
+    /// TTL written on parent NS/glue from CSYNC (default: --ds-ttl)
+    #[arg(long)]
+    csync_ttl: Option<u32>,
+    /// Listen for RFC 9859 NOTIFY(CDS|CSYNC) (UDP+TCP) and nudge poll loops
+    #[arg(long)]
+    dsync_listen: Option<String>,
     /// Max seconds for UPDATE + parent confirmation + ack per task
     #[arg(long, default_value_t = 300)]
     confirm_timeout_secs: u64,
@@ -89,6 +107,29 @@ fn main() -> Result<()> {
     cfg.hook_secret = load_hook_secret(&cli)?;
     let agent = ParentAgent::new(cfg);
 
+    let mut cds_nudge = None;
+    let mut csync_nudge = None;
+    if let Some(ref addr) = cli.dsync_listen {
+        let Some(child) = cli.child.as_deref() else {
+            bail!("--dsync-listen requires --child");
+        };
+        if !cli.cds_poll && !cli.csync_poll {
+            bail!("--dsync-listen requires --cds-poll and/or --csync-poll");
+        }
+        let sock = addr
+            .to_socket_addrs()
+            .with_context(|| format!("--dsync-listen {addr}"))?
+            .next()
+            .with_context(|| format!("--dsync-listen {addr}: no address"))?;
+        let (bus, rx) = DsyncNudgeBus::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        spawn_dsync_listener(sock, normalize_name(child), bus, Arc::clone(&stop))?;
+        cds_nudge = Some(rx.cds);
+        csync_nudge = Some(rx.csync);
+        // stop is never set in this process (hook server runs forever); threads exit with process.
+        std::mem::forget(stop);
+    }
+
     if cli.cds_poll {
         let Some(child) = cli.child.as_deref() else {
             bail!("--cds-poll requires --child");
@@ -99,16 +140,48 @@ fn main() -> Result<()> {
         let poll = CdsPollConfig {
             child_server: server,
             interval: Duration::from_secs(cli.cds_poll_interval_secs.max(1)),
-            tsig,
+            tsig: tsig.clone(),
+            owned_key_tags: cli.cds_owned_tags.clone(),
+        };
+        if !cli.cds_owned_tags.is_empty() {
+            eprintln!(
+                "[parent-agent] CDS poll ownership scope: tags {:?}",
+                cli.cds_owned_tags
+            );
+        }
+        let a = Arc::clone(&agent);
+        let child = normalize_name(child);
+        let stop = Arc::new(AtomicBool::new(false));
+        let nudge = cds_nudge.take();
+        std::thread::Builder::new()
+            .name("parent-agent-cds".into())
+            .spawn(move || run_cds_poll(a, poll, child, stop, nudge))
+            .context("spawn cds poll")?;
+        eprintln!("[parent-agent] CDS poll enabled");
+    }
+
+    if cli.csync_poll {
+        let Some(child) = cli.child.as_deref() else {
+            bail!("--csync-poll requires --child");
+        };
+        let Some(server) = cli.child_server.clone() else {
+            bail!("--csync-poll requires --child-server");
+        };
+        let poll = CsyncPollConfig {
+            child_server: server,
+            interval: Duration::from_secs(cli.csync_poll_interval_secs.max(1)),
+            tsig: tsig.clone(),
+            ttl: cli.csync_ttl.unwrap_or(cli.ds_ttl),
         };
         let a = Arc::clone(&agent);
         let child = normalize_name(child);
         let stop = Arc::new(AtomicBool::new(false));
+        let nudge = csync_nudge.take();
         std::thread::Builder::new()
-            .name("parent-agent-cds".into())
-            .spawn(move || run_cds_poll(a, poll, child, stop))
-            .context("spawn cds poll")?;
-        eprintln!("[parent-agent] CDS poll enabled");
+            .name("parent-agent-csync".into())
+            .spawn(move || run_csync_poll(a, poll, child, stop, nudge))
+            .context("spawn csync poll")?;
+        eprintln!("[parent-agent] CSYNC poll enabled");
     }
 
     run_hook_server(agent, &cli.listen)

@@ -22,6 +22,13 @@ from shutil import which
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BASELINES_DIR = ROOT / "release-baselines"
+
+# Regression thresholds vs previous release baseline.
+RSS_REGRESS_FAIL = 0.10  # +10% peak RSS
+WALL_REGRESS_FAIL = 0.15  # +15% wall time
+RSS_REGRESS_WARN = 0.05
+WALL_REGRESS_WARN = 0.08
 
 # Brand palette (avoid purple/cream AI clichés; dark navy + teal + coral).
 C_BG = "#0b1220"
@@ -69,6 +76,328 @@ def git_describe() -> str:
         ).strip()
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
+
+
+def git_full_sha() -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _semver_key(path: Path) -> tuple:
+    """Parse vX.Y.Z.json → sortable (major, minor, patch, suffix)."""
+    stem = path.stem  # v0.5.2 or v0.5.2-rc.1
+    if stem.startswith("v"):
+        stem = stem[1:]
+    parts = stem.split("-", 1)
+    nums = parts[0].split(".")
+    try:
+        maj = int(nums[0]) if len(nums) > 0 else 0
+        minor = int(nums[1]) if len(nums) > 1 else 0
+        patch = int(nums[2]) if len(nums) > 2 else 0
+    except ValueError:
+        return (0, 0, 0, stem)
+    suffix = parts[1] if len(parts) > 1 else ""
+    # Release candidates sort before the final: rc < "" via (0,s) vs (1,"")
+    return (maj, minor, patch, (0, suffix) if suffix else (1, ""))
+
+
+def list_baselines() -> list[Path]:
+    if not BASELINES_DIR.is_dir():
+        return []
+    return sorted(BASELINES_DIR.glob("v*.json"), key=_semver_key)
+
+
+def resolve_baseline(spec: str | None) -> Path | None:
+    """Resolve --baseline to a JSON path.
+
+    Accepts a path, ``vX.Y.Z``, ``previous`` / ``latest`` (highest semver under
+    release-baselines/), or empty.
+    """
+    if not spec:
+        return None
+    if spec in ("previous", "latest"):
+        cands = list_baselines()
+        return cands[-1] if cands else None
+    p = Path(spec)
+    if p.is_file():
+        return p
+    named = BASELINES_DIR / f"{spec}.json"
+    if named.is_file():
+        return named
+    named2 = BASELINES_DIR / spec
+    if named2.is_file():
+        return named2
+    raise FileNotFoundError(f"baseline not found: {spec}")
+
+
+def load_baseline_history() -> list[dict]:
+    """Load committed baselines newest-first for the summary history table."""
+    rows: list[dict] = []
+    for path in reversed(list_baselines()):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        com = data.get("com") or {}
+        rows.append(
+            {
+                "version": data.get("version") or path.stem.lstrip("v"),
+                "git": (data.get("git") or "")[:12],
+                "com_wall_ms": com.get("wall_ms"),
+                "com_rss": com.get("os_peak_rss_bytes"),
+                "path": str(path.relative_to(ROOT)),
+            }
+        )
+    return rows
+
+
+def extract_perf_snapshot(ev: Evidence) -> dict:
+    """Compact metrics for baseline storage / comparison."""
+    snap: dict = {
+        "schema": 1,
+        "git": git_full_sha(),
+        "com": None,
+        "stress": [],
+        "inline": {},
+        "ixfr": None,
+    }
+    if ev.com_meas:
+        snap["com"] = {
+            "wall_ms": _num(ev.com_meas.get("wall_ms")),
+            "os_peak_rss_bytes": _num(ev.com_meas.get("os_peak_rss_bytes")),
+            "limit_bytes": _num(ev.com_meas.get("limit_bytes")),
+        }
+    for c in ev.stress_cases:
+        if c.get("action") != "sign":
+            continue
+        snap["stress"].append(
+            {
+                "denial": c.get("denial"),
+                "glue": c.get("glue"),
+                "budget": c.get("budget"),
+                "wall_ms": _num(c.get("wall_ms")),
+                "peak_rss": _num(c.get("peak_rss")),
+            }
+        )
+    for r in ev.inline:
+        kind = r.get("bench")
+        if not kind:
+            continue
+        snap["inline"][kind] = {
+            k: _num(r.get(k))
+            for k in (
+                "force_axfr_wall_ms",
+                "update_client_p50_ms",
+                "update_client_p99_ms",
+                "ddns_p99_ms",
+                "xfr_ingress_p99_ms",
+            )
+            if r.get(k) is not None
+        }
+    if ev.ixfr_e2e and isinstance(ev.ixfr_e2e.get("latency_by_phase"), dict):
+        snap["ixfr"] = ev.ixfr_e2e["latency_by_phase"]
+    return snap
+
+
+def _num(v) -> float | int | None:
+    if v is None:
+        return None
+    try:
+        if isinstance(v, str) and "." in v:
+            return float(v)
+        return int(v)
+    except (TypeError, ValueError):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+
+def _delta_status(cur: float | None, base: float | None, *, warn: float, fail: float) -> tuple[str, str]:
+    if cur is None or base is None or base == 0:
+        return "info", "no baseline value"
+    pct = (cur - base) / base
+    note = f"{pct:+.1%} vs baseline ({base:g} → {cur:g})"
+    if pct >= fail:
+        return "fail", note
+    if pct >= warn:
+        return "info", f"warn {note}"
+    return "pass", note
+
+
+def compare_baseline(ev: Evidence, baseline: dict) -> list[Check]:
+    """Emit regression checks against a prior release snapshot."""
+    checks: list[Check] = []
+    cur = extract_perf_snapshot(ev)
+    base_com = baseline.get("com") or {}
+    cur_com = cur.get("com") or {}
+    if base_com and cur_com:
+        st, note = _delta_status(
+            cur_com.get("os_peak_rss_bytes"),
+            base_com.get("os_peak_rss_bytes"),
+            warn=RSS_REGRESS_WARN,
+            fail=RSS_REGRESS_FAIL,
+        )
+        checks.append(
+            Check(
+                ".com peak RSS vs baseline",
+                st,
+                f"≤ +{RSS_REGRESS_FAIL:.0%} vs prior release",
+                note,
+            )
+        )
+        st, note = _delta_status(
+            cur_com.get("wall_ms"),
+            base_com.get("wall_ms"),
+            warn=WALL_REGRESS_WARN,
+            fail=WALL_REGRESS_FAIL,
+        )
+        checks.append(
+            Check(
+                ".com wall time vs baseline",
+                st,
+                f"≤ +{WALL_REGRESS_FAIL:.0%} vs prior release",
+                note,
+            )
+        )
+    # Match stress rows by denial/glue/budget
+    base_stress = {
+        (r.get("denial"), r.get("glue"), r.get("budget")): r
+        for r in (baseline.get("stress") or [])
+    }
+    for row in cur.get("stress") or []:
+        key = (row.get("denial"), row.get("glue"), row.get("budget"))
+        b = base_stress.get(key)
+        if not b:
+            continue
+        label = f"Stress {key[0]}/glue={key[1]} @{key[2]} vs baseline"
+        st, note = _delta_status(
+            row.get("peak_rss"),
+            b.get("peak_rss"),
+            warn=RSS_REGRESS_WARN,
+            fail=RSS_REGRESS_FAIL,
+        )
+        checks.append(Check(f"{label} RSS", st, f"≤ +{RSS_REGRESS_FAIL:.0%}", note))
+        st, note = _delta_status(
+            row.get("wall_ms"),
+            b.get("wall_ms"),
+            warn=WALL_REGRESS_WARN,
+            fail=WALL_REGRESS_FAIL,
+        )
+        checks.append(Check(f"{label} wall", st, f"≤ +{WALL_REGRESS_FAIL:.0%}", note))
+    return checks
+
+
+def _fmt_bytes(n) -> str:
+    if n is None:
+        return "—"
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "—"
+    for unit, div in (("GiB", 1024**3), ("MiB", 1024**2), ("KiB", 1024)):
+        if n >= div:
+            return f"{n / div:.2f} {unit}"
+    return f"{int(n)} B"
+
+
+def _fmt_ms(n) -> str:
+    if n is None:
+        return "—"
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "—"
+    if n >= 60_000:
+        return f"{n / 60_000:.1f} min"
+    if n >= 1000:
+        return f"{n / 1000:.1f} s"
+    return f"{n:.0f} ms"
+
+
+def write_summary_md(
+    path: Path,
+    ev: Evidence,
+    *,
+    verdict: str,
+    baseline_path: Path | None,
+) -> None:
+    lines = [
+        "# Release performance and compliance summary",
+        "",
+        f"**Verdict:** {verdict}",
+        f"**Git:** `{git_describe()}`",
+        f"**Binary:** {binary_version()}",
+        "",
+        "## Checklist",
+        "",
+        "| Status | Check | Requirement | Actual |",
+        "|--------|-------|-------------|--------|",
+    ]
+    for c in ev.checks:
+        icon = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP", "info": "INFO"}.get(
+            c.status, c.status
+        )
+        lines.append(
+            f"| {icon} | {c.name} | {c.requirement} | {c.actual} |"
+        )
+    lines += ["", "## Evidence", ""]
+    if ev.gates:
+        lines.append("- gates.json stages present")
+    man = Path(path).parent / "manifest.json"
+    if man.is_file():
+        lines.append("- manifest.json present")
+    if baseline_path:
+        try:
+            rel = baseline_path.relative_to(ROOT)
+        except ValueError:
+            rel = baseline_path
+        lines.append(f"- baseline: `{rel}`")
+
+    # Current run snapshot + committed history
+    snap = extract_perf_snapshot(ev)
+    cur_com = snap.get("com") or {}
+    history = load_baseline_history()
+    lines += [
+        "",
+        "## Performance history",
+        "",
+        "Committed baselines under `release-baselines/` (newest first), plus this run:",
+        "",
+        "| Version | Git | .com wall | .com peak RSS |",
+        "|---------|-----|-----------|---------------|",
+        (
+            f"| *(this run)* | `{(git_full_sha() or '—')[:12]}` | "
+            f"{_fmt_ms(cur_com.get('wall_ms'))} | {_fmt_bytes(cur_com.get('os_peak_rss_bytes'))} |"
+        ),
+    ]
+    for row in history:
+        lines.append(
+            f"| v{row['version']} | `{row['git'] or '—'}` | "
+            f"{_fmt_ms(row['com_wall_ms'])} | {_fmt_bytes(row['com_rss'])} |"
+        )
+    if not history:
+        lines.append("| — | — | *(no committed baselines yet)* | — |")
+
+    lines += [
+        "",
+        "## Notes",
+        "",
+        "- Peak RSS is the hard memory gate; wall times are compared to baseline when provided.",
+        "- Do not commit files under `tmp/release-reports/`.",
+        "- **Before tag:** `./scripts/install_release_baseline.sh vX.Y.Z <report-dir>/perf-baseline.json` "
+        "and commit `release-baselines/vX.Y.Z.json` with the version bump.",
+        "- **After GitHub Release exists:** `./scripts/attach_release_report.sh vX.Y.Z <report-dir>` "
+        "(uploads the zip asset; baseline should already be in git).",
+        "",
+    ]
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def binary_version() -> str:
@@ -259,12 +588,17 @@ def status_icon(status: str) -> str:
 def build_checks(ev: Evidence) -> list[Check]:
     checks: list[Check] = []
 
-    integration_ok = None
-    if ev.gates and "integration_passed" in ev.gates:
-        integration_ok = ev.gates["integration_passed"]
-    if integration_ok is None and isinstance(ev.integration, dict):
-        integration_ok = ev.integration.get("passed")
-    if integration_ok is True:
+    integration_status = None
+    if ev.gates and ev.gates.get("integration_status"):
+        integration_status = ev.gates["integration_status"]
+    elif isinstance(ev.integration, dict) and ev.integration.get("skipped"):
+        integration_status = "skipped"
+    elif ev.gates and "integration_passed" in ev.gates:
+        integration_status = "passed" if ev.gates["integration_passed"] else "failed"
+    elif isinstance(ev.integration, dict) and "passed" in ev.integration:
+        integration_status = "passed" if ev.integration.get("passed") else "failed"
+
+    if integration_status == "passed":
         checks.append(
             Check(
                 "Cargo integration (inline + ZSK + parent-roll)",
@@ -273,13 +607,22 @@ def build_checks(ev: Evidence) -> list[Check]:
                 "release_integration.sh PASS",
             )
         )
-    elif integration_ok is False:
+    elif integration_status == "failed":
         checks.append(
             Check(
                 "Cargo integration (inline + ZSK + parent-roll)",
                 "fail",
                 "inline serve/XFR, ZSK rolls, KSK/CSK parent-roll E2E",
                 "release_integration.sh failed — see integration.log",
+            )
+        )
+    elif integration_status == "skipped":
+        checks.append(
+            Check(
+                "Cargo integration (inline + ZSK + parent-roll)",
+                "skip",
+                "inline serve/XFR, ZSK rolls, KSK/CSK parent-roll E2E",
+                "SKIP_INTEGRATION=1 — not tag-ready",
             )
         )
     else:
@@ -714,23 +1057,26 @@ def build_charts(ev: Evidence) -> str:
 
 
 def overall_banner(checks: list[Check]) -> tuple[str, str]:
-    hard = [c for c in checks if c.status in ("pass", "fail")]
-    if not hard:
-        return "INCOMPLETE", "warn"
-    if any(c.status == "fail" for c in hard):
+    """Required stages: cargo integration, RSS stress, .com.
+
+    Any required skip/missing → INCOMPLETE (never PASS). Any fail → FAIL.
+    """
+    if any(c.status == "fail" for c in checks):
         return "FAIL", "fail"
-    if any(c.status == "skip" for c in checks if "stress" in c.name.lower() or ".com" in c.name.lower()):
-        # Core offline evidence missing → incomplete rather than greenwashed PASS
-        core_skip = any(
-            c.status == "skip"
-            and (".com" in c.name or "RSS stress" in c.name)
-            for c in checks
+
+    def is_required(c: Check) -> bool:
+        n = c.name.lower()
+        return (
+            "cargo integration" in n
+            or "rss stress (6m" in n
+            or n.startswith(".com nsec3")
         )
-        if core_skip and not any(
-            c.status == "pass" and (".com" in c.name or "RSS stress" in c.name)
-            for c in checks
-        ):
-            return "INCOMPLETE", "warn"
+
+    required = [c for c in checks if is_required(c)]
+    if not required:
+        return "INCOMPLETE", "warn"
+    if any(c.status != "pass" for c in required):
+        return "INCOMPLETE", "warn"
     return "PASS", "pass"
 
 
@@ -1107,22 +1453,59 @@ def chrome_pdf(html_path: Path, pdf_path: Path) -> None:
     subprocess.run(cmd, check=True, capture_output=True)
 
 
+def evidence_git_sha(data: dict | None) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    for key in ("git_sha", "git", "sha", "commit"):
+        v = data.get(key)
+        if isinstance(v, str) and len(v) >= 7:
+            return v
+        if isinstance(v, dict) and v.get("sha"):
+            return str(v["sha"])
+    return None
+
+
+def sha_matches(expected: str | None, actual: str | None) -> bool:
+    if not expected or not actual:
+        return False
+    n = min(len(expected), len(actual), 12)
+    return expected[:n] == actual[:n]
+
+
 def collect_evidence(
     run_dir: Path,
     *,
     include_inline: bool,
     com_run: Path | None,
     include_ixfr: bool = True,
+    allow_stale: bool = False,
 ) -> Evidence:
+    """Collect evidence bound to this run_dir.
+
+    Without ``allow_stale``, never pull the newest ``tmp/bench`` / IXFR /
+    demo bench from elsewhere on disk — only paths recorded in gates.json
+    or present under run_dir.
+    """
     ev = Evidence()
     ev.gates = load_gates_summary(run_dir)
     integration_path = run_dir / "integration.json"
     if integration_path.is_file():
         ev.integration = json.loads(integration_path.read_text(encoding="utf-8"))
 
+    manifest_path = run_dir / "manifest.json"
+    expected_sha = None
+    if manifest_path.is_file():
+        try:
+            man = json.loads(manifest_path.read_text(encoding="utf-8"))
+            expected_sha = evidence_git_sha(man)
+        except (OSError, json.JSONDecodeError):
+            man = None
+    else:
+        man = None
+
     if com_run is None and ev.gates and ev.gates.get("com_run"):
         com_run = Path(ev.gates["com_run"])
-    if com_run is None:
+    if com_run is None and allow_stale:
         com_run = latest_com_run()
     ev.com_run = com_run
     if com_run and (com_run / "measurement.log").is_file():
@@ -1139,7 +1522,17 @@ def collect_evidence(
         ev.stress_cases, ev.stress_passed = parse_stress_log(stress_log)
 
     if include_inline:
-        ev.inline = collect_inline_reports()
+        if allow_stale:
+            ev.inline = collect_inline_reports()
+        else:
+            # Only accept demo reports that declare a matching git SHA.
+            matched = []
+            for rep in collect_inline_reports(limit_per_bench=3):
+                rep_sha = evidence_git_sha(rep)
+                if expected_sha and sha_matches(expected_sha, rep_sha):
+                    matched.append(rep)
+            ev.inline = matched
+
     if include_ixfr:
         ixfr_path = None
         if ev.gates and ev.gates.get("ixfr_report"):
@@ -1154,9 +1547,20 @@ def collect_evidence(
                 data["_path"] = str(ixfr_path)
                 ev.ixfr_e2e = data
             except (OSError, json.JSONDecodeError):
-                ev.ixfr_e2e = latest_ixfr_e2e_report()
-        else:
+                ev.ixfr_e2e = None
+        elif allow_stale:
             ev.ixfr_e2e = latest_ixfr_e2e_report()
+        else:
+            ev.ixfr_e2e = None
+
+    # Honour integration_status=skipped from gates (do not treat as pass)
+    if ev.gates and ev.gates.get("integration_status") == "skipped":
+        if isinstance(ev.integration, dict):
+            ev.integration = dict(ev.integration)
+            ev.integration["passed"] = False
+            ev.integration["skipped"] = True
+        ev.gates = dict(ev.gates)
+        ev.gates["integration_passed"] = False
 
     ev.checks = build_checks(ev)
     return ev
@@ -1173,9 +1577,24 @@ def main() -> int:
     )
     p.add_argument("--com-run", type=Path)
     p.add_argument(
+        "--allow-stale",
+        action="store_true",
+        help="Allow falling back to newest tmp/bench / IXFR / demo reports outside run-dir",
+    )
+    p.add_argument(
+        "--baseline",
+        default=None,
+        help="Prior release baseline: path, vX.Y.Z, or 'previous'",
+    )
+    p.add_argument(
+        "--write-baseline",
+        action="store_true",
+        help="Write perf-baseline.json snapshot into the run dir",
+    )
+    p.add_argument(
         "--md-only",
         action="store_true",
-        help="Write HTML (+ stub markdown pointer) without PDF",
+        help="Write HTML + summary.md without PDF",
     )
     args = p.parse_args()
 
@@ -1188,28 +1607,54 @@ def main() -> int:
         include_inline=args.include_inline,
         com_run=args.com_run,
         include_ixfr=not args.no_ixfr_e2e,
+        allow_stale=args.allow_stale,
     )
+
+    baseline_path = None
+    try:
+        baseline_path = resolve_baseline(args.baseline)
+    except FileNotFoundError as e:
+        print(f"FAIL: {e}", file=sys.stderr)
+        return 2
+    if baseline_path is not None:
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        ev.checks.extend(compare_baseline(ev, baseline))
+        print(f"baseline: {baseline_path}", flush=True)
 
     html_doc = build_html(ev, run_dir)
     html_path = run_dir / "release-performance-compliance.html"
     html_path.write_text(html_doc, encoding="utf-8")
     print(f"wrote {html_path}", flush=True)
 
-    # Keep a short markdown pointer for humans browsing the dir.
+    verdict, _ = overall_banner(ev.checks)
+    summary_path = run_dir / "summary.md"
+    write_summary_md(summary_path, ev, verdict=verdict, baseline_path=baseline_path)
+    print(f"wrote {summary_path}", flush=True)
+
+    # Pointer markdown kept for compatibility
     md_path = run_dir / "release-performance-compliance.md"
     md_path.write_text(
         "# Release Performance and Compliance\n\n"
-        "Open the HTML scorecard or PDF in this directory.\n\n"
+        f"See [`summary.md`](summary.md) for the checklist (verdict: **{verdict}**).\n\n"
         f"- HTML: `{html_path.name}`\n"
-        f"- PDF: `release-performance-compliance.pdf`\n\n"
+        f"- PDF: `release-performance-compliance.pdf`\n"
+        f"- Summary: `summary.md`\n\n"
         "**Do not commit** files under `tmp/release-reports/`.\n",
         encoding="utf-8",
     )
 
+    snap = extract_perf_snapshot(ev)
+    if args.write_baseline or verdict == "PASS":
+        base_out = run_dir / "perf-baseline.json"
+        base_out.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {base_out}", flush=True)
+
     meta = {
         "generated": datetime.now(timezone.utc).isoformat(),
-        "git": git_describe(),
+        "git": git_full_sha() or git_describe(),
         "binary": binary_version(),
+        "verdict": verdict,
+        "baseline": str(baseline_path) if baseline_path else None,
         "gates": ev.gates,
         "com_run": str(ev.com_run) if ev.com_run else None,
         "com_measurement": ev.com_meas,
@@ -1218,14 +1663,22 @@ def main() -> int:
         "ixfr_e2e": ev.ixfr_e2e,
         "checks": [c.__dict__ for c in ev.checks],
         "html": str(html_path),
+        "summary": str(summary_path),
     }
     (run_dir / "report-meta.json").write_text(
         json.dumps(meta, indent=2) + "\n", encoding="utf-8"
     )
 
+    # Exit codes: FAIL→1, INCOMPLETE→3, PASS→0 (PDF missing→2)
+    exit_rc = 0
+    if verdict == "FAIL":
+        exit_rc = 1
+    elif verdict == "INCOMPLETE":
+        exit_rc = 3
+
     if args.md_only:
         print(html_path)
-        return 0
+        return exit_rc
 
     pdf_path = run_dir / "release-performance-compliance.pdf"
     try:
@@ -1236,15 +1689,15 @@ def main() -> int:
             f"{html_path}",
             file=sys.stderr,
         )
-        return 2
+        return 2 if exit_rc == 0 else exit_rc
     except subprocess.CalledProcessError as e:
         err = (e.stderr or b"").decode("utf-8", errors="replace")[:500]
         print(f"UNVERIFIED: chrome PDF failed: {err}", file=sys.stderr)
-        return 2
+        return 2 if exit_rc == 0 else exit_rc
 
     print(f"wrote {pdf_path}", flush=True)
     print(pdf_path)
-    return 0
+    return exit_rc
 
 
 if __name__ == "__main__":

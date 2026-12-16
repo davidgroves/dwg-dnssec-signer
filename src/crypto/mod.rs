@@ -8,6 +8,9 @@ pub mod hsm;
 pub mod keyfile;
 pub mod keygen;
 pub mod mtl;
+pub mod multi_alg;
+pub mod offline_ksk;
+pub mod peer_dnskey;
 pub mod pkcs8;
 pub mod rollover;
 pub mod settime;
@@ -21,5 +24,6 @@ pub use rollover::{
 
 pub use algorithm::Algorithm;
 pub use keyfile::{load_key_pair, load_keys_from_dir, DnssecKey};
+pub use multi_alg::{SignAlgOpts, SignCoverage};
 pub use settime::{set_key_timing, KeyTimingUpdate};
 pub use traits::{Signer, Verifier};

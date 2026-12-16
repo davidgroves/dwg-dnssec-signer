@@ -4,6 +4,7 @@ pub mod complete;
 pub mod ds;
 pub mod genzone;
 pub mod keygen;
+pub mod ksk;
 pub mod rollover;
 pub mod settime;
 pub mod sign;
@@ -91,8 +92,94 @@ pub enum Commands {
     Settime(SettimeArgs),
     /// DNSSEC key rollover orchestration (status / start / advance / ack)
     Rollover(RolloverArgs),
+    /// Opt-in air-gapped KSK ceremony (KSR / SKR)
+    Ksk(KskArgs),
     /// Generate a synthetic com-like unsigned zone (SIMD emit)
     Genzone(GenzoneArgs),
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct KskArgs {
+    #[command(subcommand)]
+    pub cmd: KskCmd,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum KskCmd {
+    /// Air gap: write Engine: offline public stub for the online host
+    ExportPublic {
+        /// Key base path (without .key/.private) of the real KSK
+        #[arg(long)]
+        key: PathBuf,
+        /// Directory on the transfer medium / for the online key_dir
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
+    /// Online: build a KSR (ZSK DNSKEYs only) for the air gap
+    Request {
+        #[arg(long)]
+        zone: String,
+        #[arg(long)]
+        key_dir: PathBuf,
+        #[arg(long, short = 'o')]
+        output: PathBuf,
+        /// Window start (default: now)
+        #[arg(long, allow_hyphen_values = true)]
+        from: Option<String>,
+        /// Window end (default: now+90d)
+        #[arg(long, allow_hyphen_values = true)]
+        to: Option<String>,
+        #[arg(long)]
+        slot_secs: Option<i64>,
+        #[arg(long)]
+        validity_secs: Option<i64>,
+        #[arg(long, default_value_t = 3600)]
+        dnskey_ttl: u32,
+        #[arg(long)]
+        id: Option<String>,
+        /// Previous SKR file (hash chain); default: key_dir `.dwg-skr.json`
+        #[arg(long)]
+        previous_skr: Option<PathBuf>,
+    },
+    /// Air gap: sign a KSR into an SKR with local KSK private material
+    Sign {
+        #[arg(long)]
+        ksr: PathBuf,
+        #[arg(long)]
+        key_dir: PathBuf,
+        #[arg(long)]
+        zone: Option<String>,
+        #[arg(long, short = 'o')]
+        output: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long, default_value_t = true)]
+        cds: bool,
+        #[arg(long, default_value_t = true)]
+        cdnskey: bool,
+        #[arg(long, allow_hyphen_values = true)]
+        now: Option<String>,
+    },
+    /// Online: verify SKR against Engine: offline stubs and store it
+    Import {
+        #[arg(long)]
+        skr: PathBuf,
+        #[arg(long)]
+        key_dir: PathBuf,
+        #[arg(long)]
+        zone: Option<String>,
+    },
+    /// Show SKR coverage / bundles
+    Show {
+        #[arg(long)]
+        key_dir: Option<PathBuf>,
+        #[arg(long)]
+        skr: Option<PathBuf>,
+        #[arg(long)]
+        zone: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        now: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Parser)]
@@ -356,6 +443,11 @@ pub struct SignArgs {
     #[arg(long, value_enum, default_value_t = DnskeyPolicy::DropForeign)]
     pub dnskey: DnskeyPolicy,
 
+    /// Extra peer public ZSK (BIND `.key` path) for multi-signer Model 2.
+    /// Repeatable. Merged into apex DNSKEY; signed by local KSK/CSK only.
+    #[arg(long = "extra-dnskey", value_name = "PATH")]
+    pub extra_dnskey: Vec<PathBuf>,
+
     /// Emit CDS records for KSK/CSK keys
     #[arg(long, default_value_t = false)]
     pub cds: bool,
@@ -363,6 +455,10 @@ pub struct SignArgs {
     /// Emit CDNSKEY records for KSK/CSK keys
     #[arg(long, default_value_t = false)]
     pub cdnskey: bool,
+
+    /// Opt-in offline-KSK: path to an SKR from `ksk sign` (requires Engine: offline stubs)
+    #[arg(long = "skr", value_name = "FILE")]
+    pub skr: Option<PathBuf>,
 
     /// Add ZONEMD (implies --order canonical)
     #[arg(long, value_enum)]
@@ -412,7 +508,24 @@ pub struct SignArgs {
     #[arg(long, allow_hyphen_values = true)]
     pub now: Option<String>,
 
-    /// Verify the staged zone, including publication coverage, before replacing the output
+    /// RRSIG algorithm coverage: `all` (RFC 4035, default) or `multi-alg-rules`
+    /// (draft-ietf-dnsop-multi-alg-rules). Selective mode is for multi-signer /
+    /// pre-publish — not “orphan PQC DNSKEYs”. See STANDARDS.md.
+    #[arg(long = "multi-alg-policy", value_enum, default_value_t = MultiAlgPolicy::All)]
+    pub multi_alg_policy: MultiAlgPolicy,
+
+    /// Algorithms that produce RRSIGs (comma/space list, e.g. `13` or `13,18`).
+    /// Requires `--multi-alg-policy multi-alg-rules` unless the list is exactly
+    /// every published algorithm.
+    #[arg(long = "rrsig-algorithms", value_name = "LIST")]
+    pub rrsig_algorithms: Option<String>,
+
+    /// Algorithms treated as present in the parent DS / trust-anchor set for
+    /// multi-alg-rules (default: published local DNSKEY algorithms).
+    #[arg(long = "ds-algorithms", value_name = "LIST")]
+    pub ds_algorithms: Option<String>,
+
+    /// Verify the staged zone, including algorithm coverage, before replacing the output
     #[arg(long, default_value_t = false)]
     pub verify_after: bool,
 
@@ -463,9 +576,14 @@ pub struct VerifyArgs {
     #[arg(long, allow_hyphen_values = true)]
     pub now: Option<String>,
 
-    /// Require signature coverage by every published algorithm
-    #[arg(long)]
+    /// Require signature coverage by every published algorithm (RFC 4035)
+    #[arg(long, conflicts_with = "multi_alg_rules")]
     pub publication: bool,
+
+    /// Require draft-ietf-dnsop-multi-alg-rules coverage (≥1 UNIVERSAL when
+    /// selective signing is allowed; otherwise every published algorithm)
+    #[arg(long = "multi-alg-rules", conflicts_with = "publication")]
+    pub multi_alg_rules: bool,
 
     /// Require a local DNSKEY or parent DS to authenticate the apex DNSKEY RRset
     #[arg(long, value_name = "FILE")]
@@ -541,6 +659,10 @@ pub struct KeygenArgs {
     /// HSM TOML when using `--engine` offline
     #[arg(long = "hsm-config")]
     pub hsm_config: Option<PathBuf>,
+
+    /// Write `Spare: yes` (for-later pool); key is not published until a rollover claims it
+    #[arg(long, default_value_t = false)]
+    pub spare: bool,
 }
 
 #[derive(Debug, Clone, Parser)]
@@ -568,12 +690,27 @@ pub enum DenialMode {
     Nsec3,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum SerialPolicy {
-    Keep,
-    Increment,
-    Unixtime,
+/// Offline/inline RRSIG algorithm coverage policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum MultiAlgPolicy {
+    /// Every published DNSKEY algorithm must produce RRSIGs (RFC 4035).
+    #[default]
+    All,
+    /// draft-ietf-dnsop-multi-alg-rules selective coverage when DS/TA allows.
+    #[value(name = "multi-alg-rules")]
+    MultiAlgRules,
 }
+
+impl From<MultiAlgPolicy> for crate::crypto::SignCoverage {
+    fn from(p: MultiAlgPolicy) -> Self {
+        match p {
+            MultiAlgPolicy::All => crate::crypto::SignCoverage::All,
+            MultiAlgPolicy::MultiAlgRules => crate::crypto::SignCoverage::MultiAlgRules,
+        }
+    }
+}
+
+pub use crate::serial::SerialPolicy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum DnskeyPolicy {

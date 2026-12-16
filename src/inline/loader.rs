@@ -17,8 +17,9 @@ use crate::inline::serve::{
     lock_zone, CatalogRuntime, MemberInfo, RuntimeNotifyPeer, RuntimeUpstream, ServeState,
     ZoneRole, ZoneRuntime,
 };
-use crate::inline::state::InlineZone;
+use crate::inline::state::{DenialMode, InlineZone};
 use crate::inline::tsig::TsigKey;
+use crate::inline::bootstrap::{ensure_nsec3param, remove_nsec3param};
 use crate::inline::verify_chain::verify_denial_chain;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
@@ -479,6 +480,75 @@ fn open_live_store(cfg: &ResolvedConfig) -> Result<Option<Arc<LiveStateStore>>> 
     Ok(Some(store))
 }
 
+
+/// True when the durable store's denial chain does not match `zone.cfg.denial`
+/// (e.g. catalog member flipped from NSEC3 template to NSEC without wipe).
+fn denial_needs_rebuild(zone: &InlineZone) -> Result<bool> {
+    if zone.store.backend_is_empty()? {
+        return Ok(false);
+    }
+    let nsec_empty = zone.store.nsecs_is_empty()?;
+    let nsec3_empty = zone.store.nsec3s_is_empty()?;
+    match zone.cfg.denial {
+        DenialMode::Nsec => Ok(!nsec3_empty || nsec_empty),
+        DenialMode::Nsec3 => {
+            if !nsec_empty || nsec3_empty {
+                return Ok(true);
+            }
+            // Opt-out / salt / iterations drift vs stored NSEC3PARAM.
+            let Some(want) = zone.cfg.nsec3.as_ref() else {
+                return Ok(true);
+            };
+            let apex_key = zone.apex_key()?;
+            let Some(data) = zone.store.get_data(&apex_key)? else {
+                return Ok(true);
+            };
+            let Some(rr) = data
+                .records
+                .iter()
+                .find(|r| r.rtype == crate::rr::types::T_NSEC3PARAM)
+            else {
+                return Ok(true);
+            };
+            Ok(rr.rdata.as_slice() != want.nsec3param_rdata().as_slice())
+        }
+    }
+}
+
+fn rebuild_denial_for_config(zone: &mut InlineZone) -> Result<()> {
+    use crate::inline::nsec3_incr;
+    use crate::inline::nsec_incr;
+    use crate::rr::types;
+    zone.begin_write()?;
+    let result = (|| -> Result<()> {
+        match zone.cfg.denial {
+            DenialMode::Nsec => {
+                zone.store.clear_nsec3s()?;
+                remove_nsec3param(zone)?;
+                zone.store
+                    .retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC3 && *t != types::T_NSEC3PARAM)?;
+                let _ = nsec_incr::nsec_rebuild_all(zone)?;
+            }
+            DenialMode::Nsec3 => {
+                zone.store.clear_nsecs()?;
+                zone.store
+                    .retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC)?;
+                ensure_nsec3param(zone)?;
+                let _ = nsec3_incr::nsec3_rebuild_all(zone)?;
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => zone.commit_write()?,
+        Err(e) => {
+            zone.abort_write();
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 pub fn load_zone_runtime(
     z: &ResolvedZone,
     keys: &crate::inline::tsig::TsigKeyStore,
@@ -489,6 +559,58 @@ pub fn load_zone_runtime(
 ) -> Result<ZoneRuntime> {
     let dns_keys = load_keys_from_dir(&z.key_dir, &z.name)
         .with_context(|| format!("loading keys for {} from {}", z.name, z.key_dir.display()))?;
+    let offline = crate::crypto::offline_ksk::has_offline_ksk(&dns_keys);
+    if offline {
+        anyhow::ensure!(
+            z.offline_ksk.enabled,
+            "zone {}: Engine: offline KSK stubs require [zones.offline_ksk] enabled = true \
+             (strict opt-in; see docs/guides/offline-ksk.md)",
+            z.name
+        );
+    } else if z.offline_ksk.enabled {
+        anyhow::bail!(
+            "zone {}: offline_ksk.enabled but no Engine: offline stubs in {}",
+            z.name,
+            z.key_dir.display()
+        );
+    }
+    if z.offline_ksk.enabled
+        && (z.multi_signer.is_active()
+            || !crate::crypto::peer_dnskey::load_peer_dnskeys_sidecar(&z.key_dir)?.is_empty())
+    {
+        anyhow::bail!(
+            "zone {}: offline KSK mode cannot be combined with multi-signer peer DNSKEYs (v1)",
+            z.name
+        );
+    }
+    let skr = if z.offline_ksk.enabled {
+        let skr = if let Some(path) = &z.offline_ksk.skr_path {
+            let txt = std::fs::read_to_string(path)
+                .with_context(|| format!("reading offline_ksk.skr_path {}", path.display()))?;
+            crate::crypto::offline_ksk::parse_skr(&txt)?
+        } else {
+            let store = crate::crypto::offline_ksk::load_skr_store(&z.key_dir)?.with_context(
+                || {
+                    format!(
+                        "zone {}: offline_ksk.enabled but no {} (run ksk import)",
+                        z.name,
+                        crate::crypto::offline_ksk::SKR_STORE_FILE
+                    )
+                },
+            )?;
+            store.skr()?
+        };
+        let pinned: Vec<_> = dns_keys
+            .iter()
+            .filter(|k| k.signer.is_offline())
+            .cloned()
+            .collect();
+        crate::crypto::offline_ksk::verify_skr_against_keys(&skr, &pinned)
+            .context("offline_ksk SKR verification")?;
+        Some(skr)
+    } else {
+        None
+    };
     let icfg = z.inline_config(now)?;
     let mut zone = if let Some(dir) = &z.data_dir {
         std::fs::create_dir_all(dir)
@@ -499,6 +621,20 @@ pub fn load_zone_runtime(
     } else {
         InlineZone::new(icfg, dns_keys, now)?
     };
+    zone.skr = skr;
+
+    // RFC 8901 Model 2: merge TOML peer ZSKs with API sidecar (TOML wins on tag).
+    {
+        use crate::crypto::peer_dnskey::{
+            load_peer_dnskeys_sidecar, merge_peer_dnskeys, validate_peers_against_local,
+        };
+        let api_peers = load_peer_dnskeys_sidecar(&z.key_dir)?;
+        let peers = merge_peer_dnskeys(&z.multi_signer.toml_peers, &api_peers);
+        validate_peers_against_local(&zone.keys, &peers, now, &zone.cfg.sign_alg)
+            .with_context(|| format!("zone {}: multi_signer peer DNSKEYs", z.name))?;
+        zone.peer_dnskeys = peers;
+        zone.csync = crate::inline::csync::load_csync_sidecar(&z.key_dir)?;
+    }
 
     let empty = zone.store.backend_is_empty()?;
     if empty || z.rebootstrap {
@@ -530,14 +666,43 @@ pub fn load_zone_runtime(
             );
         }
     }
+    let mut denial_rebuilt = false;
     if !zone.store.backend_is_empty()? {
-        verify_denial_chain(&zone)?;
+        if denial_needs_rebuild(&zone)? {
+            crate::inline::observe::emit_lifecycle(
+                "zone.denial_realign",
+                &[
+                    ("zone", serde_json::json!(z.name.as_str())),
+                    (
+                        "denial",
+                        serde_json::json!(match zone.cfg.denial {
+                            DenialMode::Nsec => "nsec",
+                            DenialMode::Nsec3 => "nsec3",
+                        }),
+                    ),
+                ],
+            );
+            rebuild_denial_for_config(&mut zone)?;
+            denial_rebuilt = true;
+        }
+        verify_denial_chain(&zone).with_context(|| {
+            format!(
+                "denial chain for {} after load (mode={:?})",
+                z.name, zone.cfg.denial
+            )
+        })?;
     }
 
-    let journal = zone
-        .store
-        .load_journal(z.journal)
-        .unwrap_or_else(|_| crate::inline::DiffJournal::new(z.journal));
+    let journal = if denial_rebuilt {
+        // Outbound IXFR history may reference the previous denial mode.
+        let empty = crate::inline::DiffJournal::new(z.journal);
+        let _ = zone.store.save_journal(&empty);
+        empty
+    } else {
+        zone.store
+            .load_journal(z.journal)
+            .unwrap_or_else(|_| crate::inline::DiffJournal::new(z.journal))
+    };
 
     let default_listen_tsig = z
         .listen_tsig_names
@@ -705,6 +870,7 @@ pub fn load_zone_runtime(
         review: z.review.clone(),
         parent_ds: z.parent_ds.clone(),
         dnskey_evidence: z.dnskey_evidence.clone(),
+        dsync: z.dsync.clone(),
         configured_strategy: z.rollover_strategy.clone(),
         journal,
         upstreams,
@@ -733,6 +899,7 @@ pub fn load_zone_runtime(
         keyset_cursor: None,
         resign_last_tick: None,
         publish,
+        serial_policy: z.serial_policy,
         published,
         pending,
         zonemd: z.zonemd,
@@ -750,6 +917,8 @@ pub fn load_zone_runtime(
         pending_candidate: None,
         working_gen: 0,
         live_store,
+        multi_signer: z.multi_signer.clone(),
+        offline_ksk: z.offline_ksk.clone(),
     })
 }
 

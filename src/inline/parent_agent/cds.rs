@@ -23,6 +23,9 @@ pub struct CdsPollConfig {
     pub child_server: String,
     pub interval: Duration,
     pub tsig: Option<TsigKey>,
+    /// When non-empty, only remove parent DS whose key tags are in this set
+    /// (RFC 8901 Model 2: this signer's SEP tags). Empty = exact-match (legacy).
+    pub owned_key_tags: Vec<u16>,
 }
 
 /// Derived parent changes for one poll.
@@ -35,7 +38,20 @@ pub struct CdsPlan {
 }
 
 /// Pure planner: parent DS should converge to the CDS set.
+///
+/// When `owned_tags` is `Some`, **removals** are limited to DS whose key tag is
+/// in that set (multi-signer safe: never delete another provider's DS). Adds
+/// still follow the full CDS RRset (union CDS can introduce peer DS).
 pub fn plan_from_cds(cds: &[DsSpec], parent: &[DsSpec]) -> CdsPlan {
+    plan_from_cds_scoped(cds, parent, None)
+}
+
+/// Like [`plan_from_cds`], with optional ownership scope for removals.
+pub fn plan_from_cds_scoped(
+    cds: &[DsSpec],
+    parent: &[DsSpec],
+    owned_tags: Option<&[u16]>,
+) -> CdsPlan {
     let mut plan = CdsPlan::default();
     if cds.iter().any(DsSpec::is_delete_sentinel) {
         plan.delete_sentinel_seen = true;
@@ -50,9 +66,15 @@ pub fn plan_from_cds(cds: &[DsSpec], parent: &[DsSpec]) -> CdsPlan {
         }
     }
     for p in parent {
-        if !cds.contains(p) {
-            plan.remove.push(p.clone());
+        if cds.contains(p) {
+            continue;
         }
+        if let Some(owned) = owned_tags {
+            if !owned.contains(&p.key_tag) {
+                continue; // peer (or unknown) DS — leave alone
+            }
+        }
+        plan.remove.push(p.clone());
     }
     plan
 }
@@ -78,20 +100,69 @@ struct PendingAck {
 }
 
 /// Poll loop: reconcile parent DS with child CDS, then ack the signer.
+///
+/// When `nudge` is set (RFC 9859 DSYNC listener), a NOTIFY(CDS) wakes the loop
+/// early instead of waiting for the full interval.
 pub fn run_cds_poll(
     agent: Arc<ParentAgent>,
-    cfg: CdsPollConfig,
+    mut cfg: CdsPollConfig,
     child: String,
     stop: Arc<AtomicBool>,
+    nudge: Option<std::sync::mpsc::Receiver<()>>,
 ) {
+    let bootstrap_owned = cfg.owned_key_tags.clone();
     let mut pending: Vec<PendingAck> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
+        refresh_owned_tags(&agent, &mut cfg, &child, &bootstrap_owned);
         if let Err(e) = poll_once(&agent, &cfg, &child, &mut pending) {
             eprintln!("[parent-agent] cds-poll {child}: {e:#}");
         }
-        let until = Instant::now() + cfg.interval;
-        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(100));
+        if let Some(ref rx) = nudge {
+            super::dsync_listen::wait_interval_or_nudge(rx, cfg.interval, &stop);
+        } else {
+            let until = Instant::now() + cfg.interval;
+            while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+/// Refresh Model 2 ownership from the signer's published SEP tags.
+///
+/// Falls back to CLI `--cds-owned-tags` (bootstrap) when the control call fails
+/// or returns an empty list while bootstrap was non-empty.
+fn refresh_owned_tags(
+    agent: &ParentAgent,
+    cfg: &mut CdsPollConfig,
+    child: &str,
+    bootstrap: &[u16],
+) {
+    if bootstrap.is_empty() && cfg.owned_key_tags.is_empty() {
+        // Legacy exact-match mode — do not invent a scope.
+        return;
+    }
+    match agent.signer.owned_sep_key_tags(child) {
+        Ok(tags) if !tags.is_empty() => {
+            if tags != cfg.owned_key_tags {
+                eprintln!(
+                    "[parent-agent] cds-poll ownership scope updated: {:?} → {:?}",
+                    cfg.owned_key_tags, tags
+                );
+                cfg.owned_key_tags = tags;
+            }
+        }
+        Ok(_) => {
+            // Empty published SEPs is unusual mid-roll; keep last/bootstrap.
+            if cfg.owned_key_tags.is_empty() && !bootstrap.is_empty() {
+                cfg.owned_key_tags = bootstrap.to_vec();
+            }
+        }
+        Err(e) => {
+            eprintln!("[parent-agent] cds-poll owned-tags refresh failed: {e:#}");
+            if cfg.owned_key_tags.is_empty() && !bootstrap.is_empty() {
+                cfg.owned_key_tags = bootstrap.to_vec();
+            }
         }
     }
 }
@@ -124,7 +195,12 @@ fn poll_once(
         .filter(|_| agent.cfg.tsig_ds_queries);
     let observed = query_parent_ds(&agent.parent_ds_cfg(), child, tsig)?;
     let parent: Vec<DsSpec> = observed.iter().map(DsSpec::from).collect();
-    let plan = plan_from_cds(&cds, &parent);
+    let owned = if cfg.owned_key_tags.is_empty() {
+        None
+    } else {
+        Some(cfg.owned_key_tags.as_slice())
+    };
+    let plan = plan_from_cds_scoped(&cds, &parent, owned);
     if plan.delete_sentinel_seen {
         eprintln!("[parent-agent] cds-poll {child}: CDS delete sentinel ignored");
         return Ok(());
@@ -181,6 +257,22 @@ mod tests {
         let p = plan_from_cds(&[ds(2)], &[ds(1), ds(2)]);
         assert!(p.add.is_empty());
         assert_eq!(p.remove, vec![ds(1)]);
+    }
+
+    #[test]
+    fn owned_scope_preserves_peer_ds() {
+        // CDS has only our tag 2; parent has ours (1→retire) and peer (99).
+        let p = plan_from_cds_scoped(&[ds(2)], &[ds(1), ds(2), ds(99)], Some(&[1, 2]));
+        assert!(p.add.is_empty());
+        assert_eq!(p.remove, vec![ds(1)]); // peer 99 untouched
+    }
+
+    #[test]
+    fn owned_scope_still_adds_from_full_cds() {
+        // Union CDS includes peer tag 99 — we still add it.
+        let p = plan_from_cds_scoped(&[ds(2), ds(99)], &[ds(2)], Some(&[2]));
+        assert_eq!(p.add, vec![ds(99)]);
+        assert!(p.remove.is_empty());
     }
 
     #[test]

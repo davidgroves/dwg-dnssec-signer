@@ -1,4 +1,6 @@
 /target/
+/book/
+
 /comzone/
 /zones/
 *.signed
@@ -38,3 +40,8 @@ Cargo.lock.bak
 *.swp
 *~
 .DS_Store
+
+# UI Playwright E2E (ui/)
+/ui/node_modules/
+/ui/playwright-report/
+/ui/test-results/

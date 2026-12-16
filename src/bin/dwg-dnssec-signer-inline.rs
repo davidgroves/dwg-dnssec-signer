@@ -16,7 +16,7 @@ use dwg_dnssec_signer::inline::config::load_file;
 use dwg_dnssec_signer::inline::loader::serve_state_from_config;
 use dwg_dnssec_signer::inline::nsec_incr;
 use dwg_dnssec_signer::inline::control::{
-    serve_control, AuthzConfig, ControlAuthSettings, ControlStore, ProxyAuthConfig,
+    serve_control, AuthzConfig, ControlAuthSettings, ControlHandle, ControlStore, ProxyAuthConfig,
     ServeControlOpts,
 };
 use dwg_dnssec_signer::inline::observe::{
@@ -437,6 +437,62 @@ enum CtlCommand {
         /// RSA modulus bits
         #[arg(long)]
         size: Option<u32>,
+        /// Write Spare: yes (for-later pool; not published until claimed)
+        #[arg(long, default_value_t = false)]
+        spare: bool,
+    },
+    /// List multi-signer peer DNSKEYs (RFC 8901 Model 2)
+    PeerDnskeyList { apex: String },
+    /// Add a peer public ZSK (path to .key or --presentation)
+    PeerDnskeyAdd {
+        apex: String,
+        /// Path to a BIND `.key` file
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// `flags protocol algorithm base64…`
+        #[arg(long)]
+        presentation: Option<String>,
+        /// Optional provider label
+        #[arg(long)]
+        provider: Option<String>,
+    },
+    /// Remove an API-managed peer DNSKEY by key tag
+    PeerDnskeyRemove {
+        apex: String,
+        #[arg(long)]
+        key_tag: u16,
+    },
+    /// Show signer-owned apex CSYNC (RFC 7477)
+    CsyncGet { apex: String },
+    /// Publish apex CSYNC (default: immediate NS sync)
+    CsyncSet {
+        apex: String,
+        /// RFC 7477 flags (overrides --immediate / --soaminimum)
+        #[arg(long)]
+        flags: Option<u16>,
+        /// Comma-separated types (default NS)
+        #[arg(long, value_delimiter = ',')]
+        types: Option<Vec<String>>,
+        #[arg(long)]
+        ttl: Option<u32>,
+        #[arg(long, default_value_t = true)]
+        immediate: bool,
+        #[arg(long, default_value_t = false)]
+        soaminimum: bool,
+    },
+    /// Clear signer-owned apex CSYNC
+    CsyncClear { apex: String },
+    /// Show offline-KSK SKR status (coverage / id)
+    SkrShow { apex: String },
+    /// Import an SKR into the zone key_dir (requires [zones.offline_ksk] enabled)
+    SkrImport {
+        apex: String,
+        /// Path to SKR presentation file (daemon-local)
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Or raw SKR presentation text
+        #[arg(long)]
+        text: Option<String>,
     },
     /// List signed publishes held for operator review (review.mode = hold)
     Reviews,
@@ -869,6 +925,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
                 require_dnskey_evidence: false,
                 ..Default::default()
             },
+            dsync: None,
             configured_strategy: dwg_dnssec_signer::crypto::rollover::RolloverStrategy::default(),
             journal,
             upstreams,
@@ -889,6 +946,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             keyset_cursor: None,
             resign_last_tick: None,
             publish: dwg_dnssec_signer::inline::PublishPolicy::stream(),
+            serial_policy: dwg_dnssec_signer::serial::SerialPolicy::Increment,
             published: None,
             pending: dwg_dnssec_signer::inline::publish::PendingPublish::default(),
             zonemd: None,
@@ -906,6 +964,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             pending_candidate: None,
             working_gen: 0,
             live_store: None,
+            multi_signer: dwg_dnssec_signer::inline::config::ResolvedMultiSigner::default(),
+            offline_ksk: dwg_dnssec_signer::inline::config::ResolvedOfflineKsk::default(),
         })?;
         // Optional live-state DB beside the zone store (enables backup/restore).
         if let Some(dd) = &args.data_dir {
@@ -950,19 +1010,20 @@ fn run_serve(args: ServeArgs) -> Result<()> {
     if let Some(ctx) = &reload_ctx {
         spawn_sighup_watcher(Arc::clone(ctx), Arc::clone(&state));
     }
+    let mut control_handle: Option<ControlHandle> = None;
     if !control_listen.trim().is_empty() {
         control_opts.ui_dir = args.ui_dir.clone();
-        serve_control(
+        control_handle = Some(serve_control(
             &control_listen,
             &control_token,
             &listen,
             Arc::clone(&state),
             reload_ctx.clone(),
             control_opts,
-        )?;
+        )?);
     }
 
-    serve_tcp(
+    let serve_result = serve_tcp(
         ServeOptions {
             listen,
             listen_udp,
@@ -982,7 +1043,12 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             quic: quic_cfg,
         },
         state,
-    )
+    );
+    // Flush in-flight control responses (e.g. shutdown wait:true) before exit.
+    if let Some(h) = control_handle.take() {
+        h.shutdown_and_join(std::time::Duration::from_secs(5));
+    }
+    serve_result
 }
 
 /// If ACME is enabled and cert/key files are missing, write a short-lived
@@ -1361,8 +1427,9 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             engine,
             hsm_server,
             size,
+            spare,
         } => {
-            let mut body = json!({"algorithm": algorithm, "role": role});
+            let mut body = json!({"algorithm": algorithm, "role": role, "spare": spare});
             if let Some(v) = engine {
                 body["engine"] = json!(v);
             }
@@ -1375,6 +1442,90 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             (
                 "POST",
                 format!("/v1/zones/{}/keys", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::PeerDnskeyList { apex } => (
+            "GET",
+            format!("/v1/zones/{}/peer-dnskeys", enc_apex(apex)),
+            None,
+        ),
+        CtlCommand::PeerDnskeyAdd {
+            apex,
+            key,
+            presentation,
+            provider,
+        } => {
+            let mut body = json!({});
+            if let Some(p) = key {
+                body["path"] = json!(p.display().to_string());
+            }
+            if let Some(p) = presentation {
+                body["presentation"] = json!(p);
+            }
+            if let Some(p) = provider {
+                body["provider"] = json!(p);
+            }
+            (
+                "POST",
+                format!("/v1/zones/{}/peer-dnskeys", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::PeerDnskeyRemove { apex, key_tag } => (
+            "DELETE",
+            format!("/v1/zones/{}/peer-dnskeys/{key_tag}", enc_apex(apex)),
+            None,
+        ),
+        CtlCommand::CsyncGet { apex } => {
+            ("GET", format!("/v1/zones/{}/csync", enc_apex(apex)), None)
+        }
+        CtlCommand::CsyncSet {
+            apex,
+            flags,
+            types,
+            ttl,
+            immediate,
+            soaminimum,
+        } => {
+            let mut body = json!({
+                "immediate": immediate,
+                "soaminimum": soaminimum,
+            });
+            if let Some(f) = flags {
+                body["flags"] = json!(f);
+            }
+            if let Some(t) = types {
+                body["types"] = json!(t);
+            }
+            if let Some(t) = ttl {
+                body["ttl"] = json!(t);
+            }
+            (
+                "PUT",
+                format!("/v1/zones/{}/csync", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::CsyncClear { apex } => (
+            "DELETE",
+            format!("/v1/zones/{}/csync", enc_apex(apex)),
+            None,
+        ),
+        CtlCommand::SkrShow { apex } => {
+            ("GET", format!("/v1/zones/{}/skr", enc_apex(apex)), None)
+        }
+        CtlCommand::SkrImport { apex, path, text } => {
+            let mut body = json!({});
+            if let Some(p) = path {
+                body["path"] = json!(p.display().to_string());
+            }
+            if let Some(t) = text {
+                body["text"] = json!(t);
+            }
+            (
+                "POST",
+                format!("/v1/zones/{}/skr", enc_apex(apex)),
                 Some(body.to_string()),
             )
         }
@@ -1715,5 +1866,6 @@ fn make_cfg(
         nsec_ttl: 3600,
         inception: (now - 3600) as u32,
         expiration: (now + 86400 * 14) as u32,
+        sign_alg: Default::default(),
     })
 }

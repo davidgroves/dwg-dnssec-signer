@@ -3,7 +3,8 @@
 //! Uses an in-process parent authoritative (no BIND named). The parent agent
 //! library receives signer hooks, sends RFC 2136 UPDATE (add / delete specific
 //! DS), confirms via DS queries, then acks the signer. BIND container is only
-//! used (soft-skip) for the final `dnssec-verify` of the child zone.
+//! used for the final `dnssec-verify` of the child zone (hard-required when
+//! `DWG_REQUIRE_BIND_CONTAINER=1`, as in `release_integration.sh`).
 
 mod inline_common;
 mod rollover_common;

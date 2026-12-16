@@ -15,6 +15,8 @@ pub struct KeyTimingUpdate {
     pub activate: Option<Option<i64>>,
     pub inactive: Option<Option<i64>>,
     pub delete: Option<Option<i64>>,
+    /// When `Some(true)`, remove `Spare:` (claim a for-later key).
+    pub clear_spare: Option<bool>,
 }
 
 impl KeyTimingUpdate {
@@ -50,6 +52,10 @@ impl KeyTimingUpdate {
         self.delete = Some(None);
         self
     }
+    pub fn clear_spare(mut self) -> Self {
+        self.clear_spare = Some(true);
+        self
+    }
 }
 
 fn apply_field(map: &mut std::collections::BTreeMap<String, String>, name: &str, v: Option<i64>) -> Result<()> {
@@ -81,6 +87,9 @@ pub fn apply_timing_to_key(key: &mut DnssecKey, update: &KeyTimingUpdate) -> Res
     if let Some(v) = update.delete {
         key.delete = v;
     }
+    if update.clear_spare == Some(true) {
+        key.spare = false;
+    }
     key.validate_lifecycle()
         .with_context(|| format!("invalid timing for {}", key.private_file.display()))?;
     Ok(())
@@ -108,6 +117,14 @@ pub fn set_key_timing(base: &Path, update: &KeyTimingUpdate) -> Result<DnssecKey
     }
     if let Some(v) = update.delete {
         apply_field(&mut fields, "Delete", v)?;
+    }
+    if update.clear_spare == Some(true) {
+        fields.remove("Spare");
+    } else if update.publish.is_some() || update.activate.is_some() {
+        // Claiming a spare into the live timeline: drop Spare: when publish/activate land.
+        if fields.contains_key("Spare") {
+            fields.remove("Spare");
+        }
     }
 
     // Rebuild body: keep Private-key-format and Algorithm first, then other
@@ -143,6 +160,13 @@ pub fn set_key_timing(base: &Path, update: &KeyTimingUpdate) -> Result<DnssecKey
             .find(|(k, _)| *k == name)
             .and_then(|(_, v)| crate::crypto::keyfile::parse_bind_time(v))
     };
+    let spare = if update.clear_spare == Some(true)
+        || ((update.publish.is_some() || update.activate.is_some()) && key.spare)
+    {
+        false
+    } else {
+        key.spare
+    };
     let check = DnssecKey {
         algorithm: key.algorithm,
         flags: key.flags,
@@ -156,6 +180,8 @@ pub fn set_key_timing(base: &Path, update: &KeyTimingUpdate) -> Result<DnssecKey
         activate: timing_of("Activate"),
         inactive: timing_of("Inactive"),
         delete: timing_of("Delete"),
+        created: key.created,
+        spare,
         key_file: key.key_file.clone(),
         private_file: priv_path.clone(),
     };
@@ -335,7 +361,7 @@ mod tests {
             false,
             0,
             dir.path(),
-            KeyFormat::Pkcs8,
+            KeyFormat::Pkcs8, false,
         )
         .unwrap();
         let priv_path = with_suffix(&base, ".private");

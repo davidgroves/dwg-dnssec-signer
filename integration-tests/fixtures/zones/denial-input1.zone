@@ -1,0 +1,11 @@
+$TTL 300
+$ORIGIN denial.test.
+@       IN SOA ns1.denial.test. hostmaster.denial.test. (
+            1 3600 600 86400 300 )
+@       IN NS  ns1.denial.test.
+ns1     IN A   192.0.2.1
+alpha   IN A   192.0.2.2
+beta    IN A   192.0.2.3
+ent.only IN A  192.0.2.4
+deleg   IN NS  ns.deleg.denial.test.
+ns.deleg IN A  192.0.2.5

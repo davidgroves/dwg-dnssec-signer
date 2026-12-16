@@ -3,6 +3,7 @@
 use crate::crypto::rollover::HookConfig;
 use crate::inline::acl::{AclPolicy, AuthIds, PeerAcl, TransferAuth};
 use crate::inline::dnskey_evidence::DnskeyEvidenceConfig;
+use crate::inline::dsync::DsyncConfig;
 use crate::inline::parent_ds::ParentDsConfig;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
 use crate::inline::tsig::{TsigAlgorithm, TsigKey, TsigKeyStore};
@@ -182,6 +183,47 @@ pub struct ParentDsSection {
 
 fn default_parent_ds_timeout_ms() -> u64 {
     5_000
+}
+
+/// Per-zone RFC 9859 child-side generalized NOTIFY (`[zones.dsync]`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DsyncSection {
+    /// Send NOTIFY(CDS)/NOTIFY(CSYNC) after apex CDS/CDNSKEY/CSYNC changes.
+    #[serde(default)]
+    pub notify: bool,
+    /// Addresses used to query DSYNC / resolve targets (`host:port`).
+    #[serde(default)]
+    pub resolvers: Vec<String>,
+    /// Optional parent apex hint for discovery.
+    #[serde(default)]
+    pub parent_zone: Option<String>,
+    #[serde(default = "default_parent_ds_timeout_ms")]
+    pub timeout_ms: u64,
+    /// Delay before sending (ms); RFC recommends waiting for a consistent public view.
+    #[serde(default)]
+    pub delay_ms: u64,
+    /// Static `host:port` endpoints (skip DSYNC discovery when set).
+    #[serde(default)]
+    pub endpoints: Vec<String>,
+}
+
+impl DsyncSection {
+    fn resolve(&self) -> Result<Option<DsyncConfig>> {
+        if !self.notify && self.resolvers.is_empty() && self.endpoints.is_empty() {
+            return Ok(None);
+        }
+        if self.notify && self.resolvers.is_empty() && self.endpoints.is_empty() {
+            bail!("dsync.notify requires resolvers or endpoints");
+        }
+        Ok(Some(DsyncConfig {
+            notify: self.notify,
+            resolvers: self.resolvers.clone(),
+            parent_zone: self.parent_zone.as_ref().map(|s| normalize_name(s)),
+            timeout_ms: self.timeout_ms,
+            delay_ms: self.delay_ms,
+            endpoints: self.endpoints.clone(),
+        }))
+    }
 }
 
 /// Per-zone DNSKEY live observation (`[zones.dnskey_evidence]`).
@@ -562,6 +604,9 @@ pub struct ZoneSection {
     /// Live DNSKEY checks for publish phases (`[zones.dnskey_evidence]`; default on).
     #[serde(default)]
     pub dnskey_evidence: DnskeyEvidenceSection,
+    /// RFC 9859 generalized NOTIFY child egress (`[zones.dsync]`).
+    #[serde(default)]
+    pub dsync: DsyncSection,
     /// Signer-owned apex TXT annotations (`[[zones.apex_txt]]`).
     #[serde(default)]
     pub apex_txt: Vec<ApexTxtSection>,
@@ -577,6 +622,57 @@ pub struct ZoneSection {
     /// Rollover strategy (`[zones.rollover]`). Default = manual.
     #[serde(default)]
     pub rollover: RolloverSection,
+    /// RFC 8901 Model 2 peer DNSKEY import (`[zones.multi_signer]`).
+    #[serde(default)]
+    pub multi_signer: MultiSignerSection,
+    /// Opt-in air-gapped KSK (`[zones.offline_ksk]`; default off).
+    #[serde(default)]
+    pub offline_ksk: OfflineKskSection,
+}
+
+/// Per-zone offline KSK ceremony (`[zones.offline_ksk]`). Strict opt-in.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct OfflineKskSection {
+    /// Must be true to enable SKR-based DNSKEY signatures. Default false.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional path to SKR presentation file; default `{key_dir}/.dwg-skr.json` text.
+    #[serde(default)]
+    pub skr_path: Option<PathBuf>,
+    /// Warn when coverage remaining drops below this many seconds (default 21d).
+    #[serde(default)]
+    pub warn_before_secs: Option<u64>,
+    /// Require this many seconds of remaining SKR coverage (default 0).
+    #[serde(default)]
+    pub min_coverage_secs: Option<u64>,
+}
+
+/// Per-zone multi-signer peer import (`[zones.multi_signer]`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MultiSignerSection {
+    /// When true (or when peer_dnskeys is non-empty), multi-signer UI/features activate.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Peer authoritative nameservers (Phase 2 DNSKEY evidence); accepted now for forward config.
+    #[serde(default)]
+    pub peer_nameservers: Vec<String>,
+    /// Parent CDS-poll scope (Phase 2); `owned` | `off`. Stored for forward compatibility.
+    #[serde(default)]
+    pub cds_poll_scope: Option<String>,
+    #[serde(default)]
+    pub peer_dnskeys: Vec<PeerDnskeySection>,
+}
+
+/// One peer public ZSK (`[[zones.multi_signer.peer_dnskeys]]`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PeerDnskeySection {
+    /// Path to a BIND `.key` file (public DNSKEY only).
+    pub path: Option<PathBuf>,
+    /// Alternate: `flags protocol algorithm base64…` presentation (no owner).
+    pub presentation: Option<String>,
+    /// Optional provider label for UI/ctl.
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 /// One signer-owned apex TXT rule (`[[zones.apex_txt]]` / `[[templates.apex_txt]]`).
@@ -681,8 +777,13 @@ pub struct SigningSection {
     #[serde(default = "default_publish_mode")]
     pub publish_mode: String,
     /// Publish coalescing interval when `publish_mode = "periodic"` (`60s`, `5m`, …).
+    /// Short intervals (e.g. `1s`) are highly recommended for production / `unixtime` serials.
     #[serde(default)]
     pub publish_interval: String,
+    /// Signed SOA serial policy: `increment` (default) | `unixtime` | `yyyymmdd` | `keep`.
+    /// Prefer `unixtime` with `publish_mode = "periodic"` and a short `publish_interval`.
+    #[serde(default)]
+    pub serial_policy: String,
     /// Apex ZONEMD hash (`sha384` / `sha512`). SIMPLE requires periodic publish;
     /// MERKLE3 may use stream or periodic.
     #[serde(default)]
@@ -693,6 +794,17 @@ pub struct SigningSection {
     /// ZONEMD TTL (`3600`, `1h`, …). Empty = match SOA TTL (RFC 8976 SHOULD).
     #[serde(default)]
     pub zonemd_ttl: String,
+    /// RRSIG algorithm coverage: `all` (RFC 4035, default) or `multi-alg-rules`
+    /// (draft-ietf-dnsop-multi-alg-rules). See STANDARDS.md — selective mode is
+    /// for multi-signer / pre-publish, not orphan PQC DNSKEYs.
+    #[serde(default)]
+    pub multi_alg_policy: String,
+    /// Optional comma/space list of algorithms that produce RRSIGs (`13` or `13,18`).
+    #[serde(default)]
+    pub rrsig_algorithms: String,
+    /// Optional DS/TA algorithm set for multi-alg-rules (default: published DNSKEYs).
+    #[serde(default)]
+    pub ds_algorithms: String,
 }
 
 impl Default for SigningSection {
@@ -708,9 +820,13 @@ impl Default for SigningSection {
             resign: true,
             publish_mode: default_publish_mode(),
             publish_interval: String::new(),
+            serial_policy: String::new(),
             zonemd: String::new(),
             zonemd_scheme: String::new(),
             zonemd_ttl: String::new(),
+            multi_alg_policy: String::new(),
+            rrsig_algorithms: String::new(),
+            ds_algorithms: String::new(),
         }
     }
 }
@@ -823,6 +939,15 @@ pub struct RolloverSection {
     /// Max finished key-roll entries kept in zone history (default 10).
     #[serde(default)]
     pub history_max: Option<usize>,
+    /// `always_mint` | `prefer_spare` | `require_spare` — successor CreateKeyPair policy.
+    #[serde(default)]
+    pub mint_policy: Option<String>,
+    /// Alert when spare ZSK count falls below this (0 = disabled).
+    #[serde(default)]
+    pub min_spare_zsk: Option<usize>,
+    /// Alert when spare KSK/CSK count falls below this (0 = disabled).
+    #[serde(default)]
+    pub min_spare_ksk: Option<usize>,
     #[serde(default)]
     pub timing: Option<RolloverTimingSection>,
     #[serde(default)]
@@ -853,6 +978,8 @@ pub struct RolloverGatesSection {
     pub parent_ds_remove: Option<String>,
     pub trust_anchor: Option<String>,
     pub remove_old: Option<String>,
+    /// Opt-in offline KSK SKR coverage gate.
+    pub skr: Option<String>,
 }
 
 /// Named settings block applied to catalog member zones (and reusable later).
@@ -948,6 +1075,8 @@ pub struct CatalogSection {
     pub parent_ds: ParentDsSection,
     #[serde(default)]
     pub dnskey_evidence: DnskeyEvidenceSection,
+    #[serde(default)]
+    pub dsync: DsyncSection,
 }
 
 /// Fully resolved runtime settings for one zone.
@@ -975,6 +1104,8 @@ pub struct ResolvedZone {
     pub publish_mode: PublishMode,
     /// Seconds between coalesced publishes; `0` when [`PublishMode::Stream`].
     pub publish_interval_secs: u64,
+    /// How to choose the next signed SOA serial on local bumps.
+    pub serial_policy: crate::serial::SerialPolicy,
     /// Apex ZONEMD algorithm when set.
     pub zonemd: Option<crate::cli::ZonemdHash>,
     /// ZONEMD collation scheme (ignored when `zonemd` is None).
@@ -1008,6 +1139,8 @@ pub struct ResolvedZone {
     pub parent_ds: Option<ParentDsConfig>,
     /// Live DNSKEY evidence for publish phases (`[zones.dnskey_evidence]`).
     pub dnskey_evidence: DnskeyEvidenceConfig,
+    /// RFC 9859 child generalized NOTIFY (`[zones.dsync]`).
+    pub dsync: Option<DsyncConfig>,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
     /// Honour EDNS ZONEVERSION SOA-SERIAL on authoritative replies.
@@ -1018,6 +1151,38 @@ pub struct ResolvedZone {
     pub backend_version_rr: bool,
     /// Configured rollover strategy (TOML baseline; override may sit in key_dir).
     pub rollover_strategy: crate::crypto::rollover::RolloverStrategy,
+    /// Multi-signer peer import (RFC 8901 Model 2).
+    pub multi_signer: ResolvedMultiSigner,
+    /// Opt-in air-gapped KSK (default disabled).
+    pub offline_ksk: ResolvedOfflineKsk,
+    /// Which algorithms produce RRSIGs.
+    pub sign_alg: crate::crypto::multi_alg::SignAlgOpts,
+}
+
+/// Resolved offline-KSK settings.
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedOfflineKsk {
+    pub enabled: bool,
+    pub skr_path: Option<PathBuf>,
+    pub warn_before_secs: u64,
+    pub min_coverage_secs: u64,
+}
+
+/// Resolved multi-signer settings (TOML peers loaded; API peers merged at runtime).
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedMultiSigner {
+    pub enabled: bool,
+    pub peer_nameservers: Vec<String>,
+    /// `owned` | `off` | unset
+    pub cds_poll_scope: Option<String>,
+    /// Peers declared in TOML (origin=Toml).
+    pub toml_peers: Vec<crate::crypto::peer_dnskey::PeerDnskey>,
+}
+
+impl ResolvedMultiSigner {
+    pub fn is_active(&self) -> bool {
+        self.enabled || !self.toml_peers.is_empty()
+    }
 }
 
 impl ResolvedZone {
@@ -1050,6 +1215,7 @@ pub struct ResolvedTemplate {
     pub resign_enabled: bool,
     pub publish_mode: PublishMode,
     pub publish_interval_secs: u64,
+    pub serial_policy: crate::serial::SerialPolicy,
     pub zonemd: Option<crate::cli::ZonemdHash>,
     pub zonemd_scheme: crate::cli::ZonemdScheme,
     pub zonemd_ttl: Option<u32>,
@@ -1076,6 +1242,8 @@ pub struct ResolvedTemplate {
     pub backend_version_rr: bool,
     /// Rollover strategy inherited by catalog members from this template.
     pub rollover_strategy: crate::crypto::rollover::RolloverStrategy,
+    /// Which algorithms produce RRSIGs.
+    pub sign_alg: crate::crypto::multi_alg::SignAlgOpts,
 }
 
 impl ResolvedTemplate {
@@ -1648,6 +1816,7 @@ fn resolve_zone(
     let denial = parse_denial(&z.denial.mode, name)?;
     let resign = resolve_resign_fields(&z.signing, name, daemon_resign_interval)?;
     let (publish_mode, publish_interval_secs) = resolve_publish_fields(&z.signing, name)?;
+    let serial_policy = resolve_serial_policy(&z.signing, name, publish_mode)?;
     let (zonemd, zonemd_scheme, zonemd_ttl) =
         resolve_zonemd_fields(&z.signing, name, publish_mode)?;
     let (allow_update, allow_notify, allow_transfer_base) =
@@ -1699,6 +1868,7 @@ fn resolve_zone(
         resign_enabled: resign.enabled,
         publish_mode,
         publish_interval_secs,
+        serial_policy,
         zonemd,
         zonemd_scheme,
         zonemd_ttl,
@@ -1728,11 +1898,124 @@ fn resolve_zone(
             .dnskey_evidence
             .resolve()
             .with_context(|| format!("zone {name}: dnskey_evidence"))?,
+        dsync: z
+            .dsync
+            .resolve()
+            .with_context(|| format!("zone {name}: dsync"))?,
         apex_txt: resolve_apex_txt(&z.apex_txt, &format!("zone {name}"))?,
         provide_zoneversion: z.provide_zoneversion,
         provide_backend_version: z.provide_backend_version,
         backend_version_rr: z.backend_version_rr,
         rollover_strategy: resolve_rollover_section(&z.rollover, &format!("zone {name}"))?,
+        multi_signer: resolve_multi_signer(&z.multi_signer, base, &format!("zone {name}"))?,
+        offline_ksk: resolve_offline_ksk(&z.offline_ksk, base, &format!("zone {name}"))?,
+        sign_alg: resolve_sign_alg_opts(&z.signing, &format!("zone {name}"))?,
+    })
+}
+
+fn resolve_sign_alg_opts(
+    signing: &SigningSection,
+    ctx: &str,
+) -> Result<crate::crypto::multi_alg::SignAlgOpts> {
+    use crate::crypto::multi_alg::{parse_algorithm_list, SignAlgOpts, SignCoverage};
+    let coverage = match signing.multi_alg_policy.trim().to_ascii_lowercase().as_str() {
+        "" | "all" | "rfc4035" => SignCoverage::All,
+        "multi-alg-rules" | "multi_alg_rules" | "draft" => SignCoverage::MultiAlgRules,
+        other => bail!(
+            "{ctx}: unknown signing.multi_alg_policy {other:?} (want all|multi-alg-rules)"
+        ),
+    };
+    let mut opts = SignAlgOpts {
+        coverage,
+        rrsig_algorithms: None,
+        ds_algorithms: None,
+    };
+    if !signing.rrsig_algorithms.trim().is_empty() {
+        opts.rrsig_algorithms = Some(
+            parse_algorithm_list(&signing.rrsig_algorithms)
+                .with_context(|| format!("{ctx} signing.rrsig_algorithms"))?,
+        );
+        if opts.coverage == SignCoverage::All {
+            opts.coverage = SignCoverage::MultiAlgRules;
+        }
+    }
+    if !signing.ds_algorithms.trim().is_empty() {
+        opts.ds_algorithms = Some(
+            parse_algorithm_list(&signing.ds_algorithms)
+                .with_context(|| format!("{ctx} signing.ds_algorithms"))?,
+        );
+    }
+    Ok(opts)
+}
+
+fn resolve_offline_ksk(
+    section: &OfflineKskSection,
+    base: &Path,
+    ctx: &str,
+) -> Result<ResolvedOfflineKsk> {
+    let skr_path = section.skr_path.as_ref().map(|p| abs(base, p.clone()));
+    if section.enabled {
+        // Soft check: path existence is validated at key reload / serve start.
+        let _ = ctx;
+    } else if skr_path.is_some() {
+        // Path alone must not enable the mode.
+    }
+    Ok(ResolvedOfflineKsk {
+        enabled: section.enabled,
+        skr_path,
+        warn_before_secs: section.warn_before_secs.unwrap_or(21 * 86400),
+        min_coverage_secs: section.min_coverage_secs.unwrap_or(0),
+    })
+}
+
+fn resolve_multi_signer(
+    section: &MultiSignerSection,
+    base: &Path,
+    ctx: &str,
+) -> Result<ResolvedMultiSigner> {
+    let mut toml_peers = Vec::new();
+    for (i, ent) in section.peer_dnskeys.iter().enumerate() {
+        let peer = match (&ent.path, &ent.presentation) {
+            (Some(path), None) => {
+                let path = abs(base, path.clone());
+                crate::crypto::peer_dnskey::PeerDnskey::from_key_file(
+                    &path,
+                    ent.provider.clone(),
+                    crate::crypto::peer_dnskey::PeerDnskeyOrigin::Toml,
+                )
+                .with_context(|| format!("{ctx}: multi_signer.peer_dnskeys[{i}]"))?
+            }
+            (None, Some(pres)) => crate::crypto::peer_dnskey::PeerDnskey::from_rdata_presentation(
+                pres,
+                ent.provider.clone(),
+                crate::crypto::peer_dnskey::PeerDnskeyOrigin::Toml,
+            )
+            .with_context(|| format!("{ctx}: multi_signer.peer_dnskeys[{i}]"))?,
+            (Some(_), Some(_)) => {
+                bail!("{ctx}: multi_signer.peer_dnskeys[{i}]: set path or presentation, not both")
+            }
+            (None, None) => {
+                bail!("{ctx}: multi_signer.peer_dnskeys[{i}]: need path or presentation")
+            }
+        };
+        toml_peers.push(peer);
+    }
+    if let Some(scope) = &section.cds_poll_scope {
+        match scope.as_str() {
+            "owned" | "off" => {}
+            other => bail!("{ctx}: multi_signer.cds_poll_scope unknown value {other:?}"),
+        }
+    }
+    let peer_nameservers = section
+        .peer_nameservers
+        .iter()
+        .map(|s| normalize_name(s))
+        .collect();
+    Ok(ResolvedMultiSigner {
+        enabled: section.enabled || !toml_peers.is_empty(),
+        peer_nameservers,
+        cds_poll_scope: section.cds_poll_scope.clone(),
+        toml_peers,
     })
 }
 
@@ -1762,7 +2045,20 @@ fn resolve_rollover_section(
         resign_percent: sec.resign_percent,
         purge_deleted_keys: sec.purge_deleted_keys,
         history_max: sec.history_max,
+        mint_policy: None,
+        min_spare_zsk: sec.min_spare_zsk,
+        min_spare_ksk: sec.min_spare_ksk,
     };
+    if let Some(ref m) = sec.mint_policy {
+        patch.mint_policy = Some(
+            crate::crypto::rollover::MintPolicy::parse(m).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{ctx}: unknown rollover.mint_policy={m} \
+                     (always_mint|prefer_spare|require_spare)"
+                )
+            })?,
+        );
+    }
 
     if let Some(ref m) = sec.method_zsk {
         patch.method_zsk = Some(RolloverMethod::parse(m).ok_or_else(|| {
@@ -1819,6 +2115,7 @@ fn resolve_rollover_section(
             parent_ds_remove: parse_gate("parent_ds_remove", &g.parent_ds_remove)?,
             trust_anchor: parse_gate("trust_anchor", &g.trust_anchor)?,
             remove_old: parse_gate("remove_old", &g.remove_old)?,
+            skr: parse_gate("skr", &g.skr)?,
         });
     }
     if let Some(ref checks) = sec.checks {
@@ -1841,7 +2138,10 @@ fn resolve_rollover_section(
         || patch.checks.is_some()
         || patch.resign_percent.is_some()
         || patch.purge_deleted_keys.is_some()
-        || patch.history_max.is_some();
+        || patch.history_max.is_some()
+        || patch.mint_policy.is_some()
+        || patch.min_spare_zsk.is_some()
+        || patch.min_spare_ksk.is_some();
     if has_patch {
         strategy.merge_patch(&patch);
         // Keep the preset name when only intervals/timing were overlaid on a named preset.
@@ -1898,6 +2198,27 @@ fn resolve_resign_fields(
         resign_limit: s.resign_limit.max(1),
         enabled: s.resign,
     })
+}
+
+fn resolve_serial_policy(
+    s: &SigningSection,
+    ctx: &str,
+    publish_mode: PublishMode,
+) -> Result<crate::serial::SerialPolicy> {
+    let policy = crate::serial::SerialPolicy::parse_config(&s.serial_policy).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{ctx}: unknown signing.serial_policy {:?} (want keep|increment|unixtime|yyyymmdd)",
+            s.serial_policy
+        )
+    })?;
+    if policy == crate::serial::SerialPolicy::Unixtime && publish_mode == PublishMode::Stream {
+        eprintln!(
+            "warning: {ctx}: signing.serial_policy=unixtime with publish_mode=stream can \
+             advance the SOA ahead of wall clock under bursts (last+1 fallback); highly \
+             recommend publish_mode=periodic with a short publish_interval (e.g. 1s)"
+        );
+    }
+    Ok(policy)
 }
 
 fn resolve_publish_fields(s: &SigningSection, ctx: &str) -> Result<(PublishMode, u64)> {
@@ -2002,6 +2323,7 @@ fn resolve_template(
     let denial = parse_denial(&t.denial.mode, name)?;
     let resign = resolve_resign_fields(&t.signing, name, daemon_resign_interval)?;
     let (publish_mode, publish_interval_secs) = resolve_publish_fields(&t.signing, name)?;
+    let serial_policy = resolve_serial_policy(&t.signing, name, publish_mode)?;
     let (zonemd, zonemd_scheme, zonemd_ttl) =
         resolve_zonemd_fields(&t.signing, name, publish_mode)?;
     let (allow_update, allow_notify, allow_transfer_base) =
@@ -2042,6 +2364,7 @@ fn resolve_template(
         resign_enabled: resign.enabled,
         publish_mode,
         publish_interval_secs,
+        serial_policy,
         zonemd,
         zonemd_scheme,
         zonemd_ttl,
@@ -2064,6 +2387,7 @@ fn resolve_template(
         provide_backend_version: t.provide_backend_version,
         backend_version_rr: t.backend_version_rr,
         rollover_strategy: resolve_rollover_section(&t.rollover, &format!("template {name}"))?,
+        sign_alg: resolve_sign_alg_opts(&t.signing, &format!("template {name}"))?,
     })
 }
 
@@ -2102,9 +2426,13 @@ fn resolve_catalog(
             resign: c.signing.resign,
             publish_mode: c.signing.publish_mode.clone(),
             publish_interval: c.signing.publish_interval.clone(),
+            serial_policy: c.signing.serial_policy.clone(),
             zonemd: c.signing.zonemd.clone(),
             zonemd_scheme: c.signing.zonemd_scheme.clone(),
             zonemd_ttl: c.signing.zonemd_ttl.clone(),
+            multi_alg_policy: c.signing.multi_alg_policy.clone(),
+            rrsig_algorithms: c.signing.rrsig_algorithms.clone(),
+            ds_algorithms: c.signing.ds_algorithms.clone(),
         },
         listen: ZoneListenSection {
             tsig: c.listen.tsig.clone(),
@@ -2142,11 +2470,14 @@ fn resolve_catalog(
         review: c.review.clone(),
         parent_ds: c.parent_ds.clone(),
         dnskey_evidence: c.dnskey_evidence.clone(),
+        dsync: c.dsync.clone(),
         apex_txt: Vec::new(),
         provide_zoneversion: true,
         provide_backend_version: false,
         backend_version_rr: true,
         rollover: RolloverSection::default(),
+        multi_signer: MultiSignerSection::default(),
+        offline_ksk: OfflineKskSection::default(),
     };
     let zone = resolve_zone(
         &zs,
@@ -2439,6 +2770,7 @@ impl ResolvedZone {
             },
             inception: (now + self.inception_offset_secs) as u32,
             expiration: (now + self.expiration_offset_secs) as u32,
+            sign_alg: self.sign_alg.clone(),
         })
     }
 }
@@ -2487,6 +2819,52 @@ notify = ["192.0.2.54:53"]
         assert_eq!(r.log_format, "json");
         assert_eq!(r.metrics_listen, "127.0.0.1:9100");
         assert!(r.otlp_endpoint.is_none());
+        assert_eq!(
+            r.zones[0].serial_policy,
+            crate::serial::SerialPolicy::Increment
+        );
+    }
+
+    #[test]
+    fn parse_serial_policy_and_short_periodic() {
+        let dir = TempDir::new().unwrap();
+        let secret = dir.path().join("secret");
+        fs::write(&secret, "dGVzdHNlY3JldHRlc3RzZWNyZXQ=").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:5353"
+[[tsig.keys]]
+name = "xfer.example.com."
+secret_file = "secret"
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+publish_mode = "periodic"
+publish_interval = "1s"
+serial_policy = "unixtime"
+[zones.ingress]
+upstream = "192.0.2.53:53"
+upstream_tsig = "xfer.example.com."
+"#
+            ),
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones[0].publish_mode, PublishMode::Periodic);
+        assert_eq!(r.zones[0].publish_interval_secs, 1);
+        assert_eq!(
+            r.zones[0].serial_policy,
+            crate::serial::SerialPolicy::Unixtime
+        );
     }
 
     #[test]
@@ -2543,11 +2921,18 @@ mode = "nsec"
             ksk_interval_secs: Some(30),
             method_zsk: Some("zsk_pre_publication".into()),
             method_ksk: Some("ksk_double_ds".into()),
+            mint_policy: Some("require_spare".into()),
+            min_spare_zsk: Some(3),
             ..Default::default()
         };
         let s = resolve_rollover_section(&sec, "test").unwrap();
         assert!(s.auto_advance);
         assert_eq!(s.zsk_interval_secs, Some(10));
+        assert_eq!(
+            s.mint_policy,
+            crate::crypto::rollover::MintPolicy::RequireSpare
+        );
+        assert_eq!(s.min_spare_zsk, 3);
         assert_eq!(s.ksk_interval_secs, Some(30));
         assert_eq!(s.preset.as_deref(), Some("lab_fast"));
         assert_eq!(s.history_max, 10);
@@ -3072,6 +3457,78 @@ resolvers = ["192.0.2.53:53"]
         assert_eq!(p.validation, ParentDsValidation::NotBogus);
         assert_eq!(p.resolvers, vec!["192.0.2.53:53".to_string()]);
         assert_eq!(p.parent_zone.as_deref(), Some("com."));
+    }
+
+    #[test]
+    fn dsync_section_loads() {
+        let dir = TempDir::new().unwrap();
+        let zone = dir.path().join("example.com.zone");
+        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[paths]
+keys_root = "keys"
+zones_root = "{}"
+[[zones]]
+name = "example.com."
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.dsync]
+notify = true
+parent_zone = "com."
+resolvers = ["192.0.2.53:53"]
+endpoints = ["203.0.113.9:5359"]
+delay_ms = 100
+"#,
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        let d = r.zones[0].dsync.as_ref().unwrap();
+        assert!(d.notify);
+        assert_eq!(d.parent_zone.as_deref(), Some("com."));
+        assert_eq!(d.resolvers, vec!["192.0.2.53:53".to_string()]);
+        assert_eq!(d.endpoints, vec!["203.0.113.9:5359".to_string()]);
+        assert_eq!(d.delay_ms, 100);
+    }
+
+    #[test]
+    fn dsync_notify_requires_resolvers_or_endpoints() {
+        let dir = TempDir::new().unwrap();
+        let zone = dir.path().join("example.com.zone");
+        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[paths]
+keys_root = "keys"
+zones_root = "{}"
+[[zones]]
+name = "example.com."
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.dsync]
+notify = true
+"#,
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let err = format!("{:#}", load_file(&cfg_path).unwrap_err());
+        assert!(
+            err.contains("resolvers or endpoints"),
+            "unexpected err: {err}"
+        );
     }
 
     #[test]

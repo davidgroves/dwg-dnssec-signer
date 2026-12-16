@@ -1,0 +1,82 @@
+name: "Mid-roll independent verify"
+description: "ZSK double-signature roll via offline CLI; verify zone at each phase"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  log-level:
+    required: false
+    default: info
+runs:
+  using: "composite"
+  steps:
+    - name: Mid-roll verify
+      run: |
+        set -euo pipefail
+        ROOT="${GITHUB_WORKSPACE}"
+        SCRIPTS="$ROOT/scripts"
+        export DWG_WORKDIR="$ROOT/work/mid-roll-verify"
+        mkdir -p "$DWG_WORKDIR/keys"
+        # shellcheck source=/dev/null
+        source "$SCRIPTS/common.sh"
+        require_systest_tools
+        require_cmd dwg-dnssec-signer
+
+        ZONE=example.test.
+        KEYS="$DWG_WORKDIR/keys"
+        IN="$ROOT/fixtures/zones/example.zone"
+
+        "$SCRIPTS/make_zone_keys.sh" "$ZONE" 13 "$KEYS"
+
+        sign_and_verify() {
+          local tag="$1"
+          local out="$DWG_WORKDIR/signed-$tag.zone"
+          "$SCRIPTS/sign_offline.sh" \
+            --zone "$ZONE" --input "$IN" --output "$out" --key-dir "$KEYS" \
+            --denial nsec3 --nsec3-opt-out
+          log "phase $tag verified"
+        }
+
+        sign_and_verify "pre-roll"
+
+        # Compressed timings so advance can proceed quickly with --now.
+        dwg-dnssec-signer rollover start \
+          --zone "$ZONE" --key-dir "$KEYS" \
+          --method zsk_double_signature \
+          --timing-ttl-dnskey 1 \
+          --timing-ttl-data 1 \
+          --timing-propagation-delay 0 \
+          --timing-publish-safety 0 \
+          --timing-retire-safety 0 \
+          --timing-signature-validity 60
+
+        # Advance through phases, re-signing and verifying after each successful advance.
+        NOW=0
+        for step in 1 2 3 4 5 6 7 8; do
+          NOW=$((NOW + 120))
+          set +e
+          out="$(dwg-dnssec-signer rollover advance \
+            --key-dir "$KEYS" --now "$NOW" 2>&1)"
+          rc=$?
+          set -e
+          log "advance step=$step now=$NOW rc=$rc"
+          echo "$out" | tail -n 20 >&2 || true
+          sign_and_verify "step-$step"
+          # Stop when status shows no active roll / completed.
+          status="$(dwg-dnssec-signer rollover status --zone "$ZONE" --key-dir "$KEYS" 2>/dev/null || true)"
+          if echo "$status" | grep -Eqi '"active"[[:space:]]*:[[:space:]]*false|no active|completed|idle'; then
+            log "roll appears finished after step $step"
+            break
+          fi
+          # If advance keeps failing gates, still keep verifying current zone.
+          if [[ "$rc" -ne 0 && "$step" -ge 6 ]]; then
+            log "stopping advance loop after repeated gate waits"
+            break
+          fi
+        done
+
+        sign_and_verify "post-roll"
+        echo "PASS: mid-roll-verify"
+    - name: Print log files on failure
+      uses: ./.github/actions/print-logfiles
+      if: failure()

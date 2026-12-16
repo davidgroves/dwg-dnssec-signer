@@ -11,6 +11,62 @@ in this repo. Prefer it over rediscovering design from chat history.
 - Do not invent features that were deliberately left out of v1.
 - Do not edit plan file unless the user asks.
 
+## HOW TO CUT A RELEASE (agents — read this)
+
+**Do not tag or publish until the Track B performance baseline is on disk,
+committed, and part of the same release commit as the version bump.** Skipping
+the baseline breaks `--baseline previous` history and leaves the next release
+without a regression check. Full checklist: [RELEASE.md](RELEASE.md) Track B;
+knobs: [DEVELOPMENT.md](DEVELOPMENT.md) § Cutting a release.
+
+Order of operations (capable host; Track A CI green on the same SHA first):
+
+1. **Run gates + build the report** (this *is* the baseline evidence — required,
+   not optional for a tagged release):
+
+   ```bash
+   ./scripts/release_performance_report.sh --run-gates --include-inline --baseline previous
+   ```
+
+   Keep the stamp dir (`tmp/release-reports/<stamp>/`). Verdict must be **PASS**.
+   Do **not** invent or hand-edit metrics. Never commit `tmp/release-reports/`.
+
+2. **Install the baseline into the tree before any tag:**
+
+   ```bash
+   ./scripts/install_release_baseline.sh vX.Y.Z tmp/release-reports/<stamp>/perf-baseline.json
+   ```
+
+   That writes `release-baselines/vX.Y.Z.json`. Confirm it exists.
+
+3. **Bump version** (`Cargo.toml` / lock as needed) and **commit the baseline
+   with the release** — same commit as the version bump (or an immediately
+   preceding commit on the release branch that lands before the tag). Example:
+
+   ```bash
+   git add Cargo.toml Cargo.lock release-baselines/vX.Y.Z.json
+   git commit -m "Release vX.Y.Z"
+   ```
+
+   A release without `release-baselines/vX.Y.Z.json` in git is incomplete.
+
+4. **Pre-tag guard**, then tag / let `release.yml` publish:
+
+   ```bash
+   REPORT_DIR=tmp/release-reports/<stamp> ./scripts/release_check.sh vX.Y.Z
+   # then tag vX.Y.Z (human or release workflow)
+   ```
+
+5. **After the GitHub Release exists**, attach the zip (durable asset; does not
+   replace step 2–3):
+
+   ```bash
+   ./scripts/attach_release_report.sh vX.Y.Z tmp/release-reports/<stamp>
+   ```
+
+Inline / parent-agent stay **experimental** through pre-1.0 tags; do not cut
+`v1.0.0` unless the user explicitly asks.
+
 ## What this project is
 
 Standalone Rust DNSSEC zone signer (`dwg-dnssec-signer`) for very large zones.
@@ -42,15 +98,19 @@ Settled product decisions (do not reopen without the user asking):
 | External sort / spill runs | `src/sort/` |
 | Cuts, glue, occlusion, SOA/DNSKEY apex | `src/zone/scan.rs` |
 | Signer-owned apex TXT (`{serial}`) | `src/apex_txt.rs`, `src/inline/apex_txt.rs`; store `unsigned_soa_serial`; offline `--apex-txt`; `[[zones.apex_txt]]` |
+| SOA serial policy (`keep`/`increment`/`unixtime`/`yyyymmdd`) | `src/serial.rs`; offline `--serial`; inline `signing.serial_policy`; prefer short `periodic` coalesce with `unixtime` |
 | NSEC | `src/denial/nsec.rs` |
 | NSEC3 hash / tuples / chain | `src/denial/nsec3/` |
 | Algorithms, key files, DS | `src/crypto/` |
+| Offline air-gapped KSK (KSR/SKR, `Engine: offline`) | `src/crypto/offline_ksk/`, `src/cli/ksk.rs`, offline `--skr`; inline `[zones.offline_ksk]`, control `…/skr` / `ctl skr-*`; demo `34-offline-ksk-ceremony.sh` |
 | PKCS#8 PEM/DER sidecar (`Engine: pkcs8`) | `src/crypto/pkcs8.rs`, `keygen --key-format` |
 | HSM PKCS#11 / KMIP | `src/crypto/hsm/` (`cryptoki`, `kmip-protocol`); inline `[hsm]`; offline `--hsm-config`; demo SoftHSM + Cosmian profile |
 | MTL-ML-DSA-44 (alg 19) / inline batch queue | `src/crypto/mtl.rs`, `src/inline/sign_queue.rs` |
 | Key rollover (RFC 6781/7583) | `src/crypto/rollover/`, `src/crypto/settime.rs`, `src/inline/keys.rs`, `src/inline/rollover_api.rs` |
 | Roll propose / candidate AXFR (point-in-time; invalidate on mutation) | `src/inline/candidate.rs`, `src/inline/review_serve.rs` (`[daemon].review_listen` / `review_tls` / `review_tls_names`); control `…/rollover/propose` + `…/candidate` |
 | Parent DS hooks / observer / agent | `src/inline/parent_ds.rs`, `src/inline/parent_agent/`, `src/bin/dwg-dnssec-parent-agent.rs`, `[hooks]` / `[zones.parent_ds]` in `src/inline/config.rs` |
+| RFC 9859 DSYNC / generalized NOTIFY | `src/inline/dsync.rs`, `[zones.dsync]`; parent-agent `--dsync-listen` nudges `--cds-poll` / `--csync-poll`; type 66 in `src/rr/types.rs` |
+| Multi-signer Model 2 peer ZSK/SEP + CSYNC (experimental) | `src/crypto/peer_dnskey.rs`, `src/inline/csync.rs`, `[zones.multi_signer]`, control `…/peer-dnskeys` / `…/csync`, `ctl peer-dnskey-*` / `csync-*`, offline `--extra-dnskey`; parent-agent `--cds-owned-tags` (refreshed from `owned_sep_key_tags`) / `--csync-poll`; demo `dual-signer0/1` + `dual-driver` (peer sync + coordinated alg rolls) + `scripts/30-multi-signer-csync.sh` / `31-dual-fastroll-watch.sh` / `32-dual-resilience.sh`; docs `docs/src/guides/multi-signer.md` |
 | Review gates (blocking approve/reject) | `src/review/`; offline `--review-unsigned` / `--review-signed`; inline `[review]` / `[zones.review]` (periodic publish only) |
 | KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs`, `tests/inline_common/parent.rs` |
 | Sign batches / RRSIG text | `src/sign/` |
@@ -82,8 +142,9 @@ Settled product decisions (do not reopen without the user asking):
 | Synthetic com-like zones | `dwg-dnssec-signer genzone` (`src/simd/genzone.rs`) |
 | Inline 100k demo benches | `demo/scripts/bench-0*.sh` |
 | Prep-release cargo integration | `scripts/release_integration.sh` (inline + ZSK + KSK/CSK parent-roll) |
-| Prep-release offline gates | `scripts/release_gates.sh` (integration + stress + `.com`; optional `RUN_IXFR=1`) |
-| Release performance PDF | `scripts/release_performance_report.sh` → `tmp/release-reports/` (never commit) |
+| Prep-release offline gates | `scripts/release_gates.sh` (integration + **system tests** + stress + `.com`; optional `RUN_IXFR=1`) |
+| Container system tests (small-zone E2E) | `./act-wrapper` / `scripts/run_system_tests.sh`; layout `integration-tests/` — peers + BIND/ldns **in-image only**; never full-zone `.com` verify |
+| Release performance report | `scripts/release_performance_report.sh` → `tmp/release-reports/` (never commit); **commit** baseline via `install_release_baseline.sh` *before* tag; zip attach with `attach_release_report.sh` — see § HOW TO CUT A RELEASE |
 | IXFR E2E pipeline stress | `scripts/ixfr_e2e_stress.py` + `demo/scripts/ixfr-stress-*.sh` (BREAK → exit 1) |
 
 ## Hard constraints

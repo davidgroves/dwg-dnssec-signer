@@ -74,10 +74,14 @@ impl UnsignedDelta {
 /// Options for [`apply_rr_delta_with`].
 #[derive(Clone, Copy, Debug)]
 pub struct ApplyOpts {
-    /// When true (default), bump SOA serial by 1 and include SOA in the diff.
+    /// When true (default), bump SOA serial and include SOA in the diff.
     pub bump_serial: bool,
     /// Reject batches larger than this (UPDATE hot path). `None` = unlimited (ingress).
     pub max_batch: Option<usize>,
+    /// How to choose the next serial when [`Self::bump_serial`] is set.
+    pub serial_policy: crate::serial::SerialPolicy,
+    /// Unix seconds for time-based policies; `None` = wall clock at bump time.
+    pub now_unix: Option<i64>,
 }
 
 impl Default for ApplyOpts {
@@ -85,6 +89,8 @@ impl Default for ApplyOpts {
         Self {
             bump_serial: true,
             max_batch: Some(256),
+            serial_policy: crate::serial::SerialPolicy::Increment,
+            now_unix: None,
         }
     }
 }
@@ -104,6 +110,7 @@ pub fn apply_rr_delta_ingress(zone: &mut InlineZone, deltas: &[UnsignedDelta]) -
         ApplyOpts {
             bump_serial: true,
             max_batch: None,
+            ..ApplyOpts::default()
         },
     )
 }
@@ -148,7 +155,10 @@ fn apply_rr_delta_inner(
 
     let from = zone.soa_serial();
     let to = if opts.bump_serial {
-        from.wrapping_add(1)
+        let now = opts
+            .now_unix
+            .unwrap_or_else(|| time::OffsetDateTime::now_utc().unix_timestamp());
+        crate::serial::next_serial(opts.serial_policy, from, now)
     } else {
         from
     };
@@ -238,27 +248,43 @@ fn apply_rr_delta_inner(
             diff.changes.push(ch);
         }
     } else {
+        // Removals before ensures, in ascending SortKey order. NSEC nodes do
+        // not store the owner name — `nsec_ensure` / `nsec_remove` look it up
+        // in `data`. Processing empties first (low→high) keeps predecessor
+        // lookups valid when a same-batch add sits after a deleted owner, and
+        // when two adjacent owners are both deleted.
+        let mut removals: Vec<(crate::name::SortKey, String)> = Vec::new();
+        let mut ensures: Vec<String> = Vec::new();
         for owner in &touched {
+            let key = zone.owner_key(owner)?;
+            if zone.store.contains_data(&key)? {
+                ensures.push(owner.clone());
+            } else {
+                removals.push((key, owner.clone()));
+            }
+        }
+        removals.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_key, owner) in &removals {
             match zone.cfg.denial {
                 DenialMode::Nsec => {
-                    let key = zone.owner_key(owner)?;
-                    if zone.store.contains_data(&key)? {
-                        nsec_incr::nsec_ensure(zone, &mut diff, owner)?;
-                        nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
-                    } else {
-                        nsec_incr::nsec_remove(zone, &mut diff, owner)?;
-                        nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
-                    }
+                    nsec_incr::nsec_remove(zone, &mut diff, owner)?;
+                    nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
                 }
                 DenialMode::Nsec3 => {
-                    let key = zone.owner_key(owner)?;
-                    if zone.store.contains_data(&key)? {
-                        nsec3_incr::nsec3_ensure(zone, &mut diff, owner)?;
-                        nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
-                    } else {
-                        nsec3_incr::nsec3_remove_owner(zone, &mut diff, owner)?;
-                        nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
-                    }
+                    nsec3_incr::nsec3_remove_owner(zone, &mut diff, owner)?;
+                    nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
+                }
+            }
+        }
+        for owner in &ensures {
+            match zone.cfg.denial {
+                DenialMode::Nsec => {
+                    nsec_incr::nsec_ensure(zone, &mut diff, owner)?;
+                    nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
+                }
+                DenialMode::Nsec3 => {
+                    nsec3_incr::nsec3_ensure(zone, &mut diff, owner)?;
+                    nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
                 }
             }
         }

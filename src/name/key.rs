@@ -174,4 +174,130 @@ mod tests {
         let k = encode_sort_key("com.", ".").unwrap();
         assert!(!k.is_empty());
     }
+
+    // RFC 4034 §6.1: compare label-wise from the rightmost label, labels
+    // case-folded and compared as unsigned octets, a missing label sorting first.
+    mod ordering {
+        use super::*;
+        use proptest::prelude::*;
+
+        const APEX: &str = "example.";
+
+        fn label() -> impl Strategy<Value = String> {
+            // Mixed case, digits, `-`, `_` and `*` exercise folding and the
+            // byte order around the 0x00 terminator.
+            "[a-zA-Z0-9_*-]{1,6}"
+        }
+
+        fn rel_labels() -> impl Strategy<Value = Vec<String>> {
+            proptest::collection::vec(label(), 0..5)
+        }
+
+        fn fqdn(labels: &[String]) -> String {
+            let mut s = String::new();
+            for l in labels {
+                s.push_str(l);
+                s.push('.');
+            }
+            s.push_str(APEX);
+            s
+        }
+
+        /// Reference order: rightmost label first, lowercased, lexicographic.
+        fn reference(labels: &[String]) -> Vec<Vec<u8>> {
+            labels
+                .iter()
+                .rev()
+                .map(|l| l.to_ascii_lowercase().into_bytes())
+                .collect()
+        }
+
+        proptest! {
+            #[test]
+            fn reflexive(a in rel_labels()) {
+                let n = fqdn(&a);
+                prop_assert_eq!(canonical_cmp(&n, &n, APEX), Ordering::Equal);
+                let k = encode_sort_key(&n, APEX).unwrap();
+                prop_assert_eq!(k.cmp(&k), Ordering::Equal);
+            }
+
+            #[test]
+            fn antisymmetric(a in rel_labels(), b in rel_labels()) {
+                let (na, nb) = (fqdn(&a), fqdn(&b));
+                prop_assert_eq!(
+                    canonical_cmp(&na, &nb, APEX),
+                    canonical_cmp(&nb, &na, APEX).reverse()
+                );
+            }
+
+            #[test]
+            fn transitive(a in rel_labels(), b in rel_labels(), c in rel_labels()) {
+                let (na, nb, nc) = (fqdn(&a), fqdn(&b), fqdn(&c));
+                let ab = canonical_cmp(&na, &nb, APEX);
+                let bc = canonical_cmp(&nb, &nc, APEX);
+                let ac = canonical_cmp(&na, &nc, APEX);
+                if ab != Ordering::Greater && bc != Ordering::Greater {
+                    prop_assert_ne!(ac, Ordering::Greater);
+                }
+                if ab == Ordering::Less && bc == Ordering::Less {
+                    prop_assert_eq!(ac, Ordering::Less);
+                }
+            }
+
+            #[test]
+            fn matches_labelwise_reference(a in rel_labels(), b in rel_labels()) {
+                let got = canonical_cmp(&fqdn(&a), &fqdn(&b), APEX);
+                prop_assert_eq!(got, reference(&a).cmp(&reference(&b)));
+            }
+
+            #[test]
+            fn case_insensitive(a in rel_labels(), b in rel_labels()) {
+                let upper: Vec<String> = a.iter().map(|l| l.to_ascii_uppercase()).collect();
+                prop_assert_eq!(
+                    canonical_cmp(&fqdn(&a), &fqdn(&b), APEX),
+                    canonical_cmp(&fqdn(&upper), &fqdn(&b), APEX)
+                );
+                prop_assert_eq!(
+                    encode_sort_key(&fqdn(&a), APEX),
+                    encode_sort_key(&fqdn(&upper), APEX)
+                );
+            }
+
+            #[test]
+            fn ancestor_is_strict_prefix_and_sorts_first(
+                a in rel_labels(),
+                extra in proptest::collection::vec(label(), 1..3),
+            ) {
+                // `extra` are labels added below `a` (leftmost).
+                let mut child = extra.clone();
+                child.extend(a.iter().cloned());
+                let ka = encode_sort_key(&fqdn(&a), APEX).unwrap();
+                let kc = encode_sort_key(&fqdn(&child), APEX).unwrap();
+                prop_assert!(ka.is_ancestor_of(&kc));
+                prop_assert!(!kc.is_ancestor_of(&ka));
+                prop_assert_eq!(ka.cmp(&kc), Ordering::Less);
+            }
+
+            #[test]
+            fn key_equality_iff_label_equality(a in rel_labels(), b in rel_labels()) {
+                let same = reference(&a) == reference(&b);
+                prop_assert_eq!(
+                    encode_sort_key(&fqdn(&a), APEX) == encode_sort_key(&fqdn(&b), APEX),
+                    same
+                );
+            }
+        }
+
+        #[test]
+        fn out_of_zone_name_sorts_after_in_zone() {
+            assert_eq!(
+                canonical_cmp("a.example.", "a.other.", APEX),
+                Ordering::Less
+            );
+            assert_eq!(
+                canonical_cmp("a.other.", "a.example.", APEX),
+                Ordering::Greater
+            );
+        }
+    }
 }

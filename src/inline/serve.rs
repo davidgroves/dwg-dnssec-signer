@@ -148,6 +148,8 @@ pub struct ZoneRuntime {
     pub parent_ds: Option<crate::inline::parent_ds::ParentDsConfig>,
     /// Live DNSKEY evidence for publish-phase advances (`[zones.dnskey_evidence]`).
     pub dnskey_evidence: crate::inline::dnskey_evidence::DnskeyEvidenceConfig,
+    /// RFC 9859 child-side generalized NOTIFY (`[zones.dsync]`).
+    pub dsync: Option<crate::inline::dsync::DsyncConfig>,
     /// Configured (TOML) rollover strategy baseline.
     pub configured_strategy: crate::crypto::rollover::RolloverStrategy,
     /// Secondary-visible journal in stream mode; unused when [`Self::published`] is set.
@@ -178,6 +180,8 @@ pub struct ZoneRuntime {
     pub keyset_cursor: Option<(SortKey, RrType)>,
     pub resign_last_tick: Option<Instant>,
     pub publish: PublishPolicy,
+    /// How to choose the next signed SOA serial on local bumps.
+    pub serial_policy: crate::serial::SerialPolicy,
     /// Frozen secondary view when `publish.mode == Periodic`.
     pub published: Option<PublishedView>,
     pub pending: PendingPublish,
@@ -214,6 +218,10 @@ pub struct ZoneRuntime {
     pub working_gen: u64,
     /// Shared daemon live-state DB (`state.redb`); `None` → JSON sidecars / store meta.
     pub live_store: Option<std::sync::Arc<crate::inline::live_state_store::LiveStateStore>>,
+    /// Multi-signer config (peer nameservers / CDS scope); peer keys live on [`Self::zone`].
+    pub multi_signer: crate::inline::config::ResolvedMultiSigner,
+    /// Opt-in air-gapped KSK (default disabled).
+    pub offline_ksk: crate::inline::config::ResolvedOfflineKsk,
 }
 
 impl ZoneRuntime {
@@ -543,7 +551,7 @@ impl ZoneRuntime {
         };
 
         if !journal_reset && self.zone.soa_serial() == from {
-            let to = from.wrapping_add(1);
+            let to = crate::serial::next_serial_now(self.serial_policy, from);
             let mut bump = SignedDiff {
                 from_serial: from,
                 to_serial: to,
@@ -799,6 +807,8 @@ impl ZoneRuntime {
                 egress_tsig: self.egress_tsig.clone(),
                 ddns_peers: Vec::new(),
                 ddns_diff: None,
+                dsync: None,
+                dsync_diff: None,
             },
             Err(e) => {
                 let mut ev = WideEvent::new("notify.out");
@@ -828,6 +838,10 @@ impl ZoneRuntime {
         let Some(soa) = soa else {
             return EgressPlan::none();
         };
+        let (dsync, dsync_diff) = match (&self.dsync, diff) {
+            (Some(cfg), Some(d)) if cfg.notify => (Some(cfg.clone()), Some(d.clone())),
+            _ => (None, None),
+        };
         EgressPlan {
             apex: self.apex().to_string(),
             soa: Some(soa),
@@ -840,6 +854,8 @@ impl ZoneRuntime {
                 Vec::new()
             },
             ddns_diff: diff.cloned(),
+            dsync,
+            dsync_diff,
         }
     }
 
@@ -893,6 +909,9 @@ pub struct EgressPlan {
     egress_tsig: Option<TsigKey>,
     ddns_peers: Vec<String>,
     ddns_diff: Option<SignedDiff>,
+    /// When set, send RFC 9859 NOTIFY(CDS|CSYNC) for matching changes in `dsync_diff`.
+    dsync: Option<crate::inline::dsync::DsyncConfig>,
+    dsync_diff: Option<SignedDiff>,
 }
 
 impl EgressPlan {
@@ -901,10 +920,20 @@ impl EgressPlan {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.notify_peers.is_empty() && self.ddns_diff.is_none()
+        self.notify_peers.is_empty() && self.ddns_diff.is_none() && self.dsync_diff.is_none()
     }
 
     pub fn execute(self) {
+        // Generalized NOTIFY does not require a SOA answer RR.
+        if let (Some(cfg), Some(diff)) = (&self.dsync, &self.dsync_diff) {
+            crate::inline::dsync::maybe_notify_after_diff(
+                &self.apex,
+                diff,
+                cfg,
+                self.egress_tsig.as_ref(),
+                &self.notify_opts,
+            );
+        }
         let Some(soa) = self.soa else {
             return;
         };
@@ -1031,6 +1060,7 @@ impl ServeState {
                     require_dnskey_evidence: false,
                     ..Default::default()
                 },
+                dsync: None,
                 configured_strategy: crate::crypto::rollover::RolloverStrategy::default(),
                 journal: DiffJournal::new(journal_cap),
                 upstreams: Vec::new(),
@@ -1051,6 +1081,7 @@ impl ServeState {
                 keyset_cursor: None,
                 resign_last_tick: None,
                 publish: PublishPolicy::stream(),
+            serial_policy: crate::serial::SerialPolicy::Increment,
                 published: None,
                 pending: PendingPublish::default(),
                 zonemd: None,
@@ -1068,6 +1099,8 @@ impl ServeState {
                 pending_candidate: None,
                 working_gen: 0,
                 live_store: None,
+                multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
+                offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
             })),
         );
         st
@@ -1785,11 +1818,13 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                 if wake <= now {
                     let key_dir = rt.key_dir.clone();
                     let policy = rt.apex_dnssec_policy();
+                    let serial_policy = rt.serial_policy;
                     if let Ok((_, Some(diff))) = crate::inline::rollover_api::zone_reload_keys(
                         &mut rt.zone,
                         &key_dir,
                         now,
                         policy,
+                        serial_policy,
                     ) {
                         egress = rt.after_mutation(MutationKind::Diff(diff));
                     }
@@ -1803,12 +1838,14 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
         let resign_limit = policy.resign_limit;
         // Disjoint field borrows via reborrow (MutexGuard alone confuses NLL).
         let rt_mut: &mut ZoneRuntime = &mut rt;
+        let serial_policy = rt_mut.serial_policy;
         let shard = resign::resign_shard(
             &mut rt_mut.zone,
             &policy,
             &mut rt_mut.resign_cursor,
             now,
             bump,
+            serial_policy,
         );
         let (diff, stats) = match shard {
             Ok(v) => v,
@@ -1852,6 +1889,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                             resign_limit,
                             now,
                             bump,
+                            serial_policy,
                         )?)
                     } else {
                         None
@@ -3264,6 +3302,8 @@ fn handle_update(
     let opts = ApplyOpts {
         bump_serial: rt.publish.bump_serial_on_mutate(),
         max_batch: Some(256),
+        serial_policy: rt.serial_policy,
+        now_unix: Some(time::OffsetDateTime::now_utc().unix_timestamp()),
     };
     let (reply, egress) = match apply_rr_delta_with(&mut rt.zone, &deltas, opts) {
         Ok(diff) => {
@@ -3395,6 +3435,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -4231,6 +4272,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4270,6 +4312,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4331,6 +4374,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4364,6 +4408,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 ApplyOpts {
                     bump_serial: true,
                     max_batch: Some(256),
+                ..Default::default()
                 },
             )
             .unwrap();
@@ -4408,6 +4453,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4423,6 +4469,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4474,6 +4521,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4605,6 +4653,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4625,6 +4674,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4653,6 +4703,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4693,6 +4744,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4738,6 +4790,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -4768,6 +4821,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4796,6 +4850,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
             ApplyOpts {
                 bump_serial: true,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4826,6 +4881,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
         };
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).unwrap();
@@ -4867,6 +4923,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
+            ..Default::default()
             },
         )
         .unwrap();
@@ -4904,6 +4961,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 nsec_ttl: 3600,
                 inception: (now - 3600) as u32,
                 expiration: (now + 86400) as u32,
+            sign_alg: Default::default(),
             };
             let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
             let zpath = dir.path().join("zone");
@@ -4929,6 +4987,7 @@ ns.other.example. 3600 IN A 192.0.2.2
                     require_dnskey_evidence: false,
                     ..Default::default()
                 },
+                dsync: None,
                 configured_strategy: crate::crypto::rollover::RolloverStrategy::default(),
                 journal: DiffJournal::new(16),
                 upstreams: Vec::new(),
@@ -4949,6 +5008,7 @@ ns.other.example. 3600 IN A 192.0.2.2
                 keyset_cursor: None,
                 resign_last_tick: None,
                 publish: PublishPolicy::stream(),
+            serial_policy: crate::serial::SerialPolicy::Increment,
                 published: None,
                 pending: PendingPublish::default(),
                 zonemd: None,
@@ -4966,6 +5026,8 @@ ns.other.example. 3600 IN A 192.0.2.2
                 pending_candidate: None,
                 working_gen: 0,
                 live_store: None,
+                multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
+                offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
             })
             .unwrap();
             // Keep TempDir alive via leak — keys already loaded into memory.

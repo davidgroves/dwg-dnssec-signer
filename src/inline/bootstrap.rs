@@ -110,7 +110,7 @@ pub fn bootstrap_from_zonefile_full(
     Ok(())
 }
 
-fn ensure_nsec3param(zone: &mut InlineZone) -> Result<()> {
+pub(crate) fn ensure_nsec3param(zone: &mut InlineZone) -> Result<()> {
     let p = zone
         .cfg
         .nsec3
@@ -125,6 +125,19 @@ fn ensure_nsec3param(zone: &mut InlineZone) -> Result<()> {
     entry.records.retain(|r| r.rtype != types::T_NSEC3PARAM);
     entry.upsert_rr(types::T_NSEC3PARAM, zone.cfg.nsec_ttl, p.nsec3param_rdata());
     zone.store.insert_data(apex_key, entry)?;
+    Ok(())
+}
+
+pub(crate) fn remove_nsec3param(zone: &mut InlineZone) -> Result<()> {
+    let apex_key = zone.apex_key()?;
+    let Some(mut entry) = zone.store.get_data(&apex_key)? else {
+        return Ok(());
+    };
+    let before = entry.records.len();
+    entry.records.retain(|r| r.rtype != types::T_NSEC3PARAM);
+    if entry.records.len() != before {
+        zone.store.insert_data(apex_key, entry)?;
+    }
     Ok(())
 }
 

@@ -1,0 +1,46 @@
+name: "Offline sign + independent verify"
+description: "Sign small zones (NSEC / NSEC3 / opt-out × algs) and hard-require BIND+ldns accept"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  log-level:
+    required: false
+    default: info
+runs:
+  using: "composite"
+  steps:
+    - name: Matrix offline sign+verify
+      run: |
+        set -euo pipefail
+        ROOT="${GITHUB_WORKSPACE}"
+        SCRIPTS="$ROOT/scripts"
+        FIX="$ROOT/fixtures/zones/example.zone"
+        export DWG_WORKDIR="$ROOT/work/offline-sign-verify"
+        mkdir -p "$DWG_WORKDIR"
+        # shellcheck source=/dev/null
+        source "$SCRIPTS/common.sh"
+        require_systest_tools
+
+        run_one() {
+          local alg="$1" denial="$2" optout="$3"
+          local dir="$DWG_WORKDIR/${alg}-${denial}${optout:+-optout}"
+          mkdir -p "$dir/keys"
+          "$SCRIPTS/make_zone_keys.sh" example.test. "$alg" "$dir/keys"
+          local args=(--zone example.test. --input "$FIX" --output "$dir/signed.zone" --key-dir "$dir/keys" --denial "$denial")
+          if [[ -n "$optout" ]]; then
+            args+=(--nsec3-opt-out)
+          fi
+          "$SCRIPTS/sign_offline.sh" "${args[@]}"
+        }
+
+        # Headline algs × denial modes (small zone only).
+        for alg in 8 13 14 15; do
+          run_one "$alg" nsec ""
+          run_one "$alg" nsec3 ""
+          run_one "$alg" nsec3 optout
+        done
+        echo "PASS: offline-sign-verify"
+    - name: Print log files on failure
+      uses: ./.github/actions/print-logfiles
+      if: failure()

@@ -1,4 +1,7 @@
 //! Outbound DNS NOTIFY (UDP / TCP / optional TLS, optional ACK wait).
+//!
+//! Classic NOTIFY(SOA) for secondaries, plus RFC 9859 generalized
+//! NOTIFY(CDS)/NOTIFY(CSYNC) via [`send_generalized_notify`].
 
 use crate::inline::dnsmsg::{
     build_response, Question, CLASS_IN, OPCODE_NOTIFY, QTYPE_SOA, RCODE_NOERROR,
@@ -6,6 +9,7 @@ use crate::inline::dnsmsg::{
 use crate::inline::tls::{self, ClientTlsOpts};
 use crate::inline::tsig::{self, TsigKey};
 use crate::inline::view::WireRr;
+use crate::rr::types::RrType;
 use anyhow::{bail, ensure, Context, Result};
 use rustls::ClientConnection;
 use std::io::{Read, Write};
@@ -56,10 +60,24 @@ pub struct NotifySendOpts {
     pub tls: Option<ClientTlsOpts>,
 }
 
-/// Send NOTIFY for `zone` to each peer. Per-peer outcomes are logged/metric'd here.
+/// Send NOTIFY(SOA) for `zone` to each peer. Per-peer outcomes are logged/metric'd here.
 pub fn send_notify(
     zone: &str,
     soa: &WireRr,
+    peers: &[SocketAddr],
+    tsig: Option<&TsigKey>,
+    opts: &NotifySendOpts,
+) -> Result<()> {
+    send_generalized_notify(zone, QTYPE_SOA, &[soa.clone()], peers, tsig, opts)
+}
+
+/// Send a generalized NOTIFY (RFC 9859) with the given `qtype` and optional answer RRs.
+///
+/// Answer RRs are optional for CDS/CSYNC nudges; NOTIFY(SOA) typically includes the SOA.
+pub fn send_generalized_notify(
+    zone: &str,
+    qtype: RrType,
+    answers: &[WireRr],
     peers: &[SocketAddr],
     tsig: Option<&TsigKey>,
     opts: &NotifySendOpts,
@@ -71,7 +89,7 @@ pub fn send_notify(
         bail!("notify_tls requires notify_transport tcp or udp_then_tcp");
     }
 
-    let msg = build_notify_message(zone, soa, tsig)?;
+    let msg = build_notify_message(zone, qtype, answers, tsig)?;
 
     match opts.transport {
         NotifyTransport::Udp => {
@@ -102,14 +120,18 @@ pub fn send_notify(
     Ok(())
 }
 
-fn build_notify_message(zone: &str, soa: &WireRr, tsig: Option<&TsigKey>) -> Result<Vec<u8>> {
+fn build_notify_message(
+    zone: &str,
+    qtype: RrType,
+    answers: &[WireRr],
+    tsig: Option<&TsigKey>,
+) -> Result<Vec<u8>> {
     let q = Question {
         name: zone.to_string(),
-        qtype: QTYPE_SOA,
+        qtype,
         qclass: CLASS_IN,
     };
-    let mut msg =
-        build_response(NOTIFY_ID, OPCODE_NOTIFY, RCODE_NOERROR, Some(&q), &[soa.clone()])?;
+    let mut msg = build_response(NOTIFY_ID, OPCODE_NOTIFY, RCODE_NOERROR, Some(&q), answers)?;
     msg[2] &= !0x80;
     msg[2] |= 0x04;
     if let Some(key) = tsig {

@@ -41,7 +41,8 @@ metrics_listen = "127.0.0.1:9100"
 # [daemon.authz]
 # operator_groups = ["dwg-signer-ops"]
 # read_groups = ["dwg-signer-read"]
-# API keys live in {paths.data_root}/control/control.redb when data_root is set
+# API keys / live state live in {paths.data_root}/state.redb when data_root is set
+# (legacy control/control.redb is migrated on open).
 # Optional OTLP/HTTP logs (also OTEL_EXPORTER_OTLP_ENDPOINT)
 # [daemon.otlp]
 # endpoint = "http://127.0.0.1:4318"
@@ -94,6 +95,16 @@ secret_file = "secrets/xfer.b64"
 # strategy = "manual"          # manual | supervised | automatic | lab_fast
 # history_max = 10             # finished rolls kept in history (default 10)
 
+# RFC 8901 Model 2: import another provider's public ZSK into apex DNSKEY.
+# [zones.multi_signer]
+# enabled = true
+# cds_poll_scope = "owned"   # parent-agent --cds-owned-tags from local SEPs
+# peer_nameservers = ["ns1.other.example."]   # Phase 2 DNSKEY evidence
+# [[zones.multi_signer.peer_dnskeys]]
+# # ZSK (256) → DNSKEY; SEP (257) → CDS/CDNSKEY
+# path = "peers/Kexample.com.+013+34567.key"
+# provider = "other"
+
 # Optional: signed-publish review gate (requires publish_mode=periodic).
 # [review]
 # mode = "script"
@@ -119,9 +130,15 @@ refresh = "7d"          # resign when less than 7d remains
 budget = 500            # RRSIG RRsets examined per tick
 resign_limit = 50       # max resigns per tick
 # publish_mode = "stream"   # default: each mutation NOTIFY/journals immediately
+# HIGHLY RECOMMENDED for production / distributor-fed zones (and for unixtime
+# serials): short periodic coalesce so secondaries see ≤ ~1 publish/sec.
 # publish_mode = "periodic"
-# publish_interval = "15m"  # required when periodic; coalesce SOA/AXFR/NOTIFY
-#                           # (<15m warns: ZONEMD stretches that zone's schedule)
+# publish_interval = "1s"   # required when periodic; coalesce SOA/AXFR/NOTIFY
+#                           # (longer e.g. 15m is fine; <15m warns if ZONEMD
+#                           #  stretches that zone's schedule)
+# serial_policy = "increment"  # default; or unixtime | yyyymmdd | keep
+# serial_policy = "unixtime"   # prefer with periodic + short publish_interval
+#                              # (stream + unixtime warns: bursts use last+1)
 # zonemd = "sha384"         # requires periodic; hashes under the zone lock at publish
 #                           # (other zones are not blocked; too-low interval only
 #                           #  stretches this zone's schedule)
@@ -209,6 +226,10 @@ expiration = "now+14d"
 refresh = "7d"
 budget = 500
 resign_limit = 50
+# multi_alg_policy = "multi-alg-rules"  # draft selective RRSIGs (multi-signer /
+#                                      # pre-publish); default "all" = RFC 4035
+# rrsig_algorithms = "13"               # optional explicit signing set
+# ds_algorithms = "13,18"               # optional DS/TA set for the draft rules
 [zones.listen]
 tsig = ["xfer.example."]
 tsig_required = true

@@ -48,7 +48,7 @@ pub fn assert_axfr_verifies(zone: &str, rrs: &[WireRr]) {
         2,
         VerifyPolicy {
             now,
-            publication: false,
+            algorithm_coverage: dwg_dnssec_signer::verify::AlgorithmCoverage::Any,
             trust_anchor: None,
             // Inline denial TTL follows SOA minimum in fixtures; keep permissive
             // so catalog/member edge cases don't flake on RFC 9077 warnings.
