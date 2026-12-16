@@ -125,7 +125,7 @@ PY
 
 # --- cargo package ---
 echo "==> cargo package --locked (dry list)"
-cargo package --locked --allow-dirty=false --list >/dev/null \
+cargo package --locked --list >/dev/null \
   || fail "cargo package --locked failed"
 
 # --- optional: CI green via gh ---
