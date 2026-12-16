@@ -64,7 +64,10 @@ pub fn parse_members(zone: &InlineZone) -> Result<Vec<CatalogMember>> {
         );
         let (member, n) = from_wire_name(&ptrs[0].rdata)
             .with_context(|| format!("catalog {apex}: PTR at {owner}"))?;
-        ensure!(n == ptrs[0].rdata.len(), "catalog {apex}: trailing PTR rdata at {owner}");
+        ensure!(
+            n == ptrs[0].rdata.len(),
+            "catalog {apex}: trailing PTR rdata at {owner}"
+        );
         let member = InlineZone::normalize_owner(&member);
         ensure!(
             seen_apex.insert(member.clone()),
@@ -127,9 +130,7 @@ pub fn decode_txt(rdata: &[u8]) -> Result<String> {
         let len = rdata[i] as usize;
         i += 1;
         ensure!(i + len <= rdata.len(), "truncated TXT rdata");
-        out.push_str(
-            std::str::from_utf8(&rdata[i..i + len]).context("TXT rdata is not UTF-8")?,
-        );
+        out.push_str(std::str::from_utf8(&rdata[i..i + len]).context("TXT rdata is not UTF-8")?);
         i += len;
     }
     Ok(out)
@@ -319,7 +320,10 @@ fn primaries_to_upstreams(primaries: &[PrimaryEndpoint]) -> Vec<UpstreamEndpoint
 fn notify_to_peers(targets: &[NotifyTarget], default_tsig: Option<&str>) -> Vec<NotifyPeerSpec> {
     let mut out = Vec::new();
     for t in targets {
-        let tsig = t.tsig.clone().or_else(|| default_tsig.map(|s| s.to_string()));
+        let tsig = t
+            .tsig
+            .clone()
+            .or_else(|| default_tsig.map(|s| s.to_string()));
         for addr in &t.addrs {
             let sock = SocketAddr::new(*addr, 53);
             out.push(NotifyPeerSpec {
@@ -357,7 +361,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("cat.zone");
@@ -396,7 +400,10 @@ catalog.example. 3600 IN NS invalid.
 version.catalog.example. 0 IN TXT \"1\"
 ",
         );
-        assert!(parse_members(&zone).unwrap_err().to_string().contains("version"));
+        assert!(parse_members(&zone)
+            .unwrap_err()
+            .to_string()
+            .contains("version"));
     }
 
     #[test]

@@ -347,8 +347,7 @@ impl LiveStateStore {
             let Some(bytes) = existing else {
                 return Ok(false);
             };
-            let mut rec: ApiKeyRecord =
-                serde_json::from_slice(&bytes).context("decode api key")?;
+            let mut rec: ApiKeyRecord = serde_json::from_slice(&bytes).context("decode api key")?;
             if rec.revoked_at.is_none() {
                 rec.revoked_at = Some(now);
                 let bytes = serde_json::to_vec(&rec)?;
@@ -738,10 +737,7 @@ mod tests {
             zsk_since_ksk: 1,
         };
         store.save_schedule(apex, &sched).unwrap();
-        assert_eq!(
-            store.load_schedule(apex).unwrap().unwrap().zsk_since_ksk,
-            1
-        );
+        assert_eq!(store.load_schedule(apex).unwrap().unwrap().zsk_since_ksk, 1);
 
         let live = store.for_zone(apex);
         live.save_roll(&sample_roll()).unwrap();
@@ -765,8 +761,7 @@ mod tests {
             let db = Database::create(&path).unwrap();
             let txn = db.begin_write().unwrap();
             {
-                const T_KEYS: TableDefinition<'_, &str, &[u8]> =
-                    TableDefinition::new("api_keys");
+                const T_KEYS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("api_keys");
                 const T_HASH: TableDefinition<'_, &str, &str> =
                     TableDefinition::new("api_key_hash");
                 let mut keys = txn.open_table(T_KEYS).unwrap();
@@ -794,12 +789,22 @@ mod tests {
             txn.commit().unwrap();
         }
         let store = LiveStateStore::open(&dir.path().join("state")).unwrap();
-        assert_eq!(store.migrate_api_keys_from_control_dir(&legacy_dir).unwrap(), 1);
+        assert_eq!(
+            store
+                .migrate_api_keys_from_control_dir(&legacy_dir)
+                .unwrap(),
+            1
+        );
         assert_eq!(
             store.get_api_key_by_hash("legacyhash").unwrap().unwrap().id,
             "legacy"
         );
         // Second migrate is a no-op once keys exist.
-        assert_eq!(store.migrate_api_keys_from_control_dir(&legacy_dir).unwrap(), 0);
+        assert_eq!(
+            store
+                .migrate_api_keys_from_control_dir(&legacy_dir)
+                .unwrap(),
+            0
+        );
     }
 }

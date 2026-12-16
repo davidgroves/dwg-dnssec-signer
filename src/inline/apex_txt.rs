@@ -140,9 +140,9 @@ pub fn inject_into_owner_data(
     if rules.is_empty() {
         return Ok(());
     }
-    entry.records.retain(|r| {
-        !(r.rtype == types::T_TXT && any_rule_owns(rules, &r.rdata))
-    });
+    entry
+        .records
+        .retain(|r| !(r.rtype == types::T_TXT && any_rule_owns(rules, &r.rdata)));
     let soa_ttl = soa_ttl(entry).unwrap_or(3600);
     for (ttl, rdata) in render_owned_txt(rules, serial, soa_ttl)? {
         entry.upsert_rr(types::T_TXT, ttl, rdata);
@@ -150,11 +150,7 @@ pub fn inject_into_owner_data(
     Ok(())
 }
 
-fn resign_apex_txt(
-    zone: &mut InlineZone,
-    diff: &mut SignedDiff,
-    apex_key: &SortKey,
-) -> Result<()> {
+fn resign_apex_txt(zone: &mut InlineZone, diff: &mut SignedDiff, apex_key: &SortKey) -> Result<()> {
     let data = zone
         .store
         .get_data(apex_key)?
@@ -259,7 +255,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 14 * 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();
@@ -269,12 +265,10 @@ mod tests {
     #[test]
     fn sync_injects_signed_txt() {
         let (_dir, mut zone) = zone_with_example();
-        let rules = vec![ApexTxtRule::new(
-            "^#Unsigned_Serial:",
-            "#Unsigned_Serial: {serial}",
-            None,
-        )
-        .unwrap()];
+        let rules =
+            vec![
+                ApexTxtRule::new("^#Unsigned_Serial:", "#Unsigned_Serial: {serial}", None).unwrap(),
+            ];
         let mut diff = SignedDiff {
             from_serial: 1,
             to_serial: 1,
@@ -283,7 +277,11 @@ mod tests {
         sync_apex_txt(&mut zone, &mut diff, &rules, 7).unwrap();
         sign_queue::flush_signatures(&mut zone, &mut diff).unwrap();
 
-        let apex = zone.store.get_data(&zone.apex_key().unwrap()).unwrap().unwrap();
+        let apex = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
         let texts: Vec<_> = apex
             .rrset(types::T_TXT)
             .iter()
@@ -305,7 +303,11 @@ mod tests {
         let mut diff3 = SignedDiff::default();
         sync_apex_txt(&mut zone, &mut diff3, &rules, 9).unwrap();
         sign_queue::flush_signatures(&mut zone, &mut diff3).unwrap();
-        let apex = zone.store.get_data(&zone.apex_key().unwrap()).unwrap().unwrap();
+        let apex = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
         let texts: Vec<_> = apex
             .rrset(types::T_TXT)
             .iter()
@@ -318,12 +320,10 @@ mod tests {
     #[test]
     fn replacing_clears_old_owned_when_rules_removed() {
         let (_dir, mut zone) = zone_with_example();
-        let rules = vec![ApexTxtRule::new(
-            "^#Unsigned_Serial:",
-            "#Unsigned_Serial: {serial}",
-            None,
-        )
-        .unwrap()];
+        let rules =
+            vec![
+                ApexTxtRule::new("^#Unsigned_Serial:", "#Unsigned_Serial: {serial}", None).unwrap(),
+            ];
         let mut diff = SignedDiff::default();
         sync_apex_txt(&mut zone, &mut diff, &rules, 3).unwrap();
         sign_queue::flush_signatures(&mut zone, &mut diff).unwrap();
@@ -333,7 +333,11 @@ mod tests {
             sync_apex_txt_replacing(&mut zone, &mut diff2, &rules, &[], 3, "test").unwrap();
         assert!(changed);
         sign_queue::flush_signatures(&mut zone, &mut diff2).unwrap();
-        let apex = zone.store.get_data(&zone.apex_key().unwrap()).unwrap().unwrap();
+        let apex = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
         assert!(apex.rrset(types::T_TXT).is_empty());
     }
 
@@ -342,12 +346,10 @@ mod tests {
         use crate::inline::diff::SignedDiff as SD;
         use crate::inline::nsec_incr::resign_owner_data;
         let (_dir, mut zone) = zone_with_example();
-        let rules = vec![ApexTxtRule::new(
-            "^#Unsigned_Serial:",
-            "#Unsigned_Serial: {serial}",
-            None,
-        )
-        .unwrap()];
+        let rules =
+            vec![
+                ApexTxtRule::new("^#Unsigned_Serial:", "#Unsigned_Serial: {serial}", None).unwrap(),
+            ];
         let mut diff = SD::default();
         sync_apex_txt(&mut zone, &mut diff, &rules, 11).unwrap();
         sign_queue::flush_signatures(&mut zone, &mut diff).unwrap();
@@ -356,7 +358,11 @@ mod tests {
         let mut d2 = SD::default();
         resign_owner_data(&mut zone, &mut d2, "example.com.").unwrap();
         sign_queue::flush_signatures(&mut zone, &mut d2).unwrap();
-        let apex = zone.store.get_data(&zone.apex_key().unwrap()).unwrap().unwrap();
+        let apex = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
         let texts: Vec<_> = apex
             .rrset(types::T_TXT)
             .iter()

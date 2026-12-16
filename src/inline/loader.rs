@@ -1,25 +1,25 @@
 //! Bootstrap [`ServeState`] from CLI args or resolved TOML config.
 
 use crate::crypto::keyfile::load_keys_from_dir;
+use crate::inline::bootstrap::{ensure_nsec3param, remove_nsec3param};
 use crate::inline::catalog::{
     member_to_resolved_zone_with_props, parse_members, parse_xfr_bundle, resolve_member_props,
     select_template, CatalogMember, CatalogXfrBundle, XfrProperties,
 };
 use crate::inline::config::{PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedZone};
 use crate::inline::ingress;
+use crate::inline::live_state_store::LiveStateStore;
 use crate::inline::observe::{emit_lifecycle, metrics, WideEvent, EVENT_CATALOG_SYNC};
 use crate::inline::publish::{
     ensure_durable_seed, published_serial, PendingPublish, PublishPolicy, PublishedView,
 };
 use crate::inline::resign::ResignPolicy;
-use crate::inline::live_state_store::LiveStateStore;
 use crate::inline::serve::{
     lock_zone, CatalogRuntime, MemberInfo, RuntimeNotifyPeer, RuntimeUpstream, ServeState,
     ZoneRole, ZoneRuntime,
 };
 use crate::inline::state::{DenialMode, InlineZone};
 use crate::inline::tsig::TsigKey;
-use crate::inline::bootstrap::{ensure_nsec3param, remove_nsec3param};
 use crate::inline::verify_chain::verify_denial_chain;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
@@ -480,7 +480,6 @@ fn open_live_store(cfg: &ResolvedConfig) -> Result<Option<Arc<LiveStateStore>>> 
     Ok(Some(store))
 }
 
-
 /// True when the durable store's denial chain does not match `zone.cfg.denial`
 /// (e.g. catalog member flipped from NSEC3 template to NSEC without wipe).
 fn denial_needs_rebuild(zone: &InlineZone) -> Result<bool> {
@@ -525,8 +524,9 @@ fn rebuild_denial_for_config(zone: &mut InlineZone) -> Result<()> {
             DenialMode::Nsec => {
                 zone.store.clear_nsec3s()?;
                 remove_nsec3param(zone)?;
-                zone.store
-                    .retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC3 && *t != types::T_NSEC3PARAM)?;
+                zone.store.retain_rrsigs(&mut |(_, t)| {
+                    *t != types::T_NSEC3 && *t != types::T_NSEC3PARAM
+                })?;
                 let _ = nsec_incr::nsec_rebuild_all(zone)?;
             }
             DenialMode::Nsec3 => {
@@ -589,15 +589,14 @@ pub fn load_zone_runtime(
                 .with_context(|| format!("reading offline_ksk.skr_path {}", path.display()))?;
             crate::crypto::offline_ksk::parse_skr(&txt)?
         } else {
-            let store = crate::crypto::offline_ksk::load_skr_store(&z.key_dir)?.with_context(
-                || {
+            let store =
+                crate::crypto::offline_ksk::load_skr_store(&z.key_dir)?.with_context(|| {
                     format!(
                         "zone {}: offline_ksk.enabled but no {} (run ksk import)",
                         z.name,
                         crate::crypto::offline_ksk::SKR_STORE_FILE
                     )
-                },
-            )?;
+                })?;
             store.skr()?
         };
         let pinned: Vec<_> = dns_keys
@@ -836,8 +835,7 @@ pub fn load_zone_runtime(
         }
     }
 
-    let (meta_blocked, meta_frozen) =
-        zone.store.load_publish_gates().unwrap_or((false, false));
+    let (meta_blocked, meta_frozen) = zone.store.load_publish_gates().unwrap_or((false, false));
     let (blocked, frozen) = if let Some(store) = &live_store {
         let _ = store.migrate_zone_from_sidecars(&z.name, &z.key_dir, true);
         // Cap roll history to the zone's configured retention (default 10).
@@ -928,10 +926,7 @@ fn bootstrap_from_upstreams(
     keys: &crate::inline::tsig::TsigKeyStore,
     now: i64,
 ) -> Result<()> {
-    let default_tsig = z
-        .listen_tsig_names
-        .first()
-        .and_then(|n| keys.get(n));
+    let default_tsig = z.listen_tsig_names.first().and_then(|n| keys.get(n));
     let mut last_err = None;
     for u in &z.upstreams {
         let tsig = match &u.tsig {

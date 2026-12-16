@@ -7,9 +7,7 @@ use crate::denial::nsec::NsecRecord;
 use crate::denial::nsec3::{Nsec3ChainBuilder, Nsec3Params};
 use crate::mem::{format_bytes, parse_memory_limit, MemoryBudget};
 use crate::name::encode_sort_key;
-use crate::output::merkle3::{
-    hash_owner_batch_parallel, Merkle3ColdBuilder, OwnerGroupOwned,
-};
+use crate::output::merkle3::{hash_owner_batch_parallel, Merkle3ColdBuilder, OwnerGroupOwned};
 use crate::output::{write_presentation_rr, OutputWriter, ZonemdHasher};
 use crate::progress::{Progress, ProgressMode};
 use crate::rr::types::{self, RrType};
@@ -307,13 +305,13 @@ impl SignConfig {
                 ds_algorithms: None,
             };
             if let Some(s) = &args.rrsig_algorithms {
-                opts.rrsig_algorithms = Some(parse_algorithm_list(s).context("--rrsig-algorithms")?);
+                opts.rrsig_algorithms =
+                    Some(parse_algorithm_list(s).context("--rrsig-algorithms")?);
             }
             if let Some(s) = &args.ds_algorithms {
                 opts.ds_algorithms = Some(parse_algorithm_list(s).context("--ds-algorithms")?);
             }
-            if opts.rrsig_algorithms.is_some()
-                && opts.coverage == crate::crypto::SignCoverage::All
+            if opts.rrsig_algorithms.is_some() && opts.coverage == crate::crypto::SignCoverage::All
             {
                 // Explicit subset only makes sense under selective policy; the
                 // resolver still accepts `all` when the list equals published.
@@ -681,15 +679,17 @@ impl SignPipeline {
             b.rrsigs
                 .iter()
                 .filter(|s| {
-                    s.rdata.len() >= 2
-                        && u16::from_be_bytes([s.rdata[0], s.rdata[1]]) == covered
+                    s.rdata.len() >= 2 && u16::from_be_bytes([s.rdata[0], s.rdata[1]]) == covered
                 })
                 .cloned()
                 .collect(),
         )
     }
 
-    fn take_pending_backend_version_before(&self, next: &crate::name::SortKey) -> Option<OwnerBlock> {
+    fn take_pending_backend_version_before(
+        &self,
+        next: &crate::name::SortKey,
+    ) -> Option<OwnerBlock> {
         let mut g = self.pending_backend_version.lock().unwrap();
         match g.as_ref() {
             Some(b) if b.key <= *next => g.take(),
@@ -1021,15 +1021,9 @@ impl SignPipeline {
         // One open batch, two queued batches, and the batch being written.
         let _jobs = self.cfg.budget.reserve(window_bytes + 4 * batch_bytes)?;
         let mut body = if wire_only {
-            EmitWriter::spawn_spill(SpillWriter::create(
-                &body_spill_path,
-                self.cfg.direct_io,
-            )?)?
+            EmitWriter::spawn_spill(SpillWriter::create(&body_spill_path, self.cfg.direct_io)?)?
         } else {
-            EmitWriter::spawn(
-                OutputWriter::scratch(&body_path, self.cfg.direct_io)?,
-                None,
-            )?
+            EmitWriter::spawn(OutputWriter::scratch(&body_path, self.cfg.direct_io)?, None)?
         };
         let segment_bytes = (available / 5).min(768 << 20);
         let mut window = SignWindow::with_render(self.cfg.threads, window_bytes, !wire_only);
@@ -1092,7 +1086,10 @@ impl SignPipeline {
             for block in merged {
                 let block = block?;
                 if self.cfg.backend_version
-                    && crate::backend_version::is_backend_version_owner(&block.owner, &self.cfg.zone)
+                    && crate::backend_version::is_backend_version_owner(
+                        &block.owner,
+                        &self.cfg.zone,
+                    )
                 {
                     continue;
                 }
@@ -1699,7 +1696,10 @@ impl SignPipeline {
             for block in merged {
                 let block = block?;
                 if self.cfg.backend_version
-                    && crate::backend_version::is_backend_version_owner(&block.owner, &self.cfg.zone)
+                    && crate::backend_version::is_backend_version_owner(
+                        &block.owner,
+                        &self.cfg.zone,
+                    )
                 {
                     continue;
                 }
@@ -2096,11 +2096,8 @@ impl SignPipeline {
             if sign_types.contains(&rtype) {
                 let splice_offline = self.plan.dnskey_is_offline()
                     && block.owner == self.cfg.zone
-                    && matches!(
-                        rtype,
-                        types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY
-                    );
-                    if splice_offline {
+                    && matches!(rtype, types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY);
+                if splice_offline {
                     // RRSIGs come from the matched SKR bundle (set in inject_apex).
                     if let Some(sigs) = self.skr_rrsigs_for(rtype) {
                         for sig in sigs {
@@ -2890,9 +2887,7 @@ fn resolve_offline_cds(
     Ok((mode, cdnskey))
 }
 
-fn apex_rrset_from_block(
-    block: &OwnerBlock,
-) -> Result<crate::crypto::offline_ksk::ApexRrset> {
+fn apex_rrset_from_block(block: &OwnerBlock) -> Result<crate::crypto::offline_ksk::ApexRrset> {
     use crate::crypto::offline_ksk::{ApexRrset, SkrRr};
     let mut dnskeys = Vec::new();
     let mut cds = Vec::new();
@@ -2992,8 +2987,7 @@ fn inject_apex_dnssec(
         emit_cdnskey,
         dnskey_ttl,
         cds_ttl,
-    )?
-    {
+    )? {
         // Avoid dup DNSKEY if keep and already present
         if t == types::T_DNSKEY
             && block
@@ -3017,10 +3011,7 @@ fn inject_apex_dnssec(
             }
             block.push(types::T_DNSKEY, dnskey_ttl, rd);
         } else if peer.is_sep() {
-            if !matches!(
-                cds_mode,
-                crate::zone::scan::CdsMode::SepKeys { .. }
-            ) {
+            if !matches!(cds_mode, crate::zone::scan::CdsMode::SepKeys { .. }) {
                 continue;
             }
             if emit_cdnskey

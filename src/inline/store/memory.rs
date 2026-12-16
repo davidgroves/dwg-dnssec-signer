@@ -71,13 +71,14 @@ impl ZoneStore for MemoryStore {
     }
 
     fn iter_data(&self) -> Result<Vec<(SortKey, OwnerData)>> {
-        Ok(self.data.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        Ok(self
+            .data
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect())
     }
 
-    fn for_each_data(
-        &self,
-        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
-    ) -> Result<()> {
+    fn for_each_data(&self, f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>) -> Result<()> {
         for (k, v) in &self.data {
             if !f(k, v)? {
                 break;
@@ -186,10 +187,7 @@ impl ZoneStore for MemoryStore {
             .collect())
     }
 
-    fn for_each_nsec(
-        &self,
-        f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>,
-    ) -> Result<()> {
+    fn for_each_nsec(&self, f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>) -> Result<()> {
         for (k, v) in &self.nsecs {
             if !f(k, v)? {
                 break;
@@ -245,11 +243,7 @@ impl ZoneStore for MemoryStore {
     }
 
     fn iter_nsec3s(&self) -> Result<Vec<([u8; 20], Nsec3Node)>> {
-        Ok(self
-            .nsec3s
-            .iter()
-            .map(|(k, v)| (*k, v.clone()))
-            .collect())
+        Ok(self.nsec3s.iter().map(|(k, v)| (*k, v.clone())).collect())
     }
 
     fn for_each_nsec3(
@@ -265,11 +259,7 @@ impl ZoneStore for MemoryStore {
     }
 
     fn nsec3_predecessor(&self, hash: &[u8; 20]) -> Result<Option<[u8; 20]>> {
-        Ok(self
-            .nsec3s
-            .range(..*hash)
-            .next_back()
-            .map(|(h, _)| *h))
+        Ok(self.nsec3s.range(..*hash).next_back().map(|(h, _)| *h))
     }
 
     fn nsec3_last_hash(&self) -> Result<Option<[u8; 20]>> {

@@ -120,9 +120,9 @@ pub fn signer_from_pkcs8(
         Algorithm::Ed25519 => Arc::new(awslc::Ed25519Key::from_pkcs8(der, flags, public_key)?),
         Algorithm::Ed448 => Arc::new(ed448_mod::Ed448Key::from_pkcs8(der, flags, public_key)?),
         Algorithm::Mldsa44 => Arc::new(awslc::MlDsa44Key::from_pkcs8(der, flags, public_key)?),
-        Algorithm::Mtlmldsa44 => {
-            Arc::new(crate::crypto::mtl::MtlMlDsa44Key::from_pkcs8(der, flags, public_key)?)
-        }
+        Algorithm::Mtlmldsa44 => Arc::new(crate::crypto::mtl::MtlMlDsa44Key::from_pkcs8(
+            der, flags, public_key,
+        )?),
     })
 }
 
@@ -180,7 +180,8 @@ mod tests {
 
     #[test]
     fn encrypted_pem_rejected() {
-        let pem = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        let pem =
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
         let err = parse_pem_or_der(pem.as_bytes()).unwrap_err().to_string();
         assert!(err.contains("encrypted"), "{err}");
     }

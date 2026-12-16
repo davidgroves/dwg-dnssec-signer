@@ -33,7 +33,10 @@ impl KsrZsk {
 
     pub fn presentation(&self, owner: &str, ttl: u32) -> String {
         let b64 = base64::engine::general_purpose::STANDARD.encode(&self.public_key);
-        format!("{owner} {ttl} IN DNSKEY {} {} {} {b64}", self.flags, self.protocol, self.algorithm)
+        format!(
+            "{owner} {ttl} IN DNSKEY {} {} {} {b64}",
+            self.flags, self.protocol, self.algorithm
+        )
     }
 }
 
@@ -70,7 +73,12 @@ impl Ksr {
         writeln!(out, "; Slot-Secs: {}", self.policy.slot_secs)?;
         writeln!(out, "; Validity-Secs: {}", self.policy.validity_secs)?;
         if !self.policy.algorithms.is_empty() {
-            let algs: Vec<String> = self.policy.algorithms.iter().map(|a| a.to_string()).collect();
+            let algs: Vec<String> = self
+                .policy
+                .algorithms
+                .iter()
+                .map(|a| a.to_string())
+                .collect();
             writeln!(out, "; Algorithms: {}", algs.join(","))?;
         }
         writeln!(out)?;
@@ -80,7 +88,11 @@ impl Ksr {
             writeln!(out, "; Expiration: {}", b.expiration)?;
             for z in &b.zsks {
                 ensure!(z.flags & 0x0001 == 0, "KSR must not contain SEP keys");
-                writeln!(out, "{}", z.presentation(&self.zone, self.policy.dnskey_ttl))?;
+                writeln!(
+                    out,
+                    "{}",
+                    z.presentation(&self.zone, self.policy.dnskey_ttl)
+                )?;
                 if let Some(pop) = &z.pop {
                     let b64 = base64::engine::general_purpose::STANDARD.encode(pop);
                     writeln!(out, "; Pop-Tag-{}: {b64}", z.key_tag)?;
@@ -110,7 +122,9 @@ pub fn parse_ksr(txt: &str) -> Result<Ksr> {
     let mut cur: Option<KsrBundle> = None;
     let mut pops: Vec<(u16, Vec<u8>)> = Vec::new();
 
-    let flush = |cur: &mut Option<KsrBundle>, bundles: &mut Vec<KsrBundle>, pops: &mut Vec<(u16, Vec<u8>)>| {
+    let flush = |cur: &mut Option<KsrBundle>,
+                 bundles: &mut Vec<KsrBundle>,
+                 pops: &mut Vec<(u16, Vec<u8>)>| {
         if let Some(mut b) = cur.take() {
             for (tag, pop) in pops.drain(..) {
                 if let Some(z) = b.zsks.iter_mut().find(|z| z.key_tag == tag) {
@@ -167,9 +181,7 @@ pub fn parse_ksr(txt: &str) -> Result<Ksr> {
                 let b = cur.as_mut().context("Expiration before Bundle")?;
                 b.expiration = v.trim().parse().context("Expiration")?;
             } else if let Some(v) = rest.strip_prefix("Pop-Tag-") {
-                let (tag_s, b64) = v
-                    .split_once(':')
-                    .context("Pop-Tag needs Tag: base64")?;
+                let (tag_s, b64) = v.split_once(':').context("Pop-Tag needs Tag: base64")?;
                 let tag: u16 = tag_s.trim().parse().context("Pop-Tag key tag")?;
                 let pop = base64::engine::general_purpose::STANDARD
                     .decode(b64.trim())
@@ -202,9 +214,13 @@ pub fn parse_ksr(txt: &str) -> Result<Ksr> {
         let public_key = base64::engine::general_purpose::STANDARD
             .decode(b64)
             .context("DNSKEY base64")?;
-        ensure!(flags & 0x0001 == 0, "KSR must not contain SEP keys (flags {flags})");
+        ensure!(
+            flags & 0x0001 == 0,
+            "KSR must not contain SEP keys (flags {flags})"
+        );
         ensure!(protocol == 3, "DNSKEY protocol must be 3");
-        let key_tag = crate::crypto::keyfile::compute_key_tag(flags, protocol, algorithm, &public_key);
+        let key_tag =
+            crate::crypto::keyfile::compute_key_tag(flags, protocol, algorithm, &public_key);
         let b = cur.as_mut().context("DNSKEY before Bundle")?;
         b.zsks.push(KsrZsk {
             flags,
@@ -283,7 +299,10 @@ pub fn build_ksr(
             bail!("slot_secs overflow");
         }
     }
-    ensure!(!bundles.is_empty(), "no bundles generated for the requested window");
+    ensure!(
+        !bundles.is_empty(),
+        "no bundles generated for the requested window"
+    );
     Ok(Ksr {
         version: KSR_VERSION,
         zone,

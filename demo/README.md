@@ -152,6 +152,7 @@ after pulling so keys/DS for `algcycle.` exist.
 | `12-hsm-kmip.sh` | Cosmian **KMIP** CSK for `kmip` (certs + `kms` + keygen); `ctl rollover-start kmip. --method csk` |
 | `bench-00-genzone.sh` | Generate ~100k-owner `bench` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
+| `bench-04-alg-notify-rate.sh` | Per-alg paced UPDATE rate (X deltas/s × Y RR; live-lib; Track B `--run-perf-matrix`) |
 
 **Smoke / matrix:** after bootstrap and `docker compose up`, run
 `./scripts/smoke.sh` from `demo/` (or `./demo/scripts/smoke.sh` from the repo

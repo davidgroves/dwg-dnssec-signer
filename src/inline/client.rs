@@ -53,12 +53,8 @@ impl Write for DnsStream {
 
 fn connect_plain(addr: impl ToSocketAddrs) -> Result<TcpStream> {
     let stream = TcpStream::connect(addr).context("connect upstream")?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .ok();
-    stream
-        .set_write_timeout(Some(Duration::from_secs(30)))
-        .ok();
+    stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
     Ok(stream)
 }
 
@@ -138,11 +134,7 @@ fn read_answer(
 }
 
 /// Fetch current SOA serial from upstream over TCP (or XoT).
-pub fn query_soa_serial(
-    addr: &str,
-    zone: &str,
-    tsig: Option<&TsigKey>,
-) -> Result<(u32, WireRr)> {
+pub fn query_soa_serial(addr: &str, zone: &str, tsig: Option<&TsigKey>) -> Result<(u32, WireRr)> {
     query_soa_serial_opts(addr, zone, tsig, &ConnectOpts::default())
 }
 
@@ -265,13 +257,8 @@ pub fn ixfr_pull_opts(
         ttl: 3600,
         rdata: patch_soa_serial(current_soa_rdata, client_serial)?,
     };
-    let mut msg = crate::inline::dnsmsg::build_response(
-        3,
-        OPCODE_QUERY,
-        RCODE_NOERROR,
-        Some(&q),
-        &[],
-    )?;
+    let mut msg =
+        crate::inline::dnsmsg::build_response(3, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[])?;
     msg[2] &= !0x80;
     // Insert authority SOA: bump nscount and append RR
     msg[8..10].copy_from_slice(&1u16.to_be_bytes());
@@ -348,7 +335,7 @@ pub fn ixfr_pull_opts(
             return Ok(IxfrResult::Axfr(all));
         }
         i += 1; // old SOA
-        // deletes until next SOA
+                // deletes until next SOA
         while i < all.len() && all[i].rtype != types::T_SOA {
             if !types::is_dnssec_meta(all[i].rtype) {
                 deltas.push(UnsignedDelta::delete_rr(

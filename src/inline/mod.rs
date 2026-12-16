@@ -4,10 +4,12 @@
 //! computed only at periodic publish (`signing.zonemd` + `publish_mode=periodic`).
 
 pub mod acl;
+pub mod acme;
 pub mod apex_txt;
-pub mod backend_version;
 pub mod apply;
 pub mod axfr_snap;
+pub mod backend_version;
+pub mod backup;
 pub mod bootstrap;
 pub mod candidate;
 pub mod catalog;
@@ -17,43 +19,41 @@ pub mod config;
 pub mod control;
 pub mod csync;
 pub mod diff;
+pub mod dnskey_evidence;
 pub mod dnsmsg;
 pub mod dsync;
 pub mod egress;
 pub mod ingress;
 pub mod journal;
 pub mod keys;
-pub mod backup;
 pub mod live_state_store;
 pub mod loader;
-pub mod rollover_api;
 pub mod notify;
+pub mod nsec3_incr;
+pub mod nsec_incr;
+pub mod observe;
 pub mod parent_agent;
 pub mod parent_ds;
-pub mod dnskey_evidence;
-pub mod nsec_incr;
-pub mod nsec3_incr;
-pub mod observe;
 pub mod publish;
+pub mod quic;
 pub mod reload;
-pub mod review_serve;
 pub mod resign;
+pub mod review_serve;
+pub mod rollover_api;
 pub mod serve;
 pub mod sign_queue;
 pub mod state;
 pub mod store;
-pub mod tsig;
 pub mod tls;
-pub mod quic;
-pub mod acme;
+pub mod tsig;
 pub mod verify_chain;
 pub mod view;
 pub mod zonemd;
 
 #[cfg(test)]
-mod oracle_tests;
-#[cfg(test)]
 mod mtl_tests;
+#[cfg(test)]
+mod oracle_tests;
 
 pub use apply::{apply_rr_delta, ApplyOpts, UnsignedDelta};
 pub use bootstrap::bootstrap_from_zonefile;

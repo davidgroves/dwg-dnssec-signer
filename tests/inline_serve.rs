@@ -20,7 +20,13 @@ fn serve_memory_soa_axfr_update_ixfr() {
     let rrs = assert_zone_valid(addr, "example.com.", None);
     assert_nsec_denial(&rrs);
 
-    update_add_a(addr, "example.com.", "new.example.com.", [198, 51, 100, 50], None);
+    update_add_a(
+        addr,
+        "example.com.",
+        "new.example.com.",
+        [198, 51, 100, 50],
+        None,
+    );
     let (_, serial2) = query_soa(addr, "example.com.", None);
     assert_eq!(serial2, 2);
     assert_zone_valid(addr, "example.com.", None);
@@ -185,7 +191,10 @@ fn serve_redb_kill9_restart_is_consistent() {
     assert_eq!(query_soa(&second.addr, "example.com.", None).1, acked);
     let rrs = assert_zone_valid(&second.addr, "example.com.", None);
     let owners: Vec<&str> = rrs.iter().map(|r| r.owner.as_str()).collect();
-    assert!(!owners.contains(&"k0.example.com."), "deleted owner resurrected");
+    assert!(
+        !owners.contains(&"k0.example.com."),
+        "deleted owner resurrected"
+    );
     for i in 1..5 {
         let o = format!("k{i}.example.com.");
         assert!(owners.contains(&o.as_str()), "lost acknowledged owner {o}");

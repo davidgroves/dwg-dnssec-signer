@@ -76,7 +76,8 @@ fn metrics_scrape_exposes_bench_families() {
         "inline_zones",
     ] {
         assert!(
-            text.lines().any(|l| !l.starts_with('#') && l.starts_with(family)),
+            text.lines()
+                .any(|l| !l.starts_with('#') && l.starts_with(family)),
             "missing metric family {family}\n{text}"
         );
     }
@@ -89,12 +90,13 @@ fn metrics_scrape_exposes_bench_families() {
     );
     let updates = text
         .lines()
-        .filter(|l| {
-            l.starts_with("inline_dns_requests_total{") && l.contains("opcode=\"UPDATE\"")
-        })
+        .filter(|l| l.starts_with("inline_dns_requests_total{") && l.contains("opcode=\"UPDATE\""))
         .filter_map(|l| l.rsplit_once(' ').and_then(|(_, v)| v.parse::<f64>().ok()))
         .sum::<f64>();
-    assert!(updates >= 1.0, "expected >=1 UPDATE counted, got {updates}\n{text}");
+    assert!(
+        updates >= 1.0,
+        "expected >=1 UPDATE counted, got {updates}\n{text}"
+    );
 
     // SOA serial gauge tracks the zone (zone label as the benches scrape it).
     let serial_gauge = sample(&text, "inline_soa_serial{").expect("soa serial gauge");
@@ -111,9 +113,7 @@ fn metrics_scrape_exposes_bench_families() {
     let text2 = scrape(&maddr);
     let updates2 = text2
         .lines()
-        .filter(|l| {
-            l.starts_with("inline_dns_requests_total{") && l.contains("opcode=\"UPDATE\"")
-        })
+        .filter(|l| l.starts_with("inline_dns_requests_total{") && l.contains("opcode=\"UPDATE\""))
         .filter_map(|l| l.rsplit_once(' ').and_then(|(_, v)| v.parse::<f64>().ok()))
         .sum::<f64>();
     assert!(updates2 > updates, "{updates} -> {updates2}");

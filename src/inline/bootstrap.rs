@@ -53,9 +53,7 @@ pub fn bootstrap_from_zonefile_full(
         .with_context(|| format!("parsing {}", path.display()))?;
 
     for rec in records {
-        if rec.strip
-            || types::is_dnssec_meta(rec.rtype)
-            || rec.rtype == crate::rr::types::T_ZONEMD
+        if rec.strip || types::is_dnssec_meta(rec.rtype) || rec.rtype == crate::rr::types::T_ZONEMD
         {
             continue;
         }

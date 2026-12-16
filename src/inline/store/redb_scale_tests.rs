@@ -45,7 +45,10 @@ leaf.example.com. 3600 IN A 192.0.2.99
 ",
     );
     for i in 0..n_extra {
-        body.push_str(&format!("a{i}.example.com. 3600 IN A 198.51.100.{}\n", i % 250 + 1));
+        body.push_str(&format!(
+            "a{i}.example.com. 3600 IN A 198.51.100.{}\n",
+            i % 250 + 1
+        ));
     }
     fs::write(&zpath, body).unwrap();
 

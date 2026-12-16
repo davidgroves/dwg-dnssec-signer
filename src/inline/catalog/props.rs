@@ -230,9 +230,7 @@ fn parse_primaries(
         let tsig = match txts.len() {
             0 => None,
             1 => Some(normalize_key_name(&decode_txt(&txts[0].rdata)?)),
-            n => bail!(
-                "catalog {apex}: primaries at {owner} has {n} TXT records (broken)"
-            ),
+            n => bail!("catalog {apex}: primaries at {owner} has {n} TXT records (broken)"),
         };
         // Ignore unknown RR types (SHOULD); TLSA on labeled primary marks unusable.
         let has_tlsa = if label.is_empty() {
@@ -258,11 +256,7 @@ fn parse_primaries(
     }
 }
 
-fn parse_notify(
-    zone: &InlineZone,
-    apex: &str,
-    locus: &str,
-) -> Result<Option<Vec<NotifyTarget>>> {
+fn parse_notify(zone: &InlineZone, apex: &str, locus: &str) -> Result<Option<Vec<NotifyTarget>>> {
     let base = property_base(PROP_NOTIFY, locus, apex);
     let nodes = collect_property_nodes(zone, apex, &base)?;
     if nodes.is_empty() {
@@ -447,8 +441,8 @@ fn chase_name(zone: &InlineZone, apex: &str, name: &str) -> Result<Option<String
             return Ok(Some(cur));
         }
         // Follow first CNAME target.
-        let (target, n) = from_wire_name(&cnames[0].rdata)
-            .with_context(|| format!("CNAME at {cur}"))?;
+        let (target, n) =
+            from_wire_name(&cnames[0].rdata).with_context(|| format!("CNAME at {cur}"))?;
         ensure!(n == cnames[0].rdata.len(), "trailing CNAME rdata at {cur}");
         cur = InlineZone::normalize_owner(&target);
     }
@@ -472,9 +466,12 @@ fn apply_dname(zone: &InlineZone, apex: &str, name: &str) -> Result<Option<Strin
         if dnames.is_empty() {
             continue;
         }
-        let (target, n) = from_wire_name(&dnames[0].rdata)
-            .with_context(|| format!("DNAME at {ancestor}"))?;
-        ensure!(n == dnames[0].rdata.len(), "trailing DNAME rdata at {ancestor}");
+        let (target, n) =
+            from_wire_name(&dnames[0].rdata).with_context(|| format!("DNAME at {ancestor}"))?;
+        ensure!(
+            n == dnames[0].rdata.len(),
+            "trailing DNAME rdata at {ancestor}"
+        );
         let target = InlineZone::normalize_owner(&target);
         if !name_in_zone(&target, apex) {
             return Ok(None);
@@ -558,7 +555,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("cat.zone");
@@ -657,10 +654,7 @@ allow-transfer.a1.zones.catalog.example. 0 IN TXT \"xfer.key.\"
         let props = resolve_member_props(&bundle, &members[0]);
         let acl = props.allow_transfer.as_ref().unwrap();
         let ent = &acl.entries[0];
-        assert!(ent
-            .tls_names
-            .iter()
-            .any(|n| n == "ns2.example.net."));
+        assert!(ent.tls_names.iter().any(|n| n == "ns2.example.net."));
         assert!(ent.tsig_names.iter().any(|n| n == "xfer.key."));
         let names = vec!["ns2.example.net.".to_string()];
         assert!(acl.allows(

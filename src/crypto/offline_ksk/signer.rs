@@ -14,7 +14,12 @@ pub struct OfflineSigner {
 }
 
 impl OfflineSigner {
-    pub fn new(algorithm: Algorithm, flags: u16, key_tag: u16, public_key: Vec<u8>) -> Result<Self> {
+    pub fn new(
+        algorithm: Algorithm,
+        flags: u16,
+        key_tag: u16,
+        public_key: Vec<u8>,
+    ) -> Result<Self> {
         if flags & 0x0001 == 0 {
             bail!("Engine: offline is only valid for SEP keys (KSK); ZSKs must sign on-host");
         }

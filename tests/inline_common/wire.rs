@@ -103,7 +103,13 @@ pub fn update_add_a(addr: &str, zone: &str, owner: &str, ip: [u8; 4], tsig: Opti
     );
 }
 
-pub fn update_delete_rrset(addr: &str, zone: &str, owner: &str, rtype: u16, tsig: Option<&TsigKey>) {
+pub fn update_delete_rrset(
+    addr: &str,
+    zone: &str,
+    owner: &str,
+    rtype: u16,
+    tsig: Option<&TsigKey>,
+) {
     let mut del = Vec::new();
     del.extend_from_slice(&5u16.to_be_bytes());
     let flags = (u16::from(OPCODE_UPDATE) & 0x0f) << 11;
@@ -133,8 +139,7 @@ pub fn build_notify(zone: &str, soa: Option<&WireRr>, tsig: Option<&TsigKey>) ->
         qclass: CLASS_IN,
     };
     let answers: Vec<WireRr> = soa.cloned().into_iter().collect();
-    let mut msg =
-        build_response(0x4e4f, OPCODE_NOTIFY, RCODE_NOERROR, Some(&q), &answers).unwrap();
+    let mut msg = build_response(0x4e4f, OPCODE_NOTIFY, RCODE_NOERROR, Some(&q), &answers).unwrap();
     msg[2] &= !0x80;
     msg[2] |= 0x04; // AA
     maybe_sign(msg, tsig).0
@@ -241,16 +246,13 @@ impl NotifySink {
                 if p.opcode == OPCODE_NOTIFY {
                     if tsig.is_some() {
                         assert!(
-                            p.additional.iter().any(|r| r.rtype == tsig::T_TSIG)
-                                || body.len() > 12,
+                            p.additional.iter().any(|r| r.rtype == tsig::T_TSIG) || body.len() > 12,
                             "expected TSIG on NOTIFY"
                         );
                         // Soft check: additional has TSIG type 250
                         let has = parse_message(raw)
                             .map(|m| {
-                                m.additional
-                                    .iter()
-                                    .any(|r| r.rtype == tsig::T_TSIG)
+                                m.additional.iter().any(|r| r.rtype == tsig::T_TSIG)
                                     || m.answers.iter().any(|r| r.rtype == tsig::T_TSIG)
                             })
                             .unwrap_or(false);

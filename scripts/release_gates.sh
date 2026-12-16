@@ -5,7 +5,8 @@
 # 2. Container system tests (./act-wrapper) — small-zone BIND/ldns + XFR E2E
 # 3. Synthetic RSS stress
 # 4. `.com` peak-RSS gate against zones/com.unsigned (or ZONE_FILE / comzone/com.txt)
-# 5. Optional IXFR E2E (RUN_IXFR=1) — requires demo compose already up with
+# 5. Optional perf matrix (RUN_PERF_MATRIX=1): offline 1M alg×denial + daemon paced rate
+# 6. Optional IXFR E2E (RUN_IXFR=1) — requires demo compose already up with
 #    ixfrstress. loaded (see RELEASE.md / demo/scripts/ixfr-stress-*)
 #
 # Skip the cargo suite with SKIP_INTEGRATION=1 (offline-only re-runs).
@@ -27,9 +28,15 @@ STRESS_STATUS=unverified
 COM_STATUS=unverified
 IXFR_STATUS=skipped
 UI_E2E_STATUS=skipped
+OFFLINE_MATRIX_STATUS=skipped
+DAEMON_MATRIX_STATUS=skipped
 IXFR_RAN=false
 COM_ZONE=""
 OVERALL=false
+
+stage_now() {
+  date -u +%Y-%m-%dT%H:%M:%SZ
+}
 
 manifest() {
   [[ -n "$REPORT_DIR" ]] || return 0
@@ -245,6 +252,78 @@ else
   manifest --set-stage ixfr_e2e skipped
 fi
 
+# Optional offline + daemon perf matrix (tagged-release scorecard)
+if [[ "${RUN_PERF_MATRIX:-}" == "1" ]]; then
+  echo "==> offline alg×denial matrix (RUN_PERF_MATRIX=1)"
+  t0="$(stage_now)"
+  t0_epoch="$(date +%s)"
+  if [[ -n "$REPORT_DIR" ]]; then
+    set +e
+    REPORT_DIR="$REPORT_DIR" "$ROOT/scripts/bench_offline_matrix.sh" \
+      2>&1 | tee "$REPORT_DIR/offline_matrix.log"
+    om_rc=${PIPESTATUS[0]}
+    set -e
+  else
+    set +e
+    "$ROOT/scripts/bench_offline_matrix.sh"
+    om_rc=$?
+    set -e
+  fi
+  t1="$(stage_now)"
+  dur=$(( $(date +%s) - t0_epoch ))
+  if [[ "$om_rc" -eq 0 ]]; then
+    OFFLINE_MATRIX_STATUS=passed
+    manifest --set-stage offline_matrix passed \
+      --stage-detail "{\"started_at\": \"$t0\", \"ended_at\": \"$t1\", \"duration_s\": $dur}"
+  else
+    OFFLINE_MATRIX_STATUS=failed
+    manifest --set-stage offline_matrix failed \
+      --stage-detail "{\"started_at\": \"$t0\", \"ended_at\": \"$t1\", \"duration_s\": $dur}" || true
+    echo "FAIL: bench_offline_matrix.sh (exit=$om_rc)" >&2
+    exit "$om_rc"
+  fi
+
+  echo "==> daemon paced rate matrix (RUN_PERF_MATRIX=1; lab soft-skip OK)"
+  t0="$(stage_now)"
+  t0_epoch="$(date +%s)"
+  if [[ -n "$REPORT_DIR" ]]; then
+    set +e
+    REPORT_DIR="$REPORT_DIR" "$ROOT/scripts/bench_daemon_matrix.sh" \
+      2>&1 | tee "$REPORT_DIR/daemon_matrix.log"
+    dm_rc=${PIPESTATUS[0]}
+    set -e
+  else
+    set +e
+    "$ROOT/scripts/bench_daemon_matrix.sh"
+    dm_rc=$?
+    set -e
+  fi
+  t1="$(stage_now)"
+  dur=$(( $(date +%s) - t0_epoch ))
+  if [[ -n "$REPORT_DIR" && -f "$REPORT_DIR/daemon_matrix.json" ]]; then
+    if [[ "$dm_rc" -eq 0 ]]; then
+      DAEMON_MATRIX_STATUS=passed
+      manifest --set-stage daemon_matrix passed \
+        --stage-detail "{\"started_at\": \"$t0\", \"ended_at\": \"$t1\", \"duration_s\": $dur}"
+    else
+      DAEMON_MATRIX_STATUS=failed
+      manifest --set-stage daemon_matrix failed \
+        --stage-detail "{\"started_at\": \"$t0\", \"ended_at\": \"$t1\", \"duration_s\": $dur}" || true
+      echo "FAIL: bench_daemon_matrix.sh (exit=$dm_rc)" >&2
+      exit "$dm_rc"
+    fi
+  else
+    DAEMON_MATRIX_STATUS=skipped
+    manifest --set-stage daemon_matrix skipped \
+      --stage-detail "{\"started_at\": \"$t0\", \"ended_at\": \"$t1\", \"duration_s\": $dur, \"note\": \"lab down or soft-skip\"}"
+    echo "NOTE: daemon matrix skipped (no report; lab may be down)"
+  fi
+else
+  echo "==> skipping perf matrix (set RUN_PERF_MATRIX=1 for offline+daemon matrix) — stages=skipped"
+  manifest --set-stage offline_matrix skipped
+  manifest --set-stage daemon_matrix skipped
+fi
+
 # Optional Playwright UI E2E (lab must be up; see demo/scripts/ui-e2e.sh)
 UI_E2E_STATUS=skipped
 if [[ "${RUN_UI_E2E:-}" == "1" ]]; then
@@ -275,7 +354,9 @@ if [[ "$STRESS_STATUS" == "passed" && "$COM_STATUS" == "passed" \
   && ( "$INTEGRATION_STATUS" == "passed" || "$INTEGRATION_STATUS" == "skipped" ) \
   && ( "$SYSTEM_TESTS_STATUS" == "passed" || "$SYSTEM_TESTS_STATUS" == "skipped" ) \
   && "$IXFR_STATUS" != "failed" \
-  && "$UI_E2E_STATUS" != "failed" ]]; then
+  && "$UI_E2E_STATUS" != "failed" \
+  && "$OFFLINE_MATRIX_STATUS" != "failed" \
+  && "$DAEMON_MATRIX_STATUS" != "failed" ]]; then
   OVERALL=true
 else
   OVERALL=false

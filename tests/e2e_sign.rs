@@ -824,14 +824,7 @@ fn review_signed_reject_leaves_output_untouched() {
     let out = dir.path().join("example.com.signed");
     fs::write(&out, "pre-existing\n").unwrap();
 
-    generate_key(
-        "example.com.",
-        Algorithm::Ecdsap256sha256,
-        true,
-        0,
-        &keys,
-    )
-    .unwrap();
+    generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, &keys).unwrap();
 
     let reject = dir.path().join("reject.sh");
     fs::write(&reject, "#!/bin/sh\nexit 1\n").unwrap();
@@ -880,14 +873,7 @@ fn review_signed_approve_publishes() {
     write_zone(&zone);
     let out = dir.path().join("example.com.signed");
 
-    generate_key(
-        "example.com.",
-        Algorithm::Ecdsap256sha256,
-        true,
-        0,
-        &keys,
-    )
-    .unwrap();
+    generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, &keys).unwrap();
 
     let ok = dir.path().join("ok.sh");
     fs::write(

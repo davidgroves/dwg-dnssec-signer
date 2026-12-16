@@ -2,9 +2,7 @@
 
 use super::ds::DsSpec;
 use super::wire::tcp_exchange;
-use crate::inline::dnsmsg::{
-    parse_message, CLASS_IN, OPCODE_UPDATE, QTYPE_SOA, RCODE_NOERROR,
-};
+use crate::inline::dnsmsg::{parse_message, CLASS_IN, OPCODE_UPDATE, QTYPE_SOA, RCODE_NOERROR};
 use crate::inline::tsig::{self, TsigKey};
 use crate::name::wire::to_wire_name;
 use crate::rr::types::T_DS;

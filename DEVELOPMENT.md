@@ -174,9 +174,11 @@ tag). Do not tag a release that lacks the new baseline in git. Do not invent
 metrics. Never commit `tmp/release-reports/` (gitignored evidence only).
 
 ```bash
-# 1) Track B report (gates + scorecard). Must PASS. Keep the stamp dir.
-./scripts/release_performance_report.sh --run-gates --include-inline --baseline previous
-# → tmp/release-reports/<stamp>/{summary.md,manifest.json,perf-baseline.json,…}
+# 1) Track B report (gates + perf matrix + scorecard). Must PASS. Keep the stamp dir.
+#    Wall-clock ~1.5–2.5 h on a capable host (see RELEASE.md).
+./scripts/release_performance_report.sh --run-gates --run-perf-matrix --include-inline --baseline previous
+# → tmp/release-reports/<stamp>/{summary.md,manifest.json,perf-baseline.json,
+#    offline_matrix.json,daemon_matrix.json,…}
 
 # 2) Install baseline into the tree BEFORE tag / publish
 ./scripts/install_release_baseline.sh vX.Y.Z tmp/release-reports/<stamp>/perf-baseline.json
@@ -196,10 +198,17 @@ REPORT_DIR=tmp/release-reports/<stamp> ./scripts/release_check.sh vX.Y.Z
 ```
 
 `--baseline previous` compares against the highest-semver file already under
-[`release-baselines/`](release-baselines/). The first release that adds a
-baseline seeds history; every later release must add its own. Attaching the
-zip in step 5 is for the GitHub Release asset — it does **not** replace
+[`release-baselines/`](release-baselines/). Schema **2** baselines also store
+the offline alg×denial matrix and daemon paced-rate rows; regression fails only
+on `.com`, stress, and headline matrix cells (alg 13). The first release that
+adds a baseline seeds history; every later release must add its own. Attaching
+the zip in step 5 is for the GitHub Release asset — it does **not** replace
 committing the baseline in step 3.
+
+**Perf matrix knobs (smoke):** `MATRIX_OWNERS=10000`,
+`DAEMON_MATRIX_ALGS="13 15"`, `DAEMON_MATRIX_OWNERS=5000`,
+`DAEMON_MATRIX_PROFILES=release`. Daemon release profile: **X=10 deltas/s**,
+**Y=32 RR/delta**, 60 s (burst `50×1×30s`, bulk `2×256×60s` are report-only).
 
 ### Normal: inline ~100k (demo stack)
 
@@ -224,6 +233,8 @@ cd ..
 ./demo/scripts/bench-01-signing-speed.sh    # force AXFR + DDNS latency
 ./demo/scripts/bench-02-update-handling.sh  # DDNS batches + primary XFR bursts
 ./demo/scripts/bench-03-rapid-correctness.sh  # overlap + dnssec-verify
+# Optional per-alg paced rate (live-lib; also via --run-perf-matrix):
+# DAEMON_MATRIX_ALGS="13 15" DAEMON_MATRIX_OWNERS=5000 ./demo/scripts/bench-04-alg-notify-rate.sh
 
 # Optional soft latency warnings (informational; verify failures still fail):
 # BENCH_SOFT_UPDATE_P99_MS=500 BENCH_SOFT_XFR_MS=60000 ./demo/scripts/bench-01-signing-speed.sh
@@ -246,7 +257,7 @@ RELEASE_INTEGRATION_DEBUG=1 ./scripts/release_integration.sh
 python3 -B scripts/stress_rss.py
 python3 -B scripts/stress_rss.py --quick   # not the 6M gate; see Native ARM above
 ./scripts/bench_com.sh
-./scripts/release_performance_report.sh --run-gates --include-inline --baseline previous
+./scripts/release_performance_report.sh --run-gates --run-perf-matrix --include-inline --baseline previous
 ./scripts/install_release_baseline.sh vX.Y.Z tmp/release-reports/<stamp>/perf-baseline.json
 # commit release-baselines/vX.Y.Z.json WITH the version bump, then tag
 # AFTER GitHub Release exists:
@@ -387,7 +398,7 @@ family so IPv6 peers work. See README § Addressing.
 | `examples/` | Sample inline TOML (`inline-multizone.toml`) |
 | `demo/` | Interactive compose lab + scripts ([`demo/README.md`](demo/README.md)) |
 | `benches/` | Criterion: parse, sort, SHA-1 |
-| `scripts/` | `bench_com.sh`, `release_integration.sh`, `release_gates.sh`, `run_system_tests.sh`, `release_performance_report.sh`, `attach_release_report.sh`, `install_release_baseline.sh`, `ixfr_e2e_stress.py`, `stress_rss.py`, `measure_rss.py`, `gen_synthetic_zone.py` (wraps `genzone`) |
+| `scripts/` | `bench_com.sh`, `bench_offline_matrix.sh`, `bench_daemon_matrix.sh`, `bench_daemon_rate.py`, `release_integration.sh`, `release_gates.sh`, `run_system_tests.sh`, `release_performance_report.sh`, `attach_release_report.sh`, `install_release_baseline.sh`, `ixfr_e2e_stress.py`, `stress_rss.py`, `measure_rss.py`, `gen_synthetic_zone.py` (wraps `genzone`) |
 | `integration-tests/` | Cascade-style act system suite (`TESTING.md`, `system-tests.yml`, systest image) |
 | `act-wrapper` | Build systest image + run `integration-tests/system-tests.yml` via act |
 | `clean.sh` | Wipe `tmp/`, `spill/`, and leftover OS spill dirs |

@@ -179,7 +179,9 @@ fn control_openapi_docs_public() {
 
     let docs = agent.get(&format!("{url}/docs/")).call().unwrap();
     assert!(
-        docs.status().is_success() || docs.status().as_u16() == 303 || docs.status().as_u16() == 307,
+        docs.status().is_success()
+            || docs.status().as_u16() == 303
+            || docs.status().as_u16() == 307,
         "docs status {}",
         docs.status()
     );
@@ -219,9 +221,14 @@ fn axfr_query_with_edns(zone: &str) -> Vec<u8> {
         qtype: QTYPE_AXFR,
         qclass: CLASS_IN,
     };
-    let mut msg =
-        dwg_dnssec_signer::inline::dnsmsg::build_response(7, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[])
-            .unwrap();
+    let mut msg = dwg_dnssec_signer::inline::dnsmsg::build_response(
+        7,
+        OPCODE_QUERY,
+        RCODE_NOERROR,
+        Some(&q),
+        &[],
+    )
+    .unwrap();
     msg[2] &= !0x80;
     // Empty OPT so the server may attach EDE.
     msg.push(0);
@@ -289,7 +296,15 @@ fn control_block_refuses_xfr_with_ede_freeze_still_transfers() {
 
     let bin = assert_cmd::cargo::cargo_bin("dwg-dnssec-signer-inline");
     let out = Command::new(&bin)
-        .args(["ctl", "--url", url, "--token", token, "unblock", "example.com."])
+        .args([
+            "ctl",
+            "--url",
+            url,
+            "--token",
+            token,
+            "unblock",
+            "example.com.",
+        ])
         .output()
         .unwrap();
     assert!(
@@ -344,9 +359,7 @@ fn control_backup_mutate_restore_roundtrip() {
         .put(&format!("{url}/v1/zones/example.com./rollover/strategy"))
         .header("Authorization", &auth)
         .header("Content-Type", "application/json")
-        .send(
-            r#"{"preset":"lab_fast","reason":"backup-baseline","auto_advance":true}"#,
-        )
+        .send(r#"{"preset":"lab_fast","reason":"backup-baseline","auto_advance":true}"#)
         .unwrap();
     assert_eq!(strat.status().as_u16(), 200, "{}", read_json(&mut strat));
     let baseline_strategy = read_json(&mut strat);
@@ -364,7 +377,9 @@ fn control_backup_mutate_restore_roundtrip() {
     assert!(live1["strategy_override"].is_object());
 
     let mut dump_resp = agent
-        .get(&format!("{url}/v1/backup?include_toml=false&redact_secrets=false"))
+        .get(&format!(
+            "{url}/v1/backup?include_toml=false&redact_secrets=false"
+        ))
         .header("Authorization", &auth)
         .call()
         .unwrap();
@@ -376,10 +391,7 @@ fn control_backup_mutate_restore_roundtrip() {
     let dump: serde_json::Value = serde_json::from_str(&dump_text).unwrap();
     assert_eq!(dump["version"], 1);
     assert!(dump["keys"]["example.com."].is_object());
-    assert!(!dump["keys"]["example.com."]
-        .as_object()
-        .unwrap()
-        .is_empty());
+    assert!(!dump["keys"]["example.com."].as_object().unwrap().is_empty());
 
     // (2) Mutate away from the dump.
     assert_eq!(
@@ -558,7 +570,12 @@ fn control_api_key_privileges_and_revocation() {
     assert_eq!(r.status().as_u16(), 401);
 
     // Empty name is rejected.
-    let mut r = post_json(&agent, &keys_url, ("Authorization", &bearer), r#"{"name":" "}"#);
+    let mut r = post_json(
+        &agent,
+        &keys_url,
+        ("Authorization", &bearer),
+        r#"{"name":" "}"#,
+    );
     assert_eq!(r.status().as_u16(), 400, "{}", read_json(&mut r));
 
     // Mint a read-only key.
@@ -751,10 +768,17 @@ fn control_shutdown_drains_and_exits() {
         ("Authorization", &bearer),
         r#"{"wait":true,"timeout_secs":15}"#,
     );
-    assert_eq!(r.status().as_u16(), 200, "wait:true must return before process exit");
+    assert_eq!(
+        r.status().as_u16(),
+        200,
+        "wait:true must return before process exit"
+    );
     let body = read_json(&mut r);
     assert_eq!(body["shutting_down"], true, "{body}");
-    assert_eq!(body["complete"], true, "wait:true should report complete: {body}");
+    assert_eq!(
+        body["complete"], true,
+        "wait:true should report complete: {body}"
+    );
 
     // Process exits on its own (no kill from the harness).
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -762,7 +786,10 @@ fn control_shutdown_drains_and_exits() {
         if let Some(st) = d.child.try_wait().unwrap() {
             break st;
         }
-        assert!(std::time::Instant::now() < deadline, "daemon did not exit after shutdown");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "daemon did not exit after shutdown"
+        );
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success(), "unclean exit: {status}");

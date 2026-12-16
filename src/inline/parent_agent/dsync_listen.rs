@@ -126,9 +126,7 @@ fn udp_loop(sock: UdpSocket, child: String, bus: DsyncNudgeBus, stop: Arc<Atomic
                     let _ = sock.send_to(&reply, peer);
                     if let Some(kind) = nudge {
                         bus.nudge(kind);
-                        eprintln!(
-                            "[parent-agent] DSYNC NOTIFY({kind:?}) from {peer} for {child}"
-                        );
+                        eprintln!("[parent-agent] DSYNC NOTIFY({kind:?}) from {peer} for {child}");
                     }
                 }
             }
@@ -147,12 +145,8 @@ fn tcp_loop(listener: TcpListener, child: String, bus: DsyncNudgeBus, stop: Arc<
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((mut stream, peer)) => {
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .ok();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(2)))
-                    .ok();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+                stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
                 let mut lenb = [0u8; 2];
                 if stream.read_exact(&mut lenb).is_err() {
                     continue;

@@ -20,7 +20,9 @@ pub use wire::*;
 use dwg_dnssec_signer::inline::tsig::TsigKey;
 use dwg_dnssec_signer::inline::view::WireRr;
 use dwg_dnssec_signer::name::wire::to_wire_name;
-use dwg_dnssec_signer::rr::types::{T_A, T_NS, T_NSEC, T_NSEC3, T_NSEC3PARAM, T_PTR, T_RRSIG, T_SOA, T_TXT};
+use dwg_dnssec_signer::rr::types::{
+    T_A, T_NS, T_NSEC, T_NSEC3, T_NSEC3PARAM, T_PTR, T_RRSIG, T_SOA, T_TXT,
+};
 use std::fs;
 use std::path::Path;
 

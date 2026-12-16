@@ -218,10 +218,7 @@ fn wait_with_timeout(
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    bail!(
-                        "review timed out after {}s",
-                        timeout.as_secs().max(1)
-                    );
+                    bail!("review timed out after {}s", timeout.as_secs().max(1));
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -258,8 +255,8 @@ pub fn dump_signed_zonefile(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating review dump dir {}", parent.display()))?;
     }
-    let mut f = File::create(path)
-        .with_context(|| format!("creating review dump {}", path.display()))?;
+    let mut f =
+        File::create(path).with_context(|| format!("creating review dump {}", path.display()))?;
     for_each_signed_rr(store, denial, nsec3, &mut |rr| {
         // RRSIG needs the dedicated formatter (signer name + times); generic
         // write_presentation_rr deliberately refuses TYPE 46.

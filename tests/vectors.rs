@@ -186,7 +186,8 @@ fn keygen_pkcs8_all_algs_roundtrip_sign() {
             true,
             bits,
             dir.path(),
-            KeyFormat::Pkcs8, false,
+            KeyFormat::Pkcs8,
+            false,
         )
         .unwrap();
         let pem = {
@@ -223,7 +224,8 @@ fn pkcs8_der_sidecar_loads() {
         false,
         0,
         dir.path(),
-        KeyFormat::Pkcs8, false,
+        KeyFormat::Pkcs8,
+        false,
     )
     .unwrap();
     let mut pem_path = base.clone();
@@ -246,7 +248,8 @@ fn pkcs8_public_mismatch_rejected() {
         false,
         0,
         dir.path(),
-        KeyFormat::Pkcs8, false,
+        KeyFormat::Pkcs8,
+        false,
     )
     .unwrap();
     let other = generate_key_format(
@@ -255,7 +258,8 @@ fn pkcs8_public_mismatch_rejected() {
         false,
         0,
         dir.path(),
-        KeyFormat::Pkcs8, false,
+        KeyFormat::Pkcs8,
+        false,
     )
     .unwrap();
     // Swap PEM so Path still points at base's name but bytes are from `other`.
@@ -316,11 +320,7 @@ fn rfc8080_ed25519_example1() {
         "Private-key-format: v1.2\nAlgorithm: 15 (ED25519)\n\
          PrivateKey: ODIyNjAzODQ2MjgwODAxMjI2NDUxOTAyMDQxNDIyNjI=\n",
     );
-    let key = load_key_pair(
-        &dir.path()
-            .join(format!("Kexample.com.+015+{:05}", 3613)),
-    )
-    .unwrap();
+    let key = load_key_pair(&dir.path().join(format!("Kexample.com.+015+{:05}", 3613))).unwrap();
     assert_eq!(key.key_tag, 3613);
     assert_eq!(key.algorithm, Algorithm::Ed25519);
     let ds = compute_ds(&key, DigestType::Sha256).unwrap();
@@ -358,11 +358,7 @@ fn rfc8080_ed25519_example2() {
         "Private-key-format: v1.2\nAlgorithm: 15 (ED25519)\n\
          PrivateKey: DSSF3o0s0f+ElWzj9E/Osxw8hLpk55chkmx0LYN5WiY=\n",
     );
-    let key = load_key_pair(
-        &dir.path()
-            .join(format!("Kexample.com.+015+{:05}", 35217)),
-    )
-    .unwrap();
+    let key = load_key_pair(&dir.path().join(format!("Kexample.com.+015+{:05}", 35217))).unwrap();
     assert_eq!(key.key_tag, 35217);
     let ds = compute_ds(&key, DigestType::Sha256).unwrap();
     assert_eq!(
@@ -399,11 +395,7 @@ fn rfc8080_ed448_example1() {
         "Private-key-format: v1.2\nAlgorithm: 16 (ED448)\n\
          PrivateKey: xZ+5Cgm463xugtkY5B0Jx6erFTXp13rYegst0qRtNsOYnaVpMx0Z/c5EiA9x8wWbDDct/U3FhYWA\n",
     );
-    let key = load_key_pair(
-        &dir.path()
-            .join(format!("Kexample.com.+016+{:05}", 9713)),
-    )
-    .unwrap();
+    let key = load_key_pair(&dir.path().join(format!("Kexample.com.+016+{:05}", 9713))).unwrap();
     assert_eq!(key.key_tag, 9713);
     assert_eq!(key.algorithm, Algorithm::Ed448);
     let ds = compute_ds(&key, DigestType::Sha256).unwrap();
@@ -441,11 +433,7 @@ fn rfc8080_ed448_example2() {
         "Private-key-format: v1.2\nAlgorithm: 16 (ED448)\n\
          PrivateKey: WEykD3ht3MHkU8iH4uVOLz8JLwtRBSqiBoM6fF72+Mrp/u5gjxuB1DV6NnPO2BlZdz4hdSTkOdOA\n",
     );
-    let key = load_key_pair(
-        &dir.path()
-            .join(format!("Kexample.com.+016+{:05}", 38353)),
-    )
-    .unwrap();
+    let key = load_key_pair(&dir.path().join(format!("Kexample.com.+016+{:05}", 38353))).unwrap();
     assert_eq!(key.key_tag, 38353);
     let ds = compute_ds(&key, DigestType::Sha256).unwrap();
     assert_eq!(
@@ -482,11 +470,7 @@ fn rfc6605_ecdsa_p256() {
         "Private-key-format: v1.2\nAlgorithm: 13 (ECDSAP256SHA256)\n\
          PrivateKey: GU6SnQ/Ou+xC5RumuIUIuJZteXT2z0O/ok1s38Et6mQ=\n",
     );
-    let key = load_key_pair(
-        &dir.path()
-            .join(format!("Kexample.net.+013+{:05}", 55648)),
-    )
-    .unwrap();
+    let key = load_key_pair(&dir.path().join(format!("Kexample.net.+013+{:05}", 55648))).unwrap();
     assert_eq!(key.key_tag, 55648);
     assert_eq!(key.algorithm, Algorithm::Ecdsap256sha256);
     let ds = compute_ds(&key, DigestType::Sha256).unwrap();
@@ -527,11 +511,7 @@ fn rfc6605_ecdsa_p384() {
         "Private-key-format: v1.2\nAlgorithm: 14 (ECDSAP384SHA384)\n\
          PrivateKey: WURgWHCcYIYUPWgeLmiPY2DJJk02vgrmTfitxgqcL4vwW7BOrbawVmVe0d9V94SR\n",
     );
-    let key = load_key_pair(
-        &dir.path()
-            .join(format!("Kexample.net.+014+{:05}", 10771)),
-    )
-    .unwrap();
+    let key = load_key_pair(&dir.path().join(format!("Kexample.net.+014+{:05}", 10771))).unwrap();
     assert_eq!(key.key_tag, 10771);
     assert_eq!(key.algorithm, Algorithm::Ecdsap384sha384);
     let ds = compute_ds(&key, DigestType::Sha384).unwrap();

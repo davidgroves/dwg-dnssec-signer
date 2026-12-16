@@ -85,10 +85,7 @@ pub fn task_from_payload(p: &HookPayload) -> Result<Option<ParentTask>> {
     };
     if let Some(a) = p.extra.get("action").and_then(Value::as_str) {
         if a != action.as_str() {
-            bail!(
-                "hook event {} disagrees with extra.action={a}",
-                p.event
-            );
+            bail!("hook event {} disagrees with extra.action={a}", p.event);
         }
     }
     let key = match action {
@@ -118,7 +115,11 @@ pub fn task_from_payload(p: &HookPayload) -> Result<Option<ParentTask>> {
         }
     }
     if ds.is_empty() {
-        bail!("hook {} carries no DS records for action {}", p.event, action.as_str());
+        bail!(
+            "hook {} carries no DS records for action {}",
+            p.event,
+            action.as_str()
+        );
     }
     Ok(Some(ParentTask {
         zone: normalize_zone(&p.zone),
@@ -168,10 +169,7 @@ pub fn verify_task_against_signer(task: &ParentTask, signer: &HookPayload) -> Re
                 .collect();
             for ds in &task.ds {
                 if !allowed_specs.contains(ds) {
-                    bail!(
-                        "hook DS {} not in signer {key} set",
-                        ds.presentation(".")
-                    );
+                    bail!("hook DS {} not in signer {key} set", ds.presentation("."));
                 }
             }
             if task.action == ParentAction::Remove {

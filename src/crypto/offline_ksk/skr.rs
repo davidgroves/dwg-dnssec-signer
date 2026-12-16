@@ -85,8 +85,7 @@ impl ApexRrset {
             && self.cds == other.cds
             && self.cdnskey == other.cdnskey
             && self.dnskey_ttl == other.dnskey_ttl
-            && (self.cds.is_empty() && other.cds.is_empty()
-                || self.cds_ttl == other.cds_ttl)
+            && (self.cds.is_empty() && other.cds.is_empty() || self.cds_ttl == other.cds_ttl)
             && (self.cdnskey.is_empty() && other.cdnskey.is_empty()
                 || self.cds_ttl == other.cds_ttl)
     }
@@ -167,7 +166,11 @@ fn presentation_rr(owner: &str, ttl: u32, rtype: RrType, rdata: &[u8]) -> Result
             let proto = rdata[2];
             let alg = rdata[3];
             let b64 = base64::engine::general_purpose::STANDARD.encode(&rdata[4..]);
-            let ty = if rtype == T_DNSKEY { "DNSKEY" } else { "CDNSKEY" };
+            let ty = if rtype == T_DNSKEY {
+                "DNSKEY"
+            } else {
+                "CDNSKEY"
+            };
             Ok(format!("{owner} {ttl} IN {ty} {flags} {proto} {alg} {b64}"))
         }
         T_CDS => {
@@ -443,10 +446,8 @@ pub fn sign_ksr(
         }
         ensure!(!dnskeys.is_empty(), "bundle produced empty DNSKEY set");
 
-        let active_ksks: Vec<&DnssecKey> = ksks
-            .iter()
-            .filter(|k| k.is_active(kb.inception))
-            .collect();
+        let active_ksks: Vec<&DnssecKey> =
+            ksks.iter().filter(|k| k.is_active(kb.inception)).collect();
         ensure!(
             !active_ksks.is_empty(),
             "no active KSK at bundle inception {}",
@@ -591,7 +592,11 @@ pub fn verify_skr_against_keys(skr: &Skr, pinned: &[DnssecKey]) -> Result<()> {
                 T_CDNSKEY => &cdnskey_rd,
                 other => bail!("bundle {}: unexpected RRSIG type {other}", i + 1),
             };
-            ensure!(!rdatas.is_empty(), "bundle {}: RRSIG covers empty set", i + 1);
+            ensure!(
+                !rdatas.is_empty(),
+                "bundle {}: RRSIG covers empty set",
+                i + 1
+            );
             let ottl = u32::from_be_bytes(sig.rdata[4..8].try_into().unwrap());
             let meta = RrsigMeta {
                 type_covered: covered,
@@ -673,7 +678,11 @@ pub fn match_bundle<'a>(
 
 /// Helper: build a KsrZsk from a local ZSK DnssecKey.
 pub fn zsk_from_key(key: &DnssecKey) -> Result<KsrZsk> {
-    ensure!(!key.signer.is_sep(), "expected ZSK, got SEP key tag {}", key.key_tag);
+    ensure!(
+        !key.signer.is_sep(),
+        "expected ZSK, got SEP key tag {}",
+        key.key_tag
+    );
     Ok(KsrZsk {
         flags: key.flags,
         protocol: key.protocol,
@@ -696,22 +705,10 @@ mod tests {
     #[test]
     fn sign_and_verify_skr_roundtrip() {
         let dir = tempdir().unwrap();
-        let ksk_base = generate_key(
-            "example.com.",
-            Algorithm::Ed25519,
-            true,
-            0,
-            dir.path(),
-        )
-        .unwrap();
-        let zsk_base = generate_key(
-            "example.com.",
-            Algorithm::Ed25519,
-            false,
-            0,
-            dir.path(),
-        )
-        .unwrap();
+        let ksk_base =
+            generate_key("example.com.", Algorithm::Ed25519, true, 0, dir.path()).unwrap();
+        let zsk_base =
+            generate_key("example.com.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();
         let ksk = load_key_pair(&ksk_base).unwrap();
         let zsk = load_key_pair(&zsk_base).unwrap();
         // Keygen stamps Activate=Created=wall clock; use that as ceremony now.

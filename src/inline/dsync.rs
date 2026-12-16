@@ -12,7 +12,7 @@ use crate::inline::dnsmsg::{
 use crate::inline::notify::{self, NotifySendOpts};
 use crate::inline::tsig::TsigKey;
 use crate::name::wire::{from_wire_name, to_wire_name};
-use crate::rr::types::{self, RrType, T_A, T_AAAA, T_CDS, T_CDNSKEY, T_CSYNC, T_DSYNC, T_SOA};
+use crate::rr::types::{self, RrType, T_A, T_AAAA, T_CDNSKEY, T_CDS, T_CSYNC, T_DSYNC, T_SOA};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -214,9 +214,9 @@ fn normalize_owner(name: &str) -> String {
 /// Whether a signed diff touched CDS/CDNSKEY at the apex (NOTIFY(CDS)).
 pub fn diff_wants_cds_notify(apex: &str, diff: &SignedDiff) -> bool {
     let apex = normalize_owner(apex);
-    diff.changes.iter().any(|c| {
-        normalize_owner(&c.owner) == apex && matches!(c.rtype, T_CDS | T_CDNSKEY)
-    })
+    diff.changes
+        .iter()
+        .any(|c| normalize_owner(&c.owner) == apex && matches!(c.rtype, T_CDS | T_CDNSKEY))
 }
 
 /// Whether a signed diff touched CSYNC at the apex (NOTIFY(CSYNC)).
@@ -228,11 +228,7 @@ pub fn diff_wants_csync_notify(apex: &str, diff: &SignedDiff) -> bool {
 }
 
 /// Discover NOTIFY endpoints for `rrtype` (CDS or CSYNC).
-pub fn discover(
-    child: &str,
-    rrtype: RrType,
-    cfg: &DsyncConfig,
-) -> Result<Vec<DsyncEndpoint>> {
+pub fn discover(child: &str, rrtype: RrType, cfg: &DsyncConfig) -> Result<Vec<DsyncEndpoint>> {
     if !cfg.endpoints.is_empty() {
         let addrs = notify::parse_peers(&cfg.endpoints)?;
         return Ok(vec![DsyncEndpoint { rrtype, addrs }]);
@@ -318,11 +314,7 @@ enum DsyncQuery {
     Negative { soa_owner: Option<String> },
 }
 
-fn query_dsync_at(
-    resolvers: &[String],
-    qname: &str,
-    timeout: Duration,
-) -> Result<DsyncQuery> {
+fn query_dsync_at(resolvers: &[String], qname: &str, timeout: Duration) -> Result<DsyncQuery> {
     let mut last_err: Option<anyhow::Error> = None;
     for server in resolvers {
         match tcp_query_rrs(server, qname, T_DSYNC, timeout) {
@@ -382,7 +374,10 @@ fn resolve_host_port(
     if addrs.is_empty() {
         // Fall back to system resolver.
         let name = format!("{}:{}", host.trim_end_matches('.'), port);
-        for a in name.to_socket_addrs().with_context(|| format!("resolve {name}"))? {
+        for a in name
+            .to_socket_addrs()
+            .with_context(|| format!("resolve {name}"))?
+        {
             addrs.push(a);
         }
     }
@@ -414,8 +409,8 @@ fn tcp_query_rrs(
         .with_context(|| format!("resolving {server}"))?
         .next()
         .with_context(|| format!("no address for {server}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .with_context(|| format!("connect {server}"))?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, timeout).with_context(|| format!("connect {server}"))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let msg = build_query(qname, qtype)?;

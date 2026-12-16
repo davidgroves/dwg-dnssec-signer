@@ -102,7 +102,11 @@ async fn serve_quic_loop(
     Ok(())
 }
 
-fn make_endpoint(addr: SocketAddr, material: &TlsMaterial, opts: &ServerTlsOpts) -> Result<Endpoint> {
+fn make_endpoint(
+    addr: SocketAddr,
+    material: &TlsMaterial,
+    opts: &ServerTlsOpts,
+) -> Result<Endpoint> {
     let rustls_cfg = build_quic_server_config(material, opts)?;
     let quic_crypto = QuicServerConfig::try_from(rustls_cfg)
         .map_err(|e| anyhow::anyhow!("quic server crypto: {e}"))?;
@@ -185,7 +189,11 @@ struct BlockingBiStream {
 }
 
 impl BlockingBiStream {
-    fn new(send: quinn::SendStream, recv: quinn::RecvStream, handle: tokio::runtime::Handle) -> Self {
+    fn new(
+        send: quinn::SendStream,
+        recv: quinn::RecvStream,
+        handle: tokio::runtime::Handle,
+    ) -> Self {
         Self {
             send,
             recv,

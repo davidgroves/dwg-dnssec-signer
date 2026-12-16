@@ -29,10 +29,7 @@ fn verify_nsec(zone: &InlineZone) -> Result<()> {
         expected.len()
     );
     for key in &expected {
-        ensure!(
-            zone.store.contains_nsec(key)?,
-            "missing NSEC for {key:?}"
-        );
+        ensure!(zone.store.contains_nsec(key)?, "missing NSEC for {key:?}");
     }
 
     let start_key = zone.store.nsec_first_key()?.unwrap();
@@ -47,7 +44,10 @@ fn verify_nsec(zone: &InlineZone) -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("missing NSEC for {cur}"))?;
         cur = node.next.clone();
         seen += 1;
-        ensure!(seen <= nsec_len, "NSEC next pointer cycle too long / broken");
+        ensure!(
+            seen <= nsec_len,
+            "NSEC next pointer cycle too long / broken"
+        );
         if cur == start_owner {
             break;
         }
@@ -92,11 +92,8 @@ fn verify_nsec3(zone: &InlineZone) -> Result<()> {
         let class = classify_owner(zone, &data);
         if in_nsec3_chain(class, opt_out) {
             let p = zone.cfg.nsec3.as_ref().unwrap();
-            let h = crate::denial::nsec3::hash::nsec3_hash_owner(
-                &data.owner,
-                &p.salt,
-                p.iterations,
-            )?;
+            let h =
+                crate::denial::nsec3::hash::nsec3_hash_owner(&data.owner, &p.salt, p.iterations)?;
             required.insert(h);
         }
     }

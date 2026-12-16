@@ -421,12 +421,7 @@ mod tests {
     async fn spa_index_served() {
         let app = routes::router(test_state("secret"));
         let res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);

@@ -40,7 +40,10 @@ pub fn run(args: KskArgs) -> Result<()> {
                 .filter(|k| !k.signer.is_sep() && k.is_published(from))
                 .map(zsk_from_key)
                 .collect::<Result<_>>()?;
-            ensure!(!zsks.is_empty(), "no published ZSKs in {key_dir:?} at --from");
+            ensure!(
+                !zsks.is_empty(),
+                "no published ZSKs in {key_dir:?} at --from"
+            );
             let previous_skr_hash = if let Some(path) = previous_skr {
                 let txt = std::fs::read_to_string(&path)
                     .with_context(|| format!("reading {}", path.display()))?;
@@ -92,9 +95,8 @@ pub fn run(args: KskArgs) -> Result<()> {
             let ksr_parsed = parse_ksr(&txt)?;
             let zone = zone.unwrap_or_else(|| ksr_parsed.zone.clone());
             ensure!(
-                zone.trim_end_matches('.').eq_ignore_ascii_case(
-                    ksr_parsed.zone.trim_end_matches('.')
-                ),
+                zone.trim_end_matches('.')
+                    .eq_ignore_ascii_case(ksr_parsed.zone.trim_end_matches('.')),
                 "--zone {zone} does not match KSR zone {}",
                 ksr_parsed.zone
             );
@@ -136,31 +138,19 @@ pub fn run(args: KskArgs) -> Result<()> {
                 );
             }
             let skr_id = id.unwrap_or_else(|| format!("skr-{}", ksr_parsed.id));
-            let skr = sign_ksr(
-                &ksr_parsed,
-                &ksks,
-                now,
-                cds,
-                cdnskey,
-                &skr_id,
-            )?;
+            let skr = sign_ksr(&ksr_parsed, &ksks, now, cds, cdnskey, &skr_id)?;
             skr.write(&output)?;
             eprintln!("wrote SKR {} → {}", skr.id, output.display());
             Ok(())
         }
-        KskCmd::Import {
-            skr,
-            key_dir,
-            zone,
-        } => {
+        KskCmd::Import { skr, key_dir, zone } => {
             let txt = std::fs::read_to_string(&skr)
                 .with_context(|| format!("reading SKR {}", skr.display()))?;
             let parsed = parse_skr(&txt)?;
             let zone = zone.unwrap_or_else(|| parsed.zone.clone());
             ensure!(
-                zone.trim_end_matches('.').eq_ignore_ascii_case(
-                    parsed.zone.trim_end_matches('.')
-                ),
+                zone.trim_end_matches('.')
+                    .eq_ignore_ascii_case(parsed.zone.trim_end_matches('.')),
                 "--zone does not match SKR zone"
             );
             let keys = load_keys_from_dir(&key_dir, &zone)?;
@@ -219,7 +209,10 @@ pub fn run(args: KskArgs) -> Result<()> {
             println!("zone={}", parsed.zone);
             println!("ksr_id={}", parsed.ksr_id);
             println!("bundles={}", parsed.bundles.len());
-            println!("coverage_remaining_secs={}", coverage_remaining(&parsed, now));
+            println!(
+                "coverage_remaining_secs={}",
+                coverage_remaining(&parsed, now)
+            );
             for (i, b) in parsed.bundles.iter().enumerate() {
                 println!(
                     "bundle[{}]: inception={} expiration={} dnskeys={} cds={} rrsigs={}",

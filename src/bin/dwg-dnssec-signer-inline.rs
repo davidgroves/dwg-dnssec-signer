@@ -13,12 +13,12 @@ use dwg_dnssec_signer::crypto::keygen::generate_key;
 use dwg_dnssec_signer::inline::apply::{apply_rr_delta, UnsignedDelta};
 use dwg_dnssec_signer::inline::bootstrap::bootstrap_from_zonefile;
 use dwg_dnssec_signer::inline::config::load_file;
-use dwg_dnssec_signer::inline::loader::serve_state_from_config;
-use dwg_dnssec_signer::inline::nsec_incr;
 use dwg_dnssec_signer::inline::control::{
     serve_control, AuthzConfig, ControlAuthSettings, ControlHandle, ControlStore, ProxyAuthConfig,
     ServeControlOpts,
 };
+use dwg_dnssec_signer::inline::loader::serve_state_from_config;
+use dwg_dnssec_signer::inline::nsec_incr;
 use dwg_dnssec_signer::inline::observe::{
     emit_lifecycle, init_observe, install_metrics, serve_metrics, LogFormat, LogLevel,
     ObserveConfig,
@@ -30,13 +30,13 @@ use dwg_dnssec_signer::inline::resign::ResignPolicy;
 use dwg_dnssec_signer::inline::serve::{
     serve_tcp, ServeOptions, ServeState, ZoneRole, ZoneRuntime,
 };
-use serde_json::json;
 use dwg_dnssec_signer::inline::state::{DenialMode, InlineConfig, InlineZone, OwnerData};
 use dwg_dnssec_signer::inline::verify_chain::verify_denial_chain;
 use dwg_dnssec_signer::inline::DiffJournal;
 use dwg_dnssec_signer::name::wire::to_wire_name;
 use dwg_dnssec_signer::rr::types::{T_A, T_NS, T_SOA};
 use dwg_dnssec_signer::rr::RecordRef;
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -582,9 +582,7 @@ fn run_smoke(args: SmokeArgs) -> Result<()> {
 
     let boot = match zone.cfg.denial {
         DenialMode::Nsec => nsec_incr::nsec_rebuild_all(&mut zone)?,
-        DenialMode::Nsec3 => {
-            dwg_dnssec_signer::inline::nsec3_incr::nsec3_rebuild_all(&mut zone)?
-        }
+        DenialMode::Nsec3 => dwg_dnssec_signer::inline::nsec3_incr::nsec3_rebuild_all(&mut zone)?,
     };
     verify_denial_chain(&zone)?;
     println!(
@@ -673,7 +671,9 @@ fn run_load(args: LoadArgs) -> Result<()> {
     }
     println!(
         "ok: {} updates, {} signed RR changes, final serial={}",
-        args.updates, total, zone.soa_serial()
+        args.updates,
+        total,
+        zone.soa_serial()
     );
     Ok(())
 }
@@ -823,10 +823,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             .or_else(|| std::env::var("DWG_LOG_LEVEL").ok())
             .or_else(|| std::env::var("RUST_LOG").ok())
             .unwrap_or_else(|| "info".into());
-        let log_format = args
-            .log_format
-            .clone()
-            .unwrap_or_else(|| "json".into());
+        let log_format = args.log_format.clone().unwrap_or_else(|| "json".into());
         let metrics_listen = args
             .metrics_listen
             .clone()
@@ -969,9 +966,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         })?;
         // Optional live-state DB beside the zone store (enables backup/restore).
         if let Some(dd) = &args.data_dir {
-            let live = Arc::new(
-                dwg_dnssec_signer::inline::live_state_store::LiveStateStore::open(dd)?,
-            );
+            let live =
+                Arc::new(dwg_dnssec_signer::inline::live_state_store::LiveStateStore::open(dd)?);
             state.live_store = Some(Arc::clone(&live));
             for arc in state.zones.values() {
                 let mut rt = dwg_dnssec_signer::inline::lock_zone(arc);
@@ -1053,9 +1049,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
 
 /// If ACME is enabled and cert/key files are missing, write a short-lived
 /// self-signed pair so the XoT listener can bind; ACME overwrites them on issue.
-fn ensure_bootstrap_certs(
-    material: &dwg_dnssec_signer::inline::tls::TlsMaterial,
-) -> Result<()> {
+fn ensure_bootstrap_certs(material: &dwg_dnssec_signer::inline::tls::TlsMaterial) -> Result<()> {
     use dwg_dnssec_signer::inline::tls::TlsMaterial;
     let TlsMaterial::Separate {
         cert_file,
@@ -1079,8 +1073,8 @@ fn ensure_bootstrap_certs(
         std::fs::create_dir_all(parent)?;
     }
     let key = rcgen::KeyPair::generate().context("generate bootstrap TLS key")?;
-    let mut params = rcgen::CertificateParams::new(vec!["localhost".into()])
-        .context("bootstrap TLS params")?;
+    let mut params =
+        rcgen::CertificateParams::new(vec!["localhost".into()]).context("bootstrap TLS params")?;
     // Expire quickly so ACME's renew-before-expiry logic issues a real cert soon.
     let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::minutes(1);
@@ -1204,21 +1198,25 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         CtlCommand::Notify { apex } => {
             ("POST", format!("/v1/zones/{}/notify", enc_apex(apex)), None)
         }
-        CtlCommand::Publish { apex } => {
-            ("POST", format!("/v1/zones/{}/publish", enc_apex(apex)), None)
-        }
-        CtlCommand::Block { apex } => {
-            ("POST", format!("/v1/zones/{}/block", enc_apex(apex)), None)
-        }
-        CtlCommand::Unblock { apex } => {
-            ("POST", format!("/v1/zones/{}/unblock", enc_apex(apex)), None)
-        }
+        CtlCommand::Publish { apex } => (
+            "POST",
+            format!("/v1/zones/{}/publish", enc_apex(apex)),
+            None,
+        ),
+        CtlCommand::Block { apex } => ("POST", format!("/v1/zones/{}/block", enc_apex(apex)), None),
+        CtlCommand::Unblock { apex } => (
+            "POST",
+            format!("/v1/zones/{}/unblock", enc_apex(apex)),
+            None,
+        ),
         CtlCommand::Freeze { apex } => {
             ("POST", format!("/v1/zones/{}/freeze", enc_apex(apex)), None)
         }
-        CtlCommand::Unfreeze { apex } => {
-            ("POST", format!("/v1/zones/{}/unfreeze", enc_apex(apex)), None)
-        }
+        CtlCommand::Unfreeze { apex } => (
+            "POST",
+            format!("/v1/zones/{}/unfreeze", enc_apex(apex)),
+            None,
+        ),
         CtlCommand::LogLevel { level: None } => ("GET", "/v1/log-level".to_string(), None),
         CtlCommand::LogLevel { level: Some(l) } => (
             "PUT",
@@ -1232,10 +1230,7 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             None,
         ),
         CtlCommand::Reload => ("POST", "/v1/reload".to_string(), None),
-        CtlCommand::Shutdown {
-            wait,
-            timeout_secs,
-        } => (
+        CtlCommand::Shutdown { wait, timeout_secs } => (
             "POST",
             "/v1/shutdown".to_string(),
             Some(json!({"wait": wait, "timeout_secs": timeout_secs}).to_string()),
@@ -1512,9 +1507,7 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             format!("/v1/zones/{}/csync", enc_apex(apex)),
             None,
         ),
-        CtlCommand::SkrShow { apex } => {
-            ("GET", format!("/v1/zones/{}/skr", enc_apex(apex)), None)
-        }
+        CtlCommand::SkrShow { apex } => ("GET", format!("/v1/zones/{}/skr", enc_apex(apex)), None),
         CtlCommand::SkrImport { apex, path, text } => {
             let mut body = json!({});
             if let Some(p) = path {
@@ -1535,11 +1528,9 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             format!("/v1/reviews/{}/approve", enc_apex(id)),
             None,
         ),
-        CtlCommand::ReviewReject { id } => (
-            "POST",
-            format!("/v1/reviews/{}/reject", enc_apex(id)),
-            None,
-        ),
+        CtlCommand::ReviewReject { id } => {
+            ("POST", format!("/v1/reviews/{}/reject", enc_apex(id)), None)
+        }
         CtlCommand::RolloverWatch { .. } => unreachable!("handled above"),
         CtlCommand::Backup { .. } | CtlCommand::Restore { .. } => {
             unreachable!("handled above")
@@ -1609,9 +1600,8 @@ fn run_ctl_backup(
     redact_secrets: bool,
     quiet: bool,
 ) -> Result<()> {
-    let url = format!(
-        "{base}/v1/backup?include_toml={include_toml}&redact_secrets={redact_secrets}"
-    );
+    let url =
+        format!("{base}/v1/backup?include_toml={include_toml}&redact_secrets={redact_secrets}");
     let auth = format!("Bearer {token}");
     let mut resp = ureq::get(&url)
         .header("Authorization", &auth)

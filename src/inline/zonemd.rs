@@ -118,7 +118,10 @@ impl Merkle3ZoneState {
             off += 2;
             let mut map = BTreeMap::new();
             for _ in 0..n_types {
-                ensure!(off + 2 + dlen <= bytes.len(), "truncated MERKLE3 type digest");
+                ensure!(
+                    off + 2 + dlen <= bytes.len(),
+                    "truncated MERKLE3 type digest"
+                );
                 let rtype = u16::from_be_bytes(bytes[off..off + 2].try_into()?);
                 off += 2;
                 let digest = bytes[off..off + dlen].to_vec();
@@ -144,11 +147,7 @@ impl Merkle3ZoneState {
         Ok(())
     }
 
-    fn set_owner_digests(
-        &mut self,
-        key: SortKey,
-        digests: BTreeMap<u16, Vec<u8>>,
-    ) -> Result<()> {
+    fn set_owner_digests(&mut self, key: SortKey, digests: BTreeMap<u16, Vec<u8>>) -> Result<()> {
         for d in digests.values() {
             self.acc.insert(d)?;
         }
@@ -203,12 +202,11 @@ fn walk_signed_owners(
                 let next_hash = store.next_nsec3_hash(nsec3_after.as_ref())?;
                 let next_n3 = match &next_hash {
                     Some(h) => {
-                        let node = store
-                            .get_nsec3(h)?
-                            .with_context(|| format!("missing NSEC3 node for hash {}", hex::encode(h)))?;
-                        let key = encode_sort_key(&node.owner, apex).with_context(|| {
-                            format!("NSEC3 owner {} under {apex}", node.owner)
+                        let node = store.get_nsec3(h)?.with_context(|| {
+                            format!("missing NSEC3 node for hash {}", hex::encode(h))
                         })?;
+                        let key = encode_sort_key(&node.owner, apex)
+                            .with_context(|| format!("NSEC3 owner {} under {apex}", node.owner))?;
                         Some((*h, key))
                     }
                     None => None,
@@ -224,8 +222,10 @@ fn walk_signed_owners(
                     (None, Some((hash, _))) => {
                         let mut group = collect_nsec3_owner(store, &hash, p)?;
                         let owner = group[0].3.clone();
-                        let mut rows: Vec<(u16, u32, Vec<u8>)> =
-                            group.into_iter().map(|(t, ttl, rd, _)| (t, ttl, rd)).collect();
+                        let mut rows: Vec<(u16, u32, Vec<u8>)> = group
+                            .into_iter()
+                            .map(|(t, ttl, rd, _)| (t, ttl, rd))
+                            .collect();
                         f(&owner, &mut rows)?;
                         nsec3_after = Some(hash);
                     }
@@ -239,8 +239,10 @@ fn walk_signed_owners(
                         } else {
                             let mut group = collect_nsec3_owner(store, &hash, p)?;
                             let owner = group[0].3.clone();
-                            let mut rows: Vec<(u16, u32, Vec<u8>)> =
-                                group.into_iter().map(|(t, ttl, rd, _)| (t, ttl, rd)).collect();
+                            let mut rows: Vec<(u16, u32, Vec<u8>)> = group
+                                .into_iter()
+                                .map(|(t, ttl, rd, _)| (t, ttl, rd))
+                                .collect();
                             f(&owner, &mut rows)?;
                             nsec3_after = Some(hash);
                         }
@@ -349,8 +351,8 @@ fn apply_leaf_batch(
             .insert(leaf.rtype, leaf.digest);
     }
     for (owner, digests) in by_name {
-        let key = encode_sort_key(&owner, apex)
-            .with_context(|| format!("MERKLE3 owner {owner}"))?;
+        let key =
+            encode_sort_key(&owner, apex).with_context(|| format!("MERKLE3 owner {owner}"))?;
         state.set_owner_digests(key, digests)?;
     }
     Ok(())
@@ -439,8 +441,10 @@ fn refresh_merkle3_owners(
                 if let Some(h) = nsec3_hash_from_owner_label(owner, apex) {
                     if zone.store.contains_nsec3(&h)? && !zone.store.contains_data(&key)? {
                         let mut group = collect_nsec3_owner(zone.store.as_ref(), &h, params)?;
-                        let mut rows: Vec<(u16, u32, Vec<u8>)> =
-                            group.into_iter().map(|(t, ttl, rd, _)| (t, ttl, rd)).collect();
+                        let mut rows: Vec<(u16, u32, Vec<u8>)> = group
+                            .into_iter()
+                            .map(|(t, ttl, rd, _)| (t, ttl, rd))
+                            .collect();
                         let digests = owner_rrset_digest_map(state.hash, apex, owner, &mut rows)?;
                         state.set_owner_digests(key, digests)?;
                     }
@@ -594,13 +598,10 @@ fn ensure_apex_zonemd_placeholder(
     scheme: ZonemdScheme,
     zonemd_ttl: Option<u32>,
 ) -> Result<()> {
-    let mut entry = zone
-        .store
-        .get_data(apex_key)?
-        .unwrap_or_else(|| OwnerData {
-            owner: zone.cfg.apex.clone(),
-            records: Vec::new(),
-        });
+    let mut entry = zone.store.get_data(apex_key)?.unwrap_or_else(|| OwnerData {
+        owner: zone.cfg.apex.clone(),
+        records: Vec::new(),
+    });
     if entry.records.iter().any(|r| r.rtype == types::T_ZONEMD) {
         return Ok(());
     }
@@ -610,8 +611,7 @@ fn ensure_apex_zonemd_placeholder(
         ZonemdHash::Sha384 => 48,
         ZonemdHash::Sha512 => 64,
     };
-    let placeholder =
-        ZonemdHasher::rdata_scheme(serial, scheme, hash, &vec![0u8; digest_len]);
+    let placeholder = ZonemdHasher::rdata_scheme(serial, scheme, hash, &vec![0u8; digest_len]);
     entry.upsert_rr(types::T_ZONEMD, ttl, placeholder);
     zone.store.insert_data(apex_key.clone(), entry)?;
 

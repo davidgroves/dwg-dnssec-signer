@@ -31,9 +31,7 @@ pub fn idrain_secs() -> i64 {
 }
 
 pub fn iretire_secs() -> i64 {
-    i64::from(
-        FAST_SIGNATURE_VALIDITY + FAST_PROPAGATION + FAST_TTL_DNSKEY + FAST_RETIRE_SAFETY,
-    )
+    i64::from(FAST_SIGNATURE_VALIDITY + FAST_PROPAGATION + FAST_TTL_DNSKEY + FAST_RETIRE_SAFETY)
 }
 
 /// ids after parent DS ack: DprpP + TTLds + registration + publish_safety.
@@ -259,7 +257,11 @@ pub fn zone_has_key_material(text: &str, key: &DnssecKey) -> bool {
     text.chars()
         .filter(|c| !c.is_whitespace())
         .collect::<String>()
-        .contains(&b64.chars().filter(|c| !c.is_whitespace()).collect::<String>())
+        .contains(
+            &b64.chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>(),
+        )
 }
 
 pub fn phase_of(state: &Value) -> &str {

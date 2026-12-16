@@ -64,6 +64,8 @@ class Evidence:
     stress_passed: bool | None = None
     inline: list[dict] = field(default_factory=list)
     ixfr_e2e: dict | None = None
+    offline_matrix: dict | None = None
+    daemon_matrix: dict | None = None
     checks: list[Check] = field(default_factory=list)
 
 
@@ -158,14 +160,17 @@ def load_baseline_history() -> list[dict]:
 
 
 def extract_perf_snapshot(ev: Evidence) -> dict:
-    """Compact metrics for baseline storage / comparison."""
+    """Compact metrics for baseline storage / comparison (schema 2)."""
     snap: dict = {
-        "schema": 1,
+        "schema": 2,
         "git": git_full_sha(),
+        "host": None,
         "com": None,
         "stress": [],
         "inline": {},
         "ixfr": None,
+        "offline_matrix": [],
+        "daemon_matrix": [],
     }
     if ev.com_meas:
         snap["com"] = {
@@ -202,6 +207,35 @@ def extract_perf_snapshot(ev: Evidence) -> dict:
         }
     if ev.ixfr_e2e and isinstance(ev.ixfr_e2e.get("latency_by_phase"), dict):
         snap["ixfr"] = ev.ixfr_e2e["latency_by_phase"]
+    if ev.offline_matrix and isinstance(ev.offline_matrix.get("cells"), list):
+        for cell in ev.offline_matrix["cells"]:
+            if not cell.get("ok"):
+                continue
+            snap["offline_matrix"].append(
+                {
+                    "alg": cell.get("alg"),
+                    "denial": cell.get("denial"),
+                    "opt_out": cell.get("opt_out"),
+                    "owners": cell.get("owners"),
+                    "wall_ms": _num(cell.get("wall_ms")),
+                    "peak_rss": _num(cell.get("peak_rss")),
+                    "owners_per_s": _num(cell.get("owners_per_s")),
+                }
+            )
+    if ev.daemon_matrix and isinstance(ev.daemon_matrix.get("rows"), list):
+        for row in ev.daemon_matrix["rows"]:
+            snap["daemon_matrix"].append(
+                {
+                    "alg": row.get("alg"),
+                    "profile": row.get("profile"),
+                    "target_x": row.get("target_x"),
+                    "target_y": row.get("target_y"),
+                    "achieved_deltas_per_s": _num(row.get("achieved_deltas_per_s")),
+                    "p99_ms": _num(row.get("p99_ms")),
+                    "rss_bytes": _num(row.get("rss_bytes")),
+                    "verdict": row.get("verdict"),
+                }
+            )
     return snap
 
 
@@ -291,6 +325,90 @@ def compare_baseline(ev: Evidence, baseline: dict) -> list[Check]:
             fail=WALL_REGRESS_FAIL,
         )
         checks.append(Check(f"{label} wall", st, f"≤ +{WALL_REGRESS_FAIL:.0%}", note))
+
+    # Headline offline matrix cell: alg 13 × nsec3-optout (any owners in both).
+    def _off_key(r: dict) -> tuple:
+        return (r.get("alg"), r.get("denial"), bool(r.get("opt_out")))
+
+    base_off = {_off_key(r): r for r in (baseline.get("offline_matrix") or [])}
+    for row in cur.get("offline_matrix") or []:
+        if row.get("alg") != 13 or row.get("denial") != "nsec3-optout":
+            continue
+        b = base_off.get(_off_key(row))
+        if not b:
+            checks.append(
+                Check(
+                    "Offline matrix alg13/nsec3-optout vs baseline",
+                    "info",
+                    "headline cell present in prior baseline",
+                    "no baseline value (first schema-2 seed)",
+                )
+            )
+            continue
+        st, note = _delta_status(
+            row.get("peak_rss"),
+            b.get("peak_rss"),
+            warn=RSS_REGRESS_WARN,
+            fail=RSS_REGRESS_FAIL,
+        )
+        checks.append(
+            Check(
+                "Offline matrix alg13/nsec3-optout RSS vs baseline",
+                st,
+                f"≤ +{RSS_REGRESS_FAIL:.0%}",
+                note,
+            )
+        )
+        st, note = _delta_status(
+            row.get("wall_ms"),
+            b.get("wall_ms"),
+            warn=WALL_REGRESS_WARN,
+            fail=WALL_REGRESS_FAIL,
+        )
+        checks.append(
+            Check(
+                "Offline matrix alg13/nsec3-optout wall vs baseline",
+                st,
+                f"≤ +{WALL_REGRESS_FAIL:.0%}",
+                note,
+            )
+        )
+        break
+
+    # Headline daemon cell: alg 13 × profile release × p99_ms
+    base_dae = {
+        (r.get("alg"), r.get("profile")): r
+        for r in (baseline.get("daemon_matrix") or [])
+    }
+    for row in cur.get("daemon_matrix") or []:
+        if row.get("alg") != 13 or row.get("profile") != "release":
+            continue
+        b = base_dae.get((13, "release"))
+        if not b:
+            checks.append(
+                Check(
+                    "Daemon matrix alg13/release p99 vs baseline",
+                    "info",
+                    "headline cell present in prior baseline",
+                    "no baseline value (first schema-2 seed)",
+                )
+            )
+            continue
+        st, note = _delta_status(
+            row.get("p99_ms"),
+            b.get("p99_ms"),
+            warn=WALL_REGRESS_WARN,
+            fail=WALL_REGRESS_FAIL,
+        )
+        checks.append(
+            Check(
+                "Daemon matrix alg13/release p99 vs baseline",
+                st,
+                f"≤ +{WALL_REGRESS_FAIL:.0%}",
+                note,
+            )
+        )
+        break
     return checks
 
 
@@ -385,11 +503,80 @@ def write_summary_md(
     if not history:
         lines.append("| — | — | *(no committed baselines yet)* | — |")
 
+    # Stage durations from manifest
+    if man.is_file():
+        try:
+            mdata = json.loads(man.read_text(encoding="utf-8"))
+            stages = mdata.get("stages") or {}
+            timed = [
+                (name, info)
+                for name, info in stages.items()
+                if isinstance(info, dict) and info.get("duration_s") is not None
+            ]
+            if timed:
+                lines += [
+                    "",
+                    "## Stage durations",
+                    "",
+                    "| Stage | Status | Duration |",
+                    "|-------|--------|----------|",
+                ]
+                total = 0.0
+                for name, info in timed:
+                    dur = float(info["duration_s"])
+                    total += dur
+                    lines.append(
+                        f"| {name} | {info.get('status', '—')} | {_fmt_ms(dur * 1000)} |"
+                    )
+                lines.append(f"| **total (timed)** | — | {_fmt_ms(total * 1000)} |")
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    # Offline / daemon matrix tables
+    if ev.offline_matrix and isinstance(ev.offline_matrix.get("cells"), list):
+        lines += [
+            "",
+            "## Offline alg × denial matrix",
+            "",
+            f"owners={ev.offline_matrix.get('config', {}).get('owners', '—')} "
+            f"secure_frac={ev.offline_matrix.get('config', {}).get('secure_frac', '—')}",
+            "",
+            "| Alg | Denial | Wall | Peak RSS | owners/s | OK |",
+            "|-----|--------|------|----------|----------|----|",
+        ]
+        for cell in ev.offline_matrix["cells"]:
+            lines.append(
+                f"| {cell.get('alg')} | {cell.get('denial')} | "
+                f"{_fmt_ms(cell.get('wall_ms'))} | {_fmt_bytes(cell.get('peak_rss'))} | "
+                f"{cell.get('owners_per_s') if cell.get('owners_per_s') is not None else '—'} | "
+                f"{'yes' if cell.get('ok') else 'no'} |"
+            )
+
+    if ev.daemon_matrix and isinstance(ev.daemon_matrix.get("rows"), list):
+        lines += [
+            "",
+            "## Daemon paced NOTIFY/UPDATE matrix",
+            "",
+            "Release profile default: **X=10 deltas/s**, **Y=32 RR/delta**, 60s.",
+            "",
+            "| Alg | Profile | X | Y | Achieved/s | p99 | RSS | Verdict |",
+            "|-----|---------|---|---|------------|-----|-----|---------|",
+        ]
+        for row in ev.daemon_matrix["rows"]:
+            lines.append(
+                f"| {row.get('alg')} | {row.get('profile')} | "
+                f"{row.get('target_x')} | {row.get('target_y')} | "
+                f"{row.get('achieved_deltas_per_s')} | {_fmt_ms(row.get('p99_ms'))} | "
+                f"{_fmt_bytes(row.get('rss_bytes'))} | {row.get('verdict')} |"
+            )
+
     lines += [
         "",
         "## Notes",
         "",
         "- Peak RSS is the hard memory gate; wall times are compared to baseline when provided.",
+        "- Offline/daemon matrix headline cells (alg 13) regress against prior schema-2 baselines; "
+        "other cells are recorded only.",
         "- Do not commit files under `tmp/release-reports/`.",
         "- **Before tag:** `./scripts/install_release_baseline.sh vX.Y.Z <report-dir>/perf-baseline.json` "
         "and commit `release-baselines/vX.Y.Z.json` with the version bump.",
@@ -852,6 +1039,51 @@ def build_checks(ev: Evidence) -> list[Check]:
                 "skip",
                 "Primary→signer→distribution E2E under overlap + growing batches",
                 "No tmp/ixfr-e2e-stress/*/report.json — run ixfr_e2e_stress.py",
+            )
+        )
+
+    if ev.offline_matrix:
+        n = len(ev.offline_matrix.get("cells") or [])
+        failed = int(ev.offline_matrix.get("failed") or 0)
+        ok = bool(ev.offline_matrix.get("ok"))
+        checks.append(
+            Check(
+                "Offline alg × denial matrix",
+                "pass" if ok else "fail",
+                "All cells sign under matrix RSS budget",
+                f"{n} cells; failed={failed}",
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "Offline alg × denial matrix",
+                "skip",
+                "1M owners × algs × nsec/nsec3/opt-out (optional --run-perf-matrix)",
+                "offline_matrix.json not in run dir",
+            )
+        )
+
+    if ev.daemon_matrix:
+        hard = int(ev.daemon_matrix.get("hard_fail") or 0)
+        soft = int(ev.daemon_matrix.get("soft_fail") or 0)
+        passed = int(ev.daemon_matrix.get("passed") or 0)
+        ok = bool(ev.daemon_matrix.get("ok"))
+        checks.append(
+            Check(
+                "Daemon paced rate matrix",
+                "pass" if ok else "fail",
+                "Hard-fail free (soft rate/p99 caps warn only)",
+                f"passed={passed} soft_fail={soft} hard_fail={hard}",
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "Daemon paced rate matrix",
+                "skip",
+                "Per-alg X deltas/s × Y RR (optional --run-perf-matrix)",
+                "daemon_matrix.json not in run dir",
             )
         )
 
@@ -1553,6 +1785,17 @@ def collect_evidence(
         else:
             ev.ixfr_e2e = None
 
+    for name, attr in (
+        ("offline_matrix.json", "offline_matrix"),
+        ("daemon_matrix.json", "daemon_matrix"),
+    ):
+        mp = run_dir / name
+        if mp.is_file():
+            try:
+                setattr(ev, attr, json.loads(mp.read_text(encoding="utf-8")))
+            except (OSError, json.JSONDecodeError):
+                setattr(ev, attr, None)
+
     # Honour integration_status=skipped from gates (do not treat as pass)
     if ev.gates and ev.gates.get("integration_status") == "skipped":
         if isinstance(ev.integration, dict):
@@ -1644,6 +1887,19 @@ def main() -> int:
     )
 
     snap = extract_perf_snapshot(ev)
+    man_path = run_dir / "manifest.json"
+    if man_path.is_file():
+        try:
+            host = json.loads(man_path.read_text(encoding="utf-8")).get("host") or {}
+            if host:
+                snap["host"] = {
+                    "cpu": host.get("cpu"),
+                    "mem_bytes": host.get("mem_bytes"),
+                    "machine": host.get("machine"),
+                    "hostname": host.get("hostname"),
+                }
+        except (OSError, json.JSONDecodeError):
+            pass
     if args.write_baseline or verdict == "PASS":
         base_out = run_dir / "perf-baseline.json"
         base_out.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
@@ -1661,6 +1917,8 @@ def main() -> int:
         "stress_cases": ev.stress_cases,
         "inline_reports": ev.inline,
         "ixfr_e2e": ev.ixfr_e2e,
+        "offline_matrix": ev.offline_matrix,
+        "daemon_matrix": ev.daemon_matrix,
         "checks": [c.__dict__ for c in ev.checks],
         "html": str(html_path),
         "summary": str(summary_path),

@@ -112,9 +112,7 @@ pub fn start_rollover(
             );
         }
         // Keep prior finished rolls visible in the UI / status history.
-        let hist_max = opts
-            .history_max
-            .unwrap_or(super::state::ROLL_HISTORY_MAX);
+        let hist_max = opts.history_max.unwrap_or(super::state::ROLL_HISTORY_MAX);
         super::state::archive_finished_roll(key_dir, &existing, hist_max)?;
     }
 
@@ -124,9 +122,7 @@ pub fn start_rollover(
     let offline_ksk = crate::crypto::offline_ksk::has_offline_ksk(keys);
     if offline_ksk {
         match method {
-            RolloverMethod::Csk
-            | RolloverMethod::Algorithm
-            | RolloverMethod::EmergencyRevoke => {
+            RolloverMethod::Csk | RolloverMethod::Algorithm | RolloverMethod::EmergencyRevoke => {
                 bail!(
                     "method {} is not supported with Engine: offline KSKs; \
                      use ksk_double_ds / ksk_double_ksk with --successor from the air gap",
@@ -146,17 +142,7 @@ pub fn start_rollover(
                 policy: MintPolicy|
      -> Result<SuccessorPick> {
         ensure_successor(
-            zone,
-            key_dir,
-            keys,
-            successor,
-            alg,
-            sep,
-            opts.bits,
-            peer,
-            policy,
-            hooks,
-            now,
+            zone, key_dir, keys, successor, alg, sep, opts.bits, peer, policy, hooks, now,
         )
     };
 
@@ -177,7 +163,13 @@ pub fn start_rollover(
                 bail!("no active ZSK for pre-publication roll");
             }
             let alg = opts.algorithm.unwrap_or(old[0].algorithm);
-            let succ = pick(&opts.successor, alg, false, old.first().copied(), opts.mint_policy)?;
+            let succ = pick(
+                &opts.successor,
+                alg,
+                false,
+                old.first().copied(),
+                opts.mint_policy,
+            )?;
             // New: publish now, activate after ipublish. Old: unchanged until activate.
             set_key_timing(
                 &succ.base,
@@ -196,7 +188,13 @@ pub fn start_rollover(
                 bail!("no active ZSK for double-signature roll");
             }
             let alg = opts.algorithm.unwrap_or(old[0].algorithm);
-            let succ = pick(&opts.successor, alg, false, old.first().copied(), opts.mint_policy)?;
+            let succ = pick(
+                &opts.successor,
+                alg,
+                false,
+                old.first().copied(),
+                opts.mint_policy,
+            )?;
             set_key_timing(
                 &succ.base,
                 &KeyTimingUpdate::default()
@@ -220,7 +218,13 @@ pub fn start_rollover(
                 method,
                 RolloverMethod::KskDoubleKsk | RolloverMethod::KskDoubleRrset
             );
-            let succ = pick(&opts.successor, alg, true, old.first().copied(), opts.mint_policy)?;
+            let succ = pick(
+                &opts.successor,
+                alg,
+                true,
+                old.first().copied(),
+                opts.mint_policy,
+            )?;
             if double {
                 set_key_timing(
                     &succ.base,
@@ -251,7 +255,13 @@ pub fn start_rollover(
                 bail!("no active CSK/KSK for CSK roll");
             }
             let alg = opts.algorithm.unwrap_or(old[0].algorithm);
-            let succ = pick(&opts.successor, alg, true, old.first().copied(), opts.mint_policy)?;
+            let succ = pick(
+                &opts.successor,
+                alg,
+                true,
+                old.first().copied(),
+                opts.mint_policy,
+            )?;
             set_key_timing(
                 &succ.base,
                 &KeyTimingUpdate::default()
@@ -285,7 +295,13 @@ pub fn start_rollover(
             }
             let mut picks = Vec::new();
             if opts.algorithm_csk || active_keys(keys, now, Some(false)).is_empty() {
-                let succ = pick(&opts.successor, alg, true, old.first().copied(), opts.mint_policy)?;
+                let succ = pick(
+                    &opts.successor,
+                    alg,
+                    true,
+                    old.first().copied(),
+                    opts.mint_policy,
+                )?;
                 set_key_timing(
                     &succ.base,
                     &KeyTimingUpdate::default()
@@ -439,7 +455,13 @@ pub fn start_rollover(
 
     state.undo_stack.push(start_frame);
     save_roll_state(key_dir, &state)?;
-    emit_roll_hook(hooks, HookEvent::RolloverStarted, &mut state, &new_keys, now);
+    emit_roll_hook(
+        hooks,
+        HookEvent::RolloverStarted,
+        &mut state,
+        &new_keys,
+        now,
+    );
     emit_roll_hook(hooks, HookEvent::RolloverPhase, &mut state, &new_keys, now);
     save_roll_state(key_dir, &state)?;
     Ok(state)
@@ -518,7 +540,12 @@ fn restore_key_timing(snap: &KeyTimingSnap, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn push_advance_undo_frame(state: &mut RollState, from: RolloverPhase, to: RolloverPhase, now: i64) -> Result<()> {
+fn push_advance_undo_frame(
+    state: &mut RollState,
+    from: RolloverPhase,
+    to: RolloverPhase,
+    now: i64,
+) -> Result<()> {
     // After RemoveOld, predecessor key files may already be purged — do not fail
     // the Done advance by insisting on loading them for an undo snap.
     let mut key_timings = if from == RolloverPhase::RemoveOld {
@@ -527,8 +554,7 @@ fn push_advance_undo_frame(state: &mut RollState, from: RolloverPhase, to: Rollo
         snap_bases(&state.old_key_bases, false)?
     };
     key_timings.extend(snap_bases(&state.new_key_bases, false)?);
-    let needs_parent_ds_rollback =
-        from == RolloverPhase::WaitParentDs && state.parent_ds_acked;
+    let needs_parent_ds_rollback = from == RolloverPhase::WaitParentDs && state.parent_ds_acked;
     let needs_parent_ds_remove_rollback =
         from == RolloverPhase::WaitParentDsRemove && state.parent_ds_remove_acked;
     let point_of_no_return = to == RolloverPhase::RemoveOld;
@@ -545,9 +571,8 @@ fn push_advance_undo_frame(state: &mut RollState, from: RolloverPhase, to: Rollo
         needs_parent_ds_rollback,
         needs_parent_ds_remove_rollback,
         point_of_no_return,
-        point_of_no_return_reason: point_of_no_return.then(|| {
-            "RemoveOld deleted/purged old key material (point of no return)".into()
-        }),
+        point_of_no_return_reason: point_of_no_return
+            .then(|| "RemoveOld deleted/purged old key material (point of no return)".into()),
         revoked: false,
     });
     Ok(())
@@ -643,7 +668,8 @@ fn ensure_successor(
                 claimed_spare: true,
             });
         }
-        (MintPolicy::AlwaysMint, Some(_)) | (MintPolicy::AlwaysMint | MintPolicy::PreferSpare, None) => {}
+        (MintPolicy::AlwaysMint, Some(_))
+        | (MintPolicy::AlwaysMint | MintPolicy::PreferSpare, None) => {}
     }
 
     // RSA requires an explicit size; default 2048 when the caller omitted --bits.
@@ -657,9 +683,7 @@ fn ensure_successor(
     let base = if let Some(peer) = hsm_peer {
         let peer_base = key_base_from(peer);
         if crate::crypto::hsm::EngineFields::read_from_base(&peer_base)?.is_some() {
-            crate::crypto::hsm::generate_hsm_successor(
-                zone, alg, sep, bits, key_dir, &peer_base,
-            )?
+            crate::crypto::hsm::generate_hsm_successor(zone, alg, sep, bits, key_dir, &peer_base)?
         } else if crate::crypto::pkcs8::private_is_pkcs8(&peer_base)? {
             crate::crypto::keygen::generate_key_format(
                 zone,
@@ -896,10 +920,7 @@ pub fn ack_rollover(
             state.next_eligible_at = None;
         }
         AckKind::ParentDsRollbackSeen => {
-            if !matches!(
-                state.blocker,
-                Some(Blocker::WaitingParentDsRollback)
-            ) {
+            if !matches!(state.blocker, Some(Blocker::WaitingParentDsRollback)) {
                 bail!(
                     "parent_ds_rollback_seen only valid while waiting_parent_ds_rollback (blocker={:?})",
                     state.blocker.as_ref().map(|b| b.as_label())
@@ -914,10 +935,7 @@ pub fn ack_rollover(
             return apply_rollback_restore(key_dir, &mut state, now, hooks, false);
         }
         AckKind::ParentDsRemoveRollbackSeen => {
-            if !matches!(
-                state.blocker,
-                Some(Blocker::WaitingParentDsRemoveRollback)
-            ) {
+            if !matches!(state.blocker, Some(Blocker::WaitingParentDsRemoveRollback)) {
                 bail!(
                     "parent_ds_remove_rollback_seen only valid while waiting_parent_ds_remove_rollback (blocker={:?})",
                     state.blocker.as_ref().map(|b| b.as_label())
@@ -1026,9 +1044,7 @@ pub fn advance_rollover(
             let ev = match &state.blocker {
                 Some(Blocker::WaitingParentDs) => HookEvent::RolloverParentDsNeeded,
                 Some(Blocker::WaitingParentDsRemove) => HookEvent::RolloverParentDsRemoveNeeded,
-                Some(Blocker::WaitingParentDsRollback) => {
-                    HookEvent::RolloverParentDsRollbackNeeded
-                }
+                Some(Blocker::WaitingParentDsRollback) => HookEvent::RolloverParentDsRollbackNeeded,
                 Some(Blocker::WaitingParentDsRemoveRollback) => {
                     HookEvent::RolloverParentDsRemoveRollbackNeeded
                 }
@@ -1222,7 +1238,13 @@ pub fn commit_proposed_advance(
     save_roll_state(key_dir, &state)?;
 
     let keys = load_roll_keys(&state)?;
-    emit_roll_hook(hooks, HookEvent::RolloverPhase, &mut state, &keys, proposed.now);
+    emit_roll_hook(
+        hooks,
+        HookEvent::RolloverPhase,
+        &mut state,
+        &keys,
+        proposed.now,
+    );
     if state.phase == RolloverPhase::Done {
         emit_roll_hook(
             hooks,
@@ -1425,10 +1447,8 @@ pub fn plan_phase_transition(
                 RolloverMethod::ZskPrePublication | RolloverMethod::Csk
             ) {
                 for b in &state.old_key_bases {
-                    plan.timing_updates.push((
-                        b.clone(),
-                        KeyTimingUpdate::default().set_inactive(now),
-                    ));
+                    plan.timing_updates
+                        .push((b.clone(), KeyTimingUpdate::default().set_inactive(now)));
                 }
                 plan.next_eligible_at = Some(now + i64::from(intervals.iretire));
             } else {
@@ -1454,17 +1474,13 @@ pub fn plan_phase_transition(
                 for b in &state.old_key_bases {
                     plan.timing_updates.push((
                         b.clone(),
-                        KeyTimingUpdate::default()
-                            .set_inactive(now)
-                            .set_delete(now),
+                        KeyTimingUpdate::default().set_inactive(now).set_delete(now),
                     ));
                 }
             } else {
                 for b in &state.old_key_bases {
-                    plan.timing_updates.push((
-                        b.clone(),
-                        KeyTimingUpdate::default().set_inactive(now),
-                    ));
+                    plan.timing_updates
+                        .push((b.clone(), KeyTimingUpdate::default().set_inactive(now)));
                 }
             }
             plan.next_eligible_at = Some(now + i64::from(state.timing.retire_safety));
@@ -1666,9 +1682,7 @@ pub fn rollback_rollover(
             state.jfdi_reason = Some(reason.to_owned());
             state.jfdi_at = Some(now);
             state.parent_ds_rollback_acked = true;
-            state.last_error = Some(format!(
-                "JFDI: skipped parent_ds_rollback: {reason}"
-            ));
+            state.last_error = Some(format!("JFDI: skipped parent_ds_rollback: {reason}"));
         } else {
             state.blocker = Some(Blocker::WaitingParentDsRollback);
             state.updated_at = now;
@@ -1696,9 +1710,7 @@ pub fn rollback_rollover(
             state.jfdi_reason = Some(reason.to_owned());
             state.jfdi_at = Some(now);
             state.parent_ds_remove_rollback_acked = true;
-            state.last_error = Some(format!(
-                "JFDI: skipped parent_ds_remove_rollback: {reason}"
-            ));
+            state.last_error = Some(format!("JFDI: skipped parent_ds_remove_rollback: {reason}"));
         } else {
             state.blocker = Some(Blocker::WaitingParentDsRemoveRollback);
             state.updated_at = now;
@@ -1858,11 +1870,7 @@ pub fn safe_abort_rollover(
     }
 }
 
-pub fn abort_rollover(
-    key_dir: &Path,
-    now: i64,
-    hooks: Option<&HookConfig>,
-) -> Result<RollState> {
+pub fn abort_rollover(key_dir: &Path, now: i64, hooks: Option<&HookConfig>) -> Result<RollState> {
     let mut state = load_roll_state(key_dir)?.context("no rollover state")?;
     state.phase = RolloverPhase::Aborted;
     state.phase_since = now;
@@ -1890,9 +1898,8 @@ pub fn reconcile_rollover(key_dir: &Path, now: i64) -> Result<Option<RollState>>
         state.phase = RolloverPhase::Diverged;
         // Operator must abort or manually set phase; mark updated.
         state.updated_at = now;
-        state.last_error = Some(
-            "reconcile cleared diverge marker; set timings and advance carefully".into(),
-        );
+        state.last_error =
+            Some("reconcile cleared diverge marker; set timings and advance carefully".into());
         save_roll_state(key_dir, &state)?;
     }
     Ok(Some(state))
@@ -1950,7 +1957,7 @@ mod tests {
             retire_safety: 10,
             ttl_ds: 10,
             parent_registration_delay: 0,
-        ttl_data: 0,
+            ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -1974,8 +1981,8 @@ mod tests {
 
     #[test]
     fn require_spare_claims_fifo_and_refuses_when_empty() {
-        use crate::crypto::keygen::generate_key_spare;
         use super::super::strategy::MintPolicy;
+        use crate::crypto::keygen::generate_key_spare;
         let dir = tempdir().unwrap();
         let zone = "example.com.";
         let now = 1_700_000_000_i64;
@@ -2011,8 +2018,8 @@ mod tests {
             err.to_string().contains("require_spare"),
             "unexpected: {err:#}"
         );
-        let spare = generate_key_spare(zone, Algorithm::Ed25519, false, 0, dir.path(), true)
-            .unwrap();
+        let spare =
+            generate_key_spare(zone, Algorithm::Ed25519, false, 0, dir.path(), true).unwrap();
         let spare_tag = load_key_pair(&spare).unwrap().key_tag;
         let keys = load_keys_from_dir(dir.path(), zone).unwrap();
         let state = start_rollover(
@@ -2051,7 +2058,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
-        ttl_data: 0,
+            ttl_data: 0,
         };
         start_rollover(
             zone,
@@ -2108,7 +2115,7 @@ mod tests {
                     retire_safety: 1,
                     ttl_ds: 1,
                     parent_registration_delay: 0,
-                ttl_data: 0,
+                    ttl_data: 0,
                 }),
                 ..Default::default()
             },
@@ -2148,7 +2155,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
-        ttl_data: 0,
+            ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -2183,7 +2190,7 @@ mod tests {
         ack_rollover(dir.path(), AckKind::ParentDsSeen, t, None).unwrap();
         let t2 = t + 3;
         advance_rollover(dir.path(), t2, 100, None, None).unwrap(); // wait_rrsig_drain
-        // Algorithm rolls start a fresh idrain (prop + data TTL + retire) here.
+                                                                    // Algorithm rolls start a fresh idrain (prop + data TTL + retire) here.
         let t_drain = t2 + 3;
         advance_rollover(dir.path(), t_drain, 100, None, None).unwrap(); // cds_remove_old
         advance_rollover(dir.path(), t_drain, 100, None, None).unwrap(); // wait_parent_ds_remove
@@ -2324,7 +2331,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
-        ttl_data: 0,
+            ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -2420,7 +2427,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
-        ttl_data: 0,
+            ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -2471,7 +2478,7 @@ mod tests {
                     retire_safety: 10,
                     ttl_ds: 10,
                     parent_registration_delay: 0,
-                ttl_data: 0,
+                    ttl_data: 0,
                 }),
                 ..Default::default()
             },
@@ -2501,7 +2508,7 @@ mod tests {
             retire_safety: 10,
             ttl_ds: 10,
             parent_registration_delay: 0,
-        ttl_data: 0,
+            ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -2535,7 +2542,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
-        ttl_data: 0,
+            ttl_data: 0,
         }
     }
 
@@ -2567,7 +2574,10 @@ mod tests {
         assert_eq!(s.phase, RolloverPhase::ActivateNew);
         assert_eq!(s.undo_stack.len(), 2);
         let old = load_key_pair(&s.old_key_bases[0]).unwrap();
-        assert!(old.inactive.is_some(), "old ZSK should be inactive after activate");
+        assert!(
+            old.inactive.is_some(),
+            "old ZSK should be inactive after activate"
+        );
         let s = rollback_rollover(dir.path(), t, None, None).unwrap();
         assert_eq!(s.phase, RolloverPhase::Prepublish);
         assert_eq!(s.undo_stack.len(), 1);
@@ -2575,17 +2585,7 @@ mod tests {
         assert!(old.inactive.is_none(), "rollback clears old Inactive");
         assert!(old.is_active(t));
         let keys = load_keys_from_dir(dir.path(), zone).unwrap();
-        assert!(
-            SigningPlan::new(
-                &keys,
-                zone,
-                t,
-                t as u32 - 60,
-                t as u32 + 3600,
-                0
-            )
-            .is_ok()
-        );
+        assert!(SigningPlan::new(&keys, zone, t, t as u32 - 60, t as u32 + 3600, 0).is_ok());
     }
 
     #[test]
@@ -2687,10 +2687,7 @@ mod tests {
         let top = s.undo_stack.last().unwrap();
         assert!(top.needs_parent_ds_rollback);
         let s = rollback_rollover(dir.path(), t + 10, None, None).unwrap();
-        assert!(matches!(
-            s.blocker,
-            Some(Blocker::WaitingParentDsRollback)
-        ));
+        assert!(matches!(s.blocker, Some(Blocker::WaitingParentDsRollback)));
         assert_eq!(s.phase, RolloverPhase::ActivateNew);
         // Ack reverse → restore to WaitParentDs
         let s = ack_rollover(dir.path(), AckKind::ParentDsRollbackSeen, t + 10, None).unwrap();
@@ -2723,9 +2720,14 @@ mod tests {
         advance_rollover(dir.path(), t, 100, None, None).unwrap(); // cds_publish
         let s = rollback_rollover(dir.path(), t, None, None).unwrap();
         assert_eq!(s.phase, RolloverPhase::Prepublish);
-        assert!(s.blocker.as_ref().map(|b| matches!(b, Blocker::Propagation { .. })).unwrap_or(true)
-            || s.blocker.is_none()
-            || matches!(s.blocker, Some(Blocker::Propagation { .. })));
+        assert!(
+            s.blocker
+                .as_ref()
+                .map(|b| matches!(b, Blocker::Propagation { .. }))
+                .unwrap_or(true)
+                || s.blocker.is_none()
+                || matches!(s.blocker, Some(Blocker::Propagation { .. }))
+        );
     }
 
     #[test]

@@ -13,9 +13,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 
-use super::{
-    assert_axfr_bookends, axfr_pull, bind_tools, bind_verify_zonefile, normalize_apex,
-};
+use super::{assert_axfr_bookends, axfr_pull, bind_tools, bind_verify_zonefile, normalize_apex};
 
 /// AXFR the zone and run both in-tree and BIND container verifiers.
 pub fn assert_zone_valid(addr: &str, zone: &str, tsig: Option<&TsigKey>) -> Vec<WireRr> {

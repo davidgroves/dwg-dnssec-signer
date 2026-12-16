@@ -100,7 +100,9 @@ fn notify_opts_from_egress(
 
     let transport = match &egress.notify_transport {
         None => NotifyTransport::Udp,
-        Some(s) => NotifyTransport::parse(s).with_context(|| format!("{ctx}.egress.notify_transport"))?,
+        Some(s) => {
+            NotifyTransport::parse(s).with_context(|| format!("{ctx}.egress.notify_transport"))?
+        }
     };
     let tls = if egress.notify_tls {
         if transport == NotifyTransport::Udp {
@@ -294,9 +296,7 @@ impl ParentDsSection {
             return Ok(None);
         }
         if self.require_parent_evidence && self.servers.is_empty() && self.bootstrap.is_empty() {
-            bail!(
-                "parent_ds.require_parent_evidence needs servers or bootstrap"
-            );
+            bail!("parent_ds.require_parent_evidence needs servers or bootstrap");
         }
         if validation == ParentDsValidation::NotBogus && self.resolvers.is_empty() {
             bail!("parent_ds.validation=not_bogus requires resolvers");
@@ -1338,15 +1338,19 @@ pub struct ResolvedConfig {
 }
 
 pub fn load_file(path: &Path) -> Result<ResolvedConfig> {
-    let text = fs::read_to_string(path)
-        .with_context(|| format!("reading config {}", path.display()))?;
-    let raw: FileConfig = toml::from_str(&text)
-        .with_context(|| format!("parsing config {}", path.display()))?;
+    let text =
+        fs::read_to_string(path).with_context(|| format!("reading config {}", path.display()))?;
+    let raw: FileConfig =
+        toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))?;
     resolve(raw, path.parent().unwrap_or_else(|| Path::new(".")))
 }
 
 fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
-    ensure!(raw.version == 1, "unsupported config version {}", raw.version);
+    ensure!(
+        raw.version == 1,
+        "unsupported config version {}",
+        raw.version
+    );
 
     // Install HSM pools before zone key load (Engine: pkcs11/kmip + Server=).
     install_hsm_registry(&raw.hsm, base)?;
@@ -1444,12 +1448,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
     } else {
         Some(
             crate::mem::parse_memory_limit(&raw.daemon.memory_limit)
-                .with_context(|| {
-                    format!(
-                        "daemon.memory_limit {:?}",
-                        raw.daemon.memory_limit
-                    )
-                })?,
+                .with_context(|| format!("daemon.memory_limit {:?}", raw.daemon.memory_limit))?,
         )
     };
     if memory_limit.is_some() {
@@ -1561,13 +1560,15 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
 fn resolve_zone_acls(acl: &ZoneAclSection, ctx: &str) -> Result<(PeerAcl, PeerAcl, TransferAcl)> {
     let allow_update = match &acl.allow_update {
         None => PeerAcl::loopback(),
-        Some(list) => PeerAcl::parse_list(list)
-            .with_context(|| format!("{ctx}.acl.allow_update"))?,
+        Some(list) => {
+            PeerAcl::parse_list(list).with_context(|| format!("{ctx}.acl.allow_update"))?
+        }
     };
     let allow_notify = match &acl.allow_notify {
         None => PeerAcl::Any,
-        Some(list) => PeerAcl::parse_list(list)
-            .with_context(|| format!("{ctx}.acl.allow_notify"))?,
+        Some(list) => {
+            PeerAcl::parse_list(list).with_context(|| format!("{ctx}.acl.allow_notify"))?
+        }
     };
     let allow_transfer = match &acl.allow_transfer {
         None => TransferAcl::Unrestricted,
@@ -1666,11 +1667,7 @@ fn resolve_control_store_dir(
     data_root.cloned()
 }
 
-fn resolve_control_token(
-    inline: &str,
-    file: Option<&PathBuf>,
-    base: &Path,
-) -> Result<String> {
+fn resolve_control_token(inline: &str, file: Option<&PathBuf>, base: &Path) -> Result<String> {
     if let Some(p) = file {
         let path = abs(base, p.clone());
         let text = fs::read_to_string(&path)
@@ -1807,9 +1804,10 @@ fn resolve_zone(
         .bootstrap
         .clone()
         .or_else(|| {
-            paths.zones_root.as_ref().map(|r| {
-                r.join(format!("{}.zone", name.trim_end_matches('.')))
-            })
+            paths
+                .zones_root
+                .as_ref()
+                .map(|r| r.join(format!("{}.zone", name.trim_end_matches('.'))))
         })
         .map(|p| abs(base, p));
 
@@ -1827,12 +1825,7 @@ fn resolve_zone(
         publish_mode,
         &format!("zone {name}"),
     )?;
-    let listen_tsig_names: Vec<String> = z
-        .listen
-        .tsig
-        .iter()
-        .map(|s| normalize_name(s))
-        .collect();
+    let listen_tsig_names: Vec<String> = z.listen.tsig.iter().map(|s| normalize_name(s)).collect();
     let transfer_tls_names: Vec<String> = z
         .listen
         .transfer_tls_names
@@ -1918,12 +1911,17 @@ fn resolve_sign_alg_opts(
     ctx: &str,
 ) -> Result<crate::crypto::multi_alg::SignAlgOpts> {
     use crate::crypto::multi_alg::{parse_algorithm_list, SignAlgOpts, SignCoverage};
-    let coverage = match signing.multi_alg_policy.trim().to_ascii_lowercase().as_str() {
+    let coverage = match signing
+        .multi_alg_policy
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "" | "all" | "rfc4035" => SignCoverage::All,
         "multi-alg-rules" | "multi_alg_rules" | "draft" => SignCoverage::MultiAlgRules,
-        other => bail!(
-            "{ctx}: unknown signing.multi_alg_policy {other:?} (want all|multi-alg-rules)"
-        ),
+        other => {
+            bail!("{ctx}: unknown signing.multi_alg_policy {other:?} (want all|multi-alg-rules)")
+        }
     };
     let mut opts = SignAlgOpts {
         coverage,
@@ -2050,25 +2048,27 @@ fn resolve_rollover_section(
         min_spare_ksk: sec.min_spare_ksk,
     };
     if let Some(ref m) = sec.mint_policy {
-        patch.mint_policy = Some(
-            crate::crypto::rollover::MintPolicy::parse(m).ok_or_else(|| {
+        patch.mint_policy = Some(crate::crypto::rollover::MintPolicy::parse(m).ok_or_else(
+            || {
                 anyhow::anyhow!(
                     "{ctx}: unknown rollover.mint_policy={m} \
                      (always_mint|prefer_spare|require_spare)"
                 )
-            })?,
-        );
+            },
+        )?);
     }
 
     if let Some(ref m) = sec.method_zsk {
-        patch.method_zsk = Some(RolloverMethod::parse(m).ok_or_else(|| {
-            anyhow::anyhow!("{ctx}: unknown rollover.method_zsk={m}")
-        })?);
+        patch.method_zsk = Some(
+            RolloverMethod::parse(m)
+                .ok_or_else(|| anyhow::anyhow!("{ctx}: unknown rollover.method_zsk={m}"))?,
+        );
     }
     if let Some(ref m) = sec.method_ksk {
-        patch.method_ksk = Some(RolloverMethod::parse(m).ok_or_else(|| {
-            anyhow::anyhow!("{ctx}: unknown rollover.method_ksk={m}")
-        })?);
+        patch.method_ksk = Some(
+            RolloverMethod::parse(m)
+                .ok_or_else(|| anyhow::anyhow!("{ctx}: unknown rollover.method_ksk={m}"))?,
+        );
     }
     if let Some(ref t) = sec.timing {
         let mut base = strategy.timing.clone().unwrap_or_default();
@@ -2121,9 +2121,10 @@ fn resolve_rollover_section(
     if let Some(ref checks) = sec.checks {
         let mut out = Vec::new();
         for c in checks {
-            out.push(RollCheck::parse(c).ok_or_else(|| {
-                anyhow::anyhow!("{ctx}: unknown rollover.checks entry {c}")
-            })?);
+            out.push(
+                RollCheck::parse(c)
+                    .ok_or_else(|| anyhow::anyhow!("{ctx}: unknown rollover.checks entry {c}"))?,
+            );
         }
         patch.checks = Some(out);
     }
@@ -2159,9 +2160,8 @@ fn resolve_apex_txt(
     let mut out = Vec::with_capacity(sections.len());
     for (i, s) in sections.iter().enumerate() {
         out.push(
-            crate::apex_txt::ApexTxtRule::new(&s.match_pat, &s.template, s.ttl).with_context(
-                || format!("{ctx} apex_txt[{i}]"),
-            )?,
+            crate::apex_txt::ApexTxtRule::new(&s.match_pat, &s.template, s.ttl)
+                .with_context(|| format!("{ctx} apex_txt[{i}]"))?,
         );
     }
     Ok(out)
@@ -2263,13 +2263,10 @@ fn resolve_zonemd_fields(
     crate::cli::ZonemdScheme,
     Option<u32>,
 )> {
-    let hash = parse_zonemd_hash(&s.zonemd)
-        .with_context(|| format!("{ctx} signing.zonemd"))?;
+    let hash = parse_zonemd_hash(&s.zonemd).with_context(|| format!("{ctx} signing.zonemd"))?;
     let scheme = parse_zonemd_scheme(&s.zonemd_scheme)
         .with_context(|| format!("{ctx} signing.zonemd_scheme"))?;
-    if hash.is_some()
-        && mode != PublishMode::Periodic
-        && scheme == crate::cli::ZonemdScheme::Simple
+    if hash.is_some() && mode != PublishMode::Periodic && scheme == crate::cli::ZonemdScheme::Simple
     {
         bail!(
             "{ctx}: signing.zonemd with scheme=simple requires publish_mode=periodic \
@@ -2328,12 +2325,7 @@ fn resolve_template(
         resolve_zonemd_fields(&t.signing, name, publish_mode)?;
     let (allow_update, allow_notify, allow_transfer_base) =
         resolve_zone_acls(&t.acl, &format!("template {name}"))?;
-    let listen_tsig_names: Vec<String> = t
-        .listen
-        .tsig
-        .iter()
-        .map(|s| normalize_name(s))
-        .collect();
+    let listen_tsig_names: Vec<String> = t.listen.tsig.iter().map(|s| normalize_name(s)).collect();
     let transfer_tls_names: Vec<String> = t
         .listen
         .transfer_tls_names
@@ -2543,13 +2535,14 @@ fn resolve_daemon_tls(
     let cert_file = section.cert_file.map(|p| abs(base, p));
     let key_file = section.key_file.map(|p| abs(base, p));
     let pem_file = section.pem_file.map(|p| abs(base, p));
-    let material =
-        crate::inline::tls::material_from_paths(cert_file, key_file, pem_file)
-            .context("daemon.tls")?;
+    let material = crate::inline::tls::material_from_paths(cert_file, key_file, pem_file)
+        .context("daemon.tls")?;
 
     let client_auth = match &section.client_auth {
         None => crate::inline::tls::ClientAuthMode::None,
-        Some(s) => crate::inline::tls::ClientAuthMode::parse(s).context("daemon.tls.client_auth")?,
+        Some(s) => {
+            crate::inline::tls::ClientAuthMode::parse(s).context("daemon.tls.client_auth")?
+        }
     };
     let client_ca_file = section.client_ca_file.map(|p| abs(base, p));
     if client_auth != crate::inline::tls::ClientAuthMode::None && client_ca_file.is_none() {
@@ -2566,8 +2559,7 @@ fn resolve_daemon_tls(
                 .domain
                 .filter(|s| !s.trim().is_empty())
                 .context("daemon.tls.acme.domain required when enabled")?;
-            let (cert_file, key_file) =
-                crate::inline::acme::require_separate_material(&material)?;
+            let (cert_file, key_file) = crate::inline::acme::require_separate_material(&material)?;
             let storage_dir = match a.storage_dir {
                 Some(p) if !p.as_os_str().is_empty() => abs(base, p),
                 _ => match data_root {
@@ -2897,10 +2889,7 @@ mode = "nsec"
         .unwrap();
         let r = load_file(&cfg_path).unwrap();
         assert_eq!(r.zones[0].apex_txt.len(), 1);
-        assert_eq!(
-            r.zones[0].apex_txt[0].render(99),
-            "#Unsigned_Serial: 99"
-        );
+        assert_eq!(r.zones[0].apex_txt[0].render(99), "#Unsigned_Serial: 99");
         assert_eq!(r.zones[0].apex_txt[0].ttl, Some(3600));
     }
 
@@ -3357,7 +3346,11 @@ mode = "nsec"
     fn parent_ds_evidence_requires_servers_or_bootstrap() {
         let dir = TempDir::new().unwrap();
         let zone = dir.path().join("example.com.zone");
-        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        fs::write(
+            &zone,
+            "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n",
+        )
+        .unwrap();
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
             &cfg_path,
@@ -3390,7 +3383,11 @@ require_parent_evidence = true
     fn parent_ds_not_bogus_requires_resolvers() {
         let dir = TempDir::new().unwrap();
         let zone = dir.path().join("example.com.zone");
-        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        fs::write(
+            &zone,
+            "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n",
+        )
+        .unwrap();
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
             &cfg_path,
@@ -3422,7 +3419,11 @@ validation = "not_bogus"
         use crate::inline::parent_ds::ParentDsValidation;
         let dir = TempDir::new().unwrap();
         let zone = dir.path().join("example.com.zone");
-        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        fs::write(
+            &zone,
+            "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n",
+        )
+        .unwrap();
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
             &cfg_path,
@@ -3463,7 +3464,11 @@ resolvers = ["192.0.2.53:53"]
     fn dsync_section_loads() {
         let dir = TempDir::new().unwrap();
         let zone = dir.path().join("example.com.zone");
-        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        fs::write(
+            &zone,
+            "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n",
+        )
+        .unwrap();
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
             &cfg_path,
@@ -3502,7 +3507,11 @@ delay_ms = 100
     fn dsync_notify_requires_resolvers_or_endpoints() {
         let dir = TempDir::new().unwrap();
         let zone = dir.path().join("example.com.zone");
-        fs::write(&zone, "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n").unwrap();
+        fs::write(
+            &zone,
+            "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n",
+        )
+        .unwrap();
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
             &cfg_path,
@@ -3535,7 +3544,11 @@ notify = true
     fn dnskey_evidence_defaults_require_on() {
         let dir = TempDir::new().unwrap();
         let zone = dir.path().join("example.com.zone");
-        fs::write(&zone, "example.com. 3600 SOA ns.example.com. a.example.com. 1 2 3 4 5\n").unwrap();
+        fs::write(
+            &zone,
+            "example.com. 3600 SOA ns.example.com. a.example.com. 1 2 3 4 5\n",
+        )
+        .unwrap();
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
             &cfg_path,
@@ -3566,7 +3579,11 @@ mode = "nsec"
     fn dnskey_evidence_section_loads() {
         let dir = TempDir::new().unwrap();
         let zone = dir.path().join("example.com.zone");
-        fs::write(&zone, "example.com. 3600 SOA ns.example.com. a.example.com. 1 2 3 4 5\n").unwrap();
+        fs::write(
+            &zone,
+            "example.com. 3600 SOA ns.example.com. a.example.com. 1 2 3 4 5\n",
+        )
+        .unwrap();
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
             &cfg_path,

@@ -4,15 +4,15 @@ use crate::inline::apply::{apply_rr_delta_with, bump_soa_serial, ApplyOpts, Unsi
 use crate::inline::axfr_snap::AxfrSnapshot;
 use crate::inline::client::{patch_soa_serial, soa_serial_from_rdata};
 use crate::inline::config::{PublishMode, ResolvedPaths, ResolvedTemplate};
+use crate::inline::diff::SignedDiff;
 use crate::inline::dnsmsg::{
     append_opt, build_error, build_error_with_ede, build_response, has_edns, ixfr_messages,
-    parse_message, query_requests_zoneversion, OptOptions, ZoneversionData,
-    ParsedMessage,     Question, CLASS_IN, EDE_PROHIBITED, EDE_ZONE_BLOCKED_TEXT, OPCODE_NOTIFY, OPCODE_QUERY,
-    OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR,
-    RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_NXDOMAIN, RCODE_NXRRSET, RCODE_REFUSED, RCODE_SERVFAIL,
-    RCODE_YXDOMAIN, RCODE_YXRRSET, TYPE_ANY,
+    parse_message, query_requests_zoneversion, OptOptions, ParsedMessage, Question,
+    ZoneversionData, CLASS_IN, EDE_PROHIBITED, EDE_ZONE_BLOCKED_TEXT, OPCODE_NOTIFY, OPCODE_QUERY,
+    OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTAUTH,
+    RCODE_NOTIMP, RCODE_NXDOMAIN, RCODE_NXRRSET, RCODE_REFUSED, RCODE_SERVFAIL, RCODE_YXDOMAIN,
+    RCODE_YXRRSET, TYPE_ANY,
 };
-use crate::inline::diff::SignedDiff;
 use crate::inline::egress;
 use crate::inline::ingress;
 use crate::inline::journal::DiffJournal;
@@ -26,23 +26,23 @@ use crate::inline::publish::{
     published_serial, refresh_published_store, MutationKind, PendingPublish, PublishPolicy,
     PublishedKind, PublishedView,
 };
-use crate::inline::store::snapshot_memory;
-use crate::mem::{check_rss, current_rss, RssWatchdog};
 use crate::inline::resign::{self, ResignPolicy};
 use crate::inline::state::InlineZone;
+use crate::inline::store::snapshot_memory;
+use crate::inline::tsig::{
+    error_tsig, sign_response, verify_inbound, TsigContext, TsigKey, TsigKeyStore, VerifyOutcome,
+};
+use crate::inline::view::{soa_rr, soa_rr_from_published, soa_rr_from_store, WireRr};
+use crate::mem::{check_rss, current_rss, RssWatchdog};
 use crate::name::SortKey;
 use crate::review::{
     dump_signed_zonefile, restore_store_from_memory, run_script, ReviewDecision, ReviewRequest,
     ReviewStage,
 };
-use crate::rr::types::RrType;
-use serde_json::json;
-use crate::inline::tsig::{
-    error_tsig, sign_response, verify_inbound, TsigContext, TsigKey, TsigKeyStore, VerifyOutcome,
-};
-use crate::inline::view::{soa_rr, soa_rr_from_published, soa_rr_from_store, WireRr};
 use crate::rr::types;
+use crate::rr::types::RrType;
 use anyhow::{bail, Context, Result};
+use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -406,10 +406,7 @@ impl ZoneRuntime {
                             self.zone.commit_write()
                         }) {
                             self.zone.abort_write();
-                            eprintln!(
-                                "warning: stream ZONEMD failed for {}: {e:#}",
-                                self.apex()
-                            );
+                            eprintln!("warning: stream ZONEMD failed for {}: {e:#}", self.apex());
                         } else {
                             if let Some(st) = self.merkle3.as_ref() {
                                 let _ = self.zone.store.save_merkle3_blob(&st.encode());
@@ -961,8 +958,7 @@ impl EgressPlan {
             };
             let tsig = peer.tsig.as_ref().or(self.egress_tsig.as_ref());
             // Metrics / per-peer events are recorded inside send_notify.
-            if let Err(e) = notify::send_notify(&self.apex, &soa, &addrs, tsig, &self.notify_opts)
-            {
+            if let Err(e) = notify::send_notify(&self.apex, &soa, &addrs, tsig, &self.notify_opts) {
                 let mut ev = WideEvent::new("notify.out");
                 ev.set_str("zone", &self.apex);
                 ev.set_str("peer", &peer.addr);
@@ -1081,7 +1077,7 @@ impl ServeState {
                 keyset_cursor: None,
                 resign_last_tick: None,
                 publish: PublishPolicy::stream(),
-            serial_policy: crate::serial::SerialPolicy::Increment,
+                serial_policy: crate::serial::SerialPolicy::Increment,
                 published: None,
                 pending: PendingPublish::default(),
                 zonemd: None,
@@ -1172,8 +1168,7 @@ pub fn lock_state(state: &Mutex<ServeState>) -> std::sync::MutexGuard<'_, ServeS
 
 /// Lock a per-zone runtime (poison-recovering).
 pub fn lock_zone(zone: &Mutex<ZoneRuntime>) -> std::sync::MutexGuard<'_, ZoneRuntime> {
-    zone.lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    zone.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Brief ServeState lock → clone zone Arc → drop shell → run `f` under the zone mutex.
@@ -1251,7 +1246,10 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         st.running = Some(Arc::clone(&running));
         st.shutdown_complete.store(false, Ordering::SeqCst);
         st.memory_limit = opts.memory_limit;
-        (Arc::clone(&st.conn_count), Arc::clone(&st.shutdown_complete))
+        (
+            Arc::clone(&st.conn_count),
+            Arc::clone(&st.shutdown_complete),
+        )
     };
     {
         let mut st = lock_state(&state);
@@ -1273,10 +1271,7 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
                 ("tsig_required", json!(st.tsig_required)),
                 ("listen", json!(opts.listen)),
                 ("listen_udp", json!(opts.listen_udp)),
-                (
-                    "memory_limit",
-                    json!(opts.memory_limit.map(|n| n as u64)),
-                ),
+                ("memory_limit", json!(opts.memory_limit.map(|n| n as u64))),
                 ("max_connections", json!(opts.max_connections as u64)),
                 ("tcp_idle_secs", json!(opts.tcp_idle.as_secs())),
             ],
@@ -1427,9 +1422,7 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
             ev.error(format!("set blocking: {e}"));
             continue;
         }
-        if opts.max_connections > 0
-            && conn_count.load(Ordering::Relaxed) >= opts.max_connections
-        {
+        if opts.max_connections > 0 && conn_count.load(Ordering::Relaxed) >= opts.max_connections {
             let mut ev = WideEvent::new("daemon.connection_refused");
             ev.warn("max_connections reached");
             drop(stream);
@@ -1610,10 +1603,7 @@ fn install_shutdown_handler(running: Arc<AtomicBool>) {
                 thread::sleep(Duration::from_millis(200));
                 if TERM.swap(false, Ordering::SeqCst) {
                     if running.swap(false, Ordering::SeqCst) {
-                        emit_lifecycle(
-                            "daemon.shutdown_requested",
-                            &[("source", json!("signal"))],
-                        );
+                        emit_lifecycle("daemon.shutdown_requested", &[("source", json!("signal"))]);
                     }
                     break;
                 }
@@ -1664,7 +1654,10 @@ fn serve_udp(listen: &str, state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
     while running.load(Ordering::Relaxed) {
         let (n, peer) = match sock.recv_from(&mut buf) {
             Ok(v) => v,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
                 continue;
             }
             Err(e) => return Err(e.into()),
@@ -1975,31 +1968,26 @@ fn arm_refresh_locked(st: &mut ServeState, state: &Arc<Mutex<ServeState>>, apex:
         } else {
             Duration::from_secs(interval.max(1))
         }) {
-                    Ok(req) => {
-                        if let Err(e) = do_refresh_zone(&st_arc, &apex_c, req) {
-                            let mut ev = WideEvent::new(EVENT_ZONE_REFRESH);
-                            ev.set_str("zone", &apex_c);
-                            ev.error(format!("{e:#}"));
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if let Err(e) = do_refresh_zone(&st_arc, &apex_c, RefreshRequest::default())
-                        {
-                            let mut ev = WideEvent::new(EVENT_ZONE_REFRESH);
-                            ev.set_str("zone", &apex_c);
-                            ev.error(format!("{e:#}"));
-                        }
-                    }
+            Ok(req) => {
+                if let Err(e) = do_refresh_zone(&st_arc, &apex_c, req) {
+                    let mut ev = WideEvent::new(EVENT_ZONE_REFRESH);
+                    ev.set_str("zone", &apex_c);
+                    ev.error(format!("{e:#}"));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Err(e) = do_refresh_zone(&st_arc, &apex_c, RefreshRequest::default()) {
+                    let mut ev = WideEvent::new(EVENT_ZONE_REFRESH);
+                    ev.set_str("zone", &apex_c);
+                    ev.error(format!("{e:#}"));
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     });
 }
 
-fn do_refresh_zone(
-    state: &Arc<Mutex<ServeState>>,
-    apex: &str,
-    req: RefreshRequest,
-) -> Result<()> {
+fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshRequest) -> Result<()> {
     // 1) Snapshot fetch plan under the zone lock (no network).
     let zone = {
         let st = lock_state(state);
@@ -2304,11 +2292,7 @@ fn stream_axfr_if_requested(
     let (tsig_store, required, primary) = {
         let st = lock_state(state);
         let required = st.tsig_required && ctx.tls.is_none();
-        (
-            st.tsig.clone(),
-            required,
-            st.tsig.primary().cloned(),
-        )
+        (st.tsig.clone(), required, st.tsig.primary().cloned())
     };
     let id = if buf.len() >= 2 {
         u16::from_be_bytes([buf[0], buf[1]])
@@ -2320,7 +2304,10 @@ fn stream_axfr_if_requested(
         VerifyOutcome::Signed(c) => Some(c),
         VerifyOutcome::Unsigned => None,
         VerifyOutcome::Failed(fail) => {
-            write_tcp_msg(stream, &error_tsig(id, OPCODE_QUERY, fail, primary.as_ref())?)?;
+            write_tcp_msg(
+                stream,
+                &error_tsig(id, OPCODE_QUERY, fail, primary.as_ref())?,
+            )?;
             return Ok(true);
         }
     };
@@ -2530,11 +2517,7 @@ fn process_message(
         let st = lock_state(state);
         // Soften global TSIG requirement when a client cert is already verified.
         let required = st.tsig_required && conn.tls.is_none();
-        (
-            st.tsig.clone(),
-            required,
-            st.tsig.primary().cloned(),
-        )
+        (st.tsig.clone(), required, st.tsig.primary().cloned())
     };
 
     let id = if buf.len() >= 2 {
@@ -2593,13 +2576,11 @@ fn process_message(
             (r, hint)
         }
         OPCODE_UPDATE => {
-            let (r, hint) =
-                handle_update_traced(&parsed, q.as_ref(), state, &mut ev, peer)?;
+            let (r, hint) = handle_update_traced(&parsed, q.as_ref(), state, &mut ev, peer)?;
             (r, hint)
         }
         OPCODE_NOTIFY => {
-            let (r, hint) =
-                handle_notify_traced(&parsed, q.as_ref(), state, &mut ev, peer)?;
+            let (r, hint) = handle_notify_traced(&parsed, q.as_ref(), state, &mut ev, peer)?;
             (r, hint)
         }
         _ => {
@@ -2635,13 +2616,7 @@ fn process_message(
 
 fn record_dns_metrics(ev: &WideEvent, zone: &str, opcode: &str, rcode: &str) {
     if let Some(m) = observe_metrics() {
-        m.record_dns(
-            zone,
-            opcode,
-            rcode,
-            ev.outcome(),
-            ev.duration_ms() / 1000.0,
-        );
+        m.record_dns(zone, opcode, rcode, ev.outcome(), ev.duration_ms() / 1000.0);
     }
 }
 
@@ -2939,8 +2914,10 @@ fn zoneversion_opts(rt: &ZoneRuntime, parsed: &ParsedMessage) -> OptOptions {
     }
     let labelcount = crate::sign::rrsig::count_labels(rt.apex());
     if rt.provide_zoneversion {
-        opts.zoneversions
-            .push(ZoneversionData::soa_serial(labelcount, rt.published_serial()));
+        opts.zoneversions.push(ZoneversionData::soa_serial(
+            labelcount,
+            rt.published_serial(),
+        ));
     }
     if rt.provide_backend_version {
         let unsigned = rt.zone.unsigned_soa_serial();
@@ -2993,14 +2970,20 @@ fn capture_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnapshot> {
 }
 
 enum PreparedIxfr {
-    Uptodate { soa: WireRr, apex: String },
+    Uptodate {
+        soa: WireRr,
+        apex: String,
+    },
     Diffs {
         soa: WireRr,
         client_serial: u32,
         diffs: Vec<SignedDiff>,
         apex: String,
     },
-    AxfrFallback { snap: AxfrSnapshot, apex: String },
+    AxfrFallback {
+        snap: AxfrSnapshot,
+        apex: String,
+    },
 }
 
 fn prepare_ixfr(
@@ -3435,7 +3418,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -3493,10 +3476,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             if let Ok((stream, _)) = listener.accept() {
                 let peer = stream.peer_addr().ok();
                 let mut stream = stream;
-                let ctx = ConnCtx {
-                    peer,
-                    tls: None,
-                };
+                let ctx = ConnCtx { peer, tls: None };
                 let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
             }
         });
@@ -3535,10 +3515,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                     thread::spawn(move || {
                         let peer = stream.peer_addr().ok();
                         let mut stream = stream;
-                        let ctx = ConnCtx {
-                            peer,
-                            tls: None,
-                        };
+                        let ctx = ConnCtx { peer, tls: None };
                         let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
                     });
                 }
@@ -3603,7 +3580,9 @@ ns.example.com. 3600 IN A 192.0.2.1
             state
                 .lock()
                 .unwrap()
-                .get("example.com.").map(|a| lock_zone(&a).zone.soa_serial()).unwrap(),
+                .get("example.com.")
+                .map(|a| lock_zone(&a).zone.soa_serial())
+                .unwrap(),
             2
         );
 
@@ -3660,7 +3639,9 @@ ns.example.com. 3600 IN A 192.0.2.1
             state
                 .lock()
                 .unwrap()
-                .get("example.com.").map(|a| lock_zone(&a).zone.soa_serial()).unwrap(),
+                .get("example.com.")
+                .map(|a| lock_zone(&a).zone.soa_serial())
+                .unwrap(),
             3
         );
     }
@@ -3701,8 +3682,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             let (_dir, state) = setup();
             let tmp = tempfile::tempdir().unwrap();
             let key = rcgen::KeyPair::generate().unwrap();
-            let mut params =
-                rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+            let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
             params
                 .key_usages
                 .push(rcgen::KeyUsagePurpose::DigitalSignature);
@@ -3729,22 +3709,15 @@ ns.example.com. 3600 IN A 192.0.2.1
             };
             let ca_path = tmp.path().join("ca.pem");
             std::fs::write(&ca_path, &cert_pem).unwrap();
-            let cfg = StdArc::new(
-                build_server_config(&material, &ServerTlsOpts::default()).unwrap(),
-            );
+            let cfg =
+                StdArc::new(build_server_config(&material, &ServerTlsOpts::default()).unwrap());
 
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let st = Arc::clone(&state);
             thread::spawn(move || {
                 if let Ok((stream, peer)) = listener.accept() {
-                    let _ = handle_tls_connection(
-                        stream,
-                        peer,
-                        cfg,
-                        st,
-                        Duration::from_secs(60),
-                    );
+                    let _ = handle_tls_connection(stream, peer, cfg, st, Duration::from_secs(60));
                 }
             });
             thread::sleep(Duration::from_millis(50));
@@ -3776,7 +3749,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             build_response, parse_message, Question, CLASS_IN, OPCODE_QUERY, QTYPE_AXFR,
             RCODE_NOERROR,
         };
-        use crate::inline::tls::{ensure_crypto_provider, ALPN_DOQ, ServerTlsOpts, TlsMaterial};
+        use crate::inline::tls::{ensure_crypto_provider, ServerTlsOpts, TlsMaterial, ALPN_DOQ};
         use quinn::crypto::rustls::QuicClientConfig;
         use rustls::RootCertStore;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -3918,8 +3891,7 @@ ns.example.com. 3600 IN A 192.0.2.1
         let issuer = Issuer::new(ca_params, &ca_key);
 
         let server_key = rcgen::KeyPair::generate().unwrap();
-        let mut server_params =
-            rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+        let mut server_params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
         server_params
             .key_usages
             .push(KeyUsagePurpose::DigitalSignature);
@@ -3977,13 +3949,8 @@ ns.example.com. 3600 IN A 192.0.2.1
                     let cfg = std::sync::Arc::clone(&cfg);
                     let st = Arc::clone(&state);
                     thread::spawn(move || {
-                        let _ = handle_tls_connection(
-                            stream,
-                            peer,
-                            cfg,
-                            st,
-                            Duration::from_secs(60),
-                        );
+                        let _ =
+                            handle_tls_connection(stream, peer, cfg, st, Duration::from_secs(60));
                     });
                 }
             }
@@ -4008,9 +3975,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             client_auth: ClientAuthMode::Optional,
             client_ca_file: Some(pki.ca_path.clone()),
         };
-        let cfg = StdArc::new(
-            build_server_config(&pki.server_material, &server_opts).unwrap(),
-        );
+        let cfg = StdArc::new(build_server_config(&pki.server_material, &server_opts).unwrap());
 
         let tsig = TsigKey::new(
             "xfer.key.",
@@ -4184,16 +4149,16 @@ ns.example.com. 3600 IN A 192.0.2.1
                 if let Ok((stream, _)) = listener.accept() {
                     let peer = stream.peer_addr().ok();
                     let mut stream = stream;
-                    let ctx = ConnCtx {
-                        peer,
-                        tls: None,
-                    };
+                    let ctx = ConnCtx { peer, tls: None };
                     let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
                 }
             });
             thread::sleep(Duration::from_millis(50));
             let denied = crate::inline::client::axfr_pull(&addr, "example.com.", None);
-            assert!(denied.is_err(), "plaintext AXFR must refuse transfer_auth=mtls");
+            assert!(
+                denied.is_err(),
+                "plaintext AXFR must refuse transfer_auth=mtls"
+            );
         }
     }
 
@@ -4207,10 +4172,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             if let Ok((stream, _)) = listener.accept() {
                 let peer = stream.peer_addr().ok();
                 let mut stream = stream;
-                let ctx = ConnCtx {
-                    peer,
-                    tls: None,
-                };
+                let ctx = ConnCtx { peer, tls: None };
                 let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
             }
         });
@@ -4272,7 +4234,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4312,7 +4274,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4374,7 +4336,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4408,7 +4370,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 ApplyOpts {
                     bump_serial: true,
                     max_batch: Some(256),
-                ..Default::default()
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -4453,7 +4415,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4469,7 +4431,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4521,7 +4483,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4653,7 +4615,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4674,7 +4636,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4703,7 +4665,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4744,7 +4706,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4790,7 +4752,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -4821,7 +4783,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4850,14 +4812,19 @@ child.example.com. 3600 IN NS ns.child.example.com.
             ApplyOpts {
                 bump_serial: true,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
         // apply skips ZONEMD entirely — serial still bumps via other path only if changes applied.
         // With only ZONEMD delta skipped, no owner touch → still bumps SOA in apply.
         let _ = d;
-        let apex = rt.zone.store.get_data(&rt.zone.apex_key().unwrap()).unwrap().unwrap();
+        let apex = rt
+            .zone
+            .store
+            .get_data(&rt.zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
         assert!(
             !apex.records.iter().any(|r| r.rtype == T_ZONEMD),
             "client ZONEMD must not land in working store"
@@ -4881,7 +4848,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).unwrap();
@@ -4902,7 +4869,7 @@ ns.example.com. 3600 IN A 192.0.2.1
         {
             let mut st = state.lock().unwrap();
             let arc = st.get("example.com.").unwrap();
-        let mut rt = lock_zone(&arc);
+            let mut rt = lock_zone(&arc);
             crate::inline::publish::ensure_durable_seed(rt.zone.store.as_mut()).unwrap();
             rt.publish = PublishPolicy::periodic(60);
             rt.published = Some(PublishedView::durable(16));
@@ -4923,7 +4890,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             ApplyOpts {
                 bump_serial: false,
                 max_batch: Some(256),
-            ..Default::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -4961,7 +4928,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 nsec_ttl: 3600,
                 inception: (now - 3600) as u32,
                 expiration: (now + 86400) as u32,
-            sign_alg: Default::default(),
+                sign_alg: Default::default(),
             };
             let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
             let zpath = dir.path().join("zone");
@@ -5008,7 +4975,7 @@ ns.other.example. 3600 IN A 192.0.2.2
                 keyset_cursor: None,
                 resign_last_tick: None,
                 publish: PublishPolicy::stream(),
-            serial_policy: crate::serial::SerialPolicy::Increment,
+                serial_policy: crate::serial::SerialPolicy::Increment,
                 published: None,
                 pending: PendingPublish::default(),
                 zonemd: None,

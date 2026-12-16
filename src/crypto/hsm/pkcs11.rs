@@ -433,7 +433,8 @@ fn oid_secp384r1() -> &'static [u8] {
 
 /// SoftHSM stores EC_POINT as OCTET STRING wrapping uncompressed point.
 fn ec_point_to_dnssec(ec_point: &[u8], uncompressed_len: usize) -> Result<Vec<u8>> {
-    let point = if ec_point.first() == Some(&0x04) && ec_point.len() > 1 && ec_point[1] & 0x80 == 0 {
+    let point = if ec_point.first() == Some(&0x04) && ec_point.len() > 1 && ec_point[1] & 0x80 == 0
+    {
         let len = ec_point[1] as usize;
         ensure!(ec_point.len() >= 2 + len, "truncated EC_POINT");
         &ec_point[2..2 + len]
@@ -466,6 +467,9 @@ fn rsa_dnssec_public(e: &[u8], n: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn strip_leading_zeros(v: &[u8]) -> &[u8] {
-    let i = v.iter().position(|&b| b != 0).unwrap_or(v.len().saturating_sub(1));
+    let i = v
+        .iter()
+        .position(|&b| b != 0)
+        .unwrap_or(v.len().saturating_sub(1));
     &v[i..]
 }

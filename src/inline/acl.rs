@@ -114,13 +114,15 @@ impl AclPolicy {
 
     /// Sort entries: empty label first, then remaining labels in DNS canonical order.
     pub fn sort_canonical(&mut self) {
-        self.entries.sort_by(|a, b| {
-            match (a.label.is_empty(), b.label.is_empty()) {
+        self.entries
+            .sort_by(|a, b| match (a.label.is_empty(), b.label.is_empty()) {
                 (true, false) => std::cmp::Ordering::Less,
                 (false, true) => std::cmp::Ordering::Greater,
-                _ => a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()),
-            }
-        });
+                _ => a
+                    .label
+                    .to_ascii_lowercase()
+                    .cmp(&b.label.to_ascii_lowercase()),
+            });
     }
 
     /// Evaluate peer IP + optional TSIG / TLS identities.
@@ -159,9 +161,7 @@ impl AclPolicy {
                 auth.tsig_key
                     .map(|k| {
                         let kn = normalize_dns_name(k);
-                        ent.tsig_names
-                            .iter()
-                            .any(|n| normalize_dns_name(n) == kn)
+                        ent.tsig_names.iter().any(|n| normalize_dns_name(n) == kn)
                     })
                     .unwrap_or(false)
             } else {
@@ -170,9 +170,7 @@ impl AclPolicy {
             let tls_ok = if need_tls {
                 auth.tls_names.iter().any(|peer| {
                     let pn = normalize_dns_name(peer);
-                    ent.tls_names
-                        .iter()
-                        .any(|n| normalize_dns_name(n) == pn)
+                    ent.tls_names.iter().any(|n| normalize_dns_name(n) == pn)
                 })
             } else {
                 false

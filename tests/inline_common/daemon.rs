@@ -225,10 +225,7 @@ impl DaemonBuilder {
         if self.key_dir.is_none() {
             keygen(&keys, &zone);
         }
-        let key_dir = self
-            .key_dir
-            .clone()
-            .unwrap_or_else(|| keys.clone());
+        let key_dir = self.key_dir.clone().unwrap_or_else(|| keys.clone());
 
         let upstream = self
             .upstream
@@ -278,11 +275,7 @@ impl DaemonBuilder {
             }
         }
 
-        let opt_out = if denial.1 {
-            "opt_out = true\n"
-        } else {
-            ""
-        };
+        let opt_out = if denial.1 { "opt_out = true\n" } else { "" };
         let cfg_path = dir.join("secondary.toml");
         // Relative key_dir from config file directory.
         let key_rel = if key_dir.starts_with(dir) {
@@ -416,10 +409,9 @@ refresh_secs = {refresh}
                 None
             } else {
                 Some(self.input.clone().unwrap_or_else(|| {
-                    let z = dir.path().join(format!(
-                        "{}.zone",
-                        zone.trim_end_matches('.')
-                    ));
+                    let z = dir
+                        .path()
+                        .join(format!("{}.zone", zone.trim_end_matches('.')));
                     write_zone_file(&z, &zone, 1);
                     z
                 }))
@@ -475,24 +467,23 @@ refresh_secs = {refresh}
             }
         }
 
-        let control_url = if let (Some(listen), Some(token)) =
-            (&self.control_listen, &self.control_token)
-        {
-            let port = if listen.ends_with(":0") {
-                free_port()
+        let control_url =
+            if let (Some(listen), Some(token)) = (&self.control_listen, &self.control_token) {
+                let port = if listen.ends_with(":0") {
+                    free_port()
+                } else {
+                    // Use as-is when caller picked a concrete port.
+                    listen
+                        .rsplit_once(':')
+                        .and_then(|(_, p)| p.parse().ok())
+                        .unwrap_or_else(free_port)
+                };
+                let bind = format!("127.0.0.1:{port}");
+                cmd.args(["--control-listen", &bind, "--control-token", token]);
+                Some(format!("http://{bind}"))
             } else {
-                // Use as-is when caller picked a concrete port.
-                listen
-                    .rsplit_once(':')
-                    .and_then(|(_, p)| p.parse().ok())
-                    .unwrap_or_else(free_port)
+                None
             };
-            let bind = format!("127.0.0.1:{port}");
-            cmd.args(["--control-listen", &bind, "--control-token", token]);
-            Some(format!("http://{bind}"))
-        } else {
-            None
-        };
 
         cmd.env_remove("DWG_LOG_LEVEL")
             .env_remove("RUST_LOG")

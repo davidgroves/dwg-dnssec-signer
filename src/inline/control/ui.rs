@@ -53,7 +53,8 @@ fn file_response(path: &std::path::Path, logical: &str) -> Response {
         Ok(bytes) => {
             let mut res = Response::new(Body::from(bytes));
             if let Some(ct) = content_type(logical) {
-                res.headers_mut().insert(header::CONTENT_TYPE, ct.parse().unwrap());
+                res.headers_mut()
+                    .insert(header::CONTENT_TYPE, ct.parse().unwrap());
             }
             res
         }

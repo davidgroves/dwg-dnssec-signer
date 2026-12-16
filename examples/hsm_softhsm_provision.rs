@@ -56,9 +56,7 @@ fn main() -> anyhow::Result<()> {
     let flags = 257u16;
     let key_tag = compute_key_tag(flags, 3, 13, &public_key);
     let zone = args.zone.trim_end_matches('.');
-    let base = args
-        .out_dir
-        .join(format!("K{zone}.+013+{key_tag:05}"));
+    let base = args.out_dir.join(format!("K{zone}.+013+{key_tag:05}"));
     let b64 = base64::engine::general_purpose::STANDARD.encode(&public_key);
     let name = format!("{zone}.");
     std::fs::write(
@@ -72,6 +70,9 @@ fn main() -> anyhow::Result<()> {
             args.server, args.label
         ),
     )?;
-    println!("wrote {}.key / .private (key tag {key_tag})", base.display());
+    println!(
+        "wrote {}.key / .private (key tag {key_tag})",
+        base.display()
+    );
     Ok(())
 }

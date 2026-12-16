@@ -39,7 +39,10 @@ impl DiffJournal {
         if self.entries.is_empty() {
             return None;
         }
-        let start = self.entries.iter().position(|d| d.from_serial == from_serial)?;
+        let start = self
+            .entries
+            .iter()
+            .position(|d| d.from_serial == from_serial)?;
         Some(self.entries.iter().skip(start).collect())
     }
 

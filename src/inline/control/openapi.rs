@@ -10,8 +10,8 @@ use super::types::{
     EventsResponse, HealthResponse, KeysMintBody, KeysReloadResponse, LogLevelBody,
     LogLevelResponse, MetricsSnapshot, NotifyResponse, PeerDnskeyAddBody, PeerDnskeyListResponse,
     PeerDnskeyMutateResponse, PeerDnskeySummary, PublishResponse, RefreshBody, RefreshQueued,
-    ReloadResponse, ReloadSkipped, ResignToggleResponse, ReviewDecisionResponse, ReviewListResponse,
-    ReviewSummary, RolloverAckBody, RolloverAdvanceBody, RolloverStartBody,
+    ReloadResponse, ReloadSkipped, ResignToggleResponse, ReviewDecisionResponse,
+    ReviewListResponse, ReviewSummary, RolloverAckBody, RolloverAdvanceBody, RolloverStartBody,
     RolloverStrategyPutBody, ShutdownBody, ShutdownResponse, SkrImportBody, SkrImportResponse,
     SkrStatusResponse, StatusResponse, UiConfigResponse, UiFeatures, UiUser, ZoneGateResponse,
     ZoneKeySummary, ZoneListResponse, ZoneMetricSnap, ZoneSummary,
@@ -159,9 +159,7 @@ impl Modify for SecurityAddon {
                     HttpBuilder::new()
                         .scheme(HttpAuthScheme::Bearer)
                         .bearer_format("token")
-                        .description(Some(
-                            "Break-glass control_token, or minted dwg_… API key",
-                        ))
+                        .description(Some("Break-glass control_token, or minted dwg_… API key"))
                         .build(),
                 ),
             );

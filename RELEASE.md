@@ -215,12 +215,28 @@ docker pull "$DWG_BIND_IMAGE"
    *before* bumping/tagging so the baseline can land in the release commit:
 
    ```bash
-   ./scripts/release_performance_report.sh --run-gates --include-inline --baseline previous
+   ./scripts/release_performance_report.sh --run-gates --run-perf-matrix --include-inline --baseline previous
    ```
 
    Output under `tmp/release-reports/<stamp>/` — **never commit** that directory.
-   Verdict must be **PASS**. The report writes `perf-baseline.json` and a
-   **Performance history** table in `summary.md`.
+   Verdict must be **PASS**. The report writes `perf-baseline.json` (schema 2),
+   `offline_matrix.json`, `daemon_matrix.json`, and a **Performance history**
+   table plus matrix / stage-duration sections in `summary.md`.
+
+   **Wall-clock budget** (capable host, warm images, `.com` present):
+
+   | Block | Estimate |
+   |-------|----------|
+   | Existing Track B gates | ~25–45 min |
+   | Offline 1 M owners × 7 algs × 3 denial modes | ~40–60 min |
+   | Daemon paced rate (7 algs × release profile) | ~15–25 min |
+   | **Total to green report + baseline** | **~1.5–2.5 h** |
+
+   Matrix defaults: offline `--owners 1000000 --secure-frac 0.10`, algs
+   8/13/14/15/16/18/19 × nsec / nsec3 / nsec3-optout; daemon NSEC3 opt-out,
+   **X=10 deltas/s**, **Y=32 RR/delta**, 60 s (`DAEMON_MATRIX_PROFILES` may add
+   burst/bulk). Smoke: `MATRIX_OWNERS=10000`. Daemon needs the demo lab up
+   (soft-skips if down).
 
    Install the baseline into the tree, then commit it **with** the version bump
    (same commit, or immediately before the tag). A release without
@@ -234,7 +250,8 @@ docker pull "$DWG_BIND_IMAGE"
    ```
 
    Do not invent metrics. Optional ~100k demo benches:
-   `demo/scripts/bench-0*.sh` (see DEVELOPMENT.md). Agent summary:
+   `demo/scripts/bench-0*.sh` (see DEVELOPMENT.md); paced per-alg rate:
+   `demo/scripts/bench-04-alg-notify-rate.sh`. Agent summary:
    [AGENTS.md](AGENTS.md) § HOW TO CUT A RELEASE.
 
 5. **Pre-tag guard + publish + attach zip**
@@ -327,8 +344,10 @@ checks exit-status rules without a stack.
 #### Performance report (`release_performance_report.sh`)
 
 Assembles PASS/FAIL evidence (gates JSON, stress/bench logs, optional inline
-bench JSON) into HTML/PDF + `summary.md` under `tmp/release-reports/`. Required
-for a tagged release: install `perf-baseline.json` into
+bench JSON, optional `offline_matrix.json` / `daemon_matrix.json`) into HTML/PDF
++ `summary.md` under `tmp/release-reports/`. Pass `--run-perf-matrix` (or
+`RUN_PERF_MATRIX=1` with gates) for the alg×denial + paced daemon suite.
+Required for a tagged release: install `perf-baseline.json` (schema 2) into
 [`release-baselines/vX.Y.Z.json`](release-baselines/) and **commit it before
 the tag** (`install_release_baseline.sh`). After the GitHub Release exists,
 [`scripts/attach_release_report.sh`](scripts/attach_release_report.sh) uploads

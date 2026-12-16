@@ -4,8 +4,8 @@ use crate::inline::config::PublishMode;
 use crate::inline::diff::{RrChange, SignedDiff};
 use crate::inline::journal::DiffJournal;
 use crate::inline::store::{snapshot_memory, MemoryStore, ZoneStore};
-use std::sync::Arc;
 use anyhow::{bail, Result};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Resolved publish behaviour for one zone.
@@ -95,9 +95,7 @@ impl PublishedView {
     }
 
     pub fn soa_serial_memory(&self) -> Option<u32> {
-        self.store
-            .as_ref()
-            .map(|s| s.soa_serial().unwrap_or(0))
+        self.store.as_ref().map(|s| s.soa_serial().unwrap_or(0))
     }
 }
 

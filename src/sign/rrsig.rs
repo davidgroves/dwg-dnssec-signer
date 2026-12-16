@@ -318,7 +318,10 @@ pub fn sign_rrsets_with_key(
     key: &DnssecKey,
     requests: &[RrsetSignRequest<'_>],
 ) -> Result<Vec<Vec<u8>>> {
-    ensure!(!requests.is_empty(), "sign_rrsets_with_key requires requests");
+    ensure!(
+        !requests.is_empty(),
+        "sign_rrsets_with_key requires requests"
+    );
     ensure!(
         !key.signer.is_offline(),
         "refusing to sign with Engine: offline key tag {}",
@@ -326,7 +329,16 @@ pub fn sign_rrsets_with_key(
     );
     let metas: Vec<RrsigMeta> = requests
         .iter()
-        .map(|r| rrsig_meta(r.owner, r.rtype, r.original_ttl, key, r.inception, r.expiration))
+        .map(|r| {
+            rrsig_meta(
+                r.owner,
+                r.rtype,
+                r.original_ttl,
+                key,
+                r.inception,
+                r.expiration,
+            )
+        })
         .collect();
     let tbs: Vec<Vec<u8>> = requests
         .iter()
@@ -335,7 +347,10 @@ pub fn sign_rrsets_with_key(
         .collect::<Result<_>>()?;
     let refs: Vec<&[u8]> = tbs.iter().map(Vec::as_slice).collect();
     let sigs = Signer::sign_batch(key.signer.as_ref(), &refs)?;
-    ensure!(sigs.len() == requests.len(), "signer returned wrong batch size");
+    ensure!(
+        sigs.len() == requests.len(),
+        "signer returned wrong batch size"
+    );
     metas
         .iter()
         .zip(sigs)
@@ -382,13 +397,17 @@ pub fn build_tbs(meta: &RrsigMeta, owner: &str, rdata_list: &[&[u8]]) -> Result<
 /// Signature Expiration field (RFC 4034 §3.1.5) from RRSIG RDATA.
 pub fn rrsig_expiration(rdata: &[u8]) -> Result<u32> {
     ensure!(rdata.len() >= 12, "RRSIG rdata too short for expiration");
-    Ok(u32::from_be_bytes([rdata[8], rdata[9], rdata[10], rdata[11]]))
+    Ok(u32::from_be_bytes([
+        rdata[8], rdata[9], rdata[10], rdata[11],
+    ]))
 }
 
 /// Signature Inception field (RFC 4034 §3.1.5) from RRSIG RDATA.
 pub fn rrsig_inception(rdata: &[u8]) -> Result<u32> {
     ensure!(rdata.len() >= 16, "RRSIG rdata too short for inception");
-    Ok(u32::from_be_bytes([rdata[12], rdata[13], rdata[14], rdata[15]]))
+    Ok(u32::from_be_bytes([
+        rdata[12], rdata[13], rdata[14], rdata[15],
+    ]))
 }
 
 /// Algorithm field from RRSIG RDATA.
@@ -477,8 +496,7 @@ mod tests {
 
     fn ed25519_key() -> (tempfile::TempDir, DnssecKey) {
         let dir = tempfile::tempdir().unwrap();
-        let base =
-            generate_key("example.com.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();
+        let base = generate_key("example.com.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();
         let key = load_key_pair(&base).unwrap();
         (dir, key)
     }

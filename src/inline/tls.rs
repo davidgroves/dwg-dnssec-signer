@@ -127,10 +127,7 @@ impl TlsServerState {
     }
 
     pub fn current(&self) -> Arc<ServerConfig> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Re-read PEM paths and swap the active [`ServerConfig`].
@@ -218,9 +215,7 @@ fn build_server_config_with_alpn(
 
 /// Parse peer identity from the verified client certificate chain (end-entity first).
 pub fn peer_identity_from_certs(certs: &[CertificateDer<'_>]) -> Result<PeerTlsIdentity> {
-    let der = certs
-        .first()
-        .context("empty client certificate chain")?;
+    let der = certs.first().context("empty client certificate chain")?;
     let (_, parsed) = x509_parser::parse_x509_certificate(der.as_ref())
         .map_err(|e| anyhow::anyhow!("parse client x509: {e}"))?;
 
@@ -274,11 +269,7 @@ fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
     let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut reader)
         .collect::<std::result::Result<_, _>>()
         .with_context(|| format!("parse certs {}", path.display()))?;
-    ensure!(
-        !certs.is_empty(),
-        "no certificates in {}",
-        path.display()
-    );
+    ensure!(!certs.is_empty(), "no certificates in {}", path.display());
     Ok(certs)
 }
 
@@ -373,9 +364,7 @@ pub fn build_client_config(opts: &ClientTlsOpts) -> Result<Arc<ClientConfig>> {
         let mut roots = RootCertStore::empty();
         if let Some(ca) = &opts.ca_file {
             for c in load_certs(ca)? {
-                roots
-                    .add(c)
-                    .map_err(|e| anyhow::anyhow!("add CA: {e}"))?;
+                roots.add(c).map_err(|e| anyhow::anyhow!("add CA: {e}"))?;
             }
         } else {
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -419,9 +408,7 @@ fn host_from_addr(addr: &str) -> Result<String> {
 /// NotAfter unix seconds of the first certificate in a PEM chain file.
 pub fn cert_not_after_unix(cert_file: &Path) -> Result<i64> {
     let certs = load_certs(cert_file)?;
-    let der = certs
-        .first()
-        .context("empty certificate chain")?;
+    let der = certs.first().context("empty certificate chain")?;
     let (_, parsed) = x509_parser::parse_x509_certificate(der.as_ref())
         .map_err(|e| anyhow::anyhow!("parse x509: {e}"))?;
     let not_after = parsed.validity().not_after.timestamp();
@@ -545,12 +532,7 @@ mod tests {
     #[test]
     fn material_validation() {
         assert!(material_from_paths(None, None, None).is_err());
-        assert!(material_from_paths(
-            Some("c".into()),
-            Some("k".into()),
-            Some("p".into())
-        )
-        .is_err());
+        assert!(material_from_paths(Some("c".into()), Some("k".into()), Some("p".into())).is_err());
         assert!(matches!(
             material_from_paths(Some("c".into()), Some("k".into()), None).unwrap(),
             TlsMaterial::Separate { .. }

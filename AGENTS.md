@@ -25,11 +25,13 @@ Order of operations (capable host; Track A CI green on the same SHA first):
    not optional for a tagged release):
 
    ```bash
-   ./scripts/release_performance_report.sh --run-gates --include-inline --baseline previous
+   ./scripts/release_performance_report.sh --run-gates --run-perf-matrix --include-inline --baseline previous
    ```
 
    Keep the stamp dir (`tmp/release-reports/<stamp>/`). Verdict must be **PASS**.
-   Do **not** invent or hand-edit metrics. Never commit `tmp/release-reports/`.
+   Expect **~1.5–2.5 h** wall on a capable host (gates ~25–45 min + offline
+   1 M×21 matrix ~40–60 min + daemon paced rate ~15–25 min). Do **not** invent
+   or hand-edit metrics. Never commit `tmp/release-reports/`.
 
 2. **Install the baseline into the tree before any tag:**
 
@@ -144,7 +146,9 @@ Settled product decisions (do not reopen without the user asking):
 | Prep-release cargo integration | `scripts/release_integration.sh` (inline + ZSK + KSK/CSK parent-roll) |
 | Prep-release offline gates | `scripts/release_gates.sh` (integration + **system tests** + stress + `.com`; optional `RUN_IXFR=1`) |
 | Container system tests (small-zone E2E) | `./act-wrapper` / `scripts/run_system_tests.sh`; layout `integration-tests/` — peers + BIND/ldns **in-image only**; never full-zone `.com` verify |
-| Release performance report | `scripts/release_performance_report.sh` → `tmp/release-reports/` (never commit); **commit** baseline via `install_release_baseline.sh` *before* tag; zip attach with `attach_release_report.sh` — see § HOW TO CUT A RELEASE |
+| Release performance report | `scripts/release_performance_report.sh --run-gates --run-perf-matrix` → `tmp/release-reports/` (never commit); offline/daemon matrices; **commit** baseline via `install_release_baseline.sh` *before* tag; zip attach with `attach_release_report.sh` — see § HOW TO CUT A RELEASE |
+| Offline alg×denial matrix | `scripts/bench_offline_matrix.sh` (1M owners / 10% secure default) |
+| Daemon paced rate matrix | `demo/scripts/bench-04-alg-notify-rate.sh` / `scripts/bench_daemon_matrix.sh` (X=10/s Y=32) |
 | IXFR E2E pipeline stress | `scripts/ixfr_e2e_stress.py` + `demo/scripts/ixfr-stress-*.sh` (BREAK → exit 1) |
 
 ## Hard constraints

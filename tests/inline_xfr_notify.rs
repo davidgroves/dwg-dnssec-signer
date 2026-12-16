@@ -37,10 +37,18 @@ fn outbound_axfr_nsec3_opt_out() {
     let rrs = assert_zone_valid(&d.addr, "example.com.", None);
     assert_nsec3_denial(&rrs);
 
-    update_add_a(&d.addr, "example.com.", "new.example.com.", [198, 51, 100, 1], None);
+    update_add_a(
+        &d.addr,
+        "example.com.",
+        "new.example.com.",
+        [198, 51, 100, 1],
+        None,
+    );
     let rrs2 = assert_zone_valid(&d.addr, "example.com.", None);
     assert_nsec3_denial(&rrs2);
-    assert!(rrs2.iter().any(|r| r.owner.starts_with("new.") && r.rtype == T_A));
+    assert!(rrs2
+        .iter()
+        .any(|r| r.owner.starts_with("new.") && r.rtype == T_A));
 }
 
 #[test]
@@ -79,15 +87,16 @@ fn outbound_axfr_multi_message_tsig() {
         .tsig_required()
         .start();
     let rrs = assert_zone_valid(&d.addr, "example.com.", Some(&key));
-    assert!(rrs.len() > 100, "expected large TSIG AXFR, got {} RRs", rrs.len());
+    assert!(
+        rrs.len() > 100,
+        "expected large TSIG AXFR, got {} RRs",
+        rrs.len()
+    );
 }
 
 #[test]
 fn outbound_ixfr_uptodate_incremental_and_journal_overflow() {
-    let d = DaemonBuilder::new()
-        .zone("example.com.")
-        .journal(2)
-        .start();
+    let d = DaemonBuilder::new().zone("example.com.").journal(2).start();
     let (soa, serial) = query_soa(&d.addr, "example.com.", None);
     assert_eq!(serial, 1);
 
@@ -96,8 +105,20 @@ fn outbound_ixfr_uptodate_incremental_and_journal_overflow() {
         _other => panic!("expected UpToDate, got non-uptodate"),
     }
 
-    update_add_a(&d.addr, "example.com.", "a1.example.com.", [198, 51, 100, 1], None);
-    update_add_a(&d.addr, "example.com.", "a2.example.com.", [198, 51, 100, 2], None);
+    update_add_a(
+        &d.addr,
+        "example.com.",
+        "a1.example.com.",
+        [198, 51, 100, 1],
+        None,
+    );
+    update_add_a(
+        &d.addr,
+        "example.com.",
+        "a2.example.com.",
+        [198, 51, 100, 2],
+        None,
+    );
     let (_, s2) = query_soa(&d.addr, "example.com.", None);
     assert_eq!(s2, 3);
     assert_zone_valid(&d.addr, "example.com.", None);
@@ -109,7 +130,13 @@ fn outbound_ixfr_uptodate_incremental_and_journal_overflow() {
     }
 
     // Overflow journal (capacity 2) with a third UPDATE → IXFR from 1 falls back to AXFR.
-    update_add_a(&d.addr, "example.com.", "a3.example.com.", [198, 51, 100, 3], None);
+    update_add_a(
+        &d.addr,
+        "example.com.",
+        "a3.example.com.",
+        [198, 51, 100, 3],
+        None,
+    );
     assert_zone_valid(&d.addr, "example.com.", None);
     match client::ixfr_pull(d.addr.as_str(), "example.com.", 1, &soa, None).unwrap() {
         IxfrResult::Axfr(rrs) => {
@@ -136,9 +163,14 @@ fn outbound_unknown_zone_notauth_and_refused_qtype() {
         qtype: T_A,
         qclass: CLASS_IN,
     };
-    let mut req =
-        dwg_dnssec_signer::inline::dnsmsg::build_response(9, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[])
-            .unwrap();
+    let mut req = dwg_dnssec_signer::inline::dnsmsg::build_response(
+        9,
+        OPCODE_QUERY,
+        RCODE_NOERROR,
+        Some(&q),
+        &[],
+    )
+    .unwrap();
     req[2] &= !0x80;
     let resp = tcp_exchange(&d.addr, &req);
     assert_eq!(rcode_of(&resp), RCODE_REFUSED);
@@ -232,11 +264,11 @@ fn inbound_bootstrap_axfr_then_notify_ixfr() {
     );
     send_notify_udp(&d.addr, "example.com.", None, None);
 
-    wait_until(10, || {
-        query_soa(&d.addr, "example.com.", None).1 == 2
-    });
+    wait_until(10, || query_soa(&d.addr, "example.com.", None).1 == 2);
     let rrs = assert_zone_valid(&d.addr, "example.com.", None);
-    assert!(rrs.iter().any(|r| r.owner.starts_with("added.") && r.rtype == T_A));
+    assert!(rrs
+        .iter()
+        .any(|r| r.owner.starts_with("added.") && r.rtype == T_A));
     // Journal cleared after ingress → outbound NOTIFY expected.
     let _ = sink.recv_notify(Duration::from_secs(5), None);
 }
@@ -278,19 +310,16 @@ fn inbound_ixfr_refuse_falls_back_to_axfr() {
     assert_eq!(query_soa(&d.addr, "example.com.", None).1, 1);
 
     mock.set_ixfr_mode(IxfrMode::Refuse);
-    mock.replace_zone(
-        "example.com.",
-        {
-            let mut rrs = basic_zone_rrs("example.com.", 2);
-            rrs.push(wire_rr(
-                "via-axfr.example.com.",
-                T_A,
-                300,
-                a_rdata([198, 51, 100, 77]),
-            ));
-            rrs
-        },
-    );
+    mock.replace_zone("example.com.", {
+        let mut rrs = basic_zone_rrs("example.com.", 2);
+        rrs.push(wire_rr(
+            "via-axfr.example.com.",
+            T_A,
+            300,
+            a_rdata([198, 51, 100, 77]),
+        ));
+        rrs
+    });
     send_notify_udp(&d.addr, "example.com.", None, None);
     wait_until(10, || query_soa(&d.addr, "example.com.", None).1 == 2);
     let rrs = assert_zone_valid(&d.addr, "example.com.", None);
@@ -477,10 +506,7 @@ mode = "nsec3"
     .unwrap();
 
     // listen in config is overridden by CLI --listen in DaemonBuilder
-    let d = DaemonBuilder::new()
-        .config(cfg)
-        .work_dir(dir)
-        .start();
+    let d = DaemonBuilder::new().config(cfg).work_dir(dir).start();
 
     assert_eq!(query_soa(&d.addr, "a.example.", None).1, 1);
     assert_eq!(query_soa(&d.addr, "b.example.", None).1, 1);
@@ -491,7 +517,13 @@ mode = "nsec3"
     let b = assert_zone_valid(&d.addr, "b.example.", None);
     assert_nsec3_denial(&b);
 
-    update_add_a(&d.addr, "a.example.", "x.a.example.", [198, 51, 100, 1], None);
+    update_add_a(
+        &d.addr,
+        "a.example.",
+        "x.a.example.",
+        [198, 51, 100, 1],
+        None,
+    );
     assert_eq!(query_soa(&d.addr, "a.example.", None).1, 2);
     assert_eq!(query_soa(&d.addr, "b.example.", None).1, 1);
     assert_zone_valid(&d.addr, "a.example.", None);
@@ -762,7 +794,9 @@ refresh_secs = 3600
         ),
     );
     send_notify_udp(&d.addr, "catalog.example.", None, None);
-    wait_until(15, || query_soa_rcode(&d.addr, "two.example.", None) == RCODE_NOERROR);
+    wait_until(15, || {
+        query_soa_rcode(&d.addr, "two.example.", None) == RCODE_NOERROR
+    });
     assert_zone_valid(&d.addr, "catalog.example.", None);
     let two = assert_zone_valid(&d.addr, "two.example.", None);
     assert_nsec3_denial(&two); // default template

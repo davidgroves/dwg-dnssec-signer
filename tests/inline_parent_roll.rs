@@ -349,7 +349,10 @@ fn parent_roll_e2e(kind: Kind) {
         let rrs = lab.axfr();
         dnskey_present(&rrs, &new) && dnskey_present(&rrs, &old)
     });
-    assert!(cds_tags(&lab.axfr()).is_empty(), "no CDS before cds_publish");
+    assert!(
+        cds_tags(&lab.axfr()).is_empty(),
+        "no CDS before cds_publish"
+    );
     if kind == Kind::KskDoubleKsk {
         // Both KSKs already sign DNSKEY in double_sign.
         wait_until(30, || {
@@ -374,7 +377,11 @@ fn parent_roll_e2e(kind: Kind) {
     // CDS digest bytes match DS computed from the keys.
     let cds = cds_records(&lab.axfr());
     for (tag, alg, dt, digest) in &cds {
-        let ds = if *tag == old.key_tag { &old_ds } else { &new_ds };
+        let ds = if *tag == old.key_tag {
+            &old_ds
+        } else {
+            &new_ds
+        };
         assert_eq!(&ds[..2], &tag.to_be_bytes());
         assert_eq!(ds[2], *alg);
         assert_eq!(ds[3], *dt);
@@ -488,7 +495,11 @@ fn parent_roll_e2e(kind: Kind) {
     wait_roll(&lab.url, &lab.token, 30, |r| {
         r["parent_ds_remove_acked"] == true
     });
-    assert_eq!(parent.ds_at(ZONE), vec![new_ds.clone()], "parent DS = new only");
+    assert_eq!(
+        parent.ds_at(ZONE),
+        vec![new_ds.clone()],
+        "parent DS = new only"
+    );
     let ups = parent.updates();
     assert_eq!(ups.len(), 2, "{ups:?}");
     assert_eq!(
@@ -499,7 +510,10 @@ fn parent_roll_e2e(kind: Kind) {
     assert_eq!(ups[1].rdata, old_ds);
     wait_until(10, || agent.agent.outcomes().len() == 2);
     let outs = agent.agent.outcomes();
-    assert!(outs.iter().all(|o| o.acked && o.error.is_none()), "{outs:?}");
+    assert!(
+        outs.iter().all(|o| o.acked && o.error.is_none()),
+        "{outs:?}"
+    );
     assert_eq!(outs[1].action.as_str(), "remove");
     let after_rm = lab.roll();
     assert!(
@@ -596,10 +610,7 @@ fn jfdi_past_parent_wait(kind: Kind) {
     let roll = lab.roll();
     assert_eq!(roll["phase"], expect_next);
     assert_eq!(roll["jfdi_used"], true);
-    assert_eq!(
-        roll["jfdi_reason"],
-        "e2e break-glass: parent unreachable"
-    );
+    assert_eq!(roll["jfdi_reason"], "e2e break-glass: parent unreachable");
     assert!(roll["jfdi_at"].as_i64().unwrap() > 0);
     let steps = roll["operator_steps"].to_string();
     assert!(steps.contains("JFDI WAS USED"), "{steps}");
@@ -625,7 +636,10 @@ fn csk_jfdi_past_wait_parent_ds() {
 // CDS delete-all (RFC 8078) via roll state `cds_delete_all`
 // ---------------------------------------------------------------------------
 
-fn load_state_edit(keys: &Path, f: impl FnOnce(&mut dwg_dnssec_signer::crypto::rollover::RollState)) {
+fn load_state_edit(
+    keys: &Path,
+    f: impl FnOnce(&mut dwg_dnssec_signer::crypto::rollover::RollState),
+) {
     let mut st = load_roll_state(keys).unwrap().expect("roll state");
     f(&mut st);
     save_roll_state(keys, &st).unwrap();

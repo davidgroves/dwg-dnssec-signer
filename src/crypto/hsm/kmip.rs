@@ -108,7 +108,10 @@ impl KmipPool {
                 Some(384),
                 Some(RecommendedCurve::P_384),
             ),
-            other => bail!("KMIP keygen does not support algorithm {}", other.mnemonic()),
+            other => bail!(
+                "KMIP keygen does not support algorithm {}",
+                other.mnemonic()
+            ),
         };
 
         let mut common = vec![Attribute::CryptographicAlgorithm(crypto_alg)];
@@ -116,8 +119,7 @@ impl KmipPool {
             common.push(Attribute::CryptographicLength(len));
         }
         if let Some(curve) = curve {
-            let domain =
-                CryptographicDomainParameters::default().with_recommended_curve(curve);
+            let domain = CryptographicDomainParameters::default().with_recommended_curve(curve);
             common.push(Attribute(
                 AttributeName("Cryptographic Domain Parameters".into()),
                 None,
@@ -200,23 +202,22 @@ impl KmipPool {
     }
 }
 
-fn extract_dnssec_public(
-    alg: Algorithm,
-    object: &ManagedObject,
-) -> Result<Vec<u8>> {
+fn extract_dnssec_public(alg: Algorithm, object: &ManagedObject) -> Result<Vec<u8>> {
     let ManagedObject::PublicKey(pk) = object else {
         bail!("KMIP Get did not return a PublicKey");
     };
     let material = &pk.key_block.key_value.key_material;
     match material {
-        KeyMaterial::Bytes(bytes) => match alg {
-            Algorithm::Ecdsap256sha256 => spki_ec_point_to_dnssec(bytes, 32),
-            Algorithm::Ecdsap384sha384 => spki_ec_point_to_dnssec(bytes, 48),
-            Algorithm::Rsasha256 => {
-                bail!("KMIP RSA public as opaque Bytes is unsupported; need TransparentRSAPublicKey")
+        KeyMaterial::Bytes(bytes) => {
+            match alg {
+                Algorithm::Ecdsap256sha256 => spki_ec_point_to_dnssec(bytes, 32),
+                Algorithm::Ecdsap384sha384 => spki_ec_point_to_dnssec(bytes, 48),
+                Algorithm::Rsasha256 => {
+                    bail!("KMIP RSA public as opaque Bytes is unsupported; need TransparentRSAPublicKey")
+                }
+                _ => bail!("unexpected algorithm for KMIP public extract"),
             }
-            _ => bail!("unexpected algorithm for KMIP public extract"),
-        },
+        }
         KeyMaterial::TransparentRSAPublicKey(rsa) => {
             ensure!(
                 matches!(alg, Algorithm::Rsasha256),
@@ -244,7 +245,10 @@ fn rsa_dnssec_from_kmip(modulus: &[u8], exponent: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn strip_leading_zeros(v: &[u8]) -> &[u8] {
-    let i = v.iter().position(|&b| b != 0).unwrap_or(v.len().saturating_sub(1));
+    let i = v
+        .iter()
+        .position(|&b| b != 0)
+        .unwrap_or(v.len().saturating_sub(1));
     &v[i..]
 }
 

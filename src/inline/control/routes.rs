@@ -23,9 +23,9 @@ use super::types::{
     LogLevelResponse, MetricsSnapshot, NotifyResponse, PeerDnskeyAddBody, PeerDnskeyListResponse,
     PeerDnskeyMutateResponse, PublishResponse, RefreshBody, RefreshQueued, ReloadResponse,
     ResignToggleResponse, ReviewDecisionResponse, ReviewListResponse, RolloverAckBody,
-    RolloverAdvanceBody, RolloverStartBody, RolloverStrategyPutBody, ShutdownBody, ShutdownResponse,
-    SkrImportBody, SkrImportResponse, SkrStatusResponse, StatusResponse, UiConfigResponse,
-    UiFeatures, UiUser, ZoneGateResponse, ZoneListResponse, ZoneSummary,
+    RolloverAdvanceBody, RolloverStartBody, RolloverStrategyPutBody, ShutdownBody,
+    ShutdownResponse, SkrImportBody, SkrImportResponse, SkrStatusResponse, StatusResponse,
+    UiConfigResponse, UiFeatures, UiUser, ZoneGateResponse, ZoneListResponse, ZoneSummary,
 };
 use super::{ui, ControlState};
 
@@ -89,11 +89,16 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/zones/{apex}/rollover/propose", post(rollover_propose))
         .route(
             "/v1/zones/{apex}/rollover/candidate",
-            get(rollover_candidate).post(rollover_commit).delete(rollover_discard),
+            get(rollover_candidate)
+                .post(rollover_commit)
+                .delete(rollover_discard),
         )
         .route("/v1/zones/{apex}/rollover/ack", post(rollover_ack))
         .route("/v1/zones/{apex}/rollover/abort", post(rollover_abort))
-        .route("/v1/zones/{apex}/rollover/rollback", post(rollover_rollback))
+        .route(
+            "/v1/zones/{apex}/rollover/rollback",
+            post(rollover_rollback),
+        )
         .route(
             "/v1/zones/{apex}/rollover/safe-abort",
             post(rollover_safe_abort),
@@ -120,10 +125,7 @@ pub fn router(state: ControlState) -> Router {
             "/v1/zones/{apex}/csync",
             get(csync_get).put(csync_set).delete(csync_clear),
         )
-        .route(
-            "/v1/zones/{apex}/skr",
-            get(skr_status).post(skr_import),
-        )
+        .route("/v1/zones/{apex}/skr", get(skr_status).post(skr_import))
         .route("/v1/reviews", get(list_reviews))
         .route("/v1/reviews/{id}/approve", post(review_approve))
         .route("/v1/reviews/{id}/reject", post(review_reject))
@@ -141,7 +143,9 @@ async fn ui_fallback(State(state): State<ControlState>, uri: Uri) -> Response {
         return res;
     }
     // Avoid swallowing API 404s
-    if uri.path().starts_with("/v1/") || uri.path().starts_with("/docs") || uri.path().starts_with("/redoc")
+    if uri.path().starts_with("/v1/")
+        || uri.path().starts_with("/docs")
+        || uri.path().starts_with("/redoc")
         || uri.path().starts_with("/openapi")
         || uri.path() == "/health"
         || uri.path() == "/ui/config"
@@ -897,7 +901,8 @@ pub async fn trigger_event(
         Some(EventStatus::Implemented) if name == "key-rollover" => {
             let serve = state.serve.clone();
             let apex_c = apex.clone();
-            match tokio::task::spawn_blocking(move || ops::key_rollover_event(&serve, &apex_c)).await
+            match tokio::task::spawn_blocking(move || ops::key_rollover_event(&serve, &apex_c))
+                .await
             {
                 Ok(Ok(detail)) => (
                     StatusCode::OK,
@@ -1413,10 +1418,8 @@ pub async fn rollover_rollback(
         .map(str::to_owned);
     let serve = state.serve.clone();
     let apex_c = apex.clone();
-    match tokio::task::spawn_blocking(move || {
-        ops::rollover_rollback_zone(&serve, &apex_c, jfdi)
-    })
-    .await
+    match tokio::task::spawn_blocking(move || ops::rollover_rollback_zone(&serve, &apex_c, jfdi))
+        .await
     {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&apex, &e),
@@ -1518,8 +1521,7 @@ pub async fn rollover_reconcile(
     }
     let serve = state.serve.clone();
     let apex_c = apex.clone();
-    match tokio::task::spawn_blocking(move || ops::rollover_reconcile_zone(&serve, &apex_c)).await
-    {
+    match tokio::task::spawn_blocking(move || ops::rollover_reconcile_zone(&serve, &apex_c)).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&apex, &e),
         Err(_) => internal("join error"),
@@ -2170,10 +2172,7 @@ pub async fn backup_get(
     }
     let include_toml = q.include_toml.unwrap_or(true);
     let redact_secrets = q.redact_secrets.unwrap_or(false);
-    let toml_path = state
-        .reload
-        .as_ref()
-        .map(|r| r.config_path.clone());
+    let toml_path = state.reload.as_ref().map(|r| r.config_path.clone());
     let serve = state.serve.clone();
     match tokio::task::spawn_blocking(move || {
         ops::backup_create(&serve, include_toml, redact_secrets, toml_path)
@@ -2225,10 +2224,7 @@ pub async fn restore_post(
     };
     let apply_toml = q.apply_toml.unwrap_or(false);
     let force = q.force.unwrap_or(false);
-    let toml_dest = state
-        .reload
-        .as_ref()
-        .map(|r| r.config_path.clone());
+    let toml_dest = state.reload.as_ref().map(|r| r.config_path.clone());
     let serve = state.serve.clone();
     match tokio::task::spawn_blocking(move || {
         ops::backup_restore(&serve, &dump, apply_toml, toml_dest, force)

@@ -254,7 +254,11 @@ fn endpoint_label(ep: &HookEndpoint) -> String {
 
 /// Best-effort delivery. Failures are returned per endpoint; callers must not
 /// treat HTTP 200 as a parent-DS acknowledgement.
-pub fn dispatch_hooks(cfg: &HookConfig, event: HookEvent, payload: &HookPayload) -> Vec<HookDelivery> {
+pub fn dispatch_hooks(
+    cfg: &HookConfig,
+    event: HookEvent,
+    payload: &HookPayload,
+) -> Vec<HookDelivery> {
     let body = match serde_json::to_vec(payload) {
         Ok(b) => b,
         Err(e) => {
@@ -332,7 +336,9 @@ fn deliver_one(ep: &HookEndpoint, body: &[u8]) -> Result<()> {
             }
             Ok(())
         }
-        HookEndpoint::Exec { argv, timeout_ms, .. } => {
+        HookEndpoint::Exec {
+            argv, timeout_ms, ..
+        } => {
             if argv.is_empty() {
                 bail!("empty exec argv");
             }
@@ -375,7 +381,10 @@ pub fn ds_cds_for_keys(
     let mut cds = Vec::new();
     for k in keys {
         let role = if k.signer.is_sep() {
-            if keys.iter().any(|o| !o.signer.is_sep() && o.algorithm == k.algorithm) {
+            if keys
+                .iter()
+                .any(|o| !o.signer.is_sep() && o.algorithm == k.algorithm)
+            {
                 "ksk"
             } else {
                 "csk_or_ksk"

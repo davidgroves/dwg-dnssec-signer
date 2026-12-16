@@ -1,8 +1,6 @@
 //! Wide-event accumulator and stdout sinks.
 
-use super::{
-    set_global, EventSink, FinishedEvent, LogFormat, LogLevel, ObserveState, GLOBAL,
-};
+use super::{set_global, EventSink, FinishedEvent, LogFormat, LogLevel, ObserveState, GLOBAL};
 use serde_json::{json, Map, Value};
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -66,9 +64,9 @@ pub fn level_allows(level: LogLevel) -> bool {
 }
 
 fn global_level() -> Option<LogLevel> {
-    GLOBAL.get().map(|s| {
-        LogLevel::from_u8(s.level.load(std::sync::atomic::Ordering::Relaxed))
-    })
+    GLOBAL
+        .get()
+        .map(|s| LogLevel::from_u8(s.level.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
 fn emit_finished(event: FinishedEvent) {
@@ -128,8 +126,7 @@ impl WideEvent {
 
     pub fn set_level(&mut self, level: LogLevel) {
         self.level = level;
-        self.fields
-            .insert("level".into(), json!(level.as_str()));
+        self.fields.insert("level".into(), json!(level.as_str()));
     }
 
     pub fn set(&mut self, key: &str, value: Value) {
@@ -242,8 +239,10 @@ impl EventSink for StdoutTextSink {
         let mut out = io::stdout().lock();
         let _ = write!(out, "inline: [{level}] {name}");
         for (k, v) in &event.fields {
-            if matches!(k.as_str(), "ts" | "level" | "event" | "main" | "service" | "service_version")
-            {
+            if matches!(
+                k.as_str(),
+                "ts" | "level" | "event" | "main" | "service" | "service_version"
+            ) {
                 continue;
             }
             let _ = write!(out, " {k}={v}");

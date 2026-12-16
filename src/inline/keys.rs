@@ -15,9 +15,7 @@ use crate::inline::sign_queue::{self, QueuedRrset};
 use crate::inline::state::{InlineZone, OwnerData, StoredRrsig};
 use crate::name::SortKey;
 use crate::rr::types::{self, RrType};
-use crate::sign::rrsig::{
-    rrsig_algorithm, rrsig_key_tag, SigningPlan,
-};
+use crate::sign::rrsig::{rrsig_algorithm, rrsig_key_tag, SigningPlan};
 use crate::zone::scan::{apex_dnssec_records, CdsMode};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
@@ -122,10 +120,13 @@ pub fn sync_apex_dnssec(
     let apex_key = zone.apex_key()?;
     let apex_owner = zone.cfg.apex.clone();
     let serial = zone.soa_serial();
-    let mut entry = zone.store.get_data(&apex_key)?.unwrap_or_else(|| OwnerData {
-        owner: apex_owner.clone(),
-        records: Vec::new(),
-    });
+    let mut entry = zone
+        .store
+        .get_data(&apex_key)?
+        .unwrap_or_else(|| OwnerData {
+            owner: apex_owner.clone(),
+            records: Vec::new(),
+        });
 
     let manage_csync = zone.csync.is_some();
     let before: Vec<(u16, u32, Vec<u8>)> = entry
@@ -151,12 +152,8 @@ pub fn sync_apex_dnssec(
     }
     // Model 2 steady state: peer SEPs imply continuous union CDS (local + peer).
     let mut policy = policy.clone();
-    if zone.peer_dnskeys.iter().any(|p| p.is_sep())
-        && matches!(policy.cds_mode, CdsMode::None)
-    {
-        policy.cds_mode = CdsMode::SepKeys {
-            include_tags: None,
-        };
+    if zone.peer_dnskeys.iter().any(|p| p.is_sep()) && matches!(policy.cds_mode, CdsMode::None) {
+        policy.cds_mode = CdsMode::SepKeys { include_tags: None };
         policy.emit_cdnskey = true;
     }
     let mut extra = apex_dnssec_records(
@@ -194,10 +191,7 @@ pub fn sync_apex_dnssec(
                     &rd,
                     crate::crypto::ds::DigestType::Sha256,
                 )?;
-                if !extra
-                    .iter()
-                    .any(|(t, _, r)| *t == types::T_CDS && r == &ds)
-                {
+                if !extra.iter().any(|(t, _, r)| *t == types::T_CDS && r == &ds) {
                     extra.push((types::T_CDS, policy.dnskey_ttl, ds));
                 }
             }
@@ -386,8 +380,7 @@ fn install_skr_rrsigs(
     if sigs.is_empty() {
         bail!("SKR bundle has no RRSIG for type {rtype}");
     }
-    zone.store
-        .insert_rrsigs(apex_key.clone(), rtype, sigs)?;
+    zone.store.insert_rrsigs(apex_key.clone(), rtype, sigs)?;
     Ok(())
 }
 
@@ -396,10 +389,13 @@ pub fn clear_apex_csync(zone: &mut InlineZone) -> Result<SignedDiff> {
     let apex_key = zone.apex_key()?;
     let apex_owner = zone.cfg.apex.clone();
     let serial = zone.soa_serial();
-    let mut entry = zone.store.get_data(&apex_key)?.unwrap_or_else(|| OwnerData {
-        owner: apex_owner.clone(),
-        records: Vec::new(),
-    });
+    let mut entry = zone
+        .store
+        .get_data(&apex_key)?
+        .unwrap_or_else(|| OwnerData {
+            owner: apex_owner.clone(),
+            records: Vec::new(),
+        });
     let removed: Vec<_> = entry
         .records
         .iter()
@@ -549,11 +545,7 @@ pub fn keyset_sweep_shard(
 }
 
 /// Update roll-state resign percent from a full scan estimate (examined sample).
-pub fn update_roll_resign_progress(
-    key_dir: &Path,
-    percent: u8,
-    now: i64,
-) -> Result<()> {
+pub fn update_roll_resign_progress(key_dir: &Path, percent: u8, now: i64) -> Result<()> {
     let Some(mut state) = load_roll_state(key_dir)? else {
         return Ok(());
     };
@@ -668,7 +660,11 @@ pub fn strip_apex_dnssec_rrs(records: &mut Vec<(u16, u32, Vec<u8>)>) {
     });
 }
 
-pub fn key_dir_hint(zone_name: &str, keys_root: Option<&Path>, explicit: Option<PathBuf>) -> Option<PathBuf> {
+pub fn key_dir_hint(
+    zone_name: &str,
+    keys_root: Option<&Path>,
+    explicit: Option<PathBuf>,
+) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p);
     }
@@ -678,6 +674,10 @@ pub fn key_dir_hint(zone_name: &str, keys_root: Option<&Path>, explicit: Option<
 }
 
 /// Re-export hook event names used by observe.
-pub fn emit_hook_event(cfg: &HookConfig, event: HookEvent, payload: &crate::crypto::rollover::HookPayload) {
+pub fn emit_hook_event(
+    cfg: &HookConfig,
+    event: HookEvent,
+    payload: &crate::crypto::rollover::HookPayload,
+) {
     let _ = crate::crypto::rollover::dispatch_hooks(cfg, event, payload);
 }

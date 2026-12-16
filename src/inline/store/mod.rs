@@ -50,10 +50,7 @@ pub trait ZoneStore: Send + Sync {
     fn clear_data(&mut self) -> Result<()>;
     fn iter_data(&self) -> Result<Vec<(SortKey, OwnerData)>>;
     /// Walk all owner data without collecting; stop early by returning `false` from `f`.
-    fn for_each_data(
-        &self,
-        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
-    ) -> Result<()> {
+    fn for_each_data(&self, f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>) -> Result<()> {
         for (k, v) in self.iter_data()? {
             if !f(&k, &v)? {
                 break;
@@ -114,10 +111,7 @@ pub trait ZoneStore: Send + Sync {
     fn nsecs_len(&self) -> Result<usize>;
     fn clear_nsecs(&mut self) -> Result<()>;
     fn iter_nsecs(&self) -> Result<Vec<(SortKey, NsecNode)>>;
-    fn for_each_nsec(
-        &self,
-        f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>,
-    ) -> Result<()> {
+    fn for_each_nsec(&self, f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>) -> Result<()> {
         for (k, v) in self.iter_nsecs()? {
             if !f(&k, &v)? {
                 break;
@@ -257,11 +251,7 @@ pub const STREAM_COPY_BATCH: usize = 256;
 
 /// Stream-copy all working tables from `src` into `dst`, committing every
 /// `batch` inserts so redb staging stays bounded (required under `memory_limit`).
-pub fn stream_copy_zone(
-    src: &dyn ZoneStore,
-    dst: &mut dyn ZoneStore,
-    batch: usize,
-) -> Result<()> {
+pub fn stream_copy_zone(src: &dyn ZoneStore, dst: &mut dyn ZoneStore, batch: usize) -> Result<()> {
     let batch = batch.max(1);
     dst.begin_write()?;
     dst.clear_all()?;

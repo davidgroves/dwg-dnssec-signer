@@ -160,8 +160,7 @@ pub fn apply_fetched_xfr(
                     ("serial_to", serde_json::json!(to_serial)),
                 ],
             );
-            let diff =
-                apply_upstream_ixfr(zone, &deltas, to_serial, apex_txt, backend_version_rr)?;
+            let diff = apply_upstream_ixfr(zone, &deltas, to_serial, apex_txt, backend_version_rr)?;
             Ok(RefreshOutcome::Incremental(diff))
         }
         FetchedXfr::Axfr { peer, reason, rrs } => {
@@ -364,21 +363,19 @@ pub fn apply_upstream_ixfr(
         },
     )?;
     zone.begin_write()?;
-    match bump_soa_serial(zone, &mut diff, remote_serial)
-        .and_then(|_| {
-            zone.set_unsigned_soa_serial(remote_serial)?;
-            crate::inline::apex_txt::sync_apex_txt(zone, &mut diff, apex_txt, remote_serial)?;
-            crate::inline::backend_version::sync_backend_version(
-                zone,
-                &mut diff,
-                backend_version_rr,
-                remote_serial,
-            )?;
-            crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
-            zone.set_soa_serial(remote_serial)?;
-            Ok(())
-        })
-    {
+    match bump_soa_serial(zone, &mut diff, remote_serial).and_then(|_| {
+        zone.set_unsigned_soa_serial(remote_serial)?;
+        crate::inline::apex_txt::sync_apex_txt(zone, &mut diff, apex_txt, remote_serial)?;
+        crate::inline::backend_version::sync_backend_version(
+            zone,
+            &mut diff,
+            backend_version_rr,
+            remote_serial,
+        )?;
+        crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
+        zone.set_soa_serial(remote_serial)?;
+        Ok(())
+    }) {
         Ok(()) => zone.commit_write()?,
         Err(e) => {
             zone.abort_write();
@@ -424,21 +421,12 @@ pub fn load_axfr_into_zone(
     entry.records.retain(|r| {
         !matches!(
             r.rtype,
-            types::T_DNSKEY
-                | types::T_CDS
-                | types::T_CDNSKEY
-                | types::T_CSYNC
-                | types::T_ZONEMD
+            types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY | types::T_CSYNC | types::T_ZONEMD
         )
     });
 
     if zone.cfg.denial == DenialMode::Nsec3 {
-        let p = zone
-            .cfg
-            .nsec3
-            .as_ref()
-            .context("NSEC3 params")?
-            .clone();
+        let p = zone.cfg.nsec3.as_ref().context("NSEC3 params")?.clone();
         entry.records.retain(|r| r.rtype != types::T_NSEC3PARAM);
         entry.upsert_rr(types::T_NSEC3PARAM, zone.cfg.nsec_ttl, p.nsec3param_rdata());
     }
@@ -518,7 +506,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 14 * 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();
@@ -546,7 +534,10 @@ mod tests {
         assert_eq!(diff.to_serial, 5);
         assert_eq!(zone.soa_serial(), 5);
         assert!(!diff.changes.is_empty());
-        assert!(diff.changes.iter().any(|c| c.owner == "demo.example.com." && c.add));
+        assert!(diff
+            .changes
+            .iter()
+            .any(|c| c.owner == "demo.example.com." && c.add));
         assert!(diff
             .changes
             .iter()
@@ -575,7 +566,11 @@ mod tests {
             false,
         )
         .unwrap();
-        let apex = zone.store.get_data(&zone.apex_key().unwrap()).unwrap().unwrap();
+        let apex = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
         let texts: Vec<_> = apex
             .rrset(types::T_TXT)
             .iter()

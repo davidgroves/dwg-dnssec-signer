@@ -252,8 +252,7 @@ impl RedbStore {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create {}", parent.display()))?;
         }
-        let db = Database::create(path)
-            .with_context(|| format!("open redb {}", path.display()))?;
+        let db = Database::create(path).with_context(|| format!("open redb {}", path.display()))?;
         // Ensure tables exist.
         {
             let txn = db.begin_write().context("init write")?;
@@ -307,7 +306,10 @@ impl RedbStore {
         {
             let mut table = txn.open_table(T_JOURNAL)?;
             // Clear existing.
-            let keys: Vec<u32> = table.iter()?.map(|r| r.map(|(k, _)| k.value())).collect::<std::result::Result<_, _>>()?;
+            let keys: Vec<u32> = table
+                .iter()?
+                .map(|r| r.map(|(k, _)| k.value()))
+                .collect::<std::result::Result<_, _>>()?;
             for k in keys {
                 let _ = table.remove(k)?;
             }
@@ -316,7 +318,10 @@ impl RedbStore {
                 table.insert(diff.from_serial, bytes.as_slice())?;
             }
             let mut meta = txn.open_table(T_META)?;
-            meta.insert(META_JOURNAL_CAP, journal.capacity().to_be_bytes().as_slice())?;
+            meta.insert(
+                META_JOURNAL_CAP,
+                journal.capacity().to_be_bytes().as_slice(),
+            )?;
         }
         txn.commit()?;
         Ok(())
@@ -466,10 +471,7 @@ impl RedbStore {
     }
 }
 
-fn clear_table(
-    txn: &redb::WriteTransaction,
-    def: TableDefinition<'_, &[u8], &[u8]>,
-) -> Result<()> {
+fn clear_table(txn: &redb::WriteTransaction, def: TableDefinition<'_, &[u8], &[u8]>) -> Result<()> {
     let mut table = txn.open_table(def)?;
     let keys: Vec<Vec<u8>> = table
         .iter()?
@@ -595,10 +597,7 @@ impl ZoneStore for RedbStore {
         Ok(out)
     }
 
-    fn for_each_data(
-        &self,
-        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
-    ) -> Result<()> {
+    fn for_each_data(&self, f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>) -> Result<()> {
         if let Some(st) = &self.staging {
             if st.clear_all || st.clear_data {
                 return st.mem.for_each_data(f);
@@ -855,10 +854,7 @@ impl ZoneStore for RedbStore {
         Ok(out)
     }
 
-    fn for_each_nsec(
-        &self,
-        f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>,
-    ) -> Result<()> {
+    fn for_each_nsec(&self, f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>) -> Result<()> {
         if let Some(st) = &self.staging {
             if st.clear_all || st.clear_nsecs {
                 return st.mem.for_each_nsec(f);
@@ -899,7 +895,9 @@ impl ZoneStore for RedbStore {
                 // Prefer staging max; still check DB if staging is a partial overlay.
                 let db_last = self.db_nsec_last()?;
                 return Ok(match db_last {
-                    Some(ref d) if !st.del_nsecs.contains(d) && !st.mem.nsecs.contains_key(d) && d > k => {
+                    Some(ref d)
+                        if !st.del_nsecs.contains(d) && !st.mem.nsecs.contains_key(d) && d > k =>
+                    {
                         Some(d.clone())
                     }
                     _ => Some(k.clone()),
@@ -920,9 +918,7 @@ impl ZoneStore for RedbStore {
                 let db_first = self.db_nsec_first()?;
                 return Ok(match db_first {
                     Some(ref d)
-                        if !st.del_nsecs.contains(d)
-                            && !st.mem.nsecs.contains_key(d)
-                            && d < k =>
+                        if !st.del_nsecs.contains(d) && !st.mem.nsecs.contains_key(d) && d < k =>
                     {
                         Some(d.clone())
                     }
@@ -1054,7 +1050,11 @@ impl ZoneStore for RedbStore {
             if let Some(h) = st.mem.nsec3s.keys().next_back() {
                 let db_last = self.db_nsec3_last()?;
                 return Ok(match db_last {
-                    Some(d) if !st.del_nsec3s.contains(&d) && !st.mem.nsec3s.contains_key(&d) && d > *h => {
+                    Some(d)
+                        if !st.del_nsec3s.contains(&d)
+                            && !st.mem.nsec3s.contains_key(&d)
+                            && d > *h =>
+                    {
                         Some(d)
                     }
                     _ => Some(*h),
@@ -1440,18 +1440,14 @@ impl RedbStore {
     fn db_nsec_first(&self) -> Result<Option<SortKey>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_NSECS)?;
-        let out = table
-            .first()?
-            .map(|(k, _)| SortKey(k.value().to_vec()));
+        let out = table.first()?.map(|(k, _)| SortKey(k.value().to_vec()));
         Ok(out)
     }
 
     fn db_nsec_last(&self) -> Result<Option<SortKey>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_NSECS)?;
-        let out = table
-            .last()?
-            .map(|(k, _)| SortKey(k.value().to_vec()));
+        let out = table.last()?.map(|(k, _)| SortKey(k.value().to_vec()));
         Ok(out)
     }
 
@@ -1489,12 +1485,7 @@ impl RedbStore {
             if st.clear_all || st.clear_nsec3s {
                 return st.mem.nsec3_predecessor(hash);
             }
-            let mem_pred = st
-                .mem
-                .nsec3s
-                .range(..*hash)
-                .next_back()
-                .map(|(h, _)| *h);
+            let mem_pred = st.mem.nsec3s.range(..*hash).next_back().map(|(h, _)| *h);
             let db_pred = self.db_nsec3_pred_skipping(hash, |h| {
                 st.del_nsec3s.contains(h) || st.mem.nsec3s.contains_key(h)
             })?;
@@ -1546,10 +1537,7 @@ impl RedbStore {
         Ok(out)
     }
 
-    fn db_nsec3_last_skipping(
-        &self,
-        skip: impl Fn(&[u8; 20]) -> bool,
-    ) -> Result<Option<[u8; 20]>> {
+    fn db_nsec3_last_skipping(&self, skip: impl Fn(&[u8; 20]) -> bool) -> Result<Option<[u8; 20]>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_NSEC3S)?;
         let mut range = table.range::<&[u8]>(..)?;

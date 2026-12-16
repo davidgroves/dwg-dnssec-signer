@@ -84,7 +84,7 @@ mkdir -p "$PACK_DIR"
 # Prefer a stable, small set of files for the public asset.
 for f in summary.md manifest.json report-meta.json perf-baseline.json \
   release-performance-compliance.html release-performance-compliance.md \
-  gates.json integration.json; do
+  gates.json integration.json offline_matrix.json daemon_matrix.json; do
   if [[ -f "$REPORT_DIR/$f" ]]; then
     cp -a "$REPORT_DIR/$f" "$PACK_DIR/"
   fi

@@ -337,9 +337,9 @@ fn discover_via_bootstrap(
 
 fn ip_from_addr_rr(rtype: u16, rdata: &[u8]) -> Option<IpAddr> {
     match rtype {
-        types::T_A if rdata.len() == 4 => {
-            Some(IpAddr::V4(Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3])))
-        }
+        types::T_A if rdata.len() == 4 => Some(IpAddr::V4(Ipv4Addr::new(
+            rdata[0], rdata[1], rdata[2], rdata[3],
+        ))),
         types::T_AAAA if rdata.len() == 16 => {
             let mut oct = [0u8; 16];
             oct.copy_from_slice(rdata);
@@ -373,8 +373,8 @@ fn tcp_query(
         .with_context(|| format!("resolving {server}"))?
         .next()
         .with_context(|| format!("no address for {server}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .with_context(|| format!("connect {server}"))?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, timeout).with_context(|| format!("connect {server}"))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
 
@@ -525,7 +525,11 @@ fn now_unix() -> i64 {
 }
 
 /// `None` = validation off or passed; `Some(failed report)` = bogus/error.
-fn check_not_bogus_report(cfg: &ParentDsConfig, child: &str, now: i64) -> Option<ParentEvidenceReport> {
+fn check_not_bogus_report(
+    cfg: &ParentDsConfig,
+    child: &str,
+    now: i64,
+) -> Option<ParentEvidenceReport> {
     if cfg.validation != ParentDsValidation::NotBogus {
         return None;
     }
@@ -597,7 +601,10 @@ fn expected_ds_check(
                         && o.digest_type == ds.digest_type
                         && o.digest_hex.eq_ignore_ascii_case(&dig)
                 }) {
-                    return Ok((false, format!("doesn't have correct DS (missing tag {})", ds.key_tag)));
+                    return Ok((
+                        false,
+                        format!("doesn't have correct DS (missing tag {})", ds.key_tag),
+                    ));
                 }
             }
             Ok((true, String::new()))
@@ -616,10 +623,7 @@ fn expected_ds_check(
                         && o.digest_type == ds.digest_type
                         && o.digest_hex.eq_ignore_ascii_case(&dig)
                 }) {
-                    return Ok((
-                        false,
-                        format!("still has old DS (tag {})", ds.key_tag),
-                    ));
+                    return Ok((false, format!("still has old DS (tag {})", ds.key_tag)));
                 }
             }
             Ok((true, String::new()))
@@ -638,10 +642,7 @@ fn expected_ds_check(
                         && o.digest_type == ds.digest_type
                         && o.digest_hex.eq_ignore_ascii_case(&dig)
                 }) {
-                    return Ok((
-                        false,
-                        format!("still has new DS (tag {})", ds.key_tag),
-                    ));
+                    return Ok((false, format!("still has new DS (tag {})", ds.key_tag)));
                 }
             }
             Ok((true, String::new()))
@@ -720,38 +721,35 @@ pub fn evaluate_parent_evidence(
     let mut ok_obs: Option<Vec<ObservedDs>> = None;
     for t in &targets {
         match query_ds_at(&t.server, child, timeout, tsig, cfg.require_aa) {
-            Ok(obs) => {
-                match expected_ds_check(&obs, kind, key_dir) {
-                    Ok((true, _)) => {
-                        if let Some(ref first) = ok_obs {
-                            if canonicalize_ds(first) != canonicalize_ds(&obs) {
-                                issues.push(ParentEvidenceIssue {
-                                    nameserver: t.nameserver.clone(),
-                                    server: t.server.clone(),
-                                    reason: "doesn't have correct DS (disagrees with peers)"
-                                        .into(),
-                                });
-                            }
-                        } else {
-                            ok_obs = Some(obs);
+            Ok(obs) => match expected_ds_check(&obs, kind, key_dir) {
+                Ok((true, _)) => {
+                    if let Some(ref first) = ok_obs {
+                        if canonicalize_ds(first) != canonicalize_ds(&obs) {
+                            issues.push(ParentEvidenceIssue {
+                                nameserver: t.nameserver.clone(),
+                                server: t.server.clone(),
+                                reason: "doesn't have correct DS (disagrees with peers)".into(),
+                            });
                         }
-                    }
-                    Ok((false, reason)) => {
-                        issues.push(ParentEvidenceIssue {
-                            nameserver: t.nameserver.clone(),
-                            server: t.server.clone(),
-                            reason,
-                        });
-                    }
-                    Err(e) => {
-                        issues.push(ParentEvidenceIssue {
-                            nameserver: t.nameserver.clone(),
-                            server: t.server.clone(),
-                            reason: format!("could not evaluate DS ({e:#})"),
-                        });
+                    } else {
+                        ok_obs = Some(obs);
                     }
                 }
-            }
+                Ok((false, reason)) => {
+                    issues.push(ParentEvidenceIssue {
+                        nameserver: t.nameserver.clone(),
+                        server: t.server.clone(),
+                        reason,
+                    });
+                }
+                Err(e) => {
+                    issues.push(ParentEvidenceIssue {
+                        nameserver: t.nameserver.clone(),
+                        server: t.server.clone(),
+                        reason: format!("could not evaluate DS ({e:#})"),
+                    });
+                }
+            },
             Err(e) => {
                 let msg = format!("{e:#}");
                 let reason = if msg.contains("missing AA") {
@@ -843,7 +841,10 @@ mod tests {
     #[test]
     fn parent_of_strips_one_label() {
         assert_eq!(parent_of_apex("demo.example."), "example.");
-        assert_eq!(parent_of_apex("child.fastroll.example."), "fastroll.example.");
+        assert_eq!(
+            parent_of_apex("child.fastroll.example."),
+            "fastroll.example."
+        );
         assert_eq!(parent_of_apex("example."), ".");
         assert_eq!(parent_of_apex("."), ".");
     }
@@ -960,7 +961,10 @@ mod tests {
         );
         let msg = r.display_message();
         assert!(msg.starts_with("DS parent checks fail."), "{msg}");
-        assert!(msg.contains("ns.example. (10.66.0.10:53) doesn't have correct DS"), "{msg}");
+        assert!(
+            msg.contains("ns.example. (10.66.0.10:53) doesn't have correct DS"),
+            "{msg}"
+        );
     }
 
     #[test]
@@ -969,6 +973,10 @@ mod tests {
         assert!(!r.ok);
         assert!(r.content_ok);
         assert_eq!(r.eligible_at, Some(105));
-        assert!(r.display_message().contains("wait 5s more"), "{}", r.display_message());
+        assert!(
+            r.display_message().contains("wait 5s more"),
+            "{}",
+            r.display_message()
+        );
     }
 }

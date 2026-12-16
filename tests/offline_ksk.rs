@@ -82,13 +82,12 @@ www IN A 192.0.2.2
     for ext in [".key", ".private"] {
         let name = format!(
             "{}{ext}",
-            PathBuf::from(&zsk_base).file_name().unwrap().to_string_lossy()
+            PathBuf::from(&zsk_base)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
         );
-        fs::copy(
-            format!("{zsk_base}{ext}"),
-            online.join(&name),
-        )
-        .unwrap();
+        fs::copy(format!("{zsk_base}{ext}"), online.join(&name)).unwrap();
     }
     let stub_out = run(&[
         "ksk",

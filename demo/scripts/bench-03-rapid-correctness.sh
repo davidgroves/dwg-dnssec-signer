@@ -83,6 +83,7 @@ rep = {
 json.dump(rep, open(path, "w"), indent=2)
 print(path)
 PY
+stamp_report_git "$BENCH_RUN/report.json"
 
 if [[ "$verify_fails" -ne 0 || "$presence_fails" -ne 0 || "$cycles_ok" -ne "$CYCLES" ]]; then
   echo "FAIL: rapid-correctness verify_fails=$verify_fails presence_fails=$presence_fails ok=$cycles_ok/$CYCLES" >&2

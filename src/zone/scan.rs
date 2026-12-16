@@ -282,8 +282,7 @@ impl ZoneScan {
                 continue;
             }
             let old = u32::from_be_bytes(r.rdata[i..i + 4].try_into().unwrap());
-            let new =
-                crate::serial::next_serial(self.cfg.serial_policy, old, self.cfg.now_unix);
+            let new = crate::serial::next_serial(self.cfg.serial_policy, old, self.cfg.now_unix);
             r.rdata[i..i + 4].copy_from_slice(&new.to_be_bytes());
             self.soa_serial = Some(new);
         }
@@ -432,9 +431,7 @@ pub enum CdsMode {
     None,
     /// Advertise CDS/CDNSKEY for published SEP keys.
     /// When `include_tags` is `Some`, only those key tags are advertised.
-    SepKeys {
-        include_tags: Option<Vec<u16>>,
-    },
+    SepKeys { include_tags: Option<Vec<u16>> },
     /// RFC 8078 §4 delete-all sentinel (`CDS 0 0 0 0` / `CDNSKEY 0 3 0 AA==`).
     DeleteAll,
 }

@@ -811,7 +811,9 @@ mod tests {
         msg.extend_from_slice(&0u16.to_be_bytes());
         msg.extend_from_slice(&0u16.to_be_bytes());
         // QNAME example.com.
-        msg.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
+        msg.extend_from_slice(&[
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+        ]);
         msg.extend_from_slice(&types::T_SOA.to_be_bytes());
         msg.extend_from_slice(&CLASS_IN.to_be_bytes());
         // owner pointer to QNAME

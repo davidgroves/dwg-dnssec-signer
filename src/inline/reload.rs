@@ -7,14 +7,14 @@
 use crate::inline::config::{
     load_file, PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedZone,
 };
-use crate::inline::loader::{load_zone_runtime, sync_catalog_members};
-use crate::inline::observe::{emit_lifecycle, set_log_level, WideEvent, LogLevel};
 use crate::inline::diff::SignedDiff;
+use crate::inline::loader::{load_zone_runtime, sync_catalog_members};
+use crate::inline::observe::{emit_lifecycle, set_log_level, LogLevel, WideEvent};
 use crate::inline::publish::{MutationKind, PublishPolicy};
 use crate::inline::resign::ResignPolicy;
 use crate::inline::serve::{
-    arm_refresh, lock_state, lock_zone, CatalogRuntime, RefreshRequest, RuntimeNotifyPeer, RuntimeUpstream, ServeState,
-    ZoneRole, ZoneRuntime,
+    arm_refresh, lock_state, lock_zone, CatalogRuntime, RefreshRequest, RuntimeNotifyPeer,
+    RuntimeUpstream, ServeState, ZoneRole, ZoneRuntime,
 };
 use crate::inline::state::{DenialMode, InlineZone};
 use crate::inline::tsig::{TsigKey, TsigKeyStore};
@@ -419,7 +419,6 @@ fn apply_resolved(
                 }
             }
         }
-
     }
 
     for apex in arm_after {
@@ -809,9 +808,7 @@ fn apex_txt_rules_eq(
 ) -> bool {
     a.len() == b.len()
         && a.iter().zip(b.iter()).all(|(x, y)| {
-            x.match_re.as_str() == y.match_re.as_str()
-                && x.template == y.template
-                && x.ttl == y.ttl
+            x.match_re.as_str() == y.match_re.as_str() && x.template == y.template && x.ttl == y.ttl
         })
 }
 
@@ -978,9 +975,9 @@ fn notify_eq(a: &[RuntimeNotifyPeer], b: &[RuntimeNotifyPeer]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.iter().zip(b).all(|(x, y)| {
-        x.addr == y.addr && tsig_opt_eq(&x.tsig, &y.tsig)
-    })
+    a.iter()
+        .zip(b)
+        .all(|(x, y)| x.addr == y.addr && tsig_opt_eq(&x.tsig, &y.tsig))
 }
 
 fn tsig_opt_eq(a: &Option<TsigKey>, b: &Option<TsigKey>) -> bool {
@@ -1163,7 +1160,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: now as u32,
             expiration: (now + 3600) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let zone = InlineZone::new(cfg, keys, now).unwrap();
         let rt = ZoneRuntime {
@@ -1293,13 +1290,16 @@ mod tests {
         let bad = dir.path().join("bad.toml");
         std::fs::write(&bad, "not = valid toml [[[").unwrap();
         let serve = Arc::new(Mutex::new(ServeState::empty(TsigKeyStore::new())));
-        let ctx = ReloadContext::new(
-            bad,
-            CliOverrides::default(),
-            empty_boot("127.0.0.1:5353"),
-        );
+        let ctx = ReloadContext::new(bad, CliOverrides::default(), empty_boot("127.0.0.1:5353"));
         let err = reload_from_context(&ctx, &serve).unwrap_err();
-        assert!(format!("{err:#}").contains("reload_invalid") || err.root_cause().to_string().contains("parsing") || format!("{err:#}").contains("parsing") || format!("{err:#}").contains("TOML") || format!("{err:#}").contains("toml") || format!("{err:#}").contains("invalid"));
+        assert!(
+            format!("{err:#}").contains("reload_invalid")
+                || err.root_cause().to_string().contains("parsing")
+                || format!("{err:#}").contains("parsing")
+                || format!("{err:#}").contains("TOML")
+                || format!("{err:#}").contains("toml")
+                || format!("{err:#}").contains("invalid")
+        );
         assert!(serve.lock().unwrap().zones.is_empty());
     }
 
@@ -1333,7 +1333,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 14 * 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();
@@ -1469,7 +1469,9 @@ mod tests {
             .map(|r| crate::apex_txt::decode_txt(&r.rdata).unwrap())
             .collect();
         assert!(
-            texts.iter().any(|t| t == &format!("#Unsigned_Serial: {serial_before}")),
+            texts
+                .iter()
+                .any(|t| t == &format!("#Unsigned_Serial: {serial_before}")),
             "texts={texts:?}"
         );
         assert_eq!(rt.zone.soa_serial(), serial_before.wrapping_add(1));

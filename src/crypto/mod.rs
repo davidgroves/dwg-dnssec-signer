@@ -18,7 +18,7 @@ pub mod traits;
 
 // Re-export common rollover types for the control plane.
 pub use rollover::{
-    AckKind, HookConfig, HookEvent, HookPayload, RolloverMethod, RolloverPhase, RollState,
+    AckKind, HookConfig, HookEvent, HookPayload, RollState, RolloverMethod, RolloverPhase,
     StartRolloverOpts, TimingPolicy, ZoneKeyStatus,
 };
 

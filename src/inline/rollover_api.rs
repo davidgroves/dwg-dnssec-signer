@@ -2,19 +2,19 @@
 
 use crate::crypto::keyfile::load_keys_from_dir;
 use crate::crypto::rollover::{
-    abort_rollover, ack_rollover, advance_rollover, clear_strategy_override, due_scheduled_roll,
-    rollback_rollover, safe_abort_rollover,
-    ds_cds_for_keys, effective_strategy, hook_payload, load_roll_state, load_schedule_state,
-    load_strategy_override, project_status_with_thresholds, reconcile_rollover, save_schedule_state,
-    save_strategy_override, start_rollover, suggest_ds_for_roll, trim_roll_history, AckKind,
-    HookEvent, HookPayload, RolloverMethod, RolloverStrategy, RolloverStrategyPatch, RollState,
-    ScheduledRollKind, StartRolloverOpts, StrategyOverride, TimingPolicy, ZoneKeyStatus,
+    abort_rollover, ack_rollover, advance_rollover, clear_strategy_override, ds_cds_for_keys,
+    due_scheduled_roll, effective_strategy, hook_payload, load_roll_state, load_schedule_state,
+    load_strategy_override, project_status_with_thresholds, reconcile_rollover, rollback_rollover,
+    safe_abort_rollover, save_schedule_state, save_strategy_override, start_rollover,
+    suggest_ds_for_roll, trim_roll_history, AckKind, HookEvent, HookPayload, RollState,
+    RolloverMethod, RolloverStrategy, RolloverStrategyPatch, ScheduledRollKind, StartRolloverOpts,
+    StrategyOverride, TimingPolicy, ZoneKeyStatus,
 };
 use crate::crypto::settime::{set_key_timing, KeyTimingUpdate};
 use crate::crypto::{Algorithm, DnssecKey};
 use crate::inline::keys::{
-    keyset_sweep_shard, policy_for_roll, reload_keys, update_roll_resign_progress, ApexDnssecPolicy,
-    KeysetSweepStats,
+    keyset_sweep_shard, policy_for_roll, reload_keys, update_roll_resign_progress,
+    ApexDnssecPolicy, KeysetSweepStats,
 };
 use crate::inline::observe::WideEvent;
 use crate::inline::state::InlineZone;
@@ -276,13 +276,10 @@ pub fn mint_zone_key_spare(
     spare: bool,
 ) -> Result<PathBuf> {
     let sep = matches!(role, "ksk" | "csk");
-    std::fs::create_dir_all(key_dir)
-        .with_context(|| format!("creating {}", key_dir.display()))?;
+    std::fs::create_dir_all(key_dir).with_context(|| format!("creating {}", key_dir.display()))?;
     if let Some(engine) = engine {
         if engine == "disk" {
-            return crate::crypto::keygen::generate_key_spare(
-                zone, alg, sep, bits, key_dir, spare,
-            );
+            return crate::crypto::keygen::generate_key_spare(zone, alg, sep, bits, key_dir, spare);
         }
         let server = hsm_server.context("hsm_server required for pkcs11|kmip")?;
         crate::crypto::hsm::generate_hsm_key_spare(
@@ -312,10 +309,7 @@ pub struct StrategyOverrideMeta {
     pub base_preset_at_set: Option<String>,
 }
 
-pub fn strategy_view(
-    configured: &RolloverStrategy,
-    key_dir: &Path,
-) -> Result<StrategyView> {
+pub fn strategy_view(configured: &RolloverStrategy, key_dir: &Path) -> Result<StrategyView> {
     let (effective, ov) = effective_strategy(configured, key_dir)?;
     Ok(StrategyView {
         configured: configured.clone(),
@@ -490,10 +484,13 @@ pub fn zone_strategy_tick(
                 let mut ev = WideEvent::new("rollover.scheduled_start");
                 ev.set_str("zone", zone.cfg.apex.as_str());
                 ev.set_str("method", state.method.as_str());
-                ev.set_str("kind", match kind {
-                    ScheduledRollKind::Zsk => "zsk",
-                    ScheduledRollKind::Ksk => "ksk",
-                });
+                ev.set_str(
+                    "kind",
+                    match kind {
+                        ScheduledRollKind::Zsk => "zsk",
+                        ScheduledRollKind::Ksk => "ksk",
+                    },
+                );
                 ev.finish();
                 let policy = apex_policy_from_strategy(&strategy);
                 let _ = zone_reload_keys(

@@ -103,7 +103,10 @@ pub fn apply_rr_delta(zone: &mut InlineZone, deltas: &[UnsignedDelta]) -> Result
 }
 
 /// Same as [`apply_rr_delta`] but allows large IXFR batches from upstream.
-pub fn apply_rr_delta_ingress(zone: &mut InlineZone, deltas: &[UnsignedDelta]) -> Result<SignedDiff> {
+pub fn apply_rr_delta_ingress(
+    zone: &mut InlineZone,
+    deltas: &[UnsignedDelta],
+) -> Result<SignedDiff> {
     apply_rr_delta_with(
         zone,
         deltas,
@@ -335,12 +338,7 @@ pub(crate) fn bump_soa_serial(
     }
     soa.rdata[i..i + 4].copy_from_slice(&new_serial.to_be_bytes());
     diff.push_delete(apex_owner.clone(), types::T_SOA, old.ttl, old.rdata);
-    diff.push_add(
-        apex_owner.clone(),
-        types::T_SOA,
-        soa.ttl,
-        soa.rdata.clone(),
-    );
+    diff.push_add(apex_owner.clone(), types::T_SOA, soa.ttl, soa.rdata.clone());
     zone.store.insert_data(apex_key, data)?;
     nsec_incr::resign_owner_data(zone, diff, &apex_owner)?;
     Ok(())

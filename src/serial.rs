@@ -110,10 +110,7 @@ mod tests {
     fn keep_and_increment() {
         assert_eq!(next_serial(SerialPolicy::Keep, 42, 1_700_000_000), 42);
         assert_eq!(next_serial(SerialPolicy::Increment, 42, 0), 43);
-        assert_eq!(
-            next_serial(SerialPolicy::Increment, u32::MAX, 0),
-            0
-        );
+        assert_eq!(next_serial(SerialPolicy::Increment, u32::MAX, 0), 0);
     }
 
     #[test]
@@ -139,10 +136,7 @@ mod tests {
         let base = yyyymmdd_base(noon).unwrap();
         assert_eq!(base, 2024061500);
         assert_eq!(next_serial(SerialPolicy::Yyyymmdd, 1, noon), base);
-        assert_eq!(
-            next_serial(SerialPolicy::Yyyymmdd, base, noon),
-            base + 1
-        );
+        assert_eq!(next_serial(SerialPolicy::Yyyymmdd, base, noon), base + 1);
         assert_eq!(
             next_serial(SerialPolicy::Yyyymmdd, base + 99, noon),
             base + 100,
@@ -152,9 +146,18 @@ mod tests {
 
     #[test]
     fn parse_config_tokens() {
-        assert_eq!(SerialPolicy::parse_config("unixtime"), Some(SerialPolicy::Unixtime));
-        assert_eq!(SerialPolicy::parse_config("YYYYMMDD"), Some(SerialPolicy::Yyyymmdd));
-        assert_eq!(SerialPolicy::parse_config("increment"), Some(SerialPolicy::Increment));
+        assert_eq!(
+            SerialPolicy::parse_config("unixtime"),
+            Some(SerialPolicy::Unixtime)
+        );
+        assert_eq!(
+            SerialPolicy::parse_config("YYYYMMDD"),
+            Some(SerialPolicy::Yyyymmdd)
+        );
+        assert_eq!(
+            SerialPolicy::parse_config("increment"),
+            Some(SerialPolicy::Increment)
+        );
         assert_eq!(SerialPolicy::parse_config("nope"), None);
     }
 }

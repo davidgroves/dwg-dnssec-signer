@@ -300,9 +300,13 @@ fn write_framed(stream: &mut impl Write, msg: &[u8]) -> Result<()> {
 
 fn read_framed(stream: &mut impl Read) -> Result<Vec<u8>> {
     let mut lenb = [0u8; 2];
-    stream.read_exact(&mut lenb).context("read NOTIFY ACK len")?;
+    stream
+        .read_exact(&mut lenb)
+        .context("read NOTIFY ACK len")?;
     let mut buf = vec![0u8; u16::from_be_bytes(lenb) as usize];
-    stream.read_exact(&mut buf).context("read NOTIFY ACK body")?;
+    stream
+        .read_exact(&mut buf)
+        .context("read NOTIFY ACK body")?;
     Ok(buf)
 }
 
@@ -314,7 +318,10 @@ pub fn parse_peers(specs: &[String]) -> Result<Vec<SocketAddr>> {
             .to_socket_addrs()
             .with_context(|| format!("invalid notify peer {s}"))?
             .collect::<Vec<_>>();
-        anyhow::ensure!(!addrs.is_empty(), "notify peer {s} resolved to no addresses");
+        anyhow::ensure!(
+            !addrs.is_empty(),
+            "notify peer {s} resolved to no addresses"
+        );
         addrs.sort_by_key(|a| match a {
             SocketAddr::V6(_) => 0u8,
             SocketAddr::V4(_) => 1u8,
@@ -465,8 +472,7 @@ mod tests {
         let issuer = Issuer::new(ca_params, &ca_key);
 
         let server_key = rcgen::KeyPair::generate().unwrap();
-        let mut server_params =
-            rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+        let mut server_params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
         server_params
             .extended_key_usages
             .push(rcgen::ExtendedKeyUsagePurpose::ServerAuth);

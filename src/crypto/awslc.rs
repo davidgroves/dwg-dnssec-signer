@@ -464,8 +464,8 @@ impl MlDsa44Key {
         public_key: &[u8],
         algorithm: u8,
     ) -> Result<Self> {
-        let pair = PqdsaKeyPair::from_pkcs8(&ML_DSA_44_SIGNING, der)
-            .context("ML-DSA-44 from_pkcs8")?;
+        let pair =
+            PqdsaKeyPair::from_pkcs8(&ML_DSA_44_SIGNING, der).context("ML-DSA-44 from_pkcs8")?;
         let derived = extract_mldsa_raw_public(pair.public_key())?;
         ensure!(
             derived == public_key,

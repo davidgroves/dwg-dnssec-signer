@@ -7,9 +7,9 @@ use crate::crypto::keygen::generate_key;
 use crate::inline::apply::{apply_rr_delta, UnsignedDelta};
 use crate::inline::bootstrap::bootstrap_from_zonefile;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
-use crate::inline::verify_chain::{denial_snapshot, verify_denial_chain};
 use crate::inline::state::{NsecNode, OwnerData, StoredRrsig};
 use crate::inline::store::{MemoryStore, RedbStore, ZoneStore};
+use crate::inline::verify_chain::{denial_snapshot, verify_denial_chain};
 use crate::name::{encode_sort_key, SortKey};
 use crate::rr::types::{T_A, T_NSEC, T_RRSIG, T_TXT};
 use crate::rr::TypeBitmap;
@@ -298,14 +298,13 @@ fn raw_descendants_match_and_exclude_textual_prefix_siblings() {
     }
     // `ab.example.com.` is not under `a.example.com.`.
     let under_a = descendants(&disk, "a.example.com.");
-    assert!(!under_a.contains(&"ab.example.com.".to_string()), "{under_a:?}");
+    assert!(
+        !under_a.contains(&"ab.example.com.".to_string()),
+        "{under_a:?}"
+    );
     assert_eq!(
         under_a,
-        vec![
-            "a.a.example.com.",
-            "a.a.a.example.com.",
-            "b.a.example.com."
-        ]
+        vec!["a.a.example.com.", "a.a.a.example.com.", "b.a.example.com."]
     );
     // Leaves have no descendants; apex has all others.
     assert!(!disk.has_descendants(&sk("ab.example.com.")).unwrap());
@@ -332,7 +331,12 @@ fn raw_rrsig_owner_range_and_cursor_parity() {
         assert!(d.windows(2).all(|w| w[0].1 < w[1].1), "type order");
     }
     // `a` has A + NSEC rows; sibling `ab` shares a textual prefix but not rows.
-    assert_eq!(disk.rrsig_keys_for_owner(&sk("ab.example.com.")).unwrap().len(), 1);
+    assert_eq!(
+        disk.rrsig_keys_for_owner(&sk("ab.example.com."))
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(disk
         .rrsig_keys_for_owner(&sk("nope.example.com."))
         .unwrap()
@@ -374,7 +378,10 @@ fn raw_rrsig_owner_range_and_cursor_parity() {
 #[test]
 fn raw_pred_next_and_wraparound_parity() {
     let (mem, disk, _dir) = populated_pair();
-    assert_eq!(mem.nsec_first_key().unwrap(), disk.nsec_first_key().unwrap());
+    assert_eq!(
+        mem.nsec_first_key().unwrap(),
+        disk.nsec_first_key().unwrap()
+    );
     assert_eq!(mem.nsec_last_key().unwrap(), disk.nsec_last_key().unwrap());
     assert_eq!(mem.nsec_first_key().unwrap(), Some(sk(APEX)));
 
@@ -414,7 +421,10 @@ fn raw_pred_next_and_wraparound_parity() {
         Some(sk("a.a.a.example.com."))
     );
     assert_eq!(disk.next_data_key(None).unwrap(), Some(sk(APEX)));
-    assert_eq!(disk.next_data_key(Some(&sk("c.b.example.com."))).unwrap(), None);
+    assert_eq!(
+        disk.next_data_key(Some(&sk("c.b.example.com."))).unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -438,7 +448,11 @@ fn raw_mutation_parity_remove_retain_and_redb_abort() {
         mem.iter_rrsigs().unwrap().len(),
         disk.iter_rrsigs().unwrap().len()
     );
-    assert!(disk.iter_rrsigs().unwrap().iter().all(|((_, t), _)| *t != T_NSEC));
+    assert!(disk
+        .iter_rrsigs()
+        .unwrap()
+        .iter()
+        .all(|((_, t), _)| *t != T_NSEC));
     assert_eq!(
         descendants(&mem, "a.example.com."),
         descendants(&disk, "a.example.com.")

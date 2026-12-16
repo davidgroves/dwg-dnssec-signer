@@ -1,9 +1,9 @@
 use crate::cli::{RolloverArgs, RolloverCmd};
+use crate::crypto::keyfile::load_keys_from_dir;
 use crate::crypto::rollover::{
     abort_rollover, ack_rollover, advance_rollover, load_roll_state, project_status,
     start_rollover, suggest_ds_for_roll, AckKind, RolloverMethod, StartRolloverOpts, TimingPolicy,
 };
-use crate::crypto::keyfile::load_keys_from_dir;
 use crate::sign::pipeline::parse_time_arg;
 use anyhow::{bail, Context, Result};
 use time::OffsetDateTime;

@@ -1,9 +1,9 @@
 //! Sync operations against [`ServeState`] (called from `spawn_blocking`).
 
+use crate::crypto::keyfile::parse_private_file;
+use crate::crypto::rollover::{load_roll_state, RolloverStrategyPatch};
+use crate::crypto::rollover::{StartRolloverOpts, TimingPolicy};
 use crate::crypto::Algorithm;
-use crate::crypto::rollover::{
-    StartRolloverOpts, TimingPolicy,
-};
 use crate::inline::observe::{self, get_log_level, set_log_level, LogLevel};
 use crate::inline::reload::{reload_from_context, ReloadContext};
 use crate::inline::rollover_api::{
@@ -12,8 +12,6 @@ use crate::inline::rollover_api::{
     rollover_start, strategy_clear_override, strategy_set_override, strategy_view,
     zone_reload_keys,
 };
-use crate::crypto::rollover::{load_roll_state, RolloverStrategyPatch};
-use crate::crypto::keyfile::parse_private_file;
 use crate::inline::serve::{
     lock_state, lock_zone, CatalogRuntime, RefreshRequest, ServeState, ZoneRole, ZoneRuntime,
 };
@@ -29,9 +27,9 @@ use super::types::{
     LogLevelResponse, MetricsSnapshot, NotifyResponse, PeerDnskeyAddBody, PeerDnskeyListResponse,
     PeerDnskeyMutateResponse, PeerDnskeySummary, PublishResponse, RefreshQueued, ReloadResponse,
     ReloadSkipped, ResignToggleResponse, ReviewDecisionResponse, ReviewSummary, RolloverAckBody,
-    RolloverAdvanceBody, RolloverStartBody, RolloverStrategyPutBody, ShutdownBody, ShutdownResponse,
-    SkrImportBody, SkrImportResponse, SkrStatusResponse, StatusResponse, ZoneGateResponse,
-    ZoneKeySummary, ZoneMetricSnap, ZoneSummary,
+    RolloverAdvanceBody, RolloverStartBody, RolloverStrategyPutBody, ShutdownBody,
+    ShutdownResponse, SkrImportBody, SkrImportResponse, SkrStatusResponse, StatusResponse,
+    ZoneGateResponse, ZoneKeySummary, ZoneMetricSnap, ZoneSummary,
 };
 
 pub fn normalize_apex(apex: &str) -> String {
@@ -150,7 +148,12 @@ fn zone_summary(rt: &ZoneRuntime, catalogs: &BTreeMap<String, CatalogRuntime>) -
 /// (phase, method, effective strategy name, overridden) from live state / sidecars.
 fn roll_summary(rt: &ZoneRuntime) -> (Option<String>, Option<String>, Option<String>, bool) {
     if rt.key_dir.as_os_str().is_empty() {
-        return (None, None, Some(rt.configured_strategy.display_name()), false);
+        return (
+            None,
+            None,
+            Some(rt.configured_strategy.display_name()),
+            false,
+        );
     }
     rt.with_live(|| {
         let roll = load_roll_state(&rt.key_dir).ok().flatten();
@@ -173,12 +176,7 @@ fn membership_and_settings(
     catalogs: &BTreeMap<String, CatalogRuntime>,
 ) -> (String, Option<String>, Option<String>, String) {
     match &rt.role {
-        ZoneRole::Static => (
-            "config".into(),
-            None,
-            None,
-            "config".into(),
-        ),
+        ZoneRole::Static => ("config".into(), None, None, "config".into()),
         ZoneRole::Catalog => (
             "config".into(),
             Some(rt.apex().to_string()),
@@ -186,9 +184,7 @@ fn membership_and_settings(
             "config".into(),
         ),
         ZoneRole::CatalogMember { catalog } => {
-            let info = catalogs
-                .get(catalog)
-                .and_then(|c| c.members.get(rt.apex()));
+            let info = catalogs.get(catalog).and_then(|c| c.members.get(rt.apex()));
             let template = info.map(|i| i.template.clone());
             let settings_source = if info.map(|i| i.props_fingerprint != 0).unwrap_or(false) {
                 "template_with_catalog_props".into()
@@ -220,8 +216,7 @@ fn zone_keys(rt: &ZoneRuntime) -> Vec<ZoneKeySummary> {
         .map(|k| {
             let (storage, hsm_server) = key_storage(&k.private_file);
             let role = key_role_label(k.flags, has_zsk);
-            let state =
-                crate::crypto::rollover::infer_key_effective_state(k, now).as_str();
+            let state = crate::crypto::rollover::infer_key_effective_state(k, now).as_str();
             ZoneKeySummary {
                 key_tag: k.key_tag,
                 algorithm: k.algorithm.number(),
@@ -298,10 +293,7 @@ fn key_storage(private_path: &std::path::Path) -> (String, Option<String>) {
         .map(|s| s.to_ascii_lowercase())
         .as_deref()
     {
-        Some("pkcs11") => (
-            "pkcs11".into(),
-            fields.get("Server").cloned(),
-        ),
+        Some("pkcs11") => ("pkcs11".into(), fields.get("Server").cloned()),
         Some("kmip") => ("kmip".into(), fields.get("Server").cloned()),
         Some("pkcs8") => ("pkcs8".into(), None),
         Some(_) => ("unknown".into(), fields.get("Server").cloned()),
@@ -472,7 +464,11 @@ pub fn metrics_snapshot(state: &Arc<Mutex<ServeState>>) -> MetricsSnapshot {
         let st = lock_state(state);
         let rss_limit = st.memory_limit.map(|n| n as u64);
         let zones = st.zones.len();
-        (rss_limit, zones, st.zones.values().map(Arc::clone).collect())
+        (
+            rss_limit,
+            zones,
+            st.zones.values().map(Arc::clone).collect(),
+        )
     };
     let mut dirty_zones = 0usize;
     let mut per_zone = Vec::with_capacity(arcs.len());
@@ -490,8 +486,13 @@ pub fn metrics_snapshot(state: &Arc<Mutex<ServeState>>) -> MetricsSnapshot {
             resign_enabled: rt.resign.enabled,
         });
     }
-    let (dns_requests_total, xfr_out_total, xfr_in_total, resign_examined_total, resign_resigned_total) =
-        counter_totals();
+    let (
+        dns_requests_total,
+        xfr_out_total,
+        xfr_in_total,
+        resign_examined_total,
+        resign_resigned_total,
+    ) = counter_totals();
     MetricsSnapshot {
         rss_bytes: Some(current_rss() as u64),
         rss_limit_bytes,
@@ -770,16 +771,16 @@ struct CachedDnskeyEvidence {
     report: crate::crypto::rollover::DnskeyEvidenceReport,
 }
 
-fn parent_evidence_cache()
--> &'static std::sync::Mutex<std::collections::HashMap<String, CachedParentEvidence>> {
+fn parent_evidence_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, CachedParentEvidence>> {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<String, CachedParentEvidence>>,
     > = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn dnskey_evidence_cache()
--> &'static std::sync::Mutex<std::collections::HashMap<String, CachedDnskeyEvidence>> {
+fn dnskey_evidence_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, CachedDnskeyEvidence>> {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<String, CachedDnskeyEvidence>>,
     > = std::sync::OnceLock::new();
@@ -1022,10 +1023,7 @@ pub fn rollover_start_zone(
         parse_method(&body.method).with_context(|| format!("unknown method {}", body.method))?,
     );
     // Use zone strategy timing (demo/manual short waits); body fields override.
-    let timing = timing_from_body(
-        &body,
-        strategy.timing.clone().unwrap_or_default(),
-    );
+    let timing = timing_from_body(&body, strategy.timing.clone().unwrap_or_default());
     let successor = body.successor.map(PathBuf::from);
     let algorithm = body
         .algorithm
@@ -1225,7 +1223,13 @@ pub fn rollover_propose_zone(
         &[
             ("zone", serde_json::json!(apex)),
             ("source", serde_json::json!("control")),
-            ("candidate", summary.get("id").cloned().unwrap_or(serde_json::json!(null))),
+            (
+                "candidate",
+                summary
+                    .get("id")
+                    .cloned()
+                    .unwrap_or(serde_json::json!(null)),
+            ),
         ],
     );
     Ok(summary)
@@ -1289,9 +1293,7 @@ pub fn rollover_commit_zone(
     let live = rt.zone_live();
     let state_roll = {
         let ZoneRuntime {
-            zone,
-            published,
-            ..
+            zone, published, ..
         } = &mut *rt;
         crate::crypto::rollover::with_zone_live_state(live, || {
             commit_candidate(
@@ -1370,10 +1372,7 @@ pub fn rollover_ack_zone(
         .is_some_and(|c| c.require_parent_evidence)
     {
         let st = lock_state(state);
-        parent_ds
-            .as_ref()
-            .unwrap()
-            .resolve_tsig(&st.tsig)?
+        parent_ds.as_ref().unwrap().resolve_tsig(&st.tsig)?
     } else {
         None
     };
@@ -1454,7 +1453,8 @@ pub fn rollover_rollback_zone(
     if let Some(ref reason) = jfdi_reason {
         eprintln!("*** JFDI *** control rollback for zone {apex}: {reason}");
     }
-    let roll = rt.with_live(|| rollover_rollback(&key_dir, now, hooks.as_ref(), jfdi_reason.as_deref()))?;
+    let roll =
+        rt.with_live(|| rollover_rollback(&key_dir, now, hooks.as_ref(), jfdi_reason.as_deref()))?;
     let policy = rt.apex_dnssec_policy();
     let serial_policy = rt.serial_policy;
     let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
@@ -1758,10 +1758,7 @@ pub fn list_reviews(state: &Arc<Mutex<ServeState>>) -> Vec<ReviewSummary> {
     out
 }
 
-fn find_review_zone(
-    state: &Arc<Mutex<ServeState>>,
-    id: &str,
-) -> Option<Arc<Mutex<ZoneRuntime>>> {
+fn find_review_zone(state: &Arc<Mutex<ServeState>>, id: &str) -> Option<Arc<Mutex<ZoneRuntime>>> {
     let arcs: Vec<_> = {
         let st = lock_state(state);
         st.zones.values().map(Arc::clone).collect()
@@ -1842,10 +1839,7 @@ pub fn review_reject(state: &Arc<Mutex<ServeState>>, id: &str) -> Result<ReviewD
     })
 }
 
-pub fn rollover_ds_zone(
-    state: &Arc<Mutex<ServeState>>,
-    apex: &str,
-) -> Result<serde_json::Value> {
+pub fn rollover_ds_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<serde_json::Value> {
     let apex = normalize_apex(apex);
     let Some(arc) = zone_arc(state, &apex) else {
         bail!("zone_not_found");
@@ -1970,9 +1964,11 @@ pub fn peer_dnskey_add(
     let arc = zone_arc(state, apex).context("zone not found")?;
     let mut rt = lock_zone(&arc);
     let peer = match (&body.path, &body.presentation) {
-        (Some(path), None) => {
-            PeerDnskey::from_key_file(PathBuf::from(path).as_path(), body.provider.clone(), PeerDnskeyOrigin::Api)?
-        }
+        (Some(path), None) => PeerDnskey::from_key_file(
+            PathBuf::from(path).as_path(),
+            body.provider.clone(),
+            PeerDnskeyOrigin::Api,
+        )?,
         (None, Some(pres)) => {
             PeerDnskey::from_rdata_presentation(pres, body.provider.clone(), PeerDnskeyOrigin::Api)?
         }
@@ -2158,7 +2154,12 @@ pub fn peer_dnskey_remove(
     use crate::crypto::peer_dnskey::{save_peer_dnskeys_sidecar, PeerDnskeyOrigin};
     let arc = zone_arc(state, apex).context("zone not found")?;
     let mut rt = lock_zone(&arc);
-    let Some(idx) = rt.zone.peer_dnskeys.iter().position(|p| p.key_tag == key_tag) else {
+    let Some(idx) = rt
+        .zone
+        .peer_dnskeys
+        .iter()
+        .position(|p| p.key_tag == key_tag)
+    else {
         bail!("peer DNSKEY keytag {key_tag} not found");
     };
     if rt.zone.peer_dnskeys[idx].origin == PeerDnskeyOrigin::Toml {
@@ -2251,8 +2252,9 @@ pub fn skr_import(
         bail!("offline KSK mode cannot be combined with multi-signer peer DNSKEYs (v1)");
     }
     let text = match (&body.path, &body.text) {
-        (Some(path), None) => std::fs::read_to_string(path)
-            .with_context(|| format!("reading SKR path {path}"))?,
+        (Some(path), None) => {
+            std::fs::read_to_string(path).with_context(|| format!("reading SKR path {path}"))?
+        }
         (None, Some(t)) => t.clone(),
         (Some(_), Some(_)) => bail!("set path or text, not both"),
         (None, None) => bail!("need path or text"),
@@ -2346,7 +2348,9 @@ mod tests {
         assert_eq!(key_role_label(257, true), "ksk");
         assert_eq!(key_role_label(385, false), "revoked_csk");
         assert_eq!(key_role_label(385, true), "revoked_ksk");
-        assert_eq!(key_storage(std::path::Path::new("/no/such.private")).0, "unknown");
+        assert_eq!(
+            key_storage(std::path::Path::new("/no/such.private")).0,
+            "unknown"
+        );
     }
-
 }

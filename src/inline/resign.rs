@@ -8,10 +8,10 @@ use crate::inline::apply::bump_soa_serial;
 use crate::inline::diff::SignedDiff;
 use crate::inline::nsec3_incr;
 use crate::inline::nsec_incr;
+use crate::inline::sign_queue::{self, QueuedRrset};
 use crate::inline::state::{InlineZone, StoredRrsig};
 use crate::name::SortKey;
 use crate::rr::types::{self, RrType};
-use crate::inline::sign_queue::{self, QueuedRrset};
 use crate::sign::rrsig::{rrsig_algorithm, rrsig_expiration, rrsig_key_tag};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
@@ -104,14 +104,15 @@ pub fn resign_shard(
     let start_cursor = cursor.clone();
     let mut last_seen: Option<(SortKey, RrType)> = None;
 
-    zone.store.for_each_rrsig_from(cursor.as_ref(), &mut |k, sigs| {
-        stats.examined += 1;
-        last_seen = Some(k.clone());
-        if needs_refresh(sigs, now_u, policy.window_secs)? {
-            to_resign.push(k.clone());
-        }
-        Ok(stats.examined < policy.examine_budget && to_resign.len() < policy.resign_limit)
-    })?;
+    zone.store
+        .for_each_rrsig_from(cursor.as_ref(), &mut |k, sigs| {
+            stats.examined += 1;
+            last_seen = Some(k.clone());
+            if needs_refresh(sigs, now_u, policy.window_secs)? {
+                to_resign.push(k.clone());
+            }
+            Ok(stats.examined < policy.examine_budget && to_resign.len() < policy.resign_limit)
+        })?;
 
     if stats.examined < policy.examine_budget && to_resign.len() < policy.resign_limit {
         // Wrap: continue from the start until the original cursor (exclusive).
@@ -243,22 +244,20 @@ pub fn resign_shard_for_keyset(
     let start_cursor = cursor.clone();
     let mut last_seen: Option<(SortKey, RrType)> = None;
 
-    zone.store.for_each_rrsig_from(cursor.as_ref(), &mut |k, sigs| {
-        stats.examined += 1;
-        last_seen = Some(k.clone());
-        if rrset_signer_mismatch(zone, sigs, k.1)? {
-            stats.mismatched += 1;
-            to_resign.push(k.clone());
-        }
-        Ok(stats.examined < examine_budget && to_resign.len() < resign_limit)
-    })?;
+    zone.store
+        .for_each_rrsig_from(cursor.as_ref(), &mut |k, sigs| {
+            stats.examined += 1;
+            last_seen = Some(k.clone());
+            if rrset_signer_mismatch(zone, sigs, k.1)? {
+                stats.mismatched += 1;
+                to_resign.push(k.clone());
+            }
+            Ok(stats.examined < examine_budget && to_resign.len() < resign_limit)
+        })?;
 
     // Ring wrap: only when we started mid-index. A start of `None` already
     // scanned from the beginning; wrapping would double-count mismatches.
-    if start_cursor.is_some()
-        && stats.examined < examine_budget
-        && to_resign.len() < resign_limit
-    {
+    if start_cursor.is_some() && stats.examined < examine_budget && to_resign.len() < resign_limit {
         let stop = start_cursor.clone();
         zone.store.for_each_rrsig_from(None, &mut |k, sigs| {
             if let Some(ref s) = stop {
@@ -405,7 +404,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -449,7 +448,15 @@ ns.example.com. 3600 IN A 192.0.2.1
             resign_limit: 1000,
         };
         let mut cursor = None;
-        let (diff, stats) = resign_shard(&mut zone, &policy, &mut cursor, now, true, crate::serial::SerialPolicy::Increment).unwrap();
+        let (diff, stats) = resign_shard(
+            &mut zone,
+            &policy,
+            &mut cursor,
+            now,
+            true,
+            crate::serial::SerialPolicy::Increment,
+        )
+        .unwrap();
         assert!(diff.is_some(), "expected resign diff");
         assert!(stats.resigned > 0);
         assert_eq!(zone.soa_serial(), 2);
@@ -478,11 +485,27 @@ ns.example.com. 3600 IN A 192.0.2.1
             ..ResignPolicy::default()
         };
         let mut cursor = None;
-        let (_d1, s1) = resign_shard(&mut zone, &policy, &mut cursor, now, true, crate::serial::SerialPolicy::Increment).unwrap();
+        let (_d1, s1) = resign_shard(
+            &mut zone,
+            &policy,
+            &mut cursor,
+            now,
+            true,
+            crate::serial::SerialPolicy::Increment,
+        )
+        .unwrap();
         assert_eq!(s1.examined, 1);
         assert!(cursor.is_some());
         let cur1 = cursor.clone();
-        let (_d2, s2) = resign_shard(&mut zone, &policy, &mut cursor, now, true, crate::serial::SerialPolicy::Increment).unwrap();
+        let (_d2, s2) = resign_shard(
+            &mut zone,
+            &policy,
+            &mut cursor,
+            now,
+            true,
+            crate::serial::SerialPolicy::Increment,
+        )
+        .unwrap();
         assert_eq!(s2.examined, 1);
         // Cursor should advance (or wrap).
         assert!(cursor != cur1 || s2.wrapped);

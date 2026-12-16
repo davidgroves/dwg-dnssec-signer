@@ -181,6 +181,8 @@ def empty_manifest() -> dict:
             "system_tests": {"status": "unverified"},
             "stress_rss": {"status": "unverified"},
             "bench_com": {"status": "unverified"},
+            "offline_matrix": {"status": "skipped"},
+            "daemon_matrix": {"status": "skipped"},
             "ixfr_e2e": {"status": "skipped"},
             "ui_e2e": {"status": "skipped"},
         },

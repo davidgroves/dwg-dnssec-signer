@@ -280,7 +280,10 @@ fn read_len_value(buf: &[u8], start: usize) -> Result<(&[u8], usize)> {
         (b0 as usize, 1)
     } else {
         let n = (b0 & 0x7f) as usize;
-        ensure!(n > 0 && n <= 2 && start + 1 + n <= buf.len(), "bad DER length");
+        ensure!(
+            n > 0 && n <= 2 && start + 1 + n <= buf.len(),
+            "bad DER length"
+        );
         let mut len = 0usize;
         for i in 0..n {
             len = (len << 8) | buf[start + 1 + i] as usize;
@@ -528,7 +531,13 @@ pub fn generate_hsm_key_spare(
                     slot: None,
                 };
                 write_engine_key_pair_spare(
-                    out_dir, zone, alg, flags, &gen.public_key, &fields, spare,
+                    out_dir,
+                    zone,
+                    alg,
+                    flags,
+                    &gen.public_key,
+                    &fields,
+                    spare,
                 )
             }
             #[cfg(not(feature = "hsm-pkcs11"))]
@@ -561,7 +570,13 @@ pub fn generate_hsm_key_spare(
                     slot: None,
                 };
                 write_engine_key_pair_spare(
-                    out_dir, zone, alg, flags, &gen.public_key, &fields, spare,
+                    out_dir,
+                    zone,
+                    alg,
+                    flags,
+                    &gen.public_key,
+                    &fields,
+                    spare,
                 )
             }
             #[cfg(not(feature = "hsm-kmip"))]

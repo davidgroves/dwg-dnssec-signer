@@ -74,7 +74,10 @@ pub fn decode_apl(rdata: &[u8]) -> Result<Vec<AplItem>> {
             2 => 16usize,
             _ => bail!("unsupported APL address family {family}"),
         };
-        ensure!(afdlen <= max, "APL AFDLENGTH {afdlen} exceeds family {family}");
+        ensure!(
+            afdlen <= max,
+            "APL AFDLENGTH {afdlen} exceeds family {family}"
+        );
         let mut address = vec![0u8; max];
         address[..afdlen].copy_from_slice(&rdata[i..i + afdlen]);
         i += afdlen;
@@ -220,7 +223,10 @@ mod tests {
             apl_first_match(&items, "10.1.2.3".parse().unwrap()),
             Some(false)
         );
-        assert_eq!(apl_first_match(&items, "203.0.113.1".parse().unwrap()), None);
+        assert_eq!(
+            apl_first_match(&items, "203.0.113.1".parse().unwrap()),
+            None
+        );
     }
 
     #[test]

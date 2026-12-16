@@ -93,10 +93,7 @@ fn now_unix() -> i64 {
 
 /// Whether this roll phase publishes successor DNSKEYs that should be observed.
 pub fn phase_needs_dnskey_evidence(phase: &str) -> bool {
-    matches!(
-        phase,
-        "prepublish" | "double_sign" | "activate_new"
-    )
+    matches!(phase, "prepublish" | "double_sign" | "activate_new")
 }
 
 /// Gate a rollover advance: when required for this phase, live DNSKEY must match.
@@ -388,9 +385,9 @@ fn key_tag_from_dnskey_rdata(rdata: &[u8]) -> Option<u16> {
 
 fn ip_from_addr_rr(rtype: u16, rdata: &[u8]) -> Option<IpAddr> {
     match rtype {
-        types::T_A if rdata.len() == 4 => {
-            Some(IpAddr::V4(Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3])))
-        }
+        types::T_A if rdata.len() == 4 => Some(IpAddr::V4(Ipv4Addr::new(
+            rdata[0], rdata[1], rdata[2], rdata[3],
+        ))),
         types::T_AAAA if rdata.len() == 16 => {
             let mut oct = [0u8; 16];
             oct.copy_from_slice(rdata);
@@ -413,8 +410,8 @@ fn tcp_query(
         .with_context(|| format!("resolving {server}"))?
         .next()
         .with_context(|| format!("no address for {server}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .with_context(|| format!("connect {server}"))?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, timeout).with_context(|| format!("connect {server}"))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
 

@@ -27,9 +27,16 @@ impl DsSpec {
             .map(|i| i + 1)
             .unwrap_or(0);
         let f = &toks[start..];
-        ensure!(f.len() >= 4, "DS line needs tag alg digest-type digest: {line:?}");
-        let key_tag: u16 = f[0].parse().with_context(|| format!("DS key tag in {line:?}"))?;
-        let algorithm: u8 = f[1].parse().with_context(|| format!("DS algorithm in {line:?}"))?;
+        ensure!(
+            f.len() >= 4,
+            "DS line needs tag alg digest-type digest: {line:?}"
+        );
+        let key_tag: u16 = f[0]
+            .parse()
+            .with_context(|| format!("DS key tag in {line:?}"))?;
+        let algorithm: u8 = f[1]
+            .parse()
+            .with_context(|| format!("DS algorithm in {line:?}"))?;
         let digest_type: u8 = f[2]
             .parse()
             .with_context(|| format!("DS digest type in {line:?}"))?;
@@ -127,8 +134,14 @@ mod tests {
     #[test]
     fn delete_sentinel() {
         // Signer emits 4-byte `0 0 0 0`; RFC 8078 also allows a trailing `00` digest.
-        assert!(DsSpec::from_rdata(&[0, 0, 0, 0]).unwrap().is_delete_sentinel());
-        assert!(DsSpec::from_rdata(&[0, 0, 0, 0, 0]).unwrap().is_delete_sentinel());
-        assert!(!DsSpec::from_rdata(&[0, 1, 13, 2, 0xaa]).unwrap().is_delete_sentinel());
+        assert!(DsSpec::from_rdata(&[0, 0, 0, 0])
+            .unwrap()
+            .is_delete_sentinel());
+        assert!(DsSpec::from_rdata(&[0, 0, 0, 0, 0])
+            .unwrap()
+            .is_delete_sentinel());
+        assert!(!DsSpec::from_rdata(&[0, 1, 13, 2, 0xaa])
+            .unwrap()
+            .is_delete_sentinel());
     }
 }

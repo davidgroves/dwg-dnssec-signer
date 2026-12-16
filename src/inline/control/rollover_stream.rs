@@ -101,9 +101,7 @@ pub fn zone_detail_fingerprint(v: &Value) -> String {
 }
 
 fn sse_data(event: &str, payload: &Value) -> Result<Event, Infallible> {
-    Ok(Event::default()
-        .event(event)
-        .data(payload.to_string()))
+    Ok(Event::default().event(event).data(payload.to_string()))
 }
 
 /// Live `GET /v1/zones/{apex}/rollover/stream`.
@@ -172,8 +170,8 @@ pub fn index_rollover_sse(
     serve: Arc<Mutex<ServeState>>,
     interval_ms: u64,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>> + Send> {
-    let stream = index_change_stream(serve, interval_ms)
-        .map(|snap| sse_data("rollover_index", &snap));
+    let stream =
+        index_change_stream(serve, interval_ms).map(|snap| sse_data("rollover_index", &snap));
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
@@ -281,8 +279,7 @@ mod tests {
         assert_ne!(zone_fingerprint(&a), zone_fingerprint(&b));
         let mut c = b.clone();
         c["roll"]["waiting_on_parent"]["evidence"]["ok"] = json!(true);
-        c["roll"]["waiting_on_parent"]["evidence"]["summary"] =
-            json!("DS parent checks passed.");
+        c["roll"]["waiting_on_parent"]["evidence"]["summary"] = json!("DS parent checks passed.");
         assert_ne!(zone_fingerprint(&b), zone_fingerprint(&c));
     }
 

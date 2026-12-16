@@ -84,9 +84,7 @@ pub fn run(args: SignArgs) -> Result<()> {
             stage: ReviewStage::Unsigned,
             zonefile: std::path::absolute(&args.input)?,
         };
-        match crate::review::run_script(&argv, &req, review_timeout)
-            .context("review-unsigned")?
-        {
+        match crate::review::run_script(&argv, &req, review_timeout).context("review-unsigned")? {
             ReviewDecision::Approve => {}
             ReviewDecision::Reject => {
                 bail!("review-unsigned rejected zone {}", args.zone);

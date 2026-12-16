@@ -105,7 +105,13 @@ fn hold_review_reject_then_approve() {
     assert!(reviews(&url).is_empty());
 
     // --- reject: held candidate is discarded, published view unchanged ---
-    update_add_a(addr, "example.com.", "rej.example.com.", [198, 51, 100, 1], None);
+    update_add_a(
+        addr,
+        "example.com.",
+        "rej.example.com.",
+        [198, 51, 100, 1],
+        None,
+    );
     let (code, body) = post(&url, "/v1/zones/example.com./publish");
     assert_eq!(code, 200, "{body}");
     let held = reviews(&url);
@@ -128,7 +134,13 @@ fn hold_review_reject_then_approve() {
     assert_eq!(post(&url, &format!("/v1/reviews/{id}/approve")).0, 404);
 
     // --- approve: publish re-runs with review bypassed ---
-    update_add_a(addr, "example.com.", "ok.example.com.", [198, 51, 100, 2], None);
+    update_add_a(
+        addr,
+        "example.com.",
+        "ok.example.com.",
+        [198, 51, 100, 2],
+        None,
+    );
     let (code, _) = post(&url, "/v1/zones/example.com./publish");
     assert_eq!(code, 200);
     let held = reviews(&url);
@@ -158,7 +170,13 @@ fn no_review_publishes_immediately() {
         .control("127.0.0.1:0", TOKEN)
         .start();
     let url = d.control_url.clone().unwrap();
-    update_add_a(&d.addr, "example.com.", "now.example.com.", [198, 51, 100, 3], None);
+    update_add_a(
+        &d.addr,
+        "example.com.",
+        "now.example.com.",
+        [198, 51, 100, 3],
+        None,
+    );
     let (code, body) = post(&url, "/v1/zones/example.com./publish");
     assert_eq!(code, 200, "{body}");
     assert!(reviews(&url).is_empty());

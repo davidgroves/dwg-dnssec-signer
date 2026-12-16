@@ -61,13 +61,7 @@ fn zsk_prepublication_offline_full_roll() {
     assert_eq!(phase_of(&s), "activate_new");
 
     // After activate_new: old ZSK is Inactive; data should be signed by the new ZSK.
-    sign_zone(
-        fx.dir.path(),
-        &fx.keys,
-        &fx.zone_file,
-        &out,
-        t_activate,
-    );
+    sign_zone(fx.dir.path(), &fx.keys, &fx.zone_file, &out, t_activate);
     let act = fs::read_to_string(&out).unwrap();
     assert_eq!(rrsig_keytags(&act, "A"), vec![new_tag]);
     assert!(zone_has_key_material(&act, &new_zsk));

@@ -98,6 +98,7 @@ rep = {
 json.dump(rep, open(path, "w"), indent=2)
 print(path)
 PY
+stamp_report_git "$BENCH_RUN/report.json"
 
 if [[ "$AXFR_OK" != "true" ]]; then
   echo "FAIL: force AXFR did not complete" >&2

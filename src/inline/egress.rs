@@ -25,12 +25,8 @@ pub fn push_update(
     tsig: Option<&TsigKey>,
 ) -> Result<()> {
     let mut stream = TcpStream::connect(peer).context("connect DDNS peer")?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .ok();
-    stream
-        .set_write_timeout(Some(Duration::from_secs(10)))
-        .ok();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
 
     let mut body = Vec::new();
     // Zone section (question)
@@ -92,7 +88,9 @@ pub fn push_update(
     stream.flush()?;
 
     let mut lenb = [0u8; 2];
-    stream.read_exact(&mut lenb).context("read UPDATE reply len")?;
+    stream
+        .read_exact(&mut lenb)
+        .context("read UPDATE reply len")?;
     let mut resp = vec![0u8; u16::from_be_bytes(lenb) as usize];
     stream.read_exact(&mut resp).context("read UPDATE reply")?;
     let resp = if let Some(key) = tsig {

@@ -20,8 +20,12 @@ pub const ROLL_HISTORY_MAX: usize = 10;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Blocker {
-    Propagation { eligible_at: i64 },
-    Resign { percent: u8 },
+    Propagation {
+        eligible_at: i64,
+    },
+    Resign {
+        percent: u8,
+    },
     WaitingParentDs,
     WaitingParentDsRemove,
     WaitingTrustAnchor,
@@ -29,10 +33,16 @@ pub enum Blocker {
     WaitingParentDsRollback,
     /// Rollback waiting for parent to restore the old DS we previously removed.
     WaitingParentDsRemoveRollback,
-    Manual { reason: String },
-    Diverged { detail: String },
+    Manual {
+        reason: String,
+    },
+    Diverged {
+        detail: String,
+    },
     /// Opt-in offline KSK: need an SKR covering the next apex DNSKEY/CDS state.
-    AwaitingSkr { detail: String },
+    AwaitingSkr {
+        detail: String,
+    },
 }
 
 impl Blocker {
@@ -267,10 +277,10 @@ pub(crate) fn load_roll_state_sidecar(key_dir: &Path) -> Result<Option<RollState
     if !path.exists() {
         return Ok(None);
     }
-    let txt = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    let state: RollState = serde_json::from_str(&txt)
-        .with_context(|| format!("parsing {}", path.display()))?;
+    let txt =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let state: RollState =
+        serde_json::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
     Ok(Some(state))
 }
 
@@ -296,10 +306,10 @@ pub(crate) fn load_roll_history_sidecar(key_dir: &Path) -> Result<Vec<RollState>
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let txt = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    let mut entries: Vec<RollState> = serde_json::from_str(&txt)
-        .with_context(|| format!("parsing {}", path.display()))?;
+    let txt =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let mut entries: Vec<RollState> =
+        serde_json::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
     for e in &mut entries {
         e.undo_stack.clear();
     }

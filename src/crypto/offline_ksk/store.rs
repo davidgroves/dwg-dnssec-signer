@@ -29,8 +29,8 @@ pub fn load_skr_store(key_dir: &Path) -> Result<Option<SkrStore>> {
     if !path.exists() {
         return Ok(None);
     }
-    let txt = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
+    let txt =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let store: SkrStore =
         serde_json::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
     Ok(Some(store))
@@ -70,23 +70,15 @@ pub fn export_public_stub(source_base: &Path, out_dir: &Path) -> Result<PathBuf>
         !key.signer.is_offline(),
         "source key is already Engine: offline"
     );
-    std::fs::create_dir_all(out_dir)
-        .with_context(|| format!("creating {}", out_dir.display()))?;
+    std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
 
     let label = key.name.trim_end_matches('.');
-    let base_name = format!(
-        "K{label}+{:03}+{:05}",
-        key.algorithm.number(),
-        key.key_tag
-    );
+    let base_name = format!("K{label}+{:03}+{:05}", key.algorithm.number(), key.key_tag);
     let base = out_dir.join(&base_name);
     let key_path = with_suffix(&base, ".key");
     let priv_path = with_suffix(&base, ".private");
     if key_path.exists() || priv_path.exists() {
-        bail!(
-            "refusing to overwrite existing stub {}",
-            base.display()
-        );
+        bail!("refusing to overwrite existing stub {}", base.display());
     }
 
     let key_txt = std::fs::read_to_string(with_suffix(source_base, ".key"))

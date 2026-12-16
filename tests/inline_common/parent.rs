@@ -5,8 +5,8 @@
 //! delete RRset = CLASS ANY). No BIND required.
 
 use dwg_dnssec_signer::inline::dnsmsg::{
-    build_response, parse_message, Question, CLASS_IN, OPCODE_QUERY, OPCODE_UPDATE,
-    QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_REFUSED,
+    build_response, parse_message, Question, CLASS_IN, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_SOA,
+    RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_REFUSED,
 };
 use dwg_dnssec_signer::inline::view::WireRr;
 use dwg_dnssec_signer::name::wire::to_wire_name;

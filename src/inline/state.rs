@@ -1,10 +1,10 @@
 //! Incremental zone state: config + ZoneStore backend.
 
+use crate::crypto::multi_alg::SignAlgOpts;
 use crate::crypto::peer_dnskey::PeerDnskey;
 use crate::crypto::DnssecKey;
-use crate::inline::csync::CsyncDesire;
-use crate::crypto::multi_alg::SignAlgOpts;
 use crate::denial::nsec3::Nsec3Params;
+use crate::inline::csync::CsyncDesire;
 use crate::inline::sign_queue::{self, SignQueue};
 use crate::inline::store::{MemoryStore, RedbStore, ZoneStore};
 use crate::name::{encode_sort_key, SortKey};

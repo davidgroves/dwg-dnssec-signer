@@ -125,7 +125,10 @@ async fn acme_main(cfg: AcmeConfig, tls: TlsServerState) -> Result<()> {
                             "daemon.acme_renewed",
                             &[
                                 ("domain", serde_json::json!(cfg.domain)),
-                                ("cert_file", serde_json::json!(cfg.cert_file.display().to_string())),
+                                (
+                                    "cert_file",
+                                    serde_json::json!(cfg.cert_file.display().to_string()),
+                                ),
                             ],
                         );
                     }
@@ -231,10 +234,9 @@ async fn issue_certificate(cfg: &AcmeConfig, challenges: &ChallengeStore) -> Res
 async fn load_or_create_account(cfg: &AcmeConfig) -> Result<Account> {
     let path = cfg.storage_dir.join(ACCOUNT_FILE);
     if path.is_file() {
-        let raw = fs::read_to_string(&path)
-            .with_context(|| format!("read {}", path.display()))?;
-        let creds: instant_acme::AccountCredentials = serde_json::from_str(&raw)
-            .with_context(|| format!("parse {}", path.display()))?;
+        let raw = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let creds: instant_acme::AccountCredentials =
+            serde_json::from_str(&raw).with_context(|| format!("parse {}", path.display()))?;
         let account = Account::builder()?
             .from_credentials(creds)
             .await
@@ -298,10 +300,7 @@ mod tests {
 
     #[test]
     fn challenge_path_format() {
-        assert_eq!(
-            challenge_path("abc"),
-            "/.well-known/acme-challenge/abc"
-        );
+        assert_eq!(challenge_path("abc"), "/.well-known/acme-challenge/abc");
     }
 
     #[test]

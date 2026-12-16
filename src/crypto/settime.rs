@@ -58,7 +58,11 @@ impl KeyTimingUpdate {
     }
 }
 
-fn apply_field(map: &mut std::collections::BTreeMap<String, String>, name: &str, v: Option<i64>) -> Result<()> {
+fn apply_field(
+    map: &mut std::collections::BTreeMap<String, String>,
+    name: &str,
+    v: Option<i64>,
+) -> Result<()> {
     match v {
         Some(t) => {
             map.insert(name.to_owned(), format_bind_time(t)?);
@@ -136,7 +140,9 @@ pub fn set_key_timing(base: &Path, update: &KeyTimingUpdate) -> Result<DnssecKey
         .remove("Algorithm")
         .context("private key missing Algorithm")?;
 
-    let timing_names = ["Created", "Publish", "Activate", "Inactive", "Delete", "Revoke"];
+    let timing_names = [
+        "Created", "Publish", "Activate", "Inactive", "Delete", "Revoke",
+    ];
     let mut timing = Vec::new();
     for name in timing_names {
         if let Some(v) = fields.remove(name) {
@@ -190,8 +196,8 @@ pub fn set_key_timing(base: &Path, update: &KeyTimingUpdate) -> Result<DnssecKey
         .with_context(|| format!("invalid timing for {}", priv_path.display()))?;
 
     let dir = priv_path.parent().context("private path has no parent")?;
-    let mut tmp = NamedTempFile::new_in(dir)
-        .with_context(|| format!("staging {}", priv_path.display()))?;
+    let mut tmp =
+        NamedTempFile::new_in(dir).with_context(|| format!("staging {}", priv_path.display()))?;
     tmp.write_all(body.as_bytes())?;
     tmp.as_file().sync_all()?;
     tmp.persist(&priv_path)
@@ -234,7 +240,12 @@ pub fn revoke_key(base: &Path) -> Result<DnssecKey> {
             continue;
         }
         // Rewrite DNSKEY flags field.
-        let parts: Vec<&str> = trimmed.split(';').next().unwrap().split_whitespace().collect();
+        let parts: Vec<&str> = trimmed
+            .split(';')
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect();
         let mut i = 0;
         if parts.len() < 6 {
             out.push_str(line);
@@ -361,7 +372,8 @@ mod tests {
             false,
             0,
             dir.path(),
-            KeyFormat::Pkcs8, false,
+            KeyFormat::Pkcs8,
+            false,
         )
         .unwrap();
         let priv_path = with_suffix(&base, ".private");
@@ -385,9 +397,7 @@ mod tests {
         let base = generate_key("example.com.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();
         let err = set_key_timing(
             &base,
-            &KeyTimingUpdate::default()
-                .set_publish(100)
-                .set_activate(50),
+            &KeyTimingUpdate::default().set_publish(100).set_activate(50),
         );
         assert!(err.is_err());
     }

@@ -191,27 +191,23 @@ fn load_for_zone(base: &Path, zone: Option<&str>) -> Result<Option<DnssecKey>> {
 
     let key_tag = compute_key_tag(flags, protocol, alg_num, &public_key);
     let signer: Arc<dyn Signer> = match fields.get("Engine").map(|s| s.to_ascii_lowercase()) {
-        Some(engine) if engine == "offline" => {
-            Arc::new(
-                crate::crypto::offline_ksk::OfflineSigner::new(
-                    algorithm,
-                    flags,
-                    key_tag,
-                    public_key.clone(),
-                )
-                .with_context(|| format!("Engine: offline in {}", priv_path.display()))?,
-            )
-        }
-        Some(engine) if engine == "pkcs8" => {
-            crate::crypto::pkcs8::load_signer_from_private_fields(
-                &priv_path,
-                &fields,
+        Some(engine) if engine == "offline" => Arc::new(
+            crate::crypto::offline_ksk::OfflineSigner::new(
                 algorithm,
                 flags,
-                &public_key,
+                key_tag,
+                public_key.clone(),
             )
-            .with_context(|| format!("PKCS#8 Engine in {}", priv_path.display()))?
-        }
+            .with_context(|| format!("Engine: offline in {}", priv_path.display()))?,
+        ),
+        Some(engine) if engine == "pkcs8" => crate::crypto::pkcs8::load_signer_from_private_fields(
+            &priv_path,
+            &fields,
+            algorithm,
+            flags,
+            &public_key,
+        )
+        .with_context(|| format!("PKCS#8 Engine in {}", priv_path.display()))?,
         Some(engine) if engine == "pkcs11" || engine == "kmip" => {
             build_hsm_signer(&engine, &fields, algorithm, flags, &public_key, key_tag)
                 .with_context(|| format!("HSM Engine={engine} in {}", priv_path.display()))?
@@ -324,8 +320,7 @@ pub fn purge_key_files(base: &Path) -> Result<()> {
     ];
     for path in candidates.into_iter().chain(extras) {
         if path.exists() {
-            std::fs::remove_file(&path)
-                .with_context(|| format!("removing {}", path.display()))?;
+            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
         }
     }
     Ok(())
@@ -452,7 +447,10 @@ pub fn count_spares(keys: &[DnssecKey]) -> (usize, usize) {
 pub enum StorageAffinity {
     Disk,
     Pkcs8,
-    Hsm { engine: String, server: Option<String> },
+    Hsm {
+        engine: String,
+        server: Option<String>,
+    },
 }
 
 impl StorageAffinity {
@@ -721,9 +719,16 @@ Coefficient: Vw0YnciS9EYGzkvfMI0e5b4UpCpEy+48VeJJbzpT7bW8WqWGiL8iQpg8TByHR0yrsT1
     /// Generate an Ed25519 pair and return (dir, base).
     fn ed25519_pair(format: KeyFormat) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let base =
-            generate_key_format("example.com.", Algorithm::Ed25519, false, 0, dir.path(), format, false)
-                .unwrap();
+        let base = generate_key_format(
+            "example.com.",
+            Algorithm::Ed25519,
+            false,
+            0,
+            dir.path(),
+            format,
+            false,
+        )
+        .unwrap();
         (dir, base)
     }
 
@@ -952,10 +957,17 @@ Coefficient: Vw0YnciS9EYGzkvfMI0e5b4UpCpEy+48VeJJbzpT7bW8WqWGiL8iQpg8TByHR0yrsT1
         // pkcs8 without Path:
         fs::write(&priv_path, format!("{orig}Engine: pkcs8\n")).unwrap();
         let e = err_text(load_key_pair(&base));
-        assert!(e.contains("PKCS#8 Engine") && e.contains("requires Path"), "{e}");
+        assert!(
+            e.contains("PKCS#8 Engine") && e.contains("requires Path"),
+            "{e}"
+        );
 
         // pkcs8 pointing at a missing sidecar
-        fs::write(&priv_path, format!("{orig}Engine: pkcs8\nPath: missing.pem\n")).unwrap();
+        fs::write(
+            &priv_path,
+            format!("{orig}Engine: pkcs8\nPath: missing.pem\n"),
+        )
+        .unwrap();
         let e = err_text(load_key_pair(&base));
         assert!(e.contains("missing.pem"), "{e}");
 
@@ -1012,8 +1024,14 @@ Coefficient: Vw0YnciS9EYGzkvfMI0e5b4UpCpEy+48VeJJbzpT7bW8WqWGiL8iQpg8TByHR0yrsT1
         let dir = tempfile::tempdir().unwrap();
         for bits in [0, 512, 1024] {
             assert!(
-                generate_key("example.com.", Algorithm::Rsasha256, false, bits, dir.path())
-                    .is_err(),
+                generate_key(
+                    "example.com.",
+                    Algorithm::Rsasha256,
+                    false,
+                    bits,
+                    dir.path()
+                )
+                .is_err(),
                 "bits={bits}"
             );
         }
@@ -1037,7 +1055,9 @@ Coefficient: Vw0YnciS9EYGzkvfMI0e5b4UpCpEy+48VeJJbzpT7bW8WqWGiL8iQpg8TByHR0yrsT1
         let keys = load_keys_from_dir(dir.path(), "example.com").unwrap();
         assert_eq!(keys.len(), 2);
         assert!(keys.iter().all(|k| k.name == "example.com."));
-        assert!(load_keys_from_dir(dir.path(), "absent.test.").unwrap().is_empty());
+        assert!(load_keys_from_dir(dir.path(), "absent.test.")
+            .unwrap()
+            .is_empty());
 
         // A broken key for the zone must fail the whole load.
         write_pair(
@@ -1048,7 +1068,10 @@ Coefficient: Vw0YnciS9EYGzkvfMI0e5b4UpCpEy+48VeJJbzpT7bW8WqWGiL8iQpg8TByHR0yrsT1
         );
         assert!(load_keys_from_dir(dir.path(), "example.com.").is_err());
         // ...but not for a different zone.
-        assert_eq!(load_keys_from_dir(dir.path(), "other.test.").unwrap().len(), 1);
+        assert_eq!(
+            load_keys_from_dir(dir.path(), "other.test.").unwrap().len(),
+            1
+        );
     }
 
     #[test]

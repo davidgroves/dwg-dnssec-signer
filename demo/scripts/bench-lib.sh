@@ -184,4 +184,26 @@ write_report_json() {
   local payload="$1"
   python3 -c "import json,sys; json.dump(json.loads(sys.argv[1]), open(sys.argv[2],'w'), indent=2); print(sys.argv[2])" \
     "$payload" "$BENCH_RUN/report.json"
+  stamp_report_git "$BENCH_RUN/report.json"
+}
+
+bench_git_sha() {
+  git -C "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" rev-parse HEAD 2>/dev/null || echo ""
+}
+
+stamp_report_git() {
+  # stamp_report_git [path] — add git SHA so release --include-inline can bind evidence
+  local path="${1:-$BENCH_RUN/report.json}"
+  local sha
+  [[ -f "$path" ]] || return 0
+  sha="$(bench_git_sha)"
+  [[ -n "$sha" ]] || return 0
+  python3 -c "
+import json, sys
+p, sha = sys.argv[1], sys.argv[2]
+d = json.load(open(p))
+d['git'] = sha
+json.dump(d, open(p, 'w'), indent=2)
+print(p)
+" "$path" "$sha"
 }

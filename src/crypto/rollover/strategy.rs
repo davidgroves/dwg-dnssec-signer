@@ -244,10 +244,7 @@ impl RolloverStrategy {
             method_zsk: Some(RolloverMethod::ZskPrePublication),
             method_ksk: Some(RolloverMethod::KskDoubleDs),
             gates: GatePolicies::default(),
-            checks: vec![
-                RollCheck::TimingElapsed,
-                RollCheck::ResignComplete,
-            ],
+            checks: vec![RollCheck::TimingElapsed, RollCheck::ResignComplete],
             resign_percent: 100,
             purge_deleted_keys: true,
             history_max: default_history_max(),
@@ -267,10 +264,7 @@ impl RolloverStrategy {
             method_zsk: Some(RolloverMethod::ZskPrePublication),
             method_ksk: Some(RolloverMethod::KskDoubleDs),
             gates: GatePolicies::supervised(),
-            checks: vec![
-                RollCheck::TimingElapsed,
-                RollCheck::ResignComplete,
-            ],
+            checks: vec![RollCheck::TimingElapsed, RollCheck::ResignComplete],
             resign_percent: 100,
             purge_deleted_keys: true,
             history_max: default_history_max(),
@@ -291,10 +285,7 @@ impl RolloverStrategy {
             method_ksk: Some(RolloverMethod::KskDoubleDs),
             gates: GatePolicies::all_auto_except_trust(),
             // start stays Auto for schedule-capable, but intervals unset
-            checks: vec![
-                RollCheck::TimingElapsed,
-                RollCheck::ResignComplete,
-            ],
+            checks: vec![RollCheck::TimingElapsed, RollCheck::ResignComplete],
             resign_percent: 100,
             purge_deleted_keys: true,
             history_max: default_history_max(),
@@ -316,7 +307,7 @@ impl RolloverStrategy {
             publish_safety: 1,
             retire_safety: 1,
             parent_registration_delay: 0,
-        ttl_data: 0,
+            ttl_data: 0,
         });
         // ~2–3 ZSK cycles then a KSK (ZSK preferred when both due).
         s.zsk_interval_secs = Some(12);
@@ -336,15 +327,12 @@ impl RolloverStrategy {
     }
 
     pub fn display_name(&self) -> String {
-        self.preset
-            .clone()
-            .unwrap_or_else(|| "custom".into())
+        self.preset.clone().unwrap_or_else(|| "custom".into())
     }
 
     pub fn schedule_enabled(&self) -> bool {
         matches!(self.gates.start, GatePolicy::Auto)
-            && (self.zsk_interval_secs.unwrap_or(0) > 0
-                || self.ksk_interval_secs.unwrap_or(0) > 0)
+            && (self.zsk_interval_secs.unwrap_or(0) > 0 || self.ksk_interval_secs.unwrap_or(0) > 0)
     }
 
     /// Merge a partial patch onto `self` (non-None / non-default fields from `patch`).
@@ -627,10 +615,10 @@ pub(crate) fn load_strategy_override_sidecar(key_dir: &Path) -> Result<Option<St
     if !path.exists() {
         return Ok(None);
     }
-    let txt = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    let o: StrategyOverride = serde_json::from_str(&txt)
-        .with_context(|| format!("parsing {}", path.display()))?;
+    let txt =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let o: StrategyOverride =
+        serde_json::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
     Ok(Some(o))
 }
 
@@ -730,10 +718,17 @@ mod tests {
     #[test]
     fn presets_parse() {
         assert_eq!(
-            RolloverStrategy::from_preset("manual").unwrap().preset.as_deref(),
+            RolloverStrategy::from_preset("manual")
+                .unwrap()
+                .preset
+                .as_deref(),
             Some("manual")
         );
-        assert!(RolloverStrategy::from_preset("lab_fast").unwrap().auto_advance);
+        assert!(
+            RolloverStrategy::from_preset("lab_fast")
+                .unwrap()
+                .auto_advance
+        );
         assert!(RolloverStrategy::from_preset("nope").is_err());
     }
 
@@ -742,15 +737,24 @@ mod tests {
         let s = RolloverStrategy::preset_lab_fast();
         let mut sched = StrategyScheduleState::default();
         // First starts: both due, prefer ZSK.
-        assert_eq!(due_scheduled_roll(&s, &sched, 100), Some(ScheduledRollKind::Zsk));
+        assert_eq!(
+            due_scheduled_roll(&s, &sched, 100),
+            Some(ScheduledRollKind::Zsk)
+        );
         sched.last_zsk_start = Some(100);
         sched.zsk_since_ksk = 1;
         // Second ZSK still preferred while zsk_since_ksk < 2.
-        assert_eq!(due_scheduled_roll(&s, &sched, 112), Some(ScheduledRollKind::Zsk));
+        assert_eq!(
+            due_scheduled_roll(&s, &sched, 112),
+            Some(ScheduledRollKind::Zsk)
+        );
         sched.last_zsk_start = Some(112);
         sched.zsk_since_ksk = 2;
         // After two ZSKs, KSK wins when both due.
-        assert_eq!(due_scheduled_roll(&s, &sched, 124), Some(ScheduledRollKind::Ksk));
+        assert_eq!(
+            due_scheduled_roll(&s, &sched, 124),
+            Some(ScheduledRollKind::Ksk)
+        );
         // Only KSK due (ZSK interval not elapsed).
         sched.last_zsk_start = Some(124);
         sched.zsk_since_ksk = 0;

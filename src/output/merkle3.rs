@@ -412,12 +412,7 @@ impl Merkle3ColdBuilder {
         Ok(())
     }
 
-    pub fn push_rrset(
-        &mut self,
-        owner: &str,
-        rtype: RrType,
-        rrs: &[(u32, Vec<u8>)],
-    ) -> Result<()> {
+    pub fn push_rrset(&mut self, owner: &str, rtype: RrType, rrs: &[(u32, Vec<u8>)]) -> Result<()> {
         let d = hash_rrset_owned(self.hash, owner, rtype, rrs)?;
         self.push_digest(&d)
     }
@@ -442,9 +437,7 @@ impl Merkle3ColdBuilder {
         let dir = self.dir.clone();
         let counts = self.counts;
 
-        let non_empty: Vec<u8> = (0u8..=255)
-            .filter(|&l1| counts[l1 as usize] > 0)
-            .collect();
+        let non_empty: Vec<u8> = (0u8..=255).filter(|&l1| counts[l1 as usize] > 0).collect();
 
         let mut l1_hashes: Vec<(u8, Vec<u8>)> = Vec::with_capacity(non_empty.len());
         let mut i = 0;
@@ -598,11 +591,9 @@ mod tests {
         );
 
         // SOA
-        let soa_rdata = hex(
-            "056d6e616d65076578616d706c6503636f6d00\
+        let soa_rdata = hex("056d6e616d65076578616d706c6503636f6d00\
              05726e616d65076578616d706c6503636f6d00\
-             0000000100000e1000001c200000a8c00000012c",
-        );
+             0000000100000e1000001c200000a8c00000012c");
         let soa = hash_rrset(hash, "example.com.", 6, &[(300, soa_rdata.as_slice())])?;
         assert_eq!(
             hex::encode(&soa).to_uppercase(),
@@ -691,10 +682,7 @@ mod tests {
             },
             OwnerGroupOwned {
                 owner: "b.example.".into(),
-                rows: vec![
-                    (1, 300, vec![5, 6, 7, 8]),
-                    (16, 300, vec![0; 16]),
-                ],
+                rows: vec![(1, 300, vec![5, 6, 7, 8]), (16, 300, vec![0; 16])],
             },
             OwnerGroupOwned {
                 owner: "example.".into(),
@@ -717,7 +705,9 @@ mod tests {
         }
         assert_eq!(serial_acc.root()?, par_acc.root()?);
         // Apex ZONEMD excluded.
-        assert!(!parallel.iter().any(|l| l.rtype == crate::rr::types::T_ZONEMD));
+        assert!(!parallel
+            .iter()
+            .any(|l| l.rtype == crate::rr::types::T_ZONEMD));
         Ok(())
     }
 

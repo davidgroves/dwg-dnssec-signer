@@ -31,8 +31,7 @@ fn make_zone(denial: DenialMode) -> (TempDir, InlineZone) {
     let keys = dir.path().join("keys");
     fs::create_dir_all(&keys).unwrap();
     generate_key("example.com.", Algorithm::Mtlmldsa44, true, 0, &keys).unwrap();
-    let keys_loaded =
-        crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
+    let keys_loaded = crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let nsec3 = if denial == DenialMode::Nsec3 {
         Some(crate::denial::nsec3::Nsec3Params {
@@ -219,7 +218,15 @@ fn mtl_refresh_tick_shares_sid() {
         resign_limit: 10_000,
     };
     let mut cursor = None;
-    let (diff, stats) = resign_shard(&mut zone, &policy, &mut cursor, now, true, crate::serial::SerialPolicy::Increment).unwrap();
+    let (diff, stats) = resign_shard(
+        &mut zone,
+        &policy,
+        &mut cursor,
+        now,
+        true,
+        crate::serial::SerialPolicy::Increment,
+    )
+    .unwrap();
     assert!(diff.is_some());
     assert!(stats.resigned > 1);
     // All RRSIGs produced in this tick share one SID (one flush).

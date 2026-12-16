@@ -1,8 +1,8 @@
 //! Phase 1 multi-signer: peer ZSK in apex DNSKEY (offline + inline sync).
 
 use dwg_dnssec_signer::crypto::algorithm::Algorithm;
-use dwg_dnssec_signer::crypto::keygen;
 use dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir;
+use dwg_dnssec_signer::crypto::keygen;
 use dwg_dnssec_signer::crypto::peer_dnskey::{
     validate_peers_against_local, PeerDnskey, PeerDnskeyOrigin,
 };
@@ -25,16 +25,15 @@ fn offline_extra_dnskey_merges_peer_zsk() {
     std::fs::create_dir_all(&keys).unwrap();
     std::fs::create_dir_all(&peers).unwrap();
 
-    let ksk = keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, &keys)
-        .unwrap();
-    let zsk = keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, &keys)
-        .unwrap();
+    let ksk =
+        keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, &keys).unwrap();
+    let zsk =
+        keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, &keys).unwrap();
     let peer_base =
-        keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, &peers)
-            .unwrap();
+        keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, &peers).unwrap();
     let peer_key = PathBuf::from(format!("{}.key", peer_base.display()));
-    let peer = PeerDnskey::from_key_file(&peer_key, Some("other".into()), PeerDnskeyOrigin::Api)
-        .unwrap();
+    let peer =
+        PeerDnskey::from_key_file(&peer_key, Some("other".into()), PeerDnskeyOrigin::Api).unwrap();
 
     let zone = dir.path().join("example.com.zone");
     std::fs::write(
@@ -49,12 +48,7 @@ www.example.com. 3600 IN A 192.0.2.2
     .unwrap();
     let out = dir.path().join("signed");
     let status = Command::new(bin())
-        .args([
-            "sign",
-            "--zone",
-            "example.com.",
-            "--input",
-        ])
+        .args(["sign", "--zone", "example.com.", "--input"])
         .arg(&zone)
         .arg("--output")
         .arg(&out)
@@ -89,11 +83,24 @@ fn inline_sync_apex_includes_peer_zsk() {
     let peers = dir.path().join("peers");
     std::fs::create_dir_all(&keys_dir).unwrap();
     std::fs::create_dir_all(&peers).unwrap();
-    keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, &keys_dir).unwrap();
-    keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, &keys_dir).unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        true,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        false,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
     let peer_base =
-        keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, &peers)
-            .unwrap();
+        keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, &peers).unwrap();
     let peer_key = PathBuf::from(format!("{}.key", peer_base.display()));
     let peer = PeerDnskey::from_key_file(&peer_key, None, PeerDnskeyOrigin::Api).unwrap();
 
@@ -102,13 +109,8 @@ fn inline_sync_apex_includes_peer_zsk() {
         .unwrap()
         .as_secs() as i64;
     let keys = load_keys_from_dir(&keys_dir, "example.com.").unwrap();
-    validate_peers_against_local(
-        &keys,
-        std::slice::from_ref(&peer),
-        now,
-        &Default::default(),
-    )
-    .unwrap();
+    validate_peers_against_local(&keys, std::slice::from_ref(&peer), now, &Default::default())
+        .unwrap();
     let cfg = InlineConfig {
         apex: "example.com.".into(),
         denial: DenialMode::Nsec,
@@ -180,13 +182,27 @@ fn inline_peer_sep_emits_cds_not_dnskey() {
     let peers = dir.path().join("peers");
     std::fs::create_dir_all(&keys_dir).unwrap();
     std::fs::create_dir_all(&peers).unwrap();
-    keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, &keys_dir).unwrap();
-    keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, &keys_dir).unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        true,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        false,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
     let peer_base =
         keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, &peers).unwrap();
     let peer_key = PathBuf::from(format!("{}.key", peer_base.display()));
-    let peer = PeerDnskey::from_key_file(&peer_key, Some("other".into()), PeerDnskeyOrigin::Api)
-        .unwrap();
+    let peer =
+        PeerDnskey::from_key_file(&peer_key, Some("other".into()), PeerDnskeyOrigin::Api).unwrap();
     assert!(peer.is_sep());
 
     let now = std::time::SystemTime::now()
@@ -194,13 +210,8 @@ fn inline_peer_sep_emits_cds_not_dnskey() {
         .unwrap()
         .as_secs() as i64;
     let keys = load_keys_from_dir(&keys_dir, "example.com.").unwrap();
-    validate_peers_against_local(
-        &keys,
-        std::slice::from_ref(&peer),
-        now,
-        &Default::default(),
-    )
-    .unwrap();
+    validate_peers_against_local(&keys, std::slice::from_ref(&peer), now, &Default::default())
+        .unwrap();
     let cfg = InlineConfig {
         apex: "example.com.".into(),
         denial: DenialMode::Nsec,
@@ -270,8 +281,22 @@ fn inline_csync_publish_and_clear() {
     let dir = tempdir().unwrap();
     let keys_dir = dir.path().join("keys");
     std::fs::create_dir_all(&keys_dir).unwrap();
-    keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, &keys_dir).unwrap();
-    keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, &keys_dir).unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        true,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        false,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

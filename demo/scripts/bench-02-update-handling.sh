@@ -108,6 +108,7 @@ rep = {
 json.dump(rep, open(path, "w"), indent=2)
 print(path)
 PY
+stamp_report_git "$BENCH_RUN/report.json"
 
 if [[ "$ddns_fail" -ne 0 || "$xfr_fail" -ne 0 ]]; then
   echo "FAIL: update handling had failures (ddns=$ddns_fail xfr=$xfr_fail)" >&2

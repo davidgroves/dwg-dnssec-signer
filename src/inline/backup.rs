@@ -80,10 +80,7 @@ pub fn create_dump(state: &Arc<Mutex<ServeState>>, opts: &BackupOpts) -> Result<
             apex: apex.clone(),
             key_dir: rt.key_dir.display().to_string(),
             has_upstream: rt.has_upstream(),
-            update_acl_nonempty: !matches!(
-                rt.allow_update,
-                crate::inline::acl::PeerAcl::None
-            ),
+            update_acl_nonempty: !matches!(rt.allow_update, crate::inline::acl::PeerAcl::None),
             role: match &rt.role {
                 crate::inline::serve::ZoneRole::Static => "static".into(),
                 crate::inline::serve::ZoneRole::Catalog => "catalog".into(),
@@ -210,8 +207,7 @@ pub fn restore_dump(
             let bytes = base64_decode(b64)
                 .with_context(|| format!("decode key file {name} for {}", note.apex))?;
             let path = key_dir.join(name);
-            std::fs::write(&path, bytes)
-                .with_context(|| format!("write {}", path.display()))?;
+            std::fs::write(&path, bytes).with_context(|| format!("write {}", path.display()))?;
             keys_written += 1;
         }
         // Refresh in-RAM gates from restored live state.
@@ -233,10 +229,8 @@ pub fn restore_dump(
                 .as_ref()
                 .context("apply_toml requires toml_dest (config path)")?;
             let tmp = dest.with_extension("toml.restore.tmp");
-            std::fs::write(&tmp, toml_text)
-                .with_context(|| format!("write {}", tmp.display()))?;
-            std::fs::rename(&tmp, dest)
-                .with_context(|| format!("replace {}", dest.display()))?;
+            std::fs::write(&tmp, toml_text).with_context(|| format!("write {}", tmp.display()))?;
+            std::fs::rename(&tmp, dest).with_context(|| format!("replace {}", dest.display()))?;
             toml_written = true;
             restart_required = true;
         }
@@ -327,11 +321,7 @@ pub fn put_live_config(
 
 pub fn effective_config_summary(state: &Arc<Mutex<ServeState>>) -> serde_json::Value {
     let st = lock_state(state);
-    let zones: Vec<_> = st
-        .zones
-        .keys()
-        .cloned()
-        .collect();
+    let zones: Vec<_> = st.zones.keys().cloned().collect();
     serde_json::json!({
         "zone_count": zones.len(),
         "zones": zones,
@@ -378,12 +368,12 @@ mod tests {
         RolloverMethod, RolloverPhase, RolloverStrategy, StrategyOverride, TimingPolicy,
     };
     use crate::inline::live_state_store::ZoneGates;
+    use crate::inline::publish::{PendingPublish, PublishPolicy};
+    use crate::inline::resign::ResignPolicy;
     use crate::inline::serve::{ServeState, ZoneRole, ZoneRuntime};
     use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
     use crate::inline::tsig::TsigKeyStore;
     use crate::inline::DiffJournal;
-    use crate::inline::publish::{PendingPublish, PublishPolicy};
-    use crate::inline::resign::ResignPolicy;
     use tempfile::tempdir;
 
     fn minimal_zone(apex: &str, key_dir: &Path, live: Arc<LiveStateStore>) -> ZoneRuntime {
@@ -392,7 +382,10 @@ mod tests {
         use crate::crypto::keygen::generate_key;
         std::fs::create_dir_all(key_dir).unwrap();
         // Mint a CSK so InlineZone::new has a published DNSKEY at `now`.
-        if load_keys_from_dir(key_dir, apex).unwrap_or_default().is_empty() {
+        if load_keys_from_dir(key_dir, apex)
+            .unwrap_or_default()
+            .is_empty()
+        {
             generate_key(apex, Algorithm::Ed25519, true, 0, key_dir).unwrap();
         }
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -404,7 +397,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let zone = InlineZone::new(cfg, keys, now).unwrap();
         ZoneRuntime {
@@ -671,10 +664,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(
-            err.to_string().contains("active rollover"),
-            "err={err}"
-        );
+        assert!(err.to_string().contains("active rollover"), "err={err}");
         restore_dump(
             &state,
             &dump,

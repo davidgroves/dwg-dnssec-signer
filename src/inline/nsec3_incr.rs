@@ -72,16 +72,20 @@ fn emit_nsec3_replace(
     Ok(())
 }
 
-pub(crate) fn resign_nsec3(zone: &mut InlineZone, diff: &mut SignedDiff, hash: &[u8; 20]) -> Result<()> {
+pub(crate) fn resign_nsec3(
+    zone: &mut InlineZone,
+    diff: &mut SignedDiff,
+    hash: &[u8; 20],
+) -> Result<()> {
     let node = zone
         .store
         .get_nsec3(hash)?
         .with_context(|| format!("NSEC3 missing for {}", hex::encode(hash)))?;
     let p = params(zone)?.clone();
     let rdata = nsec3_rdata(&p, &node);
-    let sk = zone.owner_key(&node.owner).unwrap_or_else(|_| {
-        crate::name::SortKey(hash.to_vec())
-    });
+    let sk = zone
+        .owner_key(&node.owner)
+        .unwrap_or_else(|_| crate::name::SortKey(hash.to_vec()));
     if let Some(old_sigs) = zone.store.remove_rrsigs(&sk, types::T_NSEC3)? {
         for s in old_sigs {
             diff.push_delete(s.owner, types::T_RRSIG, s.ttl, s.rdata);
@@ -332,7 +336,8 @@ pub fn nsec3_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
         changes: Vec::new(),
     };
     zone.store.clear_nsec3s()?;
-    zone.store.retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC3)?;
+    zone.store
+        .retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC3)?;
     sign_queue::clear(zone);
 
     let p = params(zone)?.clone();

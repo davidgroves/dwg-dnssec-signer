@@ -226,7 +226,7 @@ fn softhsm_csk_rollover_mints_successor() {
         retire_safety: 1,
         ttl_ds: 1,
         parent_registration_delay: 0,
-    ttl_data: 0,
+        ttl_data: 0,
     };
     let state = start_rollover(
         zone,

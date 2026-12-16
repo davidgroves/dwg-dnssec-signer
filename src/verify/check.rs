@@ -692,7 +692,9 @@ impl<'a> Checker<'a> {
                         hasher.feed_rr(&b.owner, r.ttl, r.rtype, &r.rdata)?;
                     }
                 }
-                ZonemdCheck::Merkle3 { acc, apex, hash, .. } => {
+                ZonemdCheck::Merkle3 {
+                    acc, apex, hash, ..
+                } => {
                     let mut group: Vec<(u16, u32, Vec<u8>)> = b
                         .records
                         .iter()

@@ -1,9 +1,7 @@
 //! Hook HTTP receiver (`POST /hook`, `GET /health`).
 
 use super::{HookDisposition, ParentAgent};
-use crate::crypto::rollover::{
-    verify_hook_signature, HookPayload, HOOK_SIGNATURE_HEADER,
-};
+use crate::crypto::rollover::{verify_hook_signature, HookPayload, HOOK_SIGNATURE_HEADER};
 use anyhow::{Context, Result};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -18,11 +16,7 @@ use tokio::sync::oneshot;
 
 const MAX_SKEW_SECS: i64 = 300;
 
-async fn hook(
-    State(agent): State<Arc<ParentAgent>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+async fn hook(State(agent): State<Arc<ParentAgent>>, headers: HeaderMap, body: Bytes) -> Response {
     if let Some(secret) = agent.cfg.hook_secret.as_deref() {
         let Some(sig) = headers
             .get(HOOK_SIGNATURE_HEADER)

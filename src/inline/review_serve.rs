@@ -53,7 +53,8 @@ pub fn serve_review_tcp(
         let tls = tls.clone();
         let tls_names = tls_names.clone();
         thread::spawn(move || {
-            if let Err(e) = handle_review_accept(stream, peer, &allow, tls.as_ref(), &tls_names, &state)
+            if let Err(e) =
+                handle_review_accept(stream, peer, &allow, tls.as_ref(), &tls_names, &state)
             {
                 let mut ev = WideEvent::new("review.axfr_error");
                 ev.set_str("peer", &peer.to_string());
@@ -93,7 +94,14 @@ fn handle_review_accept(
             .peer_certificates()
             .and_then(|certs| peer_identity_from_certs(certs).ok());
         let mut tls_stream = rustls::StreamOwned::new(conn, sock);
-        handle_review_stream(&mut tls_stream, peer, allow, tls_id.as_ref(), tls_names, state)
+        handle_review_stream(
+            &mut tls_stream,
+            peer,
+            allow,
+            tls_id.as_ref(),
+            tls_names,
+            state,
+        )
     } else {
         // Plaintext: name allowlist cannot be satisfied without a client cert.
         if !tls_names.is_empty() {
@@ -275,8 +283,7 @@ mod tests {
         let issuer = Issuer::new(ca_params, &ca_key);
 
         let server_key = rcgen::KeyPair::generate().unwrap();
-        let mut server_params =
-            rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+        let mut server_params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
         server_params
             .key_usages
             .push(KeyUsagePurpose::DigitalSignature);
@@ -356,14 +363,7 @@ mod tests {
                     let st = Arc::clone(&st);
                     let tls = tls.clone();
                     thread::spawn(move || {
-                        let _ = handle_review_accept(
-                            stream,
-                            peer,
-                            &allow,
-                            Some(&tls),
-                            &names,
-                            &st,
-                        );
+                        let _ = handle_review_accept(stream, peer, &allow, Some(&tls), &names, &st);
                     });
                 }
             }

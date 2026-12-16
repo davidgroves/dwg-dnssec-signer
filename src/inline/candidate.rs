@@ -98,11 +98,7 @@ fn candidate_id(apex: &str, serial: u32, now: i64) -> String {
     )
 }
 
-fn sweep_keyset_clean(
-    shadow: &mut InlineZone,
-    resign: &ResignPolicy,
-    now: i64,
-) -> Result<()> {
+fn sweep_keyset_clean(shadow: &mut InlineZone, resign: &ResignPolicy, now: i64) -> Result<()> {
     // One-shot full-index sweeps (cursor always starts at None). The live
     // resign path uses a ring cursor with bounded budgets per tick; the
     // candidate path must run to completion and must not wait for
@@ -176,8 +172,8 @@ pub fn build_roll_candidate(
         if path.exists() {
             let _ = std::fs::remove_file(&path);
         }
-        let mut cand = RedbStore::open(&path)
-            .with_context(|| format!("open candidate {}", path.display()))?;
+        let mut cand =
+            RedbStore::open(&path).with_context(|| format!("open candidate {}", path.display()))?;
         stream_copy_zone(live.store.as_ref(), &mut cand, STREAM_COPY_BATCH)?;
         Box::new(cand)
     } else {
@@ -199,11 +195,8 @@ pub fn build_roll_candidate(
     sweep_keyset_clean(&mut shadow, resign, now)?;
 
     let unsigned = shadow.unsigned_soa_serial();
-    let to_serial = crate::serial::next_serial(
-        crate::serial::SerialPolicy::Increment,
-        base_serial,
-        now,
-    );
+    let to_serial =
+        crate::serial::next_serial(crate::serial::SerialPolicy::Increment, base_serial, now);
     if to_serial != base_serial {
         let mut bump = SignedDiff {
             from_serial: base_serial,
@@ -223,10 +216,7 @@ pub fn build_roll_candidate(
     let nsec3 = shadow.cfg.nsec3.clone();
 
     let (redb_path, redb, memory) = if memory_limited {
-        let path = candidate_redb_path(
-            data_dir.expect("checked above"),
-            live.cfg.apex.as_str(),
-        );
+        let path = candidate_redb_path(data_dir.expect("checked above"), live.cfg.apex.as_str());
         let redb = shadow
             .store
             .as_redb()

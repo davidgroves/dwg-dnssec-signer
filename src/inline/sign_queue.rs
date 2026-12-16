@@ -70,9 +70,7 @@ pub fn unqueue(zone: &mut InlineZone, key: &SortKey, rtype: RrType) {
 /// Drop every queued non-denial entry for `owner_key` (before re-queueing data).
 pub fn unqueue_owner_data(zone: &mut InlineZone, owner_key: &SortKey) {
     zone.sign_queue.entries.retain(|(k, t), _| {
-        !(k == owner_key
-            && *t != crate::rr::types::T_NSEC
-            && *t != crate::rr::types::T_NSEC3)
+        !(k == owner_key && *t != crate::rr::types::T_NSEC && *t != crate::rr::types::T_NSEC3)
     });
 }
 
@@ -134,7 +132,12 @@ pub fn flush_signatures(zone: &mut InlineZone, diff: &mut SignedDiff) -> Result<
         let signed = sign_rrsets_with_key(key, &requests)?;
         for (&i, rdata) in uniq.iter().zip(signed) {
             let e = &entries[i];
-            diff.push_add(e.owner.clone(), crate::rr::types::T_RRSIG, e.ttl, rdata.clone());
+            diff.push_add(
+                e.owner.clone(),
+                crate::rr::types::T_RRSIG,
+                e.ttl,
+                rdata.clone(),
+            );
             produced[i].push(StoredRrsig {
                 owner: e.owner.clone(),
                 type_covered: e.rtype,
@@ -146,8 +149,7 @@ pub fn flush_signatures(zone: &mut InlineZone, diff: &mut SignedDiff) -> Result<
 
     for (e, sigs) in entries.into_iter().zip(produced) {
         ensure!(!sigs.is_empty(), "no signatures produced for {}", e.owner);
-        zone.store
-            .insert_rrsigs(e.key, e.rtype, sigs)?;
+        zone.store.insert_rrsigs(e.key, e.rtype, sigs)?;
     }
     Ok(())
 }

@@ -2,9 +2,7 @@
 
 use crate::crypto::algorithm::Algorithm;
 use crate::crypto::keyfile::{compute_key_tag, DnssecKey};
-use crate::crypto::multi_alg::{
-    selective_signing_allowed, SignAlgOpts, SignCoverage,
-};
+use crate::crypto::multi_alg::{selective_signing_allowed, SignAlgOpts, SignCoverage};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -89,7 +87,11 @@ impl PeerDnskey {
     }
 
     /// Load a BIND `.key` file (public DNSKEY RR only; `.private` not required).
-    pub fn from_key_file(path: &Path, provider: Option<String>, origin: PeerDnskeyOrigin) -> Result<Self> {
+    pub fn from_key_file(
+        path: &Path,
+        provider: Option<String>,
+        origin: PeerDnskeyOrigin,
+    ) -> Result<Self> {
         let txt = std::fs::read_to_string(path)
             .with_context(|| format!("reading peer DNSKEY {}", path.display()))?;
         let (flags, protocol, algorithm, public_key) = parse_dnskey_rr(&txt)
@@ -124,7 +126,9 @@ impl PeerDnskey {
         let public_key = base64::engine::general_purpose::STANDARD
             .decode(b64)
             .context("peer DNSKEY base64")?;
-        Self::from_parts(flags, protocol, algorithm, public_key, provider, None, origin)
+        Self::from_parts(
+            flags, protocol, algorithm, public_key, provider, None, origin,
+        )
     }
 }
 
@@ -177,10 +181,10 @@ pub fn load_peer_dnskeys_sidecar(key_dir: &Path) -> Result<Vec<PeerDnskey>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let txt = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    let file: PeerDnskeySidecar = serde_json::from_str(&txt)
-        .with_context(|| format!("parsing {}", path.display()))?;
+    let txt =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let file: PeerDnskeySidecar =
+        serde_json::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
     Ok(file.peers)
 }
 
@@ -188,8 +192,7 @@ pub fn save_peer_dnskeys_sidecar(key_dir: &Path, peers: &[PeerDnskey]) -> Result
     let path = key_dir.join(PEER_DNSKEYS_SIDECAR);
     if peers.is_empty() {
         if path.exists() {
-            std::fs::remove_file(&path)
-                .with_context(|| format!("removing {}", path.display()))?;
+            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
         }
         return Ok(());
     }
@@ -200,8 +203,7 @@ pub fn save_peer_dnskeys_sidecar(key_dir: &Path, peers: &[PeerDnskey]) -> Result
         .collect();
     if api_only.is_empty() {
         if path.exists() {
-            std::fs::remove_file(&path)
-                .with_context(|| format!("removing {}", path.display()))?;
+            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
         }
         return Ok(());
     }
@@ -252,8 +254,8 @@ pub fn validate_peers_against_local(
         }
     }
     let ds = opts.ds_algorithms.as_ref().unwrap_or(&local_algs);
-    let allow_disjoint = opts.coverage == SignCoverage::MultiAlgRules
-        && selective_signing_allowed(ds);
+    let allow_disjoint =
+        opts.coverage == SignCoverage::MultiAlgRules && selective_signing_allowed(ds);
 
     for p in peers {
         ensure!(
@@ -287,9 +289,14 @@ mod tests {
     #[test]
     fn load_zsk_and_sep_key_files() {
         let dir = tempdir().unwrap();
-        let zsk_base =
-            keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, false, 0, dir.path())
-                .unwrap();
+        let zsk_base = keygen::generate_key(
+            "example.com.",
+            Algorithm::Ecdsap256sha256,
+            false,
+            0,
+            dir.path(),
+        )
+        .unwrap();
         let key_path = PathBuf::from(format!("{}.key", zsk_base.display()));
         let peer =
             PeerDnskey::from_key_file(&key_path, Some("other".into()), PeerDnskeyOrigin::Toml)
@@ -298,9 +305,14 @@ mod tests {
         assert_eq!(peer.algorithm, 13);
         assert_eq!(peer.provider.as_deref(), Some("other"));
 
-        let ksk_base =
-            keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, dir.path())
-                .unwrap();
+        let ksk_base = keygen::generate_key(
+            "example.com.",
+            Algorithm::Ecdsap256sha256,
+            true,
+            0,
+            dir.path(),
+        )
+        .unwrap();
         let ksk_path = PathBuf::from(format!("{}.key", ksk_base.display()));
         let sep = PeerDnskey::from_key_file(&ksk_path, None, PeerDnskeyOrigin::Api).unwrap();
         assert!(sep.is_sep());
@@ -331,9 +343,14 @@ mod tests {
     #[test]
     fn disjoint_peer_alg_requires_multi_alg_rules() {
         let dir = tempdir().unwrap();
-        let base =
-            keygen::generate_key("example.com.", Algorithm::Ecdsap256sha256, true, 0, dir.path())
-                .unwrap();
+        let base = keygen::generate_key(
+            "example.com.",
+            Algorithm::Ecdsap256sha256,
+            true,
+            0,
+            dir.path(),
+        )
+        .unwrap();
         let local = crate::crypto::load_key_pair(&base).unwrap();
         let peer = PeerDnskey::from_parts(
             256,

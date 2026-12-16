@@ -7,7 +7,9 @@
 
 use crate::crypto::DnssecKey;
 use crate::rr::types::{rdata_has_dname, RrType, T_RRSIG, T_TXT};
-use crate::sign::rrsig::{rrsig_to_presentation, sign_rrset, sign_rrsets_with_key, RrsetSignRequest};
+use crate::sign::rrsig::{
+    rrsig_to_presentation, sign_rrset, sign_rrsets_with_key, RrsetSignRequest,
+};
 use anyhow::{ensure, Result};
 use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError};
 use rayon::prelude::*;
@@ -366,9 +368,7 @@ impl Workers {
 
     fn run(&self, job: SignJob, tx: Sender<CompletedJob>) {
         let seq = job.seq;
-        match catch_unwind(AssertUnwindSafe(|| {
-            complete(job, self.render_presentation)
-        })) {
+        match catch_unwind(AssertUnwindSafe(|| complete(job, self.render_presentation))) {
             Ok(Ok(done)) => {
                 self.signed
                     .fetch_add(done.rrsigs.len() as u64, Ordering::Relaxed);

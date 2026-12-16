@@ -36,8 +36,7 @@ fn make_zone_flags(denial: DenialMode, nsec3_flags: u8) -> (TempDir, InlineZone)
     let keys = dir.path().join("keys");
     fs::create_dir_all(&keys).unwrap();
     generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys).unwrap();
-    let keys_loaded =
-        crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
+    let keys_loaded = crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let nsec3 = if denial == DenialMode::Nsec3 {
         Some(crate::denial::nsec3::Nsec3Params {
@@ -215,7 +214,12 @@ fn oracle_delegation_add_remove_with_and_without_ds() {
         // Gain a DS: delegation becomes secure and joins the opt-out chain.
         apply_checked(
             &mut zone,
-            &[UnsignedDelta::add("insecure.example.com.", T_DS, 3600, ds_rdata())],
+            &[UnsignedDelta::add(
+                "insecure.example.com.",
+                T_DS,
+                3600,
+                ds_rdata(),
+            )],
         );
         // Drop the DS again.
         apply_checked(
@@ -227,9 +231,18 @@ fn oracle_delegation_add_remove_with_and_without_ds() {
             )],
         );
         // Existing secure delegation loses its DS, then the delegation goes away.
-        apply_checked(&mut zone, &[UnsignedDelta::delete_rrset("secure.example.com.", T_DS)]);
-        apply_checked(&mut zone, &[UnsignedDelta::delete_rrset("deleg.example.com.", T_NS)]);
-        apply_checked(&mut zone, &[UnsignedDelta::delete_name("insecure.example.com.")]);
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::delete_rrset("secure.example.com.", T_DS)],
+        );
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::delete_rrset("deleg.example.com.", T_NS)],
+        );
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::delete_name("insecure.example.com.")],
+        );
     }
 }
 
@@ -261,8 +274,14 @@ fn oracle_opt_out_omits_ent_leading_only_to_insecure_delegation() {
                 UnsignedDelta::add("sec.region.example.com.", T_DS, 3600, ds_rdata()),
             ],
         );
-        apply_checked(&mut zone, &[UnsignedDelta::delete_name("sec.region.example.com.")]);
-        apply_checked(&mut zone, &[UnsignedDelta::delete_name("child.region.example.com.")]);
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::delete_name("sec.region.example.com.")],
+        );
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::delete_name("child.region.example.com.")],
+        );
     }
 }
 
@@ -275,12 +294,7 @@ fn oracle_single_batch_mixed_changes() {
             &[
                 UnsignedDelta::add("z1.example.com.", T_A, 300, vec![1, 1, 1, 1]),
                 UnsignedDelta::add("a.b.c.example.com.", T_A, 300, vec![1, 1, 1, 2]),
-                UnsignedDelta::add(
-                    "dele.example.com.",
-                    T_NS,
-                    300,
-                    ns_rdata("ns.dele.example."),
-                ),
+                UnsignedDelta::add("dele.example.com.", T_NS, 300, ns_rdata("ns.dele.example.")),
                 UnsignedDelta::delete_rr("mail.example.com.", T_A, vec![192, 0, 2, 3]),
             ],
         );

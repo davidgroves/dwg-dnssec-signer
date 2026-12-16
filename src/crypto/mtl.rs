@@ -9,8 +9,8 @@ use crate::crypto::keyfile::compute_key_tag;
 use crate::crypto::traits::Signer;
 use anyhow::{bail, ensure, Context, Result};
 use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_44};
-use cshake::CShake128;
 use cshake::digest::{CustomizedInit, ExtendableOutput, Update, XofReader};
+use cshake::CShake128;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -38,7 +38,12 @@ fn cshake(custom: &[u8], data: &[u8]) -> Hash {
     out
 }
 
-pub fn hash_leaf(sid: &[u8; SID_LEN], randomizer: &[u8; RANDOMIZER_LEN], leaf: u64, msg: &[u8]) -> Hash {
+pub fn hash_leaf(
+    sid: &[u8; SID_LEN],
+    randomizer: &[u8; RANDOMIZER_LEN],
+    leaf: u64,
+    msg: &[u8],
+) -> Hash {
     let mut buf = Vec::with_capacity(SID_LEN + RANDOMIZER_LEN + INDEX_LEN + 1 + msg.len());
     buf.extend_from_slice(sid);
     buf.extend_from_slice(randomizer);
@@ -137,8 +142,9 @@ pub struct Condensed {
 
 impl Condensed {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out =
-            Vec::with_capacity(2 + SID_LEN + RANDOMIZER_LEN + 3 * INDEX_LEN + 2 + self.siblings.len() * HASH_LEN);
+        let mut out = Vec::with_capacity(
+            2 + SID_LEN + RANDOMIZER_LEN + 3 * INDEX_LEN + 2 + self.siblings.len() * HASH_LEN,
+        );
         out.extend_from_slice(&self.flags.to_be_bytes());
         out.extend_from_slice(&self.sid);
         out.extend_from_slice(&self.randomizer);
@@ -175,7 +181,10 @@ impl Condensed {
         );
         let width = rung_right.checked_sub(rung_left).map(|w| w + 1);
         let width = width.context("rung right < left")?;
-        ensure!(width.is_power_of_two(), "target rung width not a power of two");
+        ensure!(
+            width.is_power_of_two(),
+            "target rung width not a power of two"
+        );
         ensure!(rung_left % width == 0, "target rung misaligned");
         ensure!(
             sib_count == width.trailing_zeros() as usize,
@@ -401,22 +410,34 @@ pub fn verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<()> {
     let (condensed, c_off) = Condensed::from_bytes(body)?;
     let rest = &body[c_off..];
     let (ladder, l_off) = Ladder::from_bytes(rest)?;
-    ensure!(rest.len() >= l_off + 4, "missing underlying signature length");
+    ensure!(
+        rest.len() >= l_off + 4,
+        "missing underlying signature length"
+    );
     let sig_len = u32::from_be_bytes(rest[l_off..l_off + 4].try_into().unwrap()) as usize;
-    ensure!(sig_len == ML_DSA_SIG_LEN, "unexpected ML-DSA sig_len {sig_len}");
+    ensure!(
+        sig_len == ML_DSA_SIG_LEN,
+        "unexpected ML-DSA sig_len {sig_len}"
+    );
     let sig_start = l_off + 4;
     ensure!(
         rest.len() == sig_start + sig_len,
         "trailing bytes after MTL signature"
     );
-    ensure!(condensed.sid == ladder.sid, "SID mismatch between path and ladder");
+    ensure!(
+        condensed.sid == ladder.sid,
+        "SID mismatch between path and ladder"
+    );
     let rung = ladder
         .rungs
         .iter()
         .find(|r| r.left == condensed.rung_left && r.right == condensed.rung_right)
         .context("target rung not present in ladder")?;
     let computed = fold_path(&condensed.sid, &condensed, msg)?;
-    ensure!(computed == rung.hash, "authentication path does not match rung");
+    ensure!(
+        computed == rung.hash,
+        "authentication path does not match rung"
+    );
 
     let ladder_bytes = ladder.to_bytes();
     if !ladder_already_verified(public_key, &ladder_bytes) {
@@ -437,7 +458,10 @@ fn ladder_already_verified(pk: &[u8], ladder: &[u8]) -> bool {
     LAST_LADDER.with(|cell| {
         cell.lock()
             .ok()
-            .and_then(|g| g.as_ref().map(|(p, l)| p.as_slice() == pk && l.as_slice() == ladder))
+            .and_then(|g| {
+                g.as_ref()
+                    .map(|(p, l)| p.as_slice() == pk && l.as_slice() == ladder)
+            })
             .unwrap_or(false)
     })
 }
@@ -452,7 +476,10 @@ fn remember_ladder(pk: &[u8], ladder: &[u8]) {
 
 /// Sign many RFC 4034 TBS messages under one MTL node set / one ML-DSA signature.
 pub fn sign_batch(mldsa: &MlDsa44Key, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>> {
-    ensure!(!messages.is_empty(), "MTL sign_batch requires at least one message");
+    ensure!(
+        !messages.is_empty(),
+        "MTL sign_batch requires at least one message"
+    );
     let mut sid = [0u8; SID_LEN];
     aws_lc_rs::rand::fill(&mut sid).context("SID RNG")?;
     let mut ns = NodeSet::new(sid);
@@ -464,7 +491,10 @@ pub fn sign_batch(mldsa: &MlDsa44Key, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>
     let ladder = ns.ladder();
     let ladder_bytes = ladder.to_bytes();
     let mldsa_sig = mldsa.sign_raw(&ladder_bytes)?;
-    ensure!(mldsa_sig.len() == ML_DSA_SIG_LEN, "unexpected ML-DSA signature length");
+    ensure!(
+        mldsa_sig.len() == ML_DSA_SIG_LEN,
+        "unexpected ML-DSA signature length"
+    );
 
     let mut signed_ladder = ladder_bytes;
     signed_ladder.extend_from_slice(&(ML_DSA_SIG_LEN as u32).to_be_bytes());

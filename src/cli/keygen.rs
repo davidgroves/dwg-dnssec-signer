@@ -9,7 +9,9 @@ pub fn run(args: KeygenArgs) -> Result<()> {
 
     let format: KeyFormat = args.key_format.into();
     if matches!(format, KeyFormat::Pkcs8) && args.engine.is_some() {
-        bail!("--key-format pkcs8 is incompatible with --engine (HSM keys use Engine pointer pairs)");
+        bail!(
+            "--key-format pkcs8 is incompatible with --engine (HSM keys use Engine pointer pairs)"
+        );
     }
 
     let base = if let Some(engine) = &args.engine {

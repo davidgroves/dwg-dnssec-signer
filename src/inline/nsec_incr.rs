@@ -53,12 +53,7 @@ fn emit_nsec_replace(
             next: old.next.clone(),
             bitmap: old.bitmap.clone(),
         };
-        diff.push_delete(
-            owner.clone(),
-            types::T_NSEC,
-            old.ttl,
-            old_rec.rdata_wire()?,
-        );
+        diff.push_delete(owner.clone(), types::T_NSEC, old.ttl, old_rec.rdata_wire()?);
     }
     let new_rec = NsecRecord {
         owner: owner.clone(),
@@ -69,7 +64,11 @@ fn emit_nsec_replace(
     Ok(())
 }
 
-pub(crate) fn resign_nsec(zone: &mut InlineZone, diff: &mut SignedDiff, key: &SortKey) -> Result<()> {
+pub(crate) fn resign_nsec(
+    zone: &mut InlineZone,
+    diff: &mut SignedDiff,
+    key: &SortKey,
+) -> Result<()> {
     let node = zone
         .store
         .get_nsec(key)?
@@ -366,7 +365,7 @@ mod tests {
             nsec_ttl: 3600,
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
-        sign_alg: Default::default(),
+            sign_alg: Default::default(),
         };
         let z = InlineZone::new(cfg, keys, now).unwrap();
         (dir, z)

@@ -192,7 +192,10 @@ impl ParentEvidenceReport {
     }
 
     pub fn failed(now: i64, issues: Vec<ParentEvidenceIssue>) -> Self {
-        let details: Vec<String> = issues.iter().map(ParentEvidenceIssue::display_line).collect();
+        let details: Vec<String> = issues
+            .iter()
+            .map(ParentEvidenceIssue::display_line)
+            .collect();
         Self {
             ok: false,
             content_ok: false,
@@ -270,7 +273,10 @@ impl DnskeyEvidenceReport {
     }
 
     pub fn failed(now: i64, issues: Vec<DnskeyEvidenceIssue>) -> Self {
-        let details: Vec<String> = issues.iter().map(DnskeyEvidenceIssue::display_line).collect();
+        let details: Vec<String> = issues
+            .iter()
+            .map(DnskeyEvidenceIssue::display_line)
+            .collect();
         Self {
             ok: false,
             content_ok: false,
@@ -499,8 +505,8 @@ pub fn project_status_with_thresholds(
         (None, Vec::new())
     };
     let (zsk, ksk) = crate::crypto::keyfile::count_spares(keys);
-    let under_stocked = (min_spare_zsk > 0 && zsk < min_spare_zsk)
-        || (min_spare_ksk > 0 && ksk < min_spare_ksk);
+    let under_stocked =
+        (min_spare_zsk > 0 && zsk < min_spare_zsk) || (min_spare_ksk > 0 && ksk < min_spare_ksk);
     Ok(ZoneKeyStatus {
         zone: zone.to_owned(),
         now,
@@ -543,9 +549,7 @@ fn blocker_human(b: &super::state::Blocker, now: i64) -> String {
         WaitingParentDs => "Waiting for parent DS add acknowledgement".into(),
         WaitingParentDsRemove => "Waiting for parent DS remove acknowledgement".into(),
         WaitingTrustAnchor => "Waiting for trust-anchor acknowledgement".into(),
-        WaitingParentDsRollback => {
-            "Rollback waiting: remove the new DS at the parent".into()
-        }
+        WaitingParentDsRollback => "Rollback waiting: remove the new DS at the parent".into(),
         WaitingParentDsRemoveRollback => {
             "Rollback waiting: restore the old DS at the parent".into()
         }
@@ -581,13 +585,11 @@ fn remaining_until(eligible_at: Option<i64>, now: i64) -> Option<i64> {
 /// RFC 7583 Ipublication: DprpC + TTL + publish-safety.
 fn explain_ipublish(timing: &TimingPolicy, eligible_at: Option<i64>, now: i64) -> WaitExplain {
     let publish_ttl = timing.publish_ttl();
-    let mut terms = vec![
-        wait_term(
-            "propagation_delay",
-            timing.propagation_delay,
-            "Time for the new DNSKEY (and dual-signed data) to reach all secondaries / edges",
-        ),
-    ];
+    let mut terms = vec![wait_term(
+        "propagation_delay",
+        timing.propagation_delay,
+        "Time for the new DNSKEY (and dual-signed data) to reach all secondaries / edges",
+    )];
     if timing.ttl_data != 0 && timing.ttl_data != timing.ttl_dnskey {
         terms.push(wait_term(
             "publish_ttl",
@@ -613,9 +615,10 @@ fn explain_ipublish(timing: &TimingPolicy, eligible_at: Option<i64>, now: i64) -
     WaitExplain {
         kind: "ipublish".into(),
         title: "Waiting for DNSKEY / data publish to propagate".into(),
-        why: "New key material must be visible everywhere before it starts (or continues) signing. \
+        why:
+            "New key material must be visible everywhere before it starts (or continues) signing. \
               The wait is propagation delay + the relevant TTL + publish-safety."
-            .into(),
+                .into(),
         formula: Some(formula),
         terms,
         total_secs: Some(total),
@@ -783,11 +786,7 @@ fn explain_retire_safety(timing: &TimingPolicy, eligible_at: Option<i64>, now: i
     }
 }
 
-fn explain_propagation_for_phase(
-    r: &RollState,
-    eligible_at: i64,
-    now: i64,
-) -> WaitExplain {
+fn explain_propagation_for_phase(r: &RollState, eligible_at: i64, now: i64) -> WaitExplain {
     let timing = &r.timing;
     match r.phase {
         RolloverPhase::Prepublish | RolloverPhase::DoubleSign => {
@@ -1143,10 +1142,7 @@ fn rollback_status(r: &RollState) -> (bool, Option<String>) {
     ) {
         return (
             false,
-            Some(
-                "Waiting for parent DS reverse acknowledgement (Approve above, or JFDI)"
-                    .into(),
-            ),
+            Some("Waiting for parent DS reverse acknowledgement (Approve above, or JFDI)".into()),
         );
     }
     if r.undo_stack.is_empty() {
@@ -1285,9 +1281,7 @@ fn phase_actions(
             actions.push(format!(
                 "Publish DNSKEY {new} in the child zone (not signing yet)"
             ));
-            actions.push(format!(
-                "Keep DNSKEY {old} active as the current signer(s)"
-            ));
+            actions.push(format!("Keep DNSKEY {old} active as the current signer(s)"));
         }
         DoubleSign => {
             actions.push(format!("DNSKEY {old} remain active signers"));
@@ -1306,9 +1300,7 @@ fn phase_actions(
             }
         }
         WaitParentDs => {
-            actions.push(format!(
-                "Parent must ADD DS for successor DNSKEY {new}"
-            ));
+            actions.push(format!("Parent must ADD DS for successor DNSKEY {new}"));
             ds_add = ds_new;
             if ds_add.is_empty() {
                 actions.push(
@@ -1354,9 +1346,7 @@ fn phase_actions(
             ));
             ds_remove = ds_old;
             if ds_remove.is_empty() {
-                actions.push(
-                    "(No SEP DS computed for old tags — may be ZSK-only)".into(),
-                );
+                actions.push("(No SEP DS computed for old tags — may be ZSK-only)".into());
             }
         }
         RemoveOld => {
@@ -1475,9 +1465,7 @@ fn project_timeline(r: &RollState, keys: &[DnssecKey]) -> Vec<TimelineStep> {
     }
 
     // If aborted/diverged and not on the happy path, append a terminal marker.
-    if matches!(r.phase, Aborted | Diverged)
-        && !steps.iter().any(|s| s.phase == r.phase.as_str())
-    {
+    if matches!(r.phase, Aborted | Diverged) && !steps.iter().any(|s| s.phase == r.phase.as_str()) {
         steps.push(TimelineStep {
             phase: r.phase.as_str().into(),
             description: r.phase.description().into(),

@@ -251,21 +251,18 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         &["zone"],
     )?;
     let resign_duration = HistogramVec::new(
-        HistogramOpts::new(
-            "resign_tick_duration_seconds",
-            "Resign shard tick duration",
-        )
-        .buckets(vec![0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 15.0]),
+        HistogramOpts::new("resign_tick_duration_seconds", "Resign shard tick duration")
+            .buckets(vec![0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 15.0]),
         &["zone"],
     )?;
     let catalog_members = IntGaugeVec::new(
-        Opts::new("catalog_members", "Member zones currently loaded per catalog"),
+        Opts::new(
+            "catalog_members",
+            "Member zones currently loaded per catalog",
+        ),
         &["catalog"],
     )?;
-    let zones = IntGaugeVec::new(
-        Opts::new("zones", "Loaded zones by role"),
-        &["role"],
-    )?;
+    let zones = IntGaugeVec::new(Opts::new("zones", "Loaded zones by role"), &["role"])?;
     let soa_serial = IntGaugeVec::new(
         Opts::new(
             "soa_serial",
@@ -341,8 +338,7 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         "rss_limit_bytes",
         "Configured peak RSS limit (0 = uncapped)",
     )?;
-    let otlp_export_errors =
-        IntCounter::new("otlp_export_errors_total", "OTLP export failures")?;
+    let otlp_export_errors = IntCounter::new("otlp_export_errors_total", "OTLP export failures")?;
     let otlp_dropped = IntCounter::new(
         "otlp_dropped_total",
         "Wide events dropped from OTLP backlog",

@@ -1,6 +1,6 @@
 use crate::cli::SettimeArgs;
-use crate::crypto::settime::{set_key_timing, KeyTimingUpdate};
 use crate::crypto::keyfile::parse_bind_time;
+use crate::crypto::settime::{set_key_timing, KeyTimingUpdate};
 use anyhow::{bail, Context, Result};
 
 fn parse_time(s: &str) -> Result<i64> {

@@ -24,12 +24,14 @@ pub enum TsigAlgorithm {
 
 impl TsigAlgorithm {
     pub fn parse(s: &str) -> Result<Self> {
-        Ok(match s.trim().trim_end_matches('.').to_ascii_lowercase().as_str() {
-            "hmac-sha256" | "hmac_sha256" => Self::HmacSha256,
-            "hmac-sha384" | "hmac_sha384" => Self::HmacSha384,
-            "hmac-sha512" | "hmac_sha512" => Self::HmacSha512,
-            other => bail!("unsupported TSIG algorithm {other}"),
-        })
+        Ok(
+            match s.trim().trim_end_matches('.').to_ascii_lowercase().as_str() {
+                "hmac-sha256" | "hmac_sha256" => Self::HmacSha256,
+                "hmac-sha384" | "hmac_sha384" => Self::HmacSha384,
+                "hmac-sha512" | "hmac_sha512" => Self::HmacSha512,
+                other => bail!("unsupported TSIG algorithm {other}"),
+            },
+        )
     }
 
     pub fn wire_name(self) -> &'static str {
@@ -589,14 +591,7 @@ pub fn sign_response(
     continued: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let time = now_unix();
-    let mac = mac_with_prior(
-        &ctx.key,
-        prior_mac,
-        &msg,
-        time,
-        ctx.key.fudge,
-        continued,
-    )?;
+    let mac = mac_with_prior(&ctx.key, prior_mac, &msg, time, ctx.key.fudge, continued)?;
     append_tsig_rr(
         &mut msg,
         &ctx.key,
@@ -610,12 +605,7 @@ pub fn sign_response(
     Ok((msg, mac))
 }
 
-pub fn error_tsig(
-    id: u16,
-    opcode: u8,
-    fail: TsigFail,
-    key: Option<&TsigKey>,
-) -> Result<Vec<u8>> {
+pub fn error_tsig(id: u16, opcode: u8, fail: TsigFail, key: Option<&TsigKey>) -> Result<Vec<u8>> {
     use crate::inline::dnsmsg::{build_response, RCODE_NOTAUTH, RCODE_REFUSED};
     let (rcode, terr) = match fail {
         TsigFail::Missing => (RCODE_REFUSED, 0),
@@ -643,9 +633,7 @@ pub fn error_tsig(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inline::dnsmsg::{
-        build_response, Question, OPCODE_QUERY, QTYPE_SOA, RCODE_NOERROR,
-    };
+    use crate::inline::dnsmsg::{build_response, Question, OPCODE_QUERY, QTYPE_SOA, RCODE_NOERROR};
 
     #[test]
     fn sign_and_verify_request() {

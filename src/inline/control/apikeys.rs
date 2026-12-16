@@ -73,7 +73,12 @@ fn view(rec: &ApiKeyRecord) -> ApiKeyView {
         key_prefix: rec.key_prefix.clone(),
         owner_id: rec.owner_id.clone(),
         owner_email: rec.owner_email.clone(),
-        privileges: rec.privs.as_strings().into_iter().map(str::to_string).collect(),
+        privileges: rec
+            .privs
+            .as_strings()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
         created_at: rec.created_at,
         revoked_at: rec.revoked_at,
         retire_at: rec.retire_at,
@@ -92,10 +97,7 @@ fn active(rec: &ApiKeyRecord, now: i64) -> bool {
     true
 }
 
-pub fn lookup_active(
-    store: &ControlStore,
-    secret: &str,
-) -> Result<Option<(ApiKeyRecord, Privs)>> {
+pub fn lookup_active(store: &ControlStore, secret: &str) -> Result<Option<(ApiKeyRecord, Privs)>> {
     let hash = hash_secret(secret);
     let Some(rec) = store.get_by_hash(&hash)? else {
         return Ok(None);
@@ -163,11 +165,7 @@ pub fn mint(
     })
 }
 
-pub fn list(
-    store: &ControlStore,
-    user: &AuthUser,
-    all: bool,
-) -> Result<ApiKeyListResponse> {
+pub fn list(store: &ControlStore, user: &AuthUser, all: bool) -> Result<ApiKeyListResponse> {
     let keys = if all {
         if !user.privs.admin {
             bail!("admin_required");

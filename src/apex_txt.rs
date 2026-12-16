@@ -20,7 +20,8 @@ pub struct ApexTxtRule {
 impl ApexTxtRule {
     pub fn new(match_pat: &str, template: &str, ttl: Option<u32>) -> Result<Self> {
         validate_template(template)?;
-        let match_re = Regex::new(match_pat).with_context(|| format!("apex_txt match `{match_pat}`"))?;
+        let match_re =
+            Regex::new(match_pat).with_context(|| format!("apex_txt match `{match_pat}`"))?;
         Ok(Self {
             match_re,
             template: template.to_string(),
@@ -187,17 +188,19 @@ mod tests {
 
     #[test]
     fn parse_cli_spec_ok() {
-        let r = parse_cli_spec(
-            "match=^#Unsigned_Serial:;template=#Unsigned_Serial: {serial};ttl=3600",
-        )
-        .unwrap();
+        let r =
+            parse_cli_spec("match=^#Unsigned_Serial:;template=#Unsigned_Serial: {serial};ttl=3600")
+                .unwrap();
         assert_eq!(r.ttl, Some(3600));
         assert_eq!(r.render(3), "#Unsigned_Serial: 3");
     }
 
     #[test]
     fn strip_owned_only() {
-        let rules = vec![ApexTxtRule::new("^#Unsigned_Serial:", "#Unsigned_Serial: {serial}", None).unwrap()];
+        let rules =
+            vec![
+                ApexTxtRule::new("^#Unsigned_Serial:", "#Unsigned_Serial: {serial}", None).unwrap(),
+            ];
         let keep = encode_txt("#Timestamp: 1").unwrap();
         let drop = encode_txt("#Unsigned_Serial: 9").unwrap();
         let mut recs = vec![

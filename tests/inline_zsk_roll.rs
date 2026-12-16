@@ -75,7 +75,12 @@ fn control_get(url: &str, token: &str, path: &str) -> serde_json::Value {
     read_json(&mut resp)
 }
 
-fn write_inline_config(dir: &TempDir, zone: &str, key_dir: &PathBuf, listen_placeholder: &str) -> PathBuf {
+fn write_inline_config(
+    dir: &TempDir,
+    zone: &str,
+    key_dir: &PathBuf,
+    listen_placeholder: &str,
+) -> PathBuf {
     let zone = zone.trim_end_matches('.');
     let key_rel = if key_dir.starts_with(dir.path()) {
         key_dir
@@ -196,12 +201,13 @@ fn zsk_prepublication_inline_full_roll() {
     // Keys already reloaded by start; wait until AXFR shows the successor DNSKEY.
     wait_until(10, || {
         let text = axfr_text(&d.addr);
-        let keys_now =
-            dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir(&d.dir.path().join("keys"), ZONE)
-                .unwrap();
+        let keys_now = dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir(
+            &d.dir.path().join("keys"),
+            ZONE,
+        )
+        .unwrap();
         let new_zsk = keys_now.iter().find(|k| k.key_tag == new_tag).unwrap();
-        zone_has_key_material(&text, new_zsk)
-            && rrsig_keytags(&text, "A") == vec![old_zsk.key_tag]
+        zone_has_key_material(&text, new_zsk) && rrsig_keytags(&text, "A") == vec![old_zsk.key_tag]
     });
 
     // Wait for ipublish, then advance to activate_new.
@@ -248,9 +254,11 @@ fn zsk_prepublication_inline_full_roll() {
 
     wait_until(20, || {
         let text = axfr_text(&d.addr);
-        let keys_now =
-            dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir(&d.dir.path().join("keys"), ZONE)
-                .unwrap();
+        let keys_now = dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir(
+            &d.dir.path().join("keys"),
+            ZONE,
+        )
+        .unwrap();
         let new_zsk = keys_now.iter().find(|k| k.key_tag == new_tag).unwrap();
         let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         let old_compact: String = old_b64.chars().filter(|c| !c.is_whitespace()).collect();

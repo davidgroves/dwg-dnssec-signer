@@ -12,8 +12,8 @@ use dwg_dnssec_signer::crypto::peer_dnskey::{
     validate_peers_against_local, PeerDnskey, PeerDnskeyOrigin,
 };
 use dwg_dnssec_signer::crypto::{load_key_pair, Algorithm};
-use dwg_dnssec_signer::inline::state::{DenialMode, InlineConfig, InlineZone};
 use dwg_dnssec_signer::inline::keys::{sync_apex_dnssec, ApexDnssecPolicy};
+use dwg_dnssec_signer::inline::state::{DenialMode, InlineConfig, InlineZone};
 use dwg_dnssec_signer::rr::types;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,16 +32,14 @@ fn strip_timing(base: &Path) {
 #[test]
 fn validate_rejects_disjoint_under_all_allows_under_multi_alg_rules() {
     let dir = tempdir().unwrap();
-    let local_base =
-        generate_key(ZONE, Algorithm::Ecdsap256sha256, true, 0, dir.path()).unwrap();
+    let local_base = generate_key(ZONE, Algorithm::Ecdsap256sha256, true, 0, dir.path()).unwrap();
     strip_timing(&local_base);
-    let peer_base =
-        generate_key(ZONE, Algorithm::Rsasha256, false, 2048, dir.path()).unwrap();
+    let peer_base = generate_key(ZONE, Algorithm::Rsasha256, false, 2048, dir.path()).unwrap();
     strip_timing(&peer_base);
     let local = load_key_pair(&local_base).unwrap();
     let peer_key = PathBuf::from(format!("{}.key", peer_base.display()));
-    let peer = PeerDnskey::from_key_file(&peer_key, Some("b".into()), PeerDnskeyOrigin::Api)
-        .unwrap();
+    let peer =
+        PeerDnskey::from_key_file(&peer_key, Some("b".into()), PeerDnskeyOrigin::Api).unwrap();
     assert_eq!(peer.algorithm, 8);
     assert_eq!(local.algorithm.number(), 13);
 
@@ -67,17 +65,15 @@ fn inline_apex_publishes_disjoint_peer_zsk_under_multi_alg_rules() {
     let dir = tempdir().unwrap();
     let keys_dir = dir.path().join("keys");
     fs::create_dir_all(&keys_dir).unwrap();
-    let local_base =
-        generate_key(ZONE, Algorithm::Ecdsap256sha256, true, 0, &keys_dir).unwrap();
+    let local_base = generate_key(ZONE, Algorithm::Ecdsap256sha256, true, 0, &keys_dir).unwrap();
     strip_timing(&local_base);
     let peer_dir = dir.path().join("peer");
     fs::create_dir_all(&peer_dir).unwrap();
-    let peer_base =
-        generate_key(ZONE, Algorithm::Rsasha256, false, 2048, &peer_dir).unwrap();
+    let peer_base = generate_key(ZONE, Algorithm::Rsasha256, false, 2048, &peer_dir).unwrap();
     strip_timing(&peer_base);
     let peer_key = PathBuf::from(format!("{}.key", peer_base.display()));
-    let peer = PeerDnskey::from_key_file(&peer_key, Some("b".into()), PeerDnskeyOrigin::Api)
-        .unwrap();
+    let peer =
+        PeerDnskey::from_key_file(&peer_key, Some("b".into()), PeerDnskeyOrigin::Api).unwrap();
 
     let now = i64::from(NOW);
     let keys = dwg_dnssec_signer::crypto::load_keys_from_dir(&keys_dir, ZONE).unwrap();

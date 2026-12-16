@@ -125,12 +125,7 @@ impl AxfrSnapshot {
                 )?;
             }
             AxfrData::Memory(store) => {
-                for_each_signed_rr(
-                    store.as_ref(),
-                    self.denial,
-                    self.nsec3.as_ref(),
-                    &mut on_rr,
-                )?;
+                for_each_signed_rr(store.as_ref(), self.denial, self.nsec3.as_ref(), &mut on_rr)?;
             }
         }
         for msg in batcher.finish()? {

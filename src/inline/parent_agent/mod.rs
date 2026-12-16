@@ -20,13 +20,13 @@ pub mod update;
 pub mod wire;
 
 pub use cds::{plan_from_cds, plan_from_cds_scoped, run_cds_poll, CdsPlan, CdsPollConfig};
+pub use confirm::{ds_expectation_met, wait_for_ds};
 pub use csync::{plan_from_csync, run_csync_poll, CsyncPlan, CsyncPollConfig};
+pub use ds::DsSpec;
 pub use dsync_listen::{
     spawn_dsync_listener, take_nudge, wait_interval_or_nudge, DsyncNudge, DsyncNudgeBus,
     DsyncNudgeRx,
 };
-pub use confirm::{ds_expectation_met, wait_for_ds};
-pub use ds::DsSpec;
 pub use server::{run_hook_server, spawn_hook_server, HookServer};
 pub use signer::SignerClient;
 pub use task::{task_from_payload, ParentAction, ParentTask};
@@ -150,10 +150,7 @@ impl ParentAgent {
     }
 
     fn ds_query_tsig(&self) -> Option<&TsigKey> {
-        self.cfg
-            .tsig
-            .as_ref()
-            .filter(|_| self.cfg.tsig_ds_queries)
+        self.cfg.tsig.as_ref().filter(|_| self.cfg.tsig_ds_queries)
     }
 
     fn zone_allowed(&self, zone: &str) -> bool {

@@ -1,7 +1,7 @@
 use dwg_dnssec_signer::inline::client::{patch_soa_serial, soa_serial_from_rdata};
 use dwg_dnssec_signer::inline::dnsmsg::{
-    axfr_messages, build_error, build_response, encode_rr, parse_message, Question,
-    OPCODE_QUERY, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_NOERROR, RCODE_NOTIMP, RCODE_REFUSED,
+    axfr_messages, build_error, build_response, encode_rr, parse_message, Question, OPCODE_QUERY,
+    QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_NOERROR, RCODE_NOTIMP, RCODE_REFUSED,
 };
 use dwg_dnssec_signer::inline::tsig::{self, TsigKey, TsigKeyStore, VerifyOutcome};
 use dwg_dnssec_signer::inline::view::WireRr;
@@ -97,9 +97,7 @@ impl MockPrimary {
         let state_c = Arc::clone(&state);
         let stop_c = Arc::clone(&stop);
         let join = thread::spawn(move || {
-            listener
-                .set_nonblocking(true)
-                .ok();
+            listener.set_nonblocking(true).ok();
             loop {
                 if *stop_c.lock().unwrap() {
                     break;
@@ -152,13 +150,7 @@ impl MockPrimary {
     }
 
     /// Replace zone contents and record an IXFR-able delta from the previous serial.
-    pub fn bump(
-        &self,
-        apex: &str,
-        new_serial: u32,
-        deletes: Vec<WireRr>,
-        adds: Vec<WireRr>,
-    ) {
+    pub fn bump(&self, apex: &str, new_serial: u32, deletes: Vec<WireRr>, adds: Vec<WireRr>) {
         let apex = normalize_apex(apex);
         let mut st = self.state.lock().unwrap();
         let z = st.zones.get_mut(&apex).expect("zone loaded");
@@ -168,9 +160,9 @@ impl MockPrimary {
             if r.rtype == T_SOA {
                 return false;
             }
-            !deletes.iter().any(|d| {
-                d.owner == r.owner && d.rtype == r.rtype && d.rdata == r.rdata
-            })
+            !deletes
+                .iter()
+                .any(|d| d.owner == r.owner && d.rtype == r.rtype && d.rdata == r.rdata)
         });
         for a in &adds {
             if a.rtype != T_SOA {
@@ -216,12 +208,8 @@ impl MockPrimary {
 }
 
 fn handle_client(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .ok();
-    stream
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .ok();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
     loop {
         let mut lenb = [0u8; 2];
         if stream.read_exact(&mut lenb).is_err() {
@@ -237,16 +225,14 @@ fn handle_client(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
         if let Some(k) = &st.tsig {
             store.insert(k.clone());
         }
-        let (stripped, outcome) =
-            match tsig::verify_inbound(&body, &store, st.tsig_required) {
-                Ok(v) => v,
-                Err(_) => break,
-            };
+        let (stripped, outcome) = match tsig::verify_inbound(&body, &store, st.tsig_required) {
+            Ok(v) => v,
+            Err(_) => break,
+        };
         let ctx = match outcome {
             VerifyOutcome::Failed(f) => {
                 let id = u16::from_be_bytes([body[0], body[1]]);
-                let reply =
-                    tsig::error_tsig(id, OPCODE_QUERY, f, st.tsig.as_ref()).unwrap();
+                let reply = tsig::error_tsig(id, OPCODE_QUERY, f, st.tsig.as_ref()).unwrap();
                 let _ = write_msg(&mut stream, &reply);
                 continue;
             }
@@ -266,8 +252,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
         let zone = match st.zones.get(&apex) {
             Some(z) => z.clone(),
             None => {
-                let reply =
-                    build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(&q)).unwrap();
+                let reply = build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(&q)).unwrap();
                 let reply = sign_replies(vec![reply], ctx.as_ref());
                 for m in reply {
                     let _ = write_msg(&mut stream, &m);
@@ -279,14 +264,10 @@ fn handle_client(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
         let replies = match q.qtype {
             QTYPE_SOA => {
                 let soa = zone.rrs.iter().find(|r| r.rtype == T_SOA).unwrap().clone();
-                vec![build_response(
-                    parsed.id,
-                    OPCODE_QUERY,
-                    RCODE_NOERROR,
-                    Some(&q),
-                    &[soa],
-                )
-                .unwrap()]
+                vec![
+                    build_response(parsed.id, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[soa])
+                        .unwrap(),
+                ]
             }
             QTYPE_AXFR => build_axfr(parsed.id, &q, &zone),
             QTYPE_IXFR => build_ixfr(parsed.id, &q, &zone, &parsed, &st.ixfr_mode),

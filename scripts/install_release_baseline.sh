@@ -29,10 +29,10 @@ from pathlib import Path
 
 src, dest, ver = sys.argv[1:4]
 data = json.loads(Path(src).read_text(encoding="utf-8"))
-if not isinstance(data, dict) or data.get("schema") != 1:
-    raise SystemExit(f"FAIL: {src} is not a schema=1 perf baseline")
+schema = data.get("schema") if isinstance(data, dict) else None
+if schema not in (1, 2):
+    raise SystemExit(f"FAIL: {src} is not a schema=1 or schema=2 perf baseline")
 data["version"] = ver
-data.setdefault("schema", 1)
 Path(dest).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 print(dest)
 PY

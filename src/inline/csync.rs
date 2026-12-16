@@ -26,7 +26,10 @@ impl Default for CsyncDesire {
 
 impl CsyncDesire {
     pub fn validate(&self) -> Result<()> {
-        ensure!(!self.types.is_empty(), "CSYNC type bitmap must list at least one RR type");
+        ensure!(
+            !self.types.is_empty(),
+            "CSYNC type bitmap must list at least one RR type"
+        );
         // Only immediate (0x1) and soaminimum (0x2) are defined.
         ensure!(
             self.flags & !0x0003 == 0,
@@ -53,11 +56,7 @@ impl CsyncDesire {
             .iter()
             .map(|&t| crate::rr::types::rr_type_to_str(t))
             .collect();
-        Ok(format!(
-            "{soa_serial} {} {}",
-            self.flags,
-            names.join(" ")
-        ))
+        Ok(format!("{soa_serial} {} {}", self.flags, names.join(" ")))
     }
 }
 
@@ -112,8 +111,8 @@ pub fn load_csync_sidecar(key_dir: &Path) -> Result<Option<CsyncDesire>> {
     if !path.exists() {
         return Ok(None);
     }
-    let txt = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
+    let txt =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let file: CsyncSidecar =
         serde_json::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
     if let Some(ref c) = file.csync {

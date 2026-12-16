@@ -498,7 +498,8 @@ fn gen_mtlmldsa44(flags: u16) -> Result<Generated> {
         "PrivateKey".into(),
         base64::engine::general_purpose::STANDARD.encode(seed),
     )];
-    let pair = PqdsaKeyPair::from_seed(&ML_DSA_44_SIGNING, &seed).context("MTL-ML-DSA from_seed")?;
+    let pair =
+        PqdsaKeyPair::from_seed(&ML_DSA_44_SIGNING, &seed).context("MTL-ML-DSA from_seed")?;
     let pkcs8_der = pair
         .to_pkcs8v1()
         .context("MTL-ML-DSA to_pkcs8v1")?

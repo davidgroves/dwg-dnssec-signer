@@ -107,7 +107,7 @@ pub(crate) fn active_zone_live_state() -> Option<Arc<dyn ZoneLiveState>> {
 mod tests {
     use super::*;
     use crate::crypto::rollover::{
-        load_roll_state, save_roll_state, RolloverMethod, RolloverPhase, RollState, TimingPolicy,
+        load_roll_state, save_roll_state, RollState, RolloverMethod, RolloverPhase, TimingPolicy,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
@@ -156,10 +156,7 @@ mod tests {
         fn load_schedule(&self) -> Result<crate::crypto::rollover::StrategyScheduleState> {
             Ok(Default::default())
         }
-        fn save_schedule(
-            &self,
-            _: &crate::crypto::rollover::StrategyScheduleState,
-        ) -> Result<()> {
+        fn save_schedule(&self, _: &crate::crypto::rollover::StrategyScheduleState) -> Result<()> {
             Ok(())
         }
     }

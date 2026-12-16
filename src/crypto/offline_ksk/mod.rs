@@ -32,10 +32,7 @@ pub fn has_offline_ksk(keys: &[DnssecKey]) -> bool {
 /// Opt-in offline-KSK mode for a key ring: at least one offline SEP, and no
 /// mix of online SEP with offline SEP.
 pub fn require_offline_ksk_mode(keys: &[DnssecKey]) -> anyhow::Result<bool> {
-    let offline_sep: Vec<_> = keys
-        .iter()
-        .filter(|k| k.signer.is_offline())
-        .collect();
+    let offline_sep: Vec<_> = keys.iter().filter(|k| k.signer.is_offline()).collect();
     if offline_sep.is_empty() {
         return Ok(false);
     }
