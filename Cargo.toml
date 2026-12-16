@@ -80,7 +80,7 @@ kmip-protocol = { version = "0.5.2", default-features = false, features = ["tls-
 lz4_flex = "0.11"
 memchr = "2"
 rayon = "1"
-redb = "2"
+redb = "5"
 rustix = { version = "1", features = ["fs", "process", "stdio", "mm"] }
 thiserror = "2"
 tempfile = "3"
