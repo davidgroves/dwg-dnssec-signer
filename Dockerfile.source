@@ -3,7 +3,7 @@
 #
 #   docker build -f Dockerfile.source -t dwg-dnssec-signer:dev .
 
-FROM rust:1.89-bookworm AS builder
+FROM rust:1.100-bookworm AS builder
 
 WORKDIR /src
 RUN apt-get update \
