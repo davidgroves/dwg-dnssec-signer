@@ -32,12 +32,19 @@ pub const TYPE_NONE: u16 = 254; // UPDATE delete RRset / name
 pub const TYPE_OPT: u16 = 41;
 /// Extended DNS Error option code (RFC 8914).
 pub const EDNS_OPTION_EDE: u16 = 15;
+/// ZONEVERSION option code (RFC 9660).
+pub const EDNS_OPTION_ZONEVERSION: u16 = 19;
 /// EDE INFO-CODE 18 — Prohibited (RFC 8914 §4.19).
 pub const EDE_PROHIBITED: u16 = 18;
 /// EXTRA-TEXT for block-mode XFR refusals.
 pub const EDE_ZONE_BLOCKED_TEXT: &str = "Zone Blocked By Administrator";
 /// Default UDP payload size advertised in response OPT RRs.
 pub const EDNS_UDP_PAYLOAD: u16 = 1232;
+/// ZONEVERSION TYPE 0 — SOA-SERIAL (RFC 9660).
+pub const ZONEVERSION_TYPE_SOA_SERIAL: u8 = 0;
+/// ZONEVERSION TYPE for BACKEND-SERIAL (Private Use; see [`crate::backend_version`]).
+pub const ZONEVERSION_TYPE_BACKEND_SERIAL: u8 =
+    crate::backend_version::ZONEVERSION_TYPE_BACKEND_SERIAL;
 
 #[derive(Clone, Debug)]
 pub struct Question {
@@ -337,25 +344,162 @@ pub fn build_error_with_ede(
     Ok(msg)
 }
 
+/// One ZONEVERSION OPTION-DATA payload (RFC 9660 §2.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneversionData {
+    pub labelcount: u8,
+    pub typ: u8,
+    pub version: Vec<u8>,
+}
+
+impl ZoneversionData {
+    pub fn soa_serial(labelcount: u8, serial: u32) -> Self {
+        Self {
+            labelcount,
+            typ: ZONEVERSION_TYPE_SOA_SERIAL,
+            version: serial.to_be_bytes().to_vec(),
+        }
+    }
+
+    pub fn backend_serial(labelcount: u8, text: &str) -> Self {
+        Self {
+            labelcount,
+            typ: ZONEVERSION_TYPE_BACKEND_SERIAL,
+            version: text.as_bytes().to_vec(),
+        }
+    }
+
+    fn option_data_len(&self) -> usize {
+        2 + self.version.len()
+    }
+
+    fn write_option_data(&self, out: &mut Vec<u8>) {
+        out.push(self.labelcount);
+        out.push(self.typ);
+        out.extend_from_slice(&self.version);
+    }
+}
+
+/// Options carried in a response OPT RR.
+#[derive(Clone, Debug, Default)]
+pub struct OptOptions {
+    pub ede: Option<(u16, String)>,
+    pub zoneversions: Vec<ZoneversionData>,
+}
+
+impl OptOptions {
+    pub fn is_empty(&self) -> bool {
+        self.ede.is_none() && self.zoneversions.is_empty()
+    }
+}
+
 /// Append a single OPT RR carrying one Extended DNS Error option.
 pub fn append_opt_ede(msg: &mut Vec<u8>, info_code: u16, extra_text: &str) -> Result<()> {
-    ensure!(msg.len() >= 12, "DNS header truncated");
-    let extra = extra_text.as_bytes();
-    ensure!(extra.len() <= 0xffff - 2, "EDE EXTRA-TEXT too long");
-    let opt_rdata_len = 4 + 2 + extra.len(); // option hdr + INFO-CODE + text
-    ensure!(opt_rdata_len <= 0xffff, "OPT RDATA too long");
+    append_opt(
+        msg,
+        &OptOptions {
+            ede: Some((info_code, extra_text.to_string())),
+            zoneversions: Vec::new(),
+        },
+    )
+}
 
-    // Root name + TYPE OPT + CLASS (UDP size) + TTL (ext-rcode/version/flags) + RDLEN
+/// Append a single OPT RR with the given EDNS options (before TSIG).
+pub fn append_opt(msg: &mut Vec<u8>, opts: &OptOptions) -> Result<()> {
+    if opts.is_empty() {
+        return Ok(());
+    }
+    ensure!(msg.len() >= 12, "DNS header truncated");
+
+    let mut rdata = Vec::new();
+    if let Some((info_code, extra_text)) = &opts.ede {
+        let extra = extra_text.as_bytes();
+        ensure!(extra.len() <= 0xffff - 2, "EDE EXTRA-TEXT too long");
+        rdata.extend_from_slice(&EDNS_OPTION_EDE.to_be_bytes());
+        rdata.extend_from_slice(&((2 + extra.len()) as u16).to_be_bytes());
+        rdata.extend_from_slice(&info_code.to_be_bytes());
+        rdata.extend_from_slice(extra);
+    }
+    for zv in &opts.zoneversions {
+        let olen = zv.option_data_len();
+        ensure!(olen <= 0xffff, "ZONEVERSION OPTION-DATA too long");
+        rdata.extend_from_slice(&EDNS_OPTION_ZONEVERSION.to_be_bytes());
+        rdata.extend_from_slice(&(olen as u16).to_be_bytes());
+        zv.write_option_data(&mut rdata);
+    }
+    ensure!(rdata.len() <= 0xffff, "OPT RDATA too long");
+
     msg.push(0); // root
     msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
     msg.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
     msg.extend_from_slice(&0u32.to_be_bytes()); // TTL
-    msg.extend_from_slice(&(opt_rdata_len as u16).to_be_bytes());
-    msg.extend_from_slice(&EDNS_OPTION_EDE.to_be_bytes());
-    msg.extend_from_slice(&((2 + extra.len()) as u16).to_be_bytes());
-    msg.extend_from_slice(&info_code.to_be_bytes());
-    msg.extend_from_slice(extra);
+    msg.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    msg.extend_from_slice(&rdata);
 
+    let ar = u16::from_be_bytes([msg[10], msg[11]]).saturating_add(1);
+    msg[10] = (ar >> 8) as u8;
+    msg[11] = (ar & 0xff) as u8;
+    Ok(())
+}
+
+/// True when the query OPT carries an empty ZONEVERSION option (RFC 9660 request).
+pub fn query_requests_zoneversion(parsed: &ParsedMessage) -> bool {
+    let Some(opt) = parsed.additional.iter().find(|rr| rr.rtype == TYPE_OPT) else {
+        return false;
+    };
+    let mut i = 0usize;
+    while i + 4 <= opt.rdata.len() {
+        let code = u16::from_be_bytes([opt.rdata[i], opt.rdata[i + 1]]);
+        let len = u16::from_be_bytes([opt.rdata[i + 2], opt.rdata[i + 3]]) as usize;
+        i += 4;
+        if i + len > opt.rdata.len() {
+            return false;
+        }
+        if code == EDNS_OPTION_ZONEVERSION && len == 0 {
+            return true;
+        }
+        i += len;
+    }
+    false
+}
+
+/// Parse all ZONEVERSION option payloads from a message's OPT RR.
+pub fn parse_zoneversions(parsed: &ParsedMessage) -> Vec<ZoneversionData> {
+    let Some(opt) = parsed.additional.iter().find(|rr| rr.rtype == TYPE_OPT) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 4 <= opt.rdata.len() {
+        let code = u16::from_be_bytes([opt.rdata[i], opt.rdata[i + 1]]);
+        let len = u16::from_be_bytes([opt.rdata[i + 2], opt.rdata[i + 3]]) as usize;
+        i += 4;
+        if i + len > opt.rdata.len() {
+            break;
+        }
+        if code == EDNS_OPTION_ZONEVERSION && len >= 2 {
+            out.push(ZoneversionData {
+                labelcount: opt.rdata[i],
+                typ: opt.rdata[i + 1],
+                version: opt.rdata[i + 2..i + len].to_vec(),
+            });
+        }
+        i += len;
+    }
+    out
+}
+
+/// Append an empty ZONEVERSION option to a query message (for tests / clients).
+pub fn append_opt_zoneversion_request(msg: &mut Vec<u8>) -> Result<()> {
+    ensure!(msg.len() >= 12, "DNS header truncated");
+    // Root + OPT + CLASS + TTL + RDLEN(4) + option code + length 0
+    msg.push(0);
+    msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
+    msg.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+    msg.extend_from_slice(&0u32.to_be_bytes());
+    msg.extend_from_slice(&4u16.to_be_bytes());
+    msg.extend_from_slice(&EDNS_OPTION_ZONEVERSION.to_be_bytes());
+    msg.extend_from_slice(&0u16.to_be_bytes());
     let ar = u16::from_be_bytes([msg[10], msg[11]]).saturating_add(1);
     msg[10] = (ar >> 8) as u8;
     msg[11] = (ar & 0xff) as u8;
@@ -599,6 +743,48 @@ mod tests {
         let (code, text) = parse_ede(&p).expect("EDE present");
         assert_eq!(code, EDE_PROHIBITED);
         assert_eq!(text, EDE_ZONE_BLOCKED_TEXT);
+    }
+
+    #[test]
+    fn zoneversion_opt_round_trips() {
+        let q = Question {
+            name: "www.example.com.".into(),
+            qtype: QTYPE_SOA,
+            qclass: CLASS_IN,
+        };
+        let mut msg = build_response(1, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        append_opt(
+            &mut msg,
+            &OptOptions {
+                ede: None,
+                zoneversions: vec![
+                    ZoneversionData::soa_serial(2, 42),
+                    ZoneversionData::backend_serial(2, "7"),
+                ],
+            },
+        )
+        .unwrap();
+        let p = parse_message(&msg).unwrap();
+        let zvs = parse_zoneversions(&p);
+        assert_eq!(zvs.len(), 2);
+        assert_eq!(zvs[0], ZoneversionData::soa_serial(2, 42));
+        assert_eq!(zvs[1], ZoneversionData::backend_serial(2, "7"));
+        assert_eq!(zvs[0].version, 42u32.to_be_bytes());
+    }
+
+    #[test]
+    fn empty_zoneversion_request_detected() {
+        let q = Question {
+            name: "example.com.".into(),
+            qtype: QTYPE_SOA,
+            qclass: CLASS_IN,
+        };
+        let mut msg = build_response(1, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        // Clear QR so it looks like a query; detection only cares about OPT.
+        msg[2] &= !0x80;
+        assert!(!query_requests_zoneversion(&parse_message(&msg).unwrap()));
+        append_opt_zoneversion_request(&mut msg).unwrap();
+        assert!(query_requests_zoneversion(&parse_message(&msg).unwrap()));
     }
 
     #[test]

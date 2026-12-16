@@ -5,7 +5,8 @@ use crate::inline::axfr_snap::AxfrSnapshot;
 use crate::inline::client::{patch_soa_serial, soa_serial_from_rdata};
 use crate::inline::config::{PublishMode, ResolvedPaths, ResolvedTemplate};
 use crate::inline::dnsmsg::{
-    build_error, build_error_with_ede, build_response, has_edns, ixfr_messages, parse_message,
+    append_opt, build_error, build_error_with_ede, build_response, has_edns, ixfr_messages,
+    parse_message, query_requests_zoneversion, OptOptions, ZoneversionData,
     ParsedMessage,     Question, CLASS_IN, EDE_PROHIBITED, EDE_ZONE_BLOCKED_TEXT, OPCODE_NOTIFY, OPCODE_QUERY,
     OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR,
     RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_NXDOMAIN, RCODE_NXRRSET, RCODE_REFUSED, RCODE_SERVFAIL,
@@ -93,6 +94,12 @@ pub struct CatalogRuntime {
 pub struct RuntimeUpstream {
     pub addr: String,
     pub tsig: Option<TsigKey>,
+    pub tls: bool,
+    pub tls_server_name: Option<String>,
+    pub tls_ca: Option<std::path::PathBuf>,
+    pub tls_insecure: bool,
+    pub tls_client_cert: Option<std::path::PathBuf>,
+    pub tls_client_key: Option<std::path::PathBuf>,
 }
 
 /// Outbound NOTIFY peer with optional per-target TSIG.
@@ -148,11 +155,15 @@ pub struct ZoneRuntime {
     pub upstreams: Vec<RuntimeUpstream>,
     pub refresh_secs: u64,
     pub notify_peers: Vec<RuntimeNotifyPeer>,
+    /// Outbound NOTIFY transport / ACK / TLS options.
+    pub notify_opts: crate::inline::notify::NotifySendOpts,
     pub ddns_peers: Vec<String>,
     /// Fallback TSIG for DDNS / legacy single-key NOTIFY.
     pub egress_tsig: Option<TsigKey>,
     pub allow_transfer: crate::inline::config::TransferAcl,
     pub allow_query: Option<crate::inline::acl::AclPolicy>,
+    /// How TSIG / mTLS identities are required for AXFR/IXFR.
+    pub transfer_auth: crate::inline::acl::TransferAuth,
     /// Peer IP ACL for DNS UPDATE (default: loopback).
     pub allow_update: crate::inline::acl::PeerAcl,
     /// Peer IP ACL for inbound NOTIFY (default: any).
@@ -170,12 +181,22 @@ pub struct ZoneRuntime {
     /// Frozen secondary view when `publish.mode == Periodic`.
     pub published: Option<PublishedView>,
     pub pending: PendingPublish,
-    /// Apex ZONEMD hash algorithm; only valid with periodic publish.
+    /// Apex ZONEMD hash algorithm.
     pub zonemd: Option<crate::cli::ZonemdHash>,
+    /// ZONEMD collation scheme (SIMPLE or MERKLE3).
+    pub zonemd_scheme: crate::cli::ZonemdScheme,
     /// Explicit ZONEMD TTL; `None` = SOA TTL at publish time.
     pub zonemd_ttl: Option<u32>,
+    /// MERKLE3 leaf index for incremental digest updates.
+    pub merkle3: Option<crate::inline::zonemd::Merkle3ZoneState>,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
+    /// Honour EDNS ZONEVERSION SOA-SERIAL (RFC 9660).
+    pub provide_zoneversion: bool,
+    /// Emit ZONEVERSION BACKEND-SERIAL (Private Use 246).
+    pub provide_backend_version: bool,
+    /// Publish `_backend-version` TXT when backend version is enabled.
+    pub backend_version_rr: bool,
     /// Block mode: suppress outbound NOTIFY/DDNS, skip auto publish, REFUSE
     /// AXFR/IXFR with EDE 18. Independent of [`Self::frozen`].
     pub blocked: bool,
@@ -253,6 +274,11 @@ impl ZoneRuntime {
             Some(p) => published_serial(p, self.zone.store.as_ref()).unwrap_or(0),
             None => self.zone.soa_serial(),
         }
+    }
+
+    /// Inject/maintain `_backend-version` TXT.
+    pub fn backend_version_rr_enabled(&self) -> bool {
+        self.provide_backend_version && self.backend_version_rr
     }
 
     pub(crate) fn serve_journal(&self) -> &DiffJournal {
@@ -350,7 +376,39 @@ impl ZoneRuntime {
         self.invalidate_candidate("working_mutated");
         match self.publish.mode {
             PublishMode::Stream => match kind {
-                MutationKind::Diff(diff) => {
+                MutationKind::Diff(mut diff) => {
+                    if let Some(hash) = self.zonemd {
+                        let dirty = crate::inline::zonemd::owners_from_changes(&diff.changes);
+                        let mut zdiff = SignedDiff {
+                            from_serial: diff.from_serial,
+                            to_serial: diff.to_serial,
+                            changes: Vec::new(),
+                        };
+                        if let Err(e) = self.zone.begin_write().and_then(|_| {
+                            crate::inline::zonemd::apply_zonemd_at_publish(
+                                &mut self.zone,
+                                &mut zdiff,
+                                hash,
+                                self.zonemd_scheme,
+                                self.zonemd_ttl,
+                                &mut self.merkle3,
+                                &dirty,
+                                false,
+                            )?;
+                            self.zone.commit_write()
+                        }) {
+                            self.zone.abort_write();
+                            eprintln!(
+                                "warning: stream ZONEMD failed for {}: {e:#}",
+                                self.apex()
+                            );
+                        } else {
+                            if let Some(st) = self.merkle3.as_ref() {
+                                let _ = self.zone.store.save_merkle3_blob(&st.encode());
+                            }
+                            diff.changes.extend(zdiff.changes);
+                        }
+                    }
                     if let Some(m) = observe_metrics() {
                         m.set_soa_serial(self.apex(), diff.to_serial);
                         m.set_rss_bytes(current_rss() as i64);
@@ -366,6 +424,10 @@ impl ZoneRuntime {
                 MutationKind::IngressReplace => {
                     self.journal.clear();
                     let _ = self.zone.store.save_journal(&self.journal);
+                    // Full replace invalidates the MERKLE3 leaf index.
+                    if let Some(st) = self.merkle3.as_mut() {
+                        st.valid = false;
+                    }
                     if let Some(m) = observe_metrics() {
                         m.set_soa_serial(self.apex(), self.zone.soa_serial());
                         m.set_journal_depth(self.apex(), 0);
@@ -513,14 +575,24 @@ impl ZoneRuntime {
             };
             self.zone.begin_write()?;
             let zonemd_ttl = self.zonemd_ttl;
+            let scheme = self.zonemd_scheme;
+            let dirty = crate::inline::zonemd::owners_from_changes(&changes);
+            let force_rebuild = journal_reset;
             match crate::inline::zonemd::apply_zonemd_at_publish(
                 &mut self.zone,
                 &mut zdiff,
                 hash,
+                scheme,
                 zonemd_ttl,
+                &mut self.merkle3,
+                &dirty,
+                force_rebuild,
             ) {
                 Ok(elapsed) => {
                     self.zone.commit_write()?;
+                    if let Some(st) = self.merkle3.as_ref() {
+                        let _ = self.zone.store.save_merkle3_blob(&st.encode());
+                    }
                     zonemd_ms = elapsed.as_millis() as u64;
                     changes.extend(zdiff.changes);
                     if let Some(m) = observe_metrics() {
@@ -723,6 +795,7 @@ impl ZoneRuntime {
                 apex: self.apex().to_string(),
                 soa: Some(soa),
                 notify_peers: self.notify_peers.clone(),
+                notify_opts: self.notify_opts.clone(),
                 egress_tsig: self.egress_tsig.clone(),
                 ddns_peers: Vec::new(),
                 ddns_diff: None,
@@ -759,6 +832,7 @@ impl ZoneRuntime {
             apex: self.apex().to_string(),
             soa: Some(soa),
             notify_peers: self.notify_peers.clone(),
+            notify_opts: self.notify_opts.clone(),
             egress_tsig: self.egress_tsig.clone(),
             ddns_peers: if diff.is_some() {
                 self.ddns_peers.clone()
@@ -815,6 +889,7 @@ pub struct EgressPlan {
     apex: String,
     soa: Option<WireRr>,
     notify_peers: Vec<RuntimeNotifyPeer>,
+    notify_opts: crate::inline::notify::NotifySendOpts,
     egress_tsig: Option<TsigKey>,
     ddns_peers: Vec<String>,
     ddns_diff: Option<SignedDiff>,
@@ -856,16 +931,13 @@ impl EgressPlan {
                 }
             };
             let tsig = peer.tsig.as_ref().or(self.egress_tsig.as_ref());
-            if let Err(e) = notify::send_notify(&self.apex, &soa, &addrs, tsig) {
+            // Metrics / per-peer events are recorded inside send_notify.
+            if let Err(e) = notify::send_notify(&self.apex, &soa, &addrs, tsig, &self.notify_opts)
+            {
                 let mut ev = WideEvent::new("notify.out");
                 ev.set_str("zone", &self.apex);
                 ev.set_str("peer", &peer.addr);
                 ev.error(format!("{e:#}"));
-                if let Some(m) = observe_metrics() {
-                    m.record_notify_out(&self.apex, "error");
-                }
-            } else if let Some(m) = observe_metrics() {
-                m.record_notify_out(&self.apex, "ok");
             }
         }
     }
@@ -964,10 +1036,12 @@ impl ServeState {
                 upstreams: Vec::new(),
                 refresh_secs: 0,
                 notify_peers: Vec::new(),
+                notify_opts: crate::inline::notify::NotifySendOpts::default(),
                 ddns_peers: Vec::new(),
                 egress_tsig: None,
                 allow_transfer: crate::inline::config::TransferAcl::Unrestricted,
                 allow_query: None,
+                transfer_auth: crate::inline::acl::TransferAuth::Open,
                 allow_update: crate::inline::acl::PeerAcl::loopback(),
                 allow_notify: crate::inline::acl::PeerAcl::Any,
                 refresh_tx: None,
@@ -980,8 +1054,13 @@ impl ServeState {
                 published: None,
                 pending: PendingPublish::default(),
                 zonemd: None,
+                zonemd_scheme: crate::cli::ZonemdScheme::Simple,
                 zonemd_ttl: None,
+                merkle3: None,
                 apex_txt: Vec::new(),
+                provide_zoneversion: true,
+                provide_backend_version: false,
+                backend_version_rr: true,
                 blocked: false,
                 frozen: false,
                 pending_review: None,
@@ -1093,6 +1172,18 @@ pub struct ServeOptions {
     pub review_listen: String,
     /// Peer ACL for the review listener.
     pub review_allow_transfer: crate::inline::acl::PeerAcl,
+    /// Wrap review_listen with `tls` (same material as XoT).
+    pub review_tls: bool,
+    /// Optional mTLS SAN/CN allowlist for review AXFR.
+    pub review_tls_names: Vec<String>,
+    /// Inbound XoT; `None` = disabled.
+    pub tls: Option<crate::inline::tls::TlsServerState>,
+    /// XoT listen address (used when `tls` is set).
+    pub tls_listen: String,
+    /// Optional ACME HTTP-01 (runs in background when set).
+    pub acme: Option<crate::inline::acme::AcmeConfig>,
+    /// Inbound DoQ; `None` = disabled.
+    pub quic: Option<crate::inline::config::ResolvedQuic>,
 }
 
 impl Default for ServeOptions {
@@ -1106,6 +1197,12 @@ impl Default for ServeOptions {
             shutdown_drain: Duration::from_secs(60),
             review_listen: String::new(),
             review_allow_transfer: crate::inline::acl::PeerAcl::loopback(),
+            review_tls: false,
+            review_tls_names: Vec::new(),
+            tls: None,
+            tls_listen: String::new(),
+            acme: None,
+            quic: None,
         }
     }
 }
@@ -1196,14 +1293,83 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         let st = Arc::clone(&state);
         let listen = opts.review_listen.clone();
         let allow = opts.review_allow_transfer.clone();
+        let review_tls = if opts.review_tls {
+            opts.tls.clone()
+        } else {
+            None
+        };
+        let review_tls_names = opts.review_tls_names.clone();
         let run = Arc::clone(&running);
         thread::spawn(move || {
-            if let Err(e) = crate::inline::review_serve::serve_review_tcp(&listen, allow, st, run)
-            {
+            if let Err(e) = crate::inline::review_serve::serve_review_tcp(
+                &listen,
+                allow,
+                review_tls,
+                review_tls_names,
+                st,
+                run,
+            ) {
                 let mut ev = WideEvent::new("daemon.review_stop");
                 ev.error(format!("{e:#}"));
             }
         });
+    }
+
+    if let Some(tls_state) = opts.tls.clone() {
+        if let Some(acme) = opts.acme.clone() {
+            crate::inline::acme::spawn_acme(acme, tls_state.clone());
+        }
+        let st = Arc::clone(&state);
+        let listen = opts.tls_listen.clone();
+        let run = Arc::clone(&running);
+        let counter = Arc::clone(&conn_count);
+        let idle = opts.tcp_idle;
+        let max_conn = opts.max_connections;
+        thread::spawn(move || {
+            if let Err(e) = serve_tls_loop(&listen, tls_state, st, run, counter, idle, max_conn) {
+                let mut ev = WideEvent::new("daemon.tls_stop");
+                ev.error(format!("{e:#}"));
+            }
+        });
+        emit_lifecycle(
+            "daemon.tls_listen",
+            &[
+                ("listen", json!(opts.tls_listen)),
+                (
+                    "material",
+                    json!(opts
+                        .tls
+                        .as_ref()
+                        .map(|t| t.material().paths_for_display())
+                        .unwrap_or_default()),
+                ),
+            ],
+        );
+    }
+
+    if let Some(quic) = opts.quic.clone() {
+        let st = Arc::clone(&state);
+        let run = Arc::clone(&running);
+        let counter = Arc::clone(&conn_count);
+        let idle = opts.tcp_idle;
+        let max_conn = opts.max_connections;
+        crate::inline::quic::spawn_quic_listener(
+            quic.listen.clone(),
+            quic.material.clone(),
+            quic.server_opts.clone(),
+            st,
+            run,
+            counter,
+            idle,
+            max_conn,
+        );
+        emit_lifecycle(
+            "daemon.quic_listen",
+            &[
+                ("listen", json!(quic.listen)),
+                ("material", json!(quic.material.paths_for_display())),
+            ],
+        );
     }
 
     let listener = TcpListener::bind(&opts.listen).context("bind TCP")?;
@@ -1211,7 +1377,7 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         .set_nonblocking(true)
         .context("set TCP listener nonblocking")?;
     while running.load(Ordering::Relaxed) {
-        let stream = match listener.accept() {
+        let mut stream = match listener.accept() {
             Ok((s, _)) => s,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(50));
@@ -1240,9 +1406,13 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         let st = Arc::clone(&state);
         let idle = opts.tcp_idle;
         let counter = Arc::clone(&conn_count);
+        let ctx = ConnCtx {
+            peer: stream.peer_addr().ok(),
+            tls: None,
+        };
         thread::spawn(move || {
             let _guard = ConnCountGuard(counter);
-            if let Err(e) = handle_connection(stream, st, idle) {
+            if let Err(e) = handle_connection(&mut stream, ctx, st, idle) {
                 let mut ev = WideEvent::new("daemon.connection_error");
                 ev.error(format!("{e:#}"));
             }
@@ -1467,7 +1637,11 @@ fn serve_udp(listen: &str, state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
             Err(e) => return Err(e.into()),
         };
         let msg = &buf[..n];
-        match process_message(msg, &state, Some(peer)) {
+        let conn = ConnCtx {
+            peer: Some(peer),
+            tls: None,
+        };
+        match process_message(msg, &state, &conn) {
             Ok(replies) => {
                 for r in replies {
                     if let Err(e) = sock.send_to(&r, peer) {
@@ -1611,12 +1785,14 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                 if wake <= now {
                     let key_dir = rt.key_dir.clone();
                     let policy = rt.apex_dnssec_policy();
-                    let _ = crate::inline::rollover_api::zone_reload_keys(
+                    if let Ok((_, Some(diff))) = crate::inline::rollover_api::zone_reload_keys(
                         &mut rt.zone,
                         &key_dir,
                         now,
                         policy,
-                    );
+                    ) {
+                        egress = rt.after_mutation(MutationKind::Diff(diff));
+                    }
                 }
             }
         }
@@ -1794,7 +1970,7 @@ fn do_refresh_zone(
             None => return Ok(()),
         }
     };
-    let (upstream_owned, plan, apex_txt, is_catalog, upstream_summary) = {
+    let (upstream_owned, plan, apex_txt, backend_version_rr, is_catalog, upstream_summary) = {
         let rt = lock_zone(&zone);
         if !rt.has_upstream() {
             return Ok(());
@@ -1820,6 +1996,7 @@ fn do_refresh_zone(
             upstream_owned,
             plan,
             rt.apex_txt.clone(),
+            rt.backend_version_rr_enabled(),
             matches!(rt.role, ZoneRole::Catalog),
             upstream_summary,
         )
@@ -1838,6 +2015,12 @@ fn do_refresh_zone(
         .map(|u| ingress::UpstreamTry {
             addr: u.addr.as_str(),
             tsig: u.tsig.as_ref(),
+            tls: u.tls,
+            tls_server_name: u.tls_server_name.as_deref(),
+            tls_ca: u.tls_ca.as_deref(),
+            tls_insecure: u.tls_insecure,
+            tls_client_cert: u.tls_client_cert.as_deref(),
+            tls_client_key: u.tls_client_key.as_deref(),
         })
         .collect();
     let fetched = match ingress::fetch_from_upstreams(&plan, &tries, req.force, req.axfr) {
@@ -1854,7 +2037,13 @@ fn do_refresh_zone(
     let mut egress = EgressPlan::none();
     let changed = {
         let mut rt = lock_zone(&zone);
-        let outcome = match ingress::apply_fetched_xfr(&mut rt.zone, fetched, now, &apex_txt) {
+        let outcome = match ingress::apply_fetched_xfr(
+            &mut rt.zone,
+            fetched,
+            now,
+            &apex_txt,
+            backend_version_rr,
+        ) {
             Ok(o) => o,
             Err(e) => {
                 if let Some(m) = observe_metrics() {
@@ -1914,8 +2103,70 @@ fn do_refresh_zone(
     Ok(())
 }
 
-fn handle_connection(
-    mut stream: TcpStream,
+fn serve_tls_loop(
+    listen: &str,
+    tls_state: crate::inline::tls::TlsServerState,
+    state: Arc<Mutex<ServeState>>,
+    running: Arc<AtomicBool>,
+    conn_count: Arc<AtomicUsize>,
+    idle: Duration,
+    max_connections: usize,
+) -> Result<()> {
+    let listener = TcpListener::bind(listen).with_context(|| format!("bind TLS {listen}"))?;
+    listener
+        .set_nonblocking(true)
+        .context("set TLS listener nonblocking")?;
+    while running.load(Ordering::Relaxed) {
+        let (stream, peer) = match listener.accept() {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(e) => {
+                let mut ev = WideEvent::new("daemon.tls_accept_error");
+                ev.error(format!("{e}"));
+                continue;
+            }
+        };
+        if let Err(e) = stream.set_nonblocking(false) {
+            let mut ev = WideEvent::new("daemon.tls_connection_error");
+            ev.error(format!("set blocking: {e}"));
+            continue;
+        }
+        if max_connections > 0 && conn_count.load(Ordering::Relaxed) >= max_connections {
+            let mut ev = WideEvent::new("daemon.tls_connection_refused");
+            ev.warn("max_connections reached");
+            drop(stream);
+            continue;
+        }
+        conn_count.fetch_add(1, Ordering::Relaxed);
+        let st = Arc::clone(&state);
+        let counter = Arc::clone(&conn_count);
+        let cfg = tls_state.current();
+        thread::spawn(move || {
+            let _guard = ConnCountGuard(counter);
+            if let Err(e) = handle_tls_connection(stream, peer, cfg, st, idle) {
+                let mut ev = WideEvent::new("daemon.tls_connection_error");
+                ev.set_str("peer", peer.to_string());
+                ev.error(format!("{e:#}"));
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Per-connection peer context (IP + optional mTLS identity).
+#[derive(Clone, Debug, Default)]
+pub struct ConnCtx {
+    pub peer: Option<std::net::SocketAddr>,
+    pub tls: Option<crate::inline::tls::PeerTlsIdentity>,
+}
+
+fn handle_tls_connection(
+    stream: TcpStream,
+    peer: std::net::SocketAddr,
+    cfg: Arc<rustls::ServerConfig>,
     state: Arc<Mutex<ServeState>>,
     idle: Duration,
 ) -> Result<()> {
@@ -1925,21 +2176,73 @@ fn handle_connection(
     stream
         .set_write_timeout(Some(idle))
         .context("set write timeout")?;
+    let mut sock = stream;
+    let mut conn = rustls::ServerConnection::new(cfg).context("TLS server connection")?;
+    // Complete handshake so peer_certificates() is populated.
+    while conn.is_handshaking() {
+        let (rd, wr) = conn.complete_io(&mut sock).context("TLS handshake")?;
+        if rd == 0 && wr == 0 {
+            bail!("TLS handshake stalled");
+        }
+    }
+    let tls_id = conn
+        .peer_certificates()
+        .and_then(|certs| crate::inline::tls::peer_identity_from_certs(certs).ok());
+    let mut tls = rustls::StreamOwned::new(conn, sock);
+    let ctx = ConnCtx {
+        peer: Some(peer),
+        tls: tls_id,
+    };
+    handle_connection(&mut tls, ctx, state, idle)
+}
+
+pub(crate) fn handle_connection(
+    stream: &mut (impl Read + Write),
+    ctx: ConnCtx,
+    state: Arc<Mutex<ServeState>>,
+    _idle: Duration,
+) -> Result<()> {
     loop {
-        let msg = match read_tcp_msg(&mut stream) {
+        let msg = match read_tcp_msg(stream) {
             Ok(m) => m,
             Err(e) if is_eof(&e) || is_timeout(&e) => return Ok(()),
             Err(e) => return Err(e),
         };
-        let peer = stream.peer_addr().ok();
         // Stream AXFR one TCP message at a time (avoids buffering the whole zone).
-        if stream_axfr_if_requested(&msg, &state, peer, &mut stream)? {
+        if stream_axfr_if_requested(&msg, &state, &ctx, stream)? {
             continue;
         }
-        let replies = process_message(&msg, &state, peer)?;
+        let replies = process_message(&msg, &state, &ctx)?;
         for r in replies {
-            write_tcp_msg(&mut stream, &r)?;
+            write_tcp_msg(stream, &r)?;
         }
+    }
+}
+
+/// Shared AXFR/IXFR transfer ACL gate (IP + transfer_auth + TransferAcl).
+fn transfer_allowed(
+    rt: &ZoneRuntime,
+    peer_ip: Option<std::net::IpAddr>,
+    tsig_key: Option<&str>,
+    tls: Option<&crate::inline::tls::PeerTlsIdentity>,
+) -> bool {
+    use crate::inline::acl::AuthIds;
+    let tls_names = tls.map(|t| t.match_names()).unwrap_or_default();
+    let has_tsig = tsig_key.is_some();
+    let has_tls = !tls_names.is_empty();
+    if !rt.transfer_auth.identities_ok(has_tsig, has_tls) {
+        return false;
+    }
+    let auth = AuthIds {
+        tsig_key,
+        tls_names: &tls_names,
+    };
+    match peer_ip {
+        Some(ip) => rt.allow_transfer.allows(ip, &auth),
+        None => matches!(
+            rt.allow_transfer,
+            crate::inline::config::TransferAcl::Unrestricted
+        ),
     }
 }
 
@@ -1947,8 +2250,8 @@ fn handle_connection(
 fn stream_axfr_if_requested(
     buf: &[u8],
     state: &Arc<Mutex<ServeState>>,
-    peer: Option<std::net::SocketAddr>,
-    stream: &mut TcpStream,
+    ctx: &ConnCtx,
+    stream: &mut (impl Write),
 ) -> Result<bool> {
     let opcode_peek = if buf.len() >= 3 {
         (buf[2] >> 3) & 0x0f
@@ -1959,11 +2262,13 @@ fn stream_axfr_if_requested(
         return Ok(false);
     }
 
+    // Soften TSIG requirement when the peer already presented a client cert.
     let (tsig_store, required, primary) = {
         let st = lock_state(state);
+        let required = st.tsig_required && ctx.tls.is_none();
         (
             st.tsig.clone(),
-            st.tsig_required,
+            required,
             st.tsig.primary().cloned(),
         )
     };
@@ -1973,8 +2278,8 @@ fn stream_axfr_if_requested(
         0
     };
     let (stripped, outcome) = verify_inbound(buf, &tsig_store, required)?;
-    let ctx = match outcome {
-        VerifyOutcome::Signed(ctx) => Some(ctx),
+    let tsig_ctx = match outcome {
+        VerifyOutcome::Signed(c) => Some(c),
         VerifyOutcome::Unsigned => None,
         VerifyOutcome::Failed(fail) => {
             write_tcp_msg(stream, &error_tsig(id, OPCODE_QUERY, fail, primary.as_ref())?)?;
@@ -1993,21 +2298,24 @@ fn stream_axfr_if_requested(
     }
 
     let mut ev = WideEvent::new(EVENT_DNS_REQUEST);
-    if let Some(p) = peer {
+    if let Some(p) = ctx.peer {
         ev.set_str("peer", p.to_string());
+    }
+    if let Some(id) = &ctx.tls {
+        ev.set_str("tls_id", id.display());
     }
     ev.set_str("qname", &q.name);
     ev.set_str("zone", &q.name);
     ev.set_str("qtype_name", "AXFR");
     ev.set_str("opcode", "QUERY");
-    ev.set_bool("tsig", ctx.is_some());
+    ev.set_bool("tsig", tsig_ctx.is_some());
 
-    let tsig_key = ctx.as_ref().map(|c| c.key.name.as_str());
-    let peer_ip = peer.map(|p| p.ip());
+    let tsig_key = tsig_ctx.as_ref().map(|c| c.key.name.as_str());
+    let peer_ip = ctx.peer.map(|p| p.ip());
 
     // Demux under ServeState, capture under the zone lock, then stream unlocked
     // so a slow secondary cannot stall other zones.
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<&'static str> {
         let (snap, apex, memory_limit, axfr_inflight) = {
             let (zone, memory_limit, axfr_inflight) = {
                 let st = lock_state(state);
@@ -2018,33 +2326,22 @@ fn stream_axfr_if_requested(
                         stream,
                         &build_error(parsed.id, OPCODE_QUERY, RCODE_NOTAUTH, Some(q))?,
                     )?;
-                    return Ok(());
+                    return Ok("NOTAUTH");
                 };
                 (zone, memory_limit, axfr_inflight)
             };
             let rt = lock_zone(&zone);
-            if let Some(ip) = peer_ip {
-                if !rt.allow_transfer.allows(ip, tsig_key) {
-                    ev.set_str("acl", "allow_transfer_deny");
-                    if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "axfr", "refused");
-                    }
-                    let mut reply = build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?;
-                    if let Some(ctx) = &ctx {
-                        reply = sign_replies(vec![reply], ctx)?.into_iter().next().unwrap();
-                    }
-                    write_tcp_msg(stream, &reply)?;
-                    return Ok(());
+            if !transfer_allowed(&rt, peer_ip, tsig_key, ctx.tls.as_ref()) {
+                ev.set_str("acl", "allow_transfer_deny");
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_out(rt.apex(), "axfr", "refused");
                 }
-            } else if !matches!(
-                rt.allow_transfer,
-                crate::inline::config::TransferAcl::Unrestricted
-            ) {
-                write_tcp_msg(
-                    stream,
-                    &build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?,
-                )?;
-                return Ok(());
+                let mut reply = build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?;
+                if let Some(tc) = &tsig_ctx {
+                    reply = sign_replies(vec![reply], tc)?.into_iter().next().unwrap();
+                }
+                write_tcp_msg(stream, &reply)?;
+                return Ok("REFUSED");
             }
             if rt.blocked {
                 ev.set_str("publish", "blocked");
@@ -2052,11 +2349,11 @@ fn stream_axfr_if_requested(
                     m.record_xfr_out(rt.apex(), "axfr", "refused");
                 }
                 let mut reply = refuse_zone_blocked(&parsed, q)?;
-                if let Some(ctx) = &ctx {
-                    reply = sign_replies(vec![reply], ctx)?.into_iter().next().unwrap();
+                if let Some(tc) = &tsig_ctx {
+                    reply = sign_replies(vec![reply], tc)?.into_iter().next().unwrap();
                 }
                 write_tcp_msg(stream, &reply)?;
-                return Ok(());
+                return Ok("REFUSED");
             }
             if let Some(limit) = memory_limit {
                 if let Err(e) = check_rss(limit) {
@@ -2071,7 +2368,7 @@ fn stream_axfr_if_requested(
                         stream,
                         &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
                     )?;
-                    return Ok(());
+                    return Ok("SERVFAIL");
                 }
                 if axfr_inflight
                     .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -2084,7 +2381,7 @@ fn stream_axfr_if_requested(
                         stream,
                         &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
                     )?;
-                    return Ok(());
+                    return Ok("SERVFAIL");
                 }
             } else {
                 axfr_inflight.fetch_add(1, Ordering::Relaxed);
@@ -2093,11 +2390,11 @@ fn stream_axfr_if_requested(
             (snap, rt.apex().to_string(), memory_limit, axfr_inflight)
         };
 
-        let mut prior = ctx.as_ref().map(|c| c.request_mac.clone());
+        let mut prior = tsig_ctx.as_ref().map(|c| c.request_mac.clone());
         let mut continued = false;
         let emit_result = snap.emit(parsed.id, q, &mut |msg| {
-            let out = if let (Some(ctx), Some(p)) = (ctx.as_ref(), prior.as_mut()) {
-                let (signed, mac) = sign_response(msg, ctx, p, continued)?;
+            let out = if let (Some(tc), Some(p)) = (tsig_ctx.as_ref(), prior.as_mut()) {
+                let (signed, mac) = sign_response(msg, tc, p, continued)?;
                 *p = mac;
                 continued = true;
                 signed
@@ -2115,13 +2412,13 @@ fn stream_axfr_if_requested(
                 m.set_rss_bytes(current_rss() as i64);
             }
         }
-        Ok(())
+        Ok("NOERROR")
     })();
 
     match result {
-        Ok(()) => {
-            ev.set_str("rcode", "NOERROR");
-            record_dns_metrics(&ev, &q.name, "QUERY", "NOERROR");
+        Ok(rcode) => {
+            ev.set_str("rcode", rcode);
+            record_dns_metrics(&ev, &q.name, "QUERY", rcode);
             Ok(true)
         }
         Err(e) => {
@@ -2158,7 +2455,7 @@ fn is_eof(err: &anyhow::Error) -> bool {
     })
 }
 
-fn read_tcp_msg(stream: &mut TcpStream) -> Result<Vec<u8>> {
+fn read_tcp_msg(stream: &mut impl Read) -> Result<Vec<u8>> {
     let mut lenb = [0u8; 2];
     stream.read_exact(&mut lenb).context("read len")?;
     let len = u16::from_be_bytes(lenb) as usize;
@@ -2167,7 +2464,7 @@ fn read_tcp_msg(stream: &mut TcpStream) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn write_tcp_msg(stream: &mut TcpStream, msg: &[u8]) -> Result<()> {
+fn write_tcp_msg(stream: &mut impl Write, msg: &[u8]) -> Result<()> {
     if msg.len() > u16::MAX as usize {
         anyhow::bail!("DNS message too large for TCP framing");
     }
@@ -2180,19 +2477,24 @@ fn write_tcp_msg(stream: &mut TcpStream, msg: &[u8]) -> Result<()> {
 fn process_message(
     buf: &[u8],
     state: &Arc<Mutex<ServeState>>,
-    peer: Option<std::net::SocketAddr>,
+    conn: &ConnCtx,
 ) -> Result<Vec<Vec<u8>>> {
     let mut ev = WideEvent::new(EVENT_DNS_REQUEST);
-    if let Some(p) = peer {
+    if let Some(p) = conn.peer {
         ev.set_str("peer", p.to_string());
+    }
+    if let Some(id) = &conn.tls {
+        ev.set_str("tls_id", id.display());
     }
     ev.set_u64("request_bytes", buf.len() as u64);
 
     let (tsig_store, required, primary) = {
         let st = lock_state(state);
+        // Soften global TSIG requirement when a client cert is already verified.
+        let required = st.tsig_required && conn.tls.is_none();
         (
             st.tsig.clone(),
-            st.tsig_required,
+            required,
             st.tsig.primary().cloned(),
         )
     };
@@ -2245,10 +2547,11 @@ fn process_message(
     ev.set_str("opcode", opcode_name(parsed.opcode));
 
     let tsig_key_name = ctx.as_ref().map(|c| c.key.name.as_str());
+    let peer = conn.peer;
     let (mut replies, rcode_hint) = match parsed.opcode {
         OPCODE_QUERY => {
             let (r, hint) =
-                handle_query_traced(&parsed, q.as_ref(), state, &mut ev, peer, tsig_key_name)?;
+                handle_query_traced(&parsed, q.as_ref(), state, &mut ev, conn, tsig_key_name)?;
             (r, hint)
         }
         OPCODE_UPDATE => {
@@ -2347,10 +2650,10 @@ fn handle_query_traced(
     q: Option<&Question>,
     state: &Arc<Mutex<ServeState>>,
     ev: &mut WideEvent,
-    peer: Option<std::net::SocketAddr>,
+    conn: &ConnCtx,
     tsig_key: Option<&str>,
 ) -> Result<(Vec<Vec<u8>>, u8)> {
-    let replies = handle_query(parsed, q, state, ev, peer, tsig_key)?;
+    let replies = handle_query(parsed, q, state, ev, conn, tsig_key)?;
     let rc = replies
         .first()
         .and_then(|m| m.get(3).map(|b| b & 0x0f))
@@ -2393,9 +2696,10 @@ fn handle_query(
     q: Option<&Question>,
     state: &Arc<Mutex<ServeState>>,
     ev: &mut WideEvent,
-    peer: Option<std::net::SocketAddr>,
+    conn: &ConnCtx,
     tsig_key: Option<&str>,
 ) -> Result<Vec<Vec<u8>>> {
+    use crate::inline::acl::AuthIds;
     let Some(q) = q else {
         return Ok(vec![build_error(
             parsed.id,
@@ -2416,14 +2720,23 @@ fn handle_query(
         };
         (zone, st.memory_limit, Arc::clone(&st.axfr_inflight))
     };
-    let peer_ip = peer.map(|p| p.ip());
+    let peer_ip = conn.peer.map(|p| p.ip());
+    let tls_names = conn
+        .tls
+        .as_ref()
+        .map(|t| t.match_names())
+        .unwrap_or_default();
+    let auth = AuthIds {
+        tsig_key,
+        tls_names: &tls_names,
+    };
     match q.qtype {
         QTYPE_SOA => {
             let rt = lock_zone(&zone);
             ev.set_str("zone", rt.apex());
             ev.set_str("qtype_name", "SOA");
             if let (Some(acl), Some(ip)) = (&rt.allow_query, peer_ip) {
-                if !acl.allows(ip, tsig_key) {
+                if !acl.allows(ip, &auth) {
                     ev.set_str("acl", "allow_query_deny");
                     return Ok(vec![build_error(
                         parsed.id,
@@ -2433,37 +2746,28 @@ fn handle_query(
                     )?]);
                 }
             }
+            let zv = zoneversion_opts(&rt, parsed);
             let soa = rt.serve_soa()?;
-            Ok(vec![build_response(
+            let mut msgs = vec![build_response(
                 parsed.id,
                 OPCODE_QUERY,
                 RCODE_NOERROR,
                 Some(q),
                 &[soa],
-            )?])
+            )?];
+            attach_zoneversion(&mut msgs, &zv)?;
+            Ok(msgs)
         }
         QTYPE_AXFR => {
-            let (snap, apex) = {
+            let (snap, apex, zv) = {
                 let rt = lock_zone(&zone);
                 ev.set_str("zone", rt.apex());
                 ev.set_str("qtype_name", "AXFR");
-                if let Some(ip) = peer_ip {
-                    if !rt.allow_transfer.allows(ip, tsig_key) {
-                        ev.set_str("acl", "allow_transfer_deny");
-                        if let Some(m) = observe_metrics() {
-                            m.record_xfr_out(rt.apex(), "axfr", "refused");
-                        }
-                        return Ok(vec![build_error(
-                            parsed.id,
-                            OPCODE_QUERY,
-                            RCODE_REFUSED,
-                            Some(q),
-                        )?]);
+                if !transfer_allowed(&rt, peer_ip, tsig_key, conn.tls.as_ref()) {
+                    ev.set_str("acl", "allow_transfer_deny");
+                    if let Some(m) = observe_metrics() {
+                        m.record_xfr_out(rt.apex(), "axfr", "refused");
                     }
-                } else if !matches!(
-                    rt.allow_transfer,
-                    crate::inline::config::TransferAcl::Unrestricted
-                ) {
                     return Ok(vec![build_error(
                         parsed.id,
                         OPCODE_QUERY,
@@ -2513,13 +2817,15 @@ fn handle_query(
                 } else {
                     axfr_inflight.fetch_add(1, Ordering::Relaxed);
                 }
+                let zv = zoneversion_opts(&rt, parsed);
                 let snap = capture_axfr_snapshot(&rt)?;
-                (snap, rt.apex().to_string())
+                (snap, rt.apex().to_string(), zv)
             };
             let out = snap.emit_buffered(parsed.id, q);
             axfr_inflight.fetch_sub(1, Ordering::SeqCst);
             match out {
-                Ok(msgs) => {
+                Ok(mut msgs) => {
+                    attach_zoneversion(&mut msgs, &zv)?;
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(&apex, "axfr", "ok");
                         if let Some(limit) = memory_limit {
@@ -2538,27 +2844,15 @@ fn handle_query(
             }
         }
         QTYPE_IXFR => {
-            let prepared = {
+            let (prepared, zv) = {
                 let rt = lock_zone(&zone);
                 ev.set_str("zone", rt.apex());
                 ev.set_str("qtype_name", "IXFR");
-                if let Some(ip) = peer_ip {
-                    if !rt.allow_transfer.allows(ip, tsig_key) {
-                        ev.set_str("acl", "allow_transfer_deny");
-                        if let Some(m) = observe_metrics() {
-                            m.record_xfr_out(rt.apex(), "ixfr", "refused");
-                        }
-                        return Ok(vec![build_error(
-                            parsed.id,
-                            OPCODE_QUERY,
-                            RCODE_REFUSED,
-                            Some(q),
-                        )?]);
+                if !transfer_allowed(&rt, peer_ip, tsig_key, conn.tls.as_ref()) {
+                    ev.set_str("acl", "allow_transfer_deny");
+                    if let Some(m) = observe_metrics() {
+                        m.record_xfr_out(rt.apex(), "ixfr", "refused");
                     }
-                } else if !matches!(
-                    rt.allow_transfer,
-                    crate::inline::config::TransferAcl::Unrestricted
-                ) {
                     return Ok(vec![build_error(
                         parsed.id,
                         OPCODE_QUERY,
@@ -2573,9 +2867,12 @@ fn handle_query(
                     }
                     return Ok(vec![refuse_zone_blocked(parsed, q)?]);
                 }
-                prepare_ixfr(parsed, q, &rt, ev)?
+                let zv = zoneversion_opts(&rt, parsed);
+                (prepare_ixfr(parsed, q, &rt, ev)?, zv)
             };
-            finish_ixfr(parsed, q, prepared, ev)
+            let mut msgs = finish_ixfr(parsed, q, prepared, ev)?;
+            attach_zoneversion(&mut msgs, &zv)?;
+            Ok(msgs)
         }
         _ => Ok(vec![build_error(
             parsed.id,
@@ -2594,6 +2891,37 @@ fn refuse_zone_blocked(parsed: &ParsedMessage, q: &Question) -> Result<Vec<u8>> 
         None
     };
     build_error_with_ede(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q), ede)
+}
+
+/// Build ZONEVERSION OPT payloads when the query requested them.
+fn zoneversion_opts(rt: &ZoneRuntime, parsed: &ParsedMessage) -> OptOptions {
+    let mut opts = OptOptions::default();
+    if !query_requests_zoneversion(parsed) {
+        return opts;
+    }
+    let labelcount = crate::sign::rrsig::count_labels(rt.apex());
+    if rt.provide_zoneversion {
+        opts.zoneversions
+            .push(ZoneversionData::soa_serial(labelcount, rt.published_serial()));
+    }
+    if rt.provide_backend_version {
+        let unsigned = rt.zone.unsigned_soa_serial();
+        opts.zoneversions.push(ZoneversionData::backend_serial(
+            labelcount,
+            &unsigned.to_string(),
+        ));
+    }
+    opts
+}
+
+fn attach_zoneversion(msgs: &mut [Vec<u8>], opts: &OptOptions) -> Result<()> {
+    if opts.is_empty() {
+        return Ok(());
+    }
+    for msg in msgs {
+        append_opt(msg, opts)?;
+    }
+    Ok(())
 }
 
 fn capture_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnapshot> {
@@ -2866,6 +3194,12 @@ fn handle_update(
                 &rr.rdata,
                 &rt.apex_txt,
             )
+            || crate::inline::backend_version::update_targets_owned(
+                rt.apex(),
+                &rr.owner,
+                rr.rtype,
+                rt.backend_version_rr_enabled(),
+            )
         {
             continue;
         }
@@ -3032,8 +3366,9 @@ mod tests {
     use crate::crypto::keygen::generate_key;
     use crate::inline::bootstrap::bootstrap_from_zonefile;
     use crate::inline::dnsmsg::{
-        build_response, encode_name, parse_message, Question, CLASS_IN, OPCODE_QUERY,
-        OPCODE_UPDATE, QTYPE_AXFR, QTYPE_SOA, RCODE_NOERROR,
+        append_opt_zoneversion_request, build_response, encode_name, parse_message,
+        parse_zoneversions, Question, CLASS_IN, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_SOA,
+        RCODE_NOERROR, ZONEVERSION_TYPE_BACKEND_SERIAL, ZONEVERSION_TYPE_SOA_SERIAL,
     };
     use crate::inline::state::{DenialMode, InlineConfig};
     use crate::inline::store::ZoneStore;
@@ -3090,6 +3425,63 @@ ns.example.com. 3600 IN A 192.0.2.1
     }
 
     #[test]
+    fn tcp_soa_zoneversion_soa_and_backend_serial() {
+        let (_dir, state) = setup();
+        {
+            let mut st = state.lock().unwrap();
+            let arc = st.get("example.com.").unwrap();
+            let mut rt = lock_zone(&arc);
+            rt.provide_zoneversion = true;
+            rt.provide_backend_version = true;
+            rt.backend_version_rr = true;
+            let serial = rt.zone.unsigned_soa_serial();
+            let mut diff = crate::inline::diff::SignedDiff::default();
+            crate::inline::backend_version::sync_backend_version(
+                &mut rt.zone,
+                &mut diff,
+                true,
+                serial,
+            )
+            .unwrap();
+            crate::inline::sign_queue::flush_signatures(&mut rt.zone, &mut diff).unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let st = Arc::clone(&state);
+        thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let peer = stream.peer_addr().ok();
+                let mut stream = stream;
+                let ctx = ConnCtx {
+                    peer,
+                    tls: None,
+                };
+                let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
+            }
+        });
+        thread::sleep(Duration::from_millis(50));
+
+        let q = Question {
+            name: "example.com.".into(),
+            qtype: QTYPE_SOA,
+            qclass: CLASS_IN,
+        };
+        let mut req = build_response(9, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        req[2] &= !0x80;
+        append_opt_zoneversion_request(&mut req).unwrap();
+        let resp = tcp_exchange(&addr, &req);
+        let p = parse_message(&resp).unwrap();
+        assert_eq!(p.answers.len(), 1);
+        let zvs = parse_zoneversions(&p);
+        assert_eq!(zvs.len(), 2);
+        assert_eq!(zvs[0].typ, ZONEVERSION_TYPE_SOA_SERIAL);
+        assert_eq!(zvs[0].version, 1u32.to_be_bytes());
+        assert_eq!(zvs[0].labelcount, 2);
+        assert_eq!(zvs[1].typ, ZONEVERSION_TYPE_BACKEND_SERIAL);
+        assert_eq!(zvs[1].version, b"1");
+    }
+
+    #[test]
     fn tcp_soa_axfr_and_update() {
         let (_dir, state) = setup();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3100,7 +3492,13 @@ ns.example.com. 3600 IN A 192.0.2.1
                 if let Ok((stream, _)) = listener.accept() {
                     let st = Arc::clone(&st);
                     thread::spawn(move || {
-                        let _ = handle_connection(stream, st, Duration::from_secs(60));
+                        let peer = stream.peer_addr().ok();
+                        let mut stream = stream;
+                        let ctx = ConnCtx {
+                            peer,
+                            tls: None,
+                        };
+                        let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
                     });
                 }
             }
@@ -3252,6 +3650,513 @@ ns.example.com. 3600 IN A 192.0.2.1
     }
 
     #[test]
+    fn xot_axfr_separate_and_combined_pem() {
+        use crate::inline::client::{axfr_pull_opts, ConnectOpts};
+        use crate::inline::tls::{build_server_config, ClientTlsOpts, ServerTlsOpts, TlsMaterial};
+        use std::io::Write as _;
+        use std::sync::Arc as StdArc;
+
+        for combined in [false, true] {
+            let (_dir, state) = setup();
+            let tmp = tempfile::tempdir().unwrap();
+            let key = rcgen::KeyPair::generate().unwrap();
+            let mut params =
+                rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+            params
+                .key_usages
+                .push(rcgen::KeyUsagePurpose::DigitalSignature);
+            params
+                .extended_key_usages
+                .push(rcgen::ExtendedKeyUsagePurpose::ServerAuth);
+            let cert = params.self_signed(&key).unwrap();
+            let cert_pem = cert.pem();
+            let key_pem = key.serialize_pem();
+            let material = if combined {
+                let path = tmp.path().join("combined.pem");
+                let mut f = std::fs::File::create(&path).unwrap();
+                write!(f, "{cert_pem}{key_pem}").unwrap();
+                TlsMaterial::Combined { pem_file: path }
+            } else {
+                let cert_path = tmp.path().join("cert.pem");
+                let key_path = tmp.path().join("key.pem");
+                std::fs::write(&cert_path, &cert_pem).unwrap();
+                std::fs::write(&key_path, &key_pem).unwrap();
+                TlsMaterial::Separate {
+                    cert_file: cert_path.clone(),
+                    key_file: key_path,
+                }
+            };
+            let ca_path = tmp.path().join("ca.pem");
+            std::fs::write(&ca_path, &cert_pem).unwrap();
+            let cfg = StdArc::new(
+                build_server_config(&material, &ServerTlsOpts::default()).unwrap(),
+            );
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let st = Arc::clone(&state);
+            thread::spawn(move || {
+                if let Ok((stream, peer)) = listener.accept() {
+                    let _ = handle_tls_connection(
+                        stream,
+                        peer,
+                        cfg,
+                        st,
+                        Duration::from_secs(60),
+                    );
+                }
+            });
+            thread::sleep(Duration::from_millis(50));
+            let host = format!("127.0.0.1:{}", addr.port());
+            let rrs = axfr_pull_opts(
+                &host,
+                "example.com.",
+                None,
+                &ConnectOpts {
+                    tls: true,
+                    tls_opts: ClientTlsOpts {
+                        server_name: Some("localhost".into()),
+                        ca_file: Some(ca_path),
+                        insecure: false,
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+            assert!(rrs.len() >= 2);
+            assert_eq!(rrs[0].rtype, types::T_SOA);
+            assert_eq!(rrs.last().unwrap().rtype, types::T_SOA);
+        }
+    }
+
+    #[test]
+    fn doq_axfr_round_trip() {
+        use crate::inline::dnsmsg::{
+            build_response, parse_message, Question, CLASS_IN, OPCODE_QUERY, QTYPE_AXFR,
+            RCODE_NOERROR,
+        };
+        use crate::inline::tls::{ensure_crypto_provider, ALPN_DOQ, ServerTlsOpts, TlsMaterial};
+        use quinn::crypto::rustls::QuicClientConfig;
+        use rustls::RootCertStore;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        ensure_crypto_provider();
+        let (_dir, state) = setup();
+        let tmp = tempfile::tempdir().unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+        params
+            .key_usages
+            .push(rcgen::KeyUsagePurpose::DigitalSignature);
+        params
+            .extended_key_usages
+            .push(rcgen::ExtendedKeyUsagePurpose::ServerAuth);
+        let cert = params.self_signed(&key).unwrap();
+        let cert_pem = cert.pem();
+        let key_pem = key.serialize_pem();
+        let cert_path = tmp.path().join("cert.pem");
+        let key_path = tmp.path().join("key.pem");
+        std::fs::write(&cert_path, &cert_pem).unwrap();
+        std::fs::write(&key_path, &key_pem).unwrap();
+        let material = TlsMaterial::Separate {
+            cert_file: cert_path,
+            key_file: key_path,
+        };
+
+        // Bind an ephemeral UDP port, then hand it to the DoQ island.
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let listen = addr.to_string();
+
+        let running = Arc::new(AtomicBool::new(true));
+        let conn_count = Arc::new(AtomicUsize::new(0));
+        crate::inline::quic::spawn_quic_listener(
+            listen.clone(),
+            material,
+            ServerTlsOpts::default(),
+            Arc::clone(&state),
+            Arc::clone(&running),
+            Arc::clone(&conn_count),
+            Duration::from_secs(10),
+            16,
+        );
+        thread::sleep(Duration::from_millis(150));
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let answers = rt.block_on(async move {
+            let mut roots = RootCertStore::empty();
+            for c in rustls_pemfile::certs(&mut cert_pem.as_bytes()) {
+                roots.add(c.unwrap()).unwrap();
+            }
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let mut client_crypto = rustls::ClientConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            client_crypto.alpn_protocols = vec![ALPN_DOQ.to_vec()];
+            let client = quinn::ClientConfig::new(Arc::new(
+                QuicClientConfig::try_from(client_crypto).unwrap(),
+            ));
+            let mut client_ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+            client_ep.set_default_client_config(client);
+            let conn = client_ep
+                .connect(addr, "localhost")
+                .expect("connect")
+                .await
+                .expect("handshake");
+            let (mut send, mut recv) = conn.open_bi().await.expect("open bi");
+            let q = Question {
+                name: "example.com.".into(),
+                qtype: QTYPE_AXFR,
+                qclass: CLASS_IN,
+            };
+            let mut req = build_response(7, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+            req[2] &= !0x80;
+            let mut framed = Vec::with_capacity(2 + req.len());
+            framed.extend_from_slice(&(req.len() as u16).to_be_bytes());
+            framed.extend_from_slice(&req);
+            send.write_all(&framed).await.unwrap();
+            let _ = send.finish();
+
+            let mut out = Vec::new();
+            loop {
+                match recv.read_chunk(64 * 1024, true).await.unwrap() {
+                    Some(c) => out.extend_from_slice(&c.bytes),
+                    None => break,
+                }
+            }
+            let mut pos = 0;
+            let mut answers = Vec::new();
+            let mut soa_count = 0;
+            while pos + 2 <= out.len() {
+                let len = u16::from_be_bytes([out[pos], out[pos + 1]]) as usize;
+                pos += 2;
+                assert!(pos + len <= out.len(), "truncated DoQ frame");
+                let msg = &out[pos..pos + len];
+                pos += len;
+                let p = parse_message(msg).unwrap();
+                for a in p.answers {
+                    if a.rtype == types::T_SOA {
+                        soa_count += 1;
+                    }
+                    answers.push(a);
+                }
+                if soa_count >= 2 {
+                    break;
+                }
+            }
+            answers
+        });
+        running.store(false, Ordering::Relaxed);
+        assert!(answers.len() >= 2, "got {} RRs", answers.len());
+        assert_eq!(answers[0].rtype, types::T_SOA);
+        assert_eq!(answers.last().unwrap().rtype, types::T_SOA);
+    }
+
+    /// Build a mini CA + server leaf + client leaf for mTLS AXFR tests.
+    fn mtls_pki(tmp: &std::path::Path) -> MtlsPki {
+        use crate::inline::tls::TlsMaterial;
+        use rcgen::{BasicConstraints, DistinguishedName, DnType, IsCa, Issuer, KeyUsagePurpose};
+
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let mut ca_dn = DistinguishedName::new();
+        ca_dn.push(DnType::CommonName, "test-clients-ca");
+        ca_params.distinguished_name = ca_dn;
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let ca_pem = ca_cert.pem();
+        let ca_path = tmp.join("clients-ca.pem");
+        std::fs::write(&ca_path, &ca_pem).unwrap();
+        let issuer = Issuer::new(ca_params, &ca_key);
+
+        let server_key = rcgen::KeyPair::generate().unwrap();
+        let mut server_params =
+            rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+        server_params
+            .key_usages
+            .push(KeyUsagePurpose::DigitalSignature);
+        server_params
+            .extended_key_usages
+            .push(rcgen::ExtendedKeyUsagePurpose::ServerAuth);
+        let server_cert = server_params.signed_by(&server_key, &issuer).unwrap();
+        let server_cert_path = tmp.join("server-cert.pem");
+        let server_key_path = tmp.join("server-key.pem");
+        std::fs::write(&server_cert_path, server_cert.pem()).unwrap();
+        std::fs::write(&server_key_path, server_key.serialize_pem()).unwrap();
+
+        let client_key = rcgen::KeyPair::generate().unwrap();
+        let mut client_params =
+            rcgen::CertificateParams::new(vec!["ns2.example.net".into()]).unwrap();
+        client_params
+            .key_usages
+            .push(KeyUsagePurpose::DigitalSignature);
+        client_params
+            .extended_key_usages
+            .push(rcgen::ExtendedKeyUsagePurpose::ClientAuth);
+        let client_cert = client_params.signed_by(&client_key, &issuer).unwrap();
+        let client_cert_path = tmp.join("client-cert.pem");
+        let client_key_path = tmp.join("client-key.pem");
+        std::fs::write(&client_cert_path, client_cert.pem()).unwrap();
+        std::fs::write(&client_key_path, client_key.serialize_pem()).unwrap();
+
+        MtlsPki {
+            ca_path,
+            server_material: TlsMaterial::Separate {
+                cert_file: server_cert_path,
+                key_file: server_key_path,
+            },
+            client_cert_path,
+            client_key_path,
+        }
+    }
+
+    struct MtlsPki {
+        ca_path: PathBuf,
+        server_material: crate::inline::tls::TlsMaterial,
+        client_cert_path: PathBuf,
+        client_key_path: PathBuf,
+    }
+
+    fn spawn_tls_accept_loop(
+        listener: TcpListener,
+        cfg: std::sync::Arc<rustls::ServerConfig>,
+        state: Arc<Mutex<ServeState>>,
+        n: usize,
+    ) {
+        thread::spawn(move || {
+            for _ in 0..n {
+                if let Ok((stream, peer)) = listener.accept() {
+                    let cfg = std::sync::Arc::clone(&cfg);
+                    let st = Arc::clone(&state);
+                    thread::spawn(move || {
+                        let _ = handle_tls_connection(
+                            stream,
+                            peer,
+                            cfg,
+                            st,
+                            Duration::from_secs(60),
+                        );
+                    });
+                }
+            }
+        });
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    #[test]
+    fn mtls_axfr_auth_modes() {
+        use crate::inline::acl::{AclEntry, AclPolicy, TransferAuth};
+        use crate::inline::client::{axfr_pull_opts, ConnectOpts};
+        use crate::inline::config::TransferAcl;
+        use crate::inline::tls::{
+            build_server_config, ClientAuthMode, ClientTlsOpts, ServerTlsOpts, TlsMaterial,
+        };
+        use crate::inline::tsig::{TsigAlgorithm, TsigKey};
+        use std::sync::Arc as StdArc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pki = mtls_pki(tmp.path());
+        let server_opts = ServerTlsOpts {
+            client_auth: ClientAuthMode::Optional,
+            client_ca_file: Some(pki.ca_path.clone()),
+        };
+        let cfg = StdArc::new(
+            build_server_config(&pki.server_material, &server_opts).unwrap(),
+        );
+
+        let tsig = TsigKey::new(
+            "xfer.key.",
+            TsigAlgorithm::HmacSha256,
+            b"secret-bytes-for-test!!".to_vec(),
+        );
+
+        // --- mtls: client cert alone allows; no cert refuses ---
+        {
+            let (_dir, state) = setup();
+            {
+                let st = state.lock().unwrap();
+                let zone = st.get("example.com.").unwrap();
+                let mut rt = lock_zone(&zone);
+                rt.transfer_auth = TransferAuth::Mtls;
+                rt.allow_transfer = TransferAcl::Policy(AclPolicy {
+                    entries: vec![AclEntry {
+                        label: String::new(),
+                        prefixes: Vec::new(),
+                        tsig_names: Vec::new(),
+                        tls_names: vec!["ns2.example.net.".into()],
+                    }],
+                });
+            }
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            spawn_tls_accept_loop(listener, StdArc::clone(&cfg), Arc::clone(&state), 4);
+            let host = format!("127.0.0.1:{}", addr.port());
+
+            let ok = axfr_pull_opts(
+                &host,
+                "example.com.",
+                None,
+                &ConnectOpts {
+                    tls: true,
+                    tls_opts: ClientTlsOpts {
+                        server_name: Some("localhost".into()),
+                        ca_file: Some(pki.ca_path.clone()),
+                        client_cert_file: Some(pki.client_cert_path.clone()),
+                        client_key_file: Some(pki.client_key_path.clone()),
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+            assert!(ok.len() >= 2);
+
+            let denied = axfr_pull_opts(
+                &host,
+                "example.com.",
+                None,
+                &ConnectOpts {
+                    tls: true,
+                    tls_opts: ClientTlsOpts {
+                        server_name: Some("localhost".into()),
+                        ca_file: Some(pki.ca_path.clone()),
+                        ..Default::default()
+                    },
+                },
+            );
+            assert!(denied.is_err(), "mtls without client cert must refuse");
+        }
+
+        // --- both: TLS without TSIG refuses; TLS+TSIG allows ---
+        {
+            let (_dir, state) = setup();
+            {
+                let mut st = state.lock().unwrap();
+                st.tsig.insert(tsig.clone());
+                let zone = st.get("example.com.").unwrap();
+                let mut rt = lock_zone(&zone);
+                rt.transfer_auth = TransferAuth::Both;
+                rt.allow_transfer = TransferAcl::Policy(AclPolicy {
+                    entries: vec![AclEntry {
+                        label: String::new(),
+                        prefixes: Vec::new(),
+                        tsig_names: vec!["xfer.key.".into()],
+                        tls_names: vec!["ns2.example.net.".into()],
+                    }],
+                });
+            }
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            spawn_tls_accept_loop(listener, StdArc::clone(&cfg), Arc::clone(&state), 4);
+            let host = format!("127.0.0.1:{}", addr.port());
+            let tls_opts = ClientTlsOpts {
+                server_name: Some("localhost".into()),
+                ca_file: Some(pki.ca_path.clone()),
+                client_cert_file: Some(pki.client_cert_path.clone()),
+                client_key_file: Some(pki.client_key_path.clone()),
+                ..Default::default()
+            };
+
+            let no_tsig = axfr_pull_opts(
+                &host,
+                "example.com.",
+                None,
+                &ConnectOpts {
+                    tls: true,
+                    tls_opts: tls_opts.clone(),
+                },
+            );
+            assert!(no_tsig.is_err(), "both without TSIG must refuse");
+
+            let with_tsig = axfr_pull_opts(
+                &host,
+                "example.com.",
+                Some(&tsig),
+                &ConnectOpts {
+                    tls: true,
+                    tls_opts,
+                },
+            )
+            .unwrap();
+            assert!(with_tsig.len() >= 2);
+        }
+
+        // --- either: TSIG alone on TLS (no client cert) allows ---
+        {
+            let (_dir, state) = setup();
+            {
+                let mut st = state.lock().unwrap();
+                st.tsig.insert(tsig.clone());
+                let zone = st.get("example.com.").unwrap();
+                let mut rt = lock_zone(&zone);
+                rt.transfer_auth = TransferAuth::Either;
+                rt.allow_transfer = TransferAcl::Policy(AclPolicy {
+                    entries: vec![AclEntry {
+                        label: String::new(),
+                        prefixes: Vec::new(),
+                        tsig_names: vec!["xfer.key.".into()],
+                        tls_names: vec!["ns2.example.net.".into()],
+                    }],
+                });
+            }
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            spawn_tls_accept_loop(listener, StdArc::clone(&cfg), Arc::clone(&state), 2);
+            let host = format!("127.0.0.1:{}", addr.port());
+            let rrs = axfr_pull_opts(
+                &host,
+                "example.com.",
+                Some(&tsig),
+                &ConnectOpts {
+                    tls: true,
+                    tls_opts: ClientTlsOpts {
+                        server_name: Some("localhost".into()),
+                        ca_file: Some(pki.ca_path.clone()),
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+            assert!(rrs.len() >= 2);
+        }
+
+        // --- plaintext refused for mtls ---
+        {
+            let (_dir, state) = setup();
+            {
+                let st = state.lock().unwrap();
+                let zone = st.get("example.com.").unwrap();
+                let mut rt = lock_zone(&zone);
+                rt.transfer_auth = TransferAuth::Mtls;
+                rt.allow_transfer = TransferAcl::Unrestricted;
+            }
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let st = Arc::clone(&state);
+            thread::spawn(move || {
+                if let Ok((stream, _)) = listener.accept() {
+                    let peer = stream.peer_addr().ok();
+                    let mut stream = stream;
+                    let ctx = ConnCtx {
+                        peer,
+                        tls: None,
+                    };
+                    let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
+                }
+            });
+            thread::sleep(Duration::from_millis(50));
+            let denied = crate::inline::client::axfr_pull(&addr, "example.com.", None);
+            assert!(denied.is_err(), "plaintext AXFR must refuse transfer_auth=mtls");
+        }
+    }
+
+    #[test]
     fn notauth_for_unknown_zone() {
         let (_dir, state) = setup();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3259,7 +4164,13 @@ ns.example.com. 3600 IN A 192.0.2.1
         let st = Arc::clone(&state);
         thread::spawn(move || {
             if let Ok((stream, _)) = listener.accept() {
-                let _ = handle_connection(stream, st, Duration::from_secs(60));
+                let peer = stream.peer_addr().ok();
+                let mut stream = stream;
+                let ctx = ConnCtx {
+                    peer,
+                    tls: None,
+                };
+                let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
             }
         });
         thread::sleep(Duration::from_millis(50));
@@ -3596,6 +4507,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             )],
             from.wrapping_add(3),
             &[],
+            false,
         )
         .unwrap();
         assert_eq!(diff.from_serial, from);
@@ -3615,7 +4527,19 @@ ns.example.com. 3600 IN A 192.0.2.1
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
+        rt.zonemd_scheme = crate::cli::ZonemdScheme::Simple;
         rt.zonemd_ttl = None;
+    }
+
+    fn enable_periodic_zonemd_merkle3(state: &Arc<Mutex<ServeState>>, interval_secs: u64) {
+        enable_periodic(state, interval_secs);
+        let mut st = state.lock().unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
+        rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
+        rt.zonemd_scheme = crate::cli::ZonemdScheme::Merkle3;
+        rt.zonemd_ttl = None;
+        rt.merkle3 = None;
     }
 
     fn assert_store_zonemd_consistent(
@@ -3624,8 +4548,9 @@ ns.example.com. 3600 IN A 192.0.2.1
         denial: DenialMode,
         nsec3: Option<&crate::denial::nsec3::Nsec3Params>,
         hash: crate::cli::ZonemdHash,
+        scheme: crate::cli::ZonemdScheme,
     ) {
-        use crate::inline::zonemd::feed_canonical_signed_rrs;
+        use crate::inline::zonemd::compute_digest;
         use crate::output::ZonemdHasher;
         use crate::rr::types::T_ZONEMD;
 
@@ -3637,11 +4562,8 @@ ns.example.com. 3600 IN A 192.0.2.1
             .find(|r| r.rtype == T_ZONEMD)
             .expect("apex ZONEMD missing");
         let serial = store.soa_serial().unwrap();
-        let mut hasher = ZonemdHasher::new(hash, apex);
-        hasher.set_serial(serial);
-        feed_canonical_signed_rrs(store, apex, denial, nsec3, &mut hasher).unwrap();
-        let (_, _, _, digest) = hasher.finish();
-        let expect = ZonemdHasher::rdata(serial, hash, &digest);
+        let digest = compute_digest(store, apex, denial, nsec3, hash, scheme).unwrap();
+        let expect = ZonemdHasher::rdata_scheme(serial, scheme, hash, &digest);
         assert_eq!(
             zonemd.rdata, expect,
             "stored ZONEMD digest does not match recomputed digest"
@@ -3660,7 +4582,55 @@ ns.example.com. 3600 IN A 192.0.2.1
             rt.zone.cfg.denial,
             rt.zone.cfg.nsec3.as_ref(),
             hash,
+            rt.zonemd_scheme,
         );
+    }
+
+    #[test]
+    fn periodic_zonemd_merkle3_nsec_verifies() {
+        let (_dir, state) = setup();
+        enable_periodic_zonemd_merkle3(&state, 60);
+        let mut st = state.lock().unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let mut rt = lock_zone(&arc);
+
+        let d = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "z.example.com.",
+                T_A,
+                300,
+                vec![192, 0, 2, 99],
+            )],
+            ApplyOpts {
+                bump_serial: false,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        rt.after_mutation(MutationKind::Diff(d));
+        assert!(rt.publish_now().unwrap().0);
+        assert!(rt.merkle3.as_ref().is_some_and(|s| s.valid));
+        verify_published_zonemd(&rt);
+
+        // Second publish should refresh incrementally (still valid).
+        let d2 = apply_rr_delta_with(
+            &mut rt.zone,
+            &[UnsignedDelta::add(
+                "y.example.com.",
+                T_A,
+                300,
+                vec![192, 0, 2, 100],
+            )],
+            ApplyOpts {
+                bump_serial: false,
+                max_batch: Some(256),
+            },
+        )
+        .unwrap();
+        rt.after_mutation(MutationKind::Diff(d2));
+        assert!(rt.publish_now().unwrap().0);
+        verify_published_zonemd(&rt);
     }
 
     #[test]
@@ -3908,6 +4878,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             rt.zone.cfg.denial,
             rt.zone.cfg.nsec3.as_ref(),
             crate::cli::ZonemdHash::Sha384,
+            rt.zonemd_scheme,
         );
     }
 
@@ -3963,10 +4934,12 @@ ns.other.example. 3600 IN A 192.0.2.2
                 upstreams: Vec::new(),
                 refresh_secs: 0,
                 notify_peers: Vec::new(),
+                notify_opts: crate::inline::notify::NotifySendOpts::default(),
                 ddns_peers: Vec::new(),
                 egress_tsig: None,
                 allow_transfer: crate::inline::config::TransferAcl::Unrestricted,
                 allow_query: None,
+                transfer_auth: crate::inline::acl::TransferAuth::Open,
                 allow_update: crate::inline::acl::PeerAcl::loopback(),
                 allow_notify: crate::inline::acl::PeerAcl::Any,
                 refresh_tx: None,
@@ -3979,8 +4952,13 @@ ns.other.example. 3600 IN A 192.0.2.2
                 published: None,
                 pending: PendingPublish::default(),
                 zonemd: None,
+                zonemd_scheme: crate::cli::ZonemdScheme::Simple,
                 zonemd_ttl: None,
+                merkle3: None,
                 apex_txt: Vec::new(),
+                provide_zoneversion: true,
+                provide_backend_version: false,
+                backend_version_rr: true,
                 blocked: false,
                 frozen: false,
                 pending_review: None,

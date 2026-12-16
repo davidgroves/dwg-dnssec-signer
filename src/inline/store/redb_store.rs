@@ -36,6 +36,7 @@ const META_PUBLISHED_SOA: &[u8] = b"published_soa";
 const META_JOURNAL_CAP: &[u8] = b"journal_cap";
 const META_BLOCKED: &[u8] = b"publish_blocked";
 const META_FROZEN: &[u8] = b"publish_frozen";
+const META_ZONEMD_M3: &[u8] = b"zonemd_m3_v1";
 
 /// Staging overlay for an open write batch.
 #[derive(Default)]
@@ -1233,6 +1234,14 @@ impl ZoneStore for RedbStore {
         RedbStore::save_publish_gates(self, blocked, frozen)
     }
 
+    fn save_merkle3_blob(&mut self, bytes: &[u8]) -> Result<()> {
+        RedbStore::save_merkle3_blob(self, bytes)
+    }
+
+    fn load_merkle3_blob(&self) -> Result<Option<Vec<u8>>> {
+        RedbStore::load_merkle3_blob(self)
+    }
+
     fn as_redb(&self) -> Option<&RedbStore> {
         Some(self)
     }
@@ -1702,6 +1711,26 @@ impl RedbStore {
         }
         txn.commit()?;
         Ok(())
+    }
+
+    /// Persist MERKLE3 leaf index blob (see [`crate::inline::zonemd::Merkle3ZoneState::encode`]).
+    pub fn save_merkle3_blob(&self, bytes: &[u8]) -> Result<()> {
+        let txn = self.db.begin_write()?;
+        {
+            let mut meta = txn.open_table(T_META)?;
+            meta.insert(META_ZONEMD_M3, bytes)?;
+        }
+        txn.commit()?;
+        Ok(())
+    }
+
+    pub fn load_merkle3_blob(&self) -> Result<Option<Vec<u8>>> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_META)?;
+        Ok(match table.get(META_ZONEMD_M3)? {
+            Some(v) => Some(v.value().to_vec()),
+            None => None,
+        })
     }
 
     pub fn for_each_published_data(

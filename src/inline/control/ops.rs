@@ -663,6 +663,9 @@ fn timing_from_body(body: &RolloverStartBody, base: TimingPolicy) -> TimingPolic
     if let Some(v) = body.timing_ttl_ds {
         t.ttl_ds = v;
     }
+    if let Some(v) = body.timing_ttl_data {
+        t.ttl_data = v;
+    }
     if let Some(v) = body.timing_signature_validity {
         t.signature_validity = v;
     }
@@ -694,20 +697,27 @@ pub fn keys_reload(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<KeysRel
     }
     let key_dir = rt.key_dir.clone();
     let policy = rt.apex_dnssec_policy();
-    let status = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    let (status, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    let egress = match diff {
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        None => crate::inline::serve::EgressPlan::none(),
+    };
     let phase = status.roll.as_ref().map(|r| r.phase.clone());
+    let key_count = status.keys.len();
+    drop(rt);
+    egress.execute();
     observe::emit_lifecycle(
         "zone.keys_reload",
         &[
             ("zone", serde_json::json!(apex)),
-            ("key_count", serde_json::json!(status.keys.len())),
+            ("key_count", serde_json::json!(key_count)),
             ("source", serde_json::json!("control")),
         ],
     );
     Ok(KeysReloadResponse {
         ok: true,
         zone: apex,
-        key_count: status.keys.len(),
+        key_count,
         phase,
     })
 }
@@ -864,6 +874,14 @@ pub fn rollover_get_opts(
                             roll.advance_blocked_reason = None;
                         }
                     }
+                    // Refresh wait_explain once soak timestamps are known.
+                    if report.content_ok && !report.ok {
+                        if let Some(at) = report.eligible_at {
+                            let ttl = report.ttl_ds.unwrap_or(0);
+                            roll.wait_explain =
+                                Some(crate::crypto::rollover::explain_ds_ttl_soak(ttl, at, now));
+                        }
+                    }
                     wop.evidence = Some(report);
                 }
             }
@@ -988,15 +1006,23 @@ pub fn rollover_start_zone(
         successor,
         algorithm,
         timing: Some(timing),
-        algorithm_csk: true,
+        algorithm_csk: body.algorithm_csk.unwrap_or(false),
+        bits: body.bits,
         purge_deleted_keys: Some(strategy.purge_deleted_keys),
+        history_max: Some(strategy.history_max),
         prefer_method_zsk: strategy.method_zsk,
         prefer_method_ksk: strategy.method_ksk,
     };
     let hooks = rt.hooks.clone();
     let roll = rt.with_live(|| rollover_start(&apex, &key_dir, now, opts, hooks.as_ref()))?;
     let policy = rt.apex_dnssec_policy();
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    let egress = match diff {
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        None => crate::inline::serve::EgressPlan::none(),
+    };
+    drop(rt);
+    egress.execute();
     observe::emit_lifecycle(
         "zone.rollover_start",
         &[
@@ -1082,7 +1108,13 @@ pub fn rollover_advance_zone(
         cache.remove(&apex);
     }
     let policy = rt.apex_dnssec_policy();
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    let egress = match diff {
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        None => crate::inline::serve::EgressPlan::none(),
+    };
+    drop(rt);
+    egress.execute();
     observe::emit_lifecycle(
         "zone.rollover_advance",
         &[
@@ -1588,7 +1620,14 @@ pub fn keys_mint_zone(
         hsm_server,
     )?;
     let policy = rt.apex_dnssec_policy();
-    let status = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    let (status, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy)?;
+    let egress = match diff {
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        None => crate::inline::serve::EgressPlan::none(),
+    };
+    let key_count = status.keys.len();
+    drop(rt);
+    egress.execute();
     observe::emit_lifecycle(
         "zone.key_mint",
         &[
@@ -1602,7 +1641,7 @@ pub fn keys_mint_zone(
         "ok": true,
         "zone": apex,
         "key_base": base.display().to_string(),
-        "key_count": status.keys.len(),
+        "key_count": key_count,
     }))
 }
 

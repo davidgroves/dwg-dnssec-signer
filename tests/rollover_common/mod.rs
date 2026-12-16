@@ -25,6 +25,11 @@ pub fn ipublish_secs() -> i64 {
     i64::from(FAST_PROPAGATION + FAST_TTL_DNSKEY + FAST_PUBLISH_SAFETY)
 }
 
+/// Algorithm-roll `wait_rrsig_drain` dwell (prop + data TTL + retire).
+pub fn idrain_secs() -> i64 {
+    i64::from(FAST_PROPAGATION + FAST_TTL_DNSKEY + FAST_RETIRE_SAFETY)
+}
+
 pub fn iretire_secs() -> i64 {
     i64::from(
         FAST_SIGNATURE_VALIDITY + FAST_PROPAGATION + FAST_TTL_DNSKEY + FAST_RETIRE_SAFETY,
@@ -243,17 +248,10 @@ pub fn rrsig_keytags(text: &str, covered: &str) -> Vec<u16> {
     tags
 }
 
-/// Public-key material from a BIND `.key` file (base64 token(s) after algorithm).
+/// Public-key material as presentation base64 (matches zone DNSKEY RDATA).
 pub fn key_public_b64(key: &DnssecKey) -> String {
-    let text = fs::read_to_string(&key.key_file).unwrap();
-    let line = text
-        .lines()
-        .find(|l| l.contains("DNSKEY"))
-        .expect("DNSKEY line");
-    let f: Vec<_> = line.split_whitespace().collect();
-    // owner [ttl] IN DNSKEY flags protocol alg key…
-    let alg_idx = f.iter().position(|t| *t == "DNSKEY").unwrap() + 3;
-    f[alg_idx + 1..].join("")
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(&key.public_key)
 }
 
 pub fn zone_has_key_material(text: &str, key: &DnssecKey) -> bool {

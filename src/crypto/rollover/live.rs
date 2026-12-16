@@ -18,7 +18,8 @@ pub trait ZoneLiveState: Send + Sync {
     fn save_roll(&self, state: &RollState) -> Result<()>;
     fn clear_roll(&self) -> Result<()>;
     fn load_history(&self) -> Result<Vec<RollState>>;
-    fn archive_finished(&self, finished: &RollState) -> Result<()>;
+    fn archive_finished(&self, finished: &RollState, max: usize) -> Result<()>;
+    fn trim_history(&self, max: usize) -> Result<()>;
     fn load_strategy_override(&self) -> Result<Option<StrategyOverride>>;
     fn save_strategy_override(&self, o: &StrategyOverride) -> Result<()>;
     fn clear_strategy_override(&self) -> Result<()>;
@@ -57,8 +58,11 @@ impl ZoneLiveState for SidecarLiveState {
     fn load_history(&self) -> Result<Vec<RollState>> {
         super::state::load_roll_history_sidecar(&self.key_dir)
     }
-    fn archive_finished(&self, finished: &RollState) -> Result<()> {
-        super::state::archive_finished_roll_sidecar(&self.key_dir, finished)
+    fn archive_finished(&self, finished: &RollState, max: usize) -> Result<()> {
+        super::state::archive_finished_roll_sidecar(&self.key_dir, finished, max)
+    }
+    fn trim_history(&self, max: usize) -> Result<()> {
+        super::state::trim_roll_history_sidecar(&self.key_dir, max)
     }
     fn load_strategy_override(&self) -> Result<Option<StrategyOverride>> {
         super::strategy::load_strategy_override_sidecar(&self.key_dir)
@@ -129,7 +133,10 @@ mod tests {
         fn load_history(&self) -> Result<Vec<RollState>> {
             Ok(Vec::new())
         }
-        fn archive_finished(&self, _: &RollState) -> Result<()> {
+        fn archive_finished(&self, _: &RollState, _: usize) -> Result<()> {
+            Ok(())
+        }
+        fn trim_history(&self, _: usize) -> Result<()> {
             Ok(())
         }
         fn load_strategy_override(

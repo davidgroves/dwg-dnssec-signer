@@ -98,7 +98,8 @@ run cargo test "${CARGO_PROFILE_ARGS[@]}" --test vectors
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test interop_bind
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_serve
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_xfr_notify
-run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_control
+# free_port() is TOCTOU under parallel DaemonBuilder binds.
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_control -- --test-threads=1
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test zsk_roll_offline
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_zsk_roll
 # Parent-roll E2E is serial-ish (~30–40s); keep threads modest to avoid

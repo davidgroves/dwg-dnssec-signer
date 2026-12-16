@@ -1,12 +1,11 @@
-//! ZONEMD (RFC 8976, scheme 1 SIMPLE) streaming digest.
+//! ZONEMD (RFC 8976) streaming digest helpers.
 //!
-//! The hasher is fed wire-format RRs in canonical (owner, type, rdata) order
-//! by the merge step in the pipeline; it streams into a SHA-384/512 context
-//! and never retains the preimage. Only the apex digest and its signatures
-//! are excluded per RFC 8976 §3.3.1.
+//! SIMPLE (scheme 1) streams wire-format RRs in canonical order into a single
+//! SHA context. MERKLE3 (experimental scheme 240) lives in [`super::merkle3`].
 
-use crate::cli::ZonemdHash;
+use crate::cli::{ZonemdHash, ZonemdScheme};
 use crate::name::wire::to_wire_name;
+use crate::output::merkle3::{self, SCHEME_MERKLE3};
 use crate::rr::types::{self, RrType};
 use aws_lc_rs::digest::{Context, SHA384, SHA512};
 
@@ -56,10 +55,7 @@ impl ZonemdHasher {
         rtype: RrType,
         rdata: &[u8],
     ) -> anyhow::Result<()> {
-        if owner.eq_ignore_ascii_case(&self.apex)
-            && (rtype == types::T_ZONEMD
-                || (rtype == types::T_RRSIG && rdata.starts_with(&types::T_ZONEMD.to_be_bytes())))
-        {
+        if merkle3::exclude_apex_rr(&self.apex, owner, rtype, rdata) {
             return Ok(());
         }
         let owner_wire = to_wire_name(owner)?;
@@ -88,13 +84,22 @@ impl ZonemdHasher {
 
     /// Build the ZONEMD rdata for a computed digest.
     pub fn rdata(serial: u32, hash: ZonemdHash, digest: &[u8]) -> Vec<u8> {
+        Self::rdata_scheme(serial, ZonemdScheme::Simple, hash, digest)
+    }
+
+    pub fn rdata_scheme(
+        serial: u32,
+        scheme: ZonemdScheme,
+        hash: ZonemdHash,
+        digest: &[u8],
+    ) -> Vec<u8> {
         let alg = match hash {
             ZonemdHash::Sha384 => 1u8,
             ZonemdHash::Sha512 => 2u8,
         };
         let mut out = Vec::with_capacity(6 + digest.len());
         out.extend_from_slice(&serial.to_be_bytes());
-        out.push(1u8); // SIMPLE
+        out.push(scheme_number(scheme));
         out.push(alg);
         out.extend_from_slice(digest);
         out
@@ -107,15 +112,42 @@ impl ZonemdHasher {
         hash: ZonemdHash,
         digest: &[u8],
     ) -> String {
+        Self::presentation_scheme(owner, ttl, serial, ZonemdScheme::Simple, hash, digest)
+    }
+
+    pub fn presentation_scheme(
+        owner: &str,
+        ttl: u32,
+        serial: u32,
+        scheme: ZonemdScheme,
+        hash: ZonemdHash,
+        digest: &[u8],
+    ) -> String {
         let alg = match hash {
             ZonemdHash::Sha384 => 1u8,
             ZonemdHash::Sha512 => 2u8,
         };
         format!(
-            "{} {ttl} IN ZONEMD {serial} 1 {alg} {}",
+            "{} {ttl} IN ZONEMD {serial} {} {alg} {}",
             owner,
+            scheme_number(scheme),
             hex::encode(digest)
         )
+    }
+}
+
+pub fn scheme_number(scheme: ZonemdScheme) -> u8 {
+    match scheme {
+        ZonemdScheme::Simple => 1,
+        ZonemdScheme::Merkle3 => SCHEME_MERKLE3,
+    }
+}
+
+pub fn scheme_from_number(n: u8) -> Option<ZonemdScheme> {
+    match n {
+        1 => Some(ZonemdScheme::Simple),
+        SCHEME_MERKLE3 => Some(ZonemdScheme::Merkle3),
+        _ => None,
     }
 }
 
@@ -142,5 +174,13 @@ mod tests {
         assert_eq!((serial, scheme, alg), (42, 1, 1));
         assert_eq!(d.len(), 48);
         Ok(())
+    }
+
+    #[test]
+    fn merkle3_rdata_uses_private_scheme() {
+        let d = vec![0u8; 48];
+        let rd = ZonemdHasher::rdata_scheme(1, ZonemdScheme::Merkle3, ZonemdHash::Sha384, &d);
+        assert_eq!(rd[4], SCHEME_MERKLE3);
+        assert_eq!(rd[5], 1);
     }
 }

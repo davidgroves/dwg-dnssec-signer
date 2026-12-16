@@ -1,18 +1,57 @@
-//! TCP DNS client helpers (AXFR pull, SOA query), optional TSIG.
+//! TCP DNS client helpers (AXFR pull, SOA query), optional TSIG and XoT.
 
 use crate::inline::dnsmsg::{
     build_response, parse_message, Question, CLASS_IN, OPCODE_QUERY, QTYPE_AXFR, QTYPE_SOA,
     RCODE_NOERROR,
 };
+use crate::inline::tls::{self, ClientTlsOpts};
 use crate::inline::tsig::{self, TsigKey};
 use crate::inline::view::WireRr;
 use crate::rr::types;
 use anyhow::{bail, ensure, Context, Result};
+use rustls::ClientConnection;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-fn connect(addr: impl ToSocketAddrs) -> Result<TcpStream> {
+/// How to reach an upstream for XFR.
+#[derive(Clone, Debug, Default)]
+pub struct ConnectOpts {
+    pub tls: bool,
+    pub tls_opts: ClientTlsOpts,
+}
+
+enum DnsStream {
+    Plain(TcpStream),
+    Tls(rustls::StreamOwned<ClientConnection, TcpStream>),
+}
+
+impl Read for DnsStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            Self::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for DnsStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            Self::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Tls(s) => s.flush(),
+        }
+    }
+}
+
+fn connect_plain(addr: impl ToSocketAddrs) -> Result<TcpStream> {
     let stream = TcpStream::connect(addr).context("connect upstream")?;
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -23,7 +62,18 @@ fn connect(addr: impl ToSocketAddrs) -> Result<TcpStream> {
     Ok(stream)
 }
 
-fn write_msg(stream: &mut TcpStream, msg: &[u8]) -> Result<()> {
+fn connect(host_port: &str, opts: &ConnectOpts) -> Result<DnsStream> {
+    let tcp = connect_plain(host_port)?;
+    if !opts.tls {
+        return Ok(DnsStream::Plain(tcp));
+    }
+    let cfg = tls::build_client_config(&opts.tls_opts)?;
+    let server_name = tls::server_name_for(host_port, opts.tls_opts.server_name.as_deref())?;
+    let conn = ClientConnection::new(cfg, server_name).context("TLS client connection")?;
+    Ok(DnsStream::Tls(rustls::StreamOwned::new(conn, tcp)))
+}
+
+fn write_msg(stream: &mut impl Write, msg: &[u8]) -> Result<()> {
     ensure!(msg.len() <= u16::MAX as usize, "message too large");
     stream.write_all(&(msg.len() as u16).to_be_bytes())?;
     stream.write_all(msg)?;
@@ -31,7 +81,7 @@ fn write_msg(stream: &mut TcpStream, msg: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn read_msg(stream: &mut TcpStream) -> Result<Vec<u8>> {
+fn read_msg(stream: &mut impl Read) -> Result<Vec<u8>> {
     let mut lenb = [0u8; 2];
     stream.read_exact(&mut lenb).context("read len")?;
     let mut buf = vec![0u8; u16::from_be_bytes(lenb) as usize];
@@ -51,7 +101,7 @@ fn query_bytes(id: u16, name: &str, qtype: u16) -> Result<Vec<u8>> {
 }
 
 fn send_query(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     id: u16,
     zone: &str,
     qtype: u16,
@@ -69,7 +119,7 @@ fn send_query(
 }
 
 fn read_answer(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
     tsig: Option<&TsigKey>,
     prior_mac: &mut Vec<u8>,
     continued: &mut bool,
@@ -87,13 +137,22 @@ fn read_answer(
     parse_message(&body)
 }
 
-/// Fetch current SOA serial from upstream over TCP.
+/// Fetch current SOA serial from upstream over TCP (or XoT).
 pub fn query_soa_serial(
-    addr: impl ToSocketAddrs,
+    addr: &str,
     zone: &str,
     tsig: Option<&TsigKey>,
 ) -> Result<(u32, WireRr)> {
-    let mut stream = connect(addr)?;
+    query_soa_serial_opts(addr, zone, tsig, &ConnectOpts::default())
+}
+
+pub fn query_soa_serial_opts(
+    addr: &str,
+    zone: &str,
+    tsig: Option<&TsigKey>,
+    opts: &ConnectOpts,
+) -> Result<(u32, WireRr)> {
+    let mut stream = connect(addr, opts)?;
     let mut prior = send_query(&mut stream, 1, zone, QTYPE_SOA, tsig)?;
     let mut continued = false;
     let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
@@ -112,12 +171,17 @@ pub fn query_soa_serial(
 }
 
 /// Pull a full AXFR; returns all RRs including bookend SOAs.
-pub fn axfr_pull(
-    addr: impl ToSocketAddrs,
+pub fn axfr_pull(addr: &str, zone: &str, tsig: Option<&TsigKey>) -> Result<Vec<WireRr>> {
+    axfr_pull_opts(addr, zone, tsig, &ConnectOpts::default())
+}
+
+pub fn axfr_pull_opts(
+    addr: &str,
     zone: &str,
     tsig: Option<&TsigKey>,
+    opts: &ConnectOpts,
 ) -> Result<Vec<WireRr>> {
-    let mut stream = connect(addr)?;
+    let mut stream = connect(addr, opts)?;
     let mut prior = send_query(&mut stream, 2, zone, QTYPE_AXFR, tsig)?;
 
     let mut out = Vec::new();
@@ -161,16 +225,34 @@ pub enum IxfrResult {
 
 /// Pull IXFR from `client_serial`. Falls back to interpreting AXFR-shaped answers.
 pub fn ixfr_pull(
-    addr: impl ToSocketAddrs,
+    addr: &str,
     zone: &str,
     client_serial: u32,
     current_soa_rdata: &[u8],
     tsig: Option<&TsigKey>,
 ) -> Result<IxfrResult> {
+    ixfr_pull_opts(
+        addr,
+        zone,
+        client_serial,
+        current_soa_rdata,
+        tsig,
+        &ConnectOpts::default(),
+    )
+}
+
+pub fn ixfr_pull_opts(
+    addr: &str,
+    zone: &str,
+    client_serial: u32,
+    current_soa_rdata: &[u8],
+    tsig: Option<&TsigKey>,
+    opts: &ConnectOpts,
+) -> Result<IxfrResult> {
     use crate::inline::apply::UnsignedDelta;
     use crate::inline::dnsmsg::QTYPE_IXFR;
 
-    let mut stream = connect(addr)?;
+    let mut stream = connect(addr, opts)?;
     // Build IXFR query with authority SOA carrying client_serial.
     let q = Question {
         name: zone.to_string(),

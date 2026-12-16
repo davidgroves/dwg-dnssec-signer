@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""IXFR pipeline stress: primary NOTIFY → signer IXFR/sign/NOTIFY → secondary IXFR.
+"""IXFR pipeline stress: primary NOTIFY → signer IXFR/sign/NOTIFY → distribution IXFR.
 
 Measures end-to-end latency from primary update (NOTIFY path) until the
-secondary has the new serial. Two stress dimensions:
+distribution has the new serial. Two stress dimensions:
 
   rapid   — small (1 RR) updates with controlled overlap (in-flight depth)
   grow    — exponentially growing RR batches (still allowing overlap)
@@ -11,7 +11,7 @@ secondary has the new serial. Two stress dimensions:
 Break signals (any ends the run):
   - E2E timeout for an in-flight serial
   - nsupdate / dig failures
-  - secondary serial lag growing past a threshold for too long
+  - distribution serial lag growing past a threshold for too long
   - signer xfr_in / xfr_out errors (Prometheus)
   - optional: RSS over daemon limit
 
@@ -94,7 +94,7 @@ class RunState:
     stop: threading.Event = field(default_factory=threading.Event)
     t_start: float = 0.0
     max_inflight_seen: int = 0
-    secondary_lag_peak: int = 0
+    distribution_lag_peak: int = 0
 
 
 class Tools:
@@ -201,11 +201,11 @@ def wait_steady(tools: Tools, timeout: float) -> tuple[int, int, int]:
     while time.monotonic() < deadline:
         p = tools.soa_serial("primary")
         s = tools.soa_serial("signer")
-        d = tools.soa_serial("secondary")
+        d = tools.soa_serial("distribution")
         if p and s and d and p == s == d:
             return p, s, d
         time.sleep(1.0)
-    raise RuntimeError("timeout waiting for primary/signer/secondary SOA agreement")
+    raise RuntimeError("timeout waiting for primary/signer/distribution SOA agreement")
 
 
 def poller(
@@ -218,7 +218,7 @@ def poller(
 ):
     lag_since = None
     while not state.stop.is_set():
-        sec = tools.soa_serial("secondary")
+        sec = tools.soa_serial("distribution")
         pri = tools.soa_serial("primary")
         now = time.monotonic()
         with state.lock:
@@ -244,7 +244,7 @@ def poller(
                         state.break_info = BreakInfo(
                             reason="e2e_timeout",
                             detail=(
-                                f"serial {ser} not on secondary after "
+                                f"serial {ser} not on distribution after "
                                 f"{e2e_timeout_s:.0f}s (batch_rr={inf.batch_rr} "
                                 f"phase={inf.phase})"
                             ),
@@ -256,16 +256,16 @@ def poller(
                         return
             if pri is not None and sec is not None:
                 lag = max(0, pri - sec)
-                state.secondary_lag_peak = max(state.secondary_lag_peak, lag)
+                state.distribution_lag_peak = max(state.distribution_lag_peak, lag)
                 if lag >= lag_break:
                     if lag_since is None:
                         lag_since = now
                     elif now - lag_since >= lag_grace_s:
                         state.break_info = BreakInfo(
-                            reason="secondary_lag",
+                            reason="distribution_lag",
                             detail=(
-                                f"secondary lag serials={lag} "
-                                f"(primary={pri} secondary={sec}) for "
+                                f"distribution lag serials={lag} "
+                                f"(primary={pri} distribution={sec}) for "
                                 f">{lag_grace_s:.0f}s"
                             ),
                             at_wall_s=now - state.t_start,
@@ -577,7 +577,7 @@ def main() -> int:
     run_id = stamp.lower()
 
     tools = Tools(args.demo, use_compose=not args.no_compose)
-    print("==> waiting for primary/signer/secondary SOA agreement…", flush=True)
+    print("==> waiting for primary/signer/distribution SOA agreement…", flush=True)
     serial0, _, _ = wait_steady(tools, args.steady_timeout)
     print(f"    steady serial={serial0}", flush=True)
 
@@ -657,7 +657,7 @@ def main() -> int:
         "phases": phases,
         "samples": len(samples),
         "max_inflight_seen": state.max_inflight_seen,
-        "secondary_lag_peak": state.secondary_lag_peak,
+        "distribution_lag_peak": state.distribution_lag_peak,
         "broke": broke,
         "passed": rc == 0 and not broke,
         "allow_break": allow_break,

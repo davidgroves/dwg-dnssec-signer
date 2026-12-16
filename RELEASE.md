@@ -175,11 +175,11 @@ docker pull "$DWG_BIND_IMAGE"
 
    cd demo
    # After regenerating the zone, reset volumes so AXFR bootstrap is clean:
-   docker compose stop primary signer secondary
-   docker compose rm -f -v secondary
-   docker volume rm dwg-inline-lab_secondary-data dwg-inline-lab_signer-data 2>/dev/null || true
+   docker compose stop primary signer distribution
+   docker compose rm -f -v distribution
+   docker volume rm dwg-inline-lab_distribution-data dwg-inline-lab_signer-data 2>/dev/null || true
    docker compose up --build -d
-   # Wait until dig @secondary ixfrstress.example SOA works
+   # Wait until dig @distribution ixfrstress.example SOA works
    cd ..
 
    ./demo/scripts/ixfr-stress-run.sh
@@ -248,14 +248,14 @@ prep-release re-runs the entire CI matrix under BIND-required flags.
 |------|----------------|---------------------|
 | `stress_rss.py` | Synthetic **6M-owner** zones (full NSEC3; one large cut with NSEC and with NSEC3). Sign + **in-tree** `verify --publication` at **4 GiB** and **1 GiB**, peak RSS measured, outputs compared with `cmp`, record counts checked so dropped glue or wrong opt-out show up. Failures under a tiny limit usually mean merge / tuple-spill bugs — not “raise the limit”. | No BIND/ldns — in-tree verify + `cmp` |
 | `bench_com.sh` | Real **`.com`** (or `ZONE_FILE`) under the headline config: NSEC3 **with opt-out**, alg **13**, **16** threads, peak RSS **≤ 8 GiB**. After sign: (1) full-zone **in-tree** `verify --publication` under the same 8 GiB cap; (2) **independent** sampled RRSIG checks via `scripts/verify_com_independent_sample.py` (dnspython — streams the file, never loads it into BIND/ldns). Set `SKIP_VERIFY=1` to keep the old sign-only gate. | Full-zone BIND/`ldns-verify-zone` is **not** used: those tools cannot load multi‑GiB `.com` even on ~96 GiB hosts. Independence comes from dnspython’s crypto path on a reproducible sample (`SAMPLE_COUNT`, default 64). |
-| `ixfr_e2e_stress.py` (optional) | Primary→signer→secondary pipeline under overlap. Enabled with **`RUN_IXFR=1`** after the demo `ixfrstress.example` lab is up (`IXFR_STRESS_ARGS` for knobs). Does **not** run genzone or compose. BREAK → non-zero exit. | Demo compose dig/nsupdate + signer Prometheus metrics |
+| `ixfr_e2e_stress.py` (optional) | Primary→signer→distribution pipeline under overlap. Enabled with **`RUN_IXFR=1`** after the demo `ixfrstress.example` lab is up (`IXFR_STRESS_ARGS` for knobs). Does **not** run genzone or compose. BREAK → non-zero exit. | Demo compose dig/nsupdate + signer Prometheus metrics |
 
 `stress_rss.py --quick` (~4k owners, forced-spill parity) is useful on ARM /
 scalar checks (DEVELOPMENT.md). It does **not** replace the 6M stress gate.
 
 #### IXFR E2E (`ixfr_e2e_stress.py`)
 
-Measures latency from primary NOTIFY → signer IXFR → sign → secondary IXFR
+Measures latency from primary NOTIFY → signer IXFR → sign → distribution IXFR
 under overlapping updates (`rapid` / `grow` / `mixed`). Catches pipeline
 backlog, transfer errors, and drain timeouts that unit tests never see.
 Default zone size is aggressive (25M owners). **BREAK fails the process**

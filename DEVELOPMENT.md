@@ -119,7 +119,7 @@ RSS accounting or performance. Run the commands above on each device.
 | Forced spill | `tests/forced_spill.rs` | Tiny `--memory-limit` → multi-run merge / tuple spill |
 | Delegation matrix | `tests/delegation_matrix.rs` | Cuts, glue, ENTs, DNAME × denial modes; in-tree `verify` negative tests; **independent** ISC BIND 9.21 container `dnssec-verify` (required unless `DWG_SKIP_BIND_CONTAINER=1`); optional dnspython ZONEMD |
 | BIND / ldns interop | `tests/interop_bind.rs` | **Independent** host `dnssec-verify` **and** `ldns-verify-zone` for algs 8+13; soft-skip unless `DWG_REQUIRE_BIND_TOOLS=1` (prep-release) |
-| Inline demo lab | [`demo/`](demo/README.md) | docker-compose lab (BIND primary → signer → secondary + validator + tools + Grafana LGTM); `bench-03` / alg18 scripts use tools-container `dnssec-verify` — not a substitute for `cargo test` |
+| Inline demo lab | [`demo/`](demo/README.md) | docker-compose lab (BIND primary → signer → distribution + validator + tools + Grafana LGTM); `bench-03` / alg18 scripts use tools-container `dnssec-verify` — not a substitute for `cargo test` |
 
 Synthetic com-like zones (SIMD emit; ~2.5% secure DS by default):
 
@@ -234,7 +234,7 @@ copies (BIND/DDNS/changer mutate them). Committed starters are
 Validate keys and clock → parse → external canonical sort or checked presorted stream
      → streaming zone scan (NSEC lookahead / NSEC3 tuple emission)
      → parallel RRSIG signing
-     → staged sectioned or canonical output (optional ZONEMD merge)
+     → staged sectioned or canonical output (ZONEMD: wire spill → digest → wire→presentation)
      → optional publication verification → sync and RSS gate → atomic rename
 ```
 
@@ -401,5 +401,44 @@ Dev: `proptest`, `criterion`, `sha1` (oracle), `tempfile`, `assert_cmd`.
   Inline ctl: `rollover-propose|candidate|commit|discard`.
   Cargo E2E: `cargo test --test inline_parent_roll` (in-process parent;
   BIND container only for optional verify).
-- **Output**: sectioned (default) or canonical. ZONEMD uses a canonical
-  wire merge, then inserts the digest and signatures during presentation merge.
+- **Output**: sectioned (default) or canonical. ZONEMD emits wire-only during
+  sign (workers skip presentation lines), digests the wire spill, then one
+  wire→presentation pass inserts the digest and signatures at the apex (no
+  intermediate presentation scratch). See “Offline ZONEMD speed notes” below
+  before changing this path again.
+
+### Offline ZONEMD speed notes
+
+Headline `.com` gate: alg 13 CSK, NSEC3 opt-out, 16 threads, `--memory-limit 8G`,
+`--zonemd sha384`. Peak RSS stayed ~2 GiB in all runs below.
+
+**What helped**
+
+- **Parallel MERKLE3 cold build** ([`src/output/merkle3.rs`](src/output/merkle3.rs)):
+  rayon RRset leaf hashing + budgeted parallel L1 fold. Brought MERKLE3 ZONEMD
+  from ~310s serial to ~180s — essentially tied with SIMPLE (~179s). Further
+  rayon on leaves/fold alone is unlikely to move total wall much.
+
+**What did not help (wall time)**
+
+- **Wire-only emit + late presentation render** (current code path): dropped
+  dual write of presentation scratch during sign and skipped line rendering in
+  workers. `scan+sign` improved (~114s → ~99s) and NSEC3 sign a bit (~24s →
+  ~20s), but `merge+write` grew (~150s → ~220s) because the final pass now
+  decodes wire and formats every presentation line serially. **Total wall
+  regressed** (~580s SIMPLE / ~593s MERKLE3 → ~634s both). Digests still need a
+  full wire re-read before apex ZONEMD can be written (~180s unchanged).
+
+**Left on the table (not tried / unfinished)**
+
+- Keep presentation rendering in sign workers (or parallelize it in merge) but
+  still omit the presentation scratch file — cheap final copy instead of late
+  serial `write_presentation_rr`.
+- Hash MERKLE3 leaves during emit (zonemd phase = fold + sign only).
+- Feed SIMPLE during a single final wire pass is blocked by needing the digest
+  before apex ZONEMD lines; placeholder/`pwrite` patch would be a product change.
+- Overlap body-spill hashing with NSEC3 sign; sort fan-in / emit buffer polish.
+
+Rebench the same way after further changes: release binary, `zones/com.unsigned`,
+`--zonemd sha384 --zonemd-scheme simple|merkle3`, 16 threads, 8G, skip verify;
+compare phase `wall_secs` for `scan+sign`, `zonemd`, and `merge+write`.

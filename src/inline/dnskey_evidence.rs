@@ -166,6 +166,7 @@ pub fn evaluate_dnskey_evidence(
 
     let timeout = Duration::from_millis(cfg.timeout_ms);
     let mut issues = Vec::new();
+    let mut details = Vec::new();
     let want: BTreeSet<u16> = expected_tags.iter().copied().collect();
 
     for t in &targets {
@@ -185,6 +186,14 @@ pub fn evaluate_dnskey_evidence(
                                 .join(",")
                         ),
                     });
+                } else {
+                    let who = match &t.nameserver {
+                        Some(ns) if !ns.is_empty() => ns.as_str(),
+                        _ => t.server.as_str(),
+                    };
+                    for tag in &want {
+                        details.push(format!("DNSKEY {tag} found on nameserver {who}."));
+                    }
                 }
             }
             Err(e) => {
@@ -204,7 +213,7 @@ pub fn evaluate_dnskey_evidence(
     }
 
     if issues.is_empty() {
-        DnskeyEvidenceReport::passed(now)
+        DnskeyEvidenceReport::passed_with_details(now, details)
     } else {
         DnskeyEvidenceReport::failed(now, issues)
     }
@@ -536,5 +545,21 @@ mod tests {
         let msg = r.display_message();
         assert!(msg.contains("DNSKEY live checks fail"), "{msg}");
         assert!(msg.contains("ns.demo."), "{msg}");
+    }
+
+    #[test]
+    fn passed_details_list_tag_per_nameserver() {
+        let r = DnskeyEvidenceReport::passed_with_details(
+            1,
+            vec![
+                "DNSKEY 1111 found on nameserver ns1.example.".into(),
+                "DNSKEY 1111 found on nameserver ns2.example.".into(),
+            ],
+        );
+        assert!(r.ok && r.content_ok);
+        assert_eq!(r.summary, "DNSKEY live checks passed.");
+        assert_eq!(r.details.len(), 2);
+        assert!(r.details[0].contains("DNSKEY 1111"));
+        assert!(r.details[0].contains("ns1.example."));
     }
 }

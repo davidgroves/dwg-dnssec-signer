@@ -1,6 +1,9 @@
 //! Presentation-format RR rendering.
 
+use crate::denial::nsec3::hash::base32hex_encode;
+use crate::name::wire::from_wire_name;
 use crate::rr::types::{self, RrType};
+use crate::rr::TypeBitmap;
 use anyhow::{Context, Result};
 use base64::Engine;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -134,6 +137,48 @@ fn rdata_to_text(rtype: RrType, rdata: &[u8]) -> Result<String> {
                 rdata[5],
                 hex::encode(&rdata[6..])
             ))
+        }
+        types::T_NSEC => {
+            let (next, i) = from_wire_name(rdata).context("NSEC next domain")?;
+            let types = TypeBitmap(rdata[i..].to_vec())
+                .to_presentation_list()
+                .join(" ");
+            Ok(format!("{next} {types}"))
+        }
+        types::T_NSEC3 => {
+            if rdata.len() < 6 {
+                anyhow::bail!("bad NSEC3");
+            }
+            let hash_alg = rdata[0];
+            let flags = rdata[1];
+            let iterations = u16::from_be_bytes([rdata[2], rdata[3]]);
+            let salt_len = rdata[4] as usize;
+            if rdata.len() < 5 + salt_len + 1 {
+                anyhow::bail!("bad NSEC3 salt");
+            }
+            let salt = if salt_len == 0 {
+                "-".to_string()
+            } else {
+                hex::encode(&rdata[5..5 + salt_len])
+            };
+            let mut i = 5 + salt_len;
+            let hash_len = rdata[i] as usize;
+            i += 1;
+            if hash_len != 20 || rdata.len() < i + hash_len {
+                anyhow::bail!("bad NSEC3 next hash");
+            }
+            let next = base32hex_encode(&rdata[i..i + hash_len]);
+            i += hash_len;
+            let types = TypeBitmap(rdata[i..].to_vec())
+                .to_presentation_list()
+                .join(" ");
+            Ok(format!(
+                "{hash_alg} {flags} {iterations} {salt} {next} {types}"
+            ))
+        }
+        types::T_RRSIG => {
+            // Full owner/TTL/IN/RRSIG line is built via rrsig_to_presentation.
+            anyhow::bail!("RRSIG presentation requires rrsig_to_presentation")
         }
         _ => {
             // RFC 3597

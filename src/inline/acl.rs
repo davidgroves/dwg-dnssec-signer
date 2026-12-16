@@ -1,18 +1,77 @@
-//! Access-control helpers for catalog XFR properties (APL + optional TSIG names)
+//! Access-control helpers for catalog XFR properties (APL + optional TSIG / TLS names)
 //! and per-zone peer IP ACLs (`allow_update` / `allow_notify`).
 
 use crate::rr::apl::{apl_first_match, decode_apl, deny_all_apl_wire, AplItem};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// One ACL row: optional APL prefixes and/or required TSIG key names.
+/// Peer identity presented for transfer ACL evaluation.
+#[derive(Clone, Debug, Default)]
+pub struct AuthIds<'a> {
+    pub tsig_key: Option<&'a str>,
+    /// TLS client cert match names (SAN DNS / CN), already normalized.
+    pub tls_names: &'a [String],
+}
+
+/// Per-zone transfer authentication mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TransferAuth {
+    /// IP / catalog ACL only (no identity required).
+    #[default]
+    Open,
+    /// Verified TSIG key required.
+    Tsig,
+    /// Verified client cert identity required (XoT only).
+    Mtls,
+    /// TSIG **or** mTLS identity.
+    Either,
+    /// TSIG **and** mTLS identity.
+    Both,
+}
+
+impl TransferAuth {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "open" | "none" | "ip" => Ok(Self::Open),
+            "tsig" => Ok(Self::Tsig),
+            "mtls" | "tls" => Ok(Self::Mtls),
+            "either" | "any" | "or" => Ok(Self::Either),
+            "both" | "all" | "and" => Ok(Self::Both),
+            other => bail!("transfer_auth: unknown value {other:?}"),
+        }
+    }
+
+    pub fn needs_tsig(self) -> bool {
+        matches!(self, Self::Tsig | Self::Both)
+    }
+
+    pub fn needs_mtls(self) -> bool {
+        matches!(self, Self::Mtls | Self::Both)
+    }
+
+    /// Whether the presented identities satisfy this mode (before ACL name lists).
+    pub fn identities_ok(self, has_tsig: bool, has_tls: bool) -> bool {
+        match self {
+            Self::Open => true,
+            Self::Tsig => has_tsig,
+            Self::Mtls => has_tls,
+            Self::Either => has_tsig || has_tls,
+            Self::Both => has_tsig && has_tls,
+        }
+    }
+}
+
+/// One ACL row: optional APL prefixes and/or required TSIG / TLS names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AclEntry {
     /// Owner label used for canonical ordering (empty = property apex).
     pub label: String,
     pub prefixes: Vec<AplItem>,
-    /// When non-empty, a matching TSIG key name is also required (after IP allow).
+    /// When non-empty, a matching TSIG key name is required (after IP allow),
+    /// unless `tls_names` also matches under the zone's transfer_auth gate.
     pub tsig_names: Vec<String>,
+    /// When non-empty, a matching TLS client identity is required (after IP allow).
+    pub tls_names: Vec<String>,
 }
 
 /// Ordered ACL policy for allow-query / allow-transfer.
@@ -23,13 +82,19 @@ pub struct AclPolicy {
 
 impl AclPolicy {
     /// Build from a single APL RDATA; multi-RR APL becomes deny-all (draft).
-    pub fn from_single_apl(rdata: &[u8], label: &str, tsig_names: Vec<String>) -> Result<Self> {
+    pub fn from_single_apl(
+        rdata: &[u8],
+        label: &str,
+        tsig_names: Vec<String>,
+        tls_names: Vec<String>,
+    ) -> Result<Self> {
         let prefixes = decode_apl(rdata)?;
         Ok(Self {
             entries: vec![AclEntry {
                 label: label.to_string(),
                 prefixes,
                 tsig_names,
+                tls_names,
             }],
         })
     }
@@ -42,6 +107,7 @@ impl AclPolicy {
                 label: label.to_string(),
                 prefixes,
                 tsig_names: Vec::new(),
+                tls_names: Vec::new(),
             }],
         }
     }
@@ -57,53 +123,80 @@ impl AclPolicy {
         });
     }
 
-    /// Evaluate peer IP + optional TSIG key name.
+    /// Evaluate peer IP + optional TSIG / TLS identities.
     ///
-    /// Returns true when access is allowed.
-    pub fn allows(&self, ip: IpAddr, tsig_key: Option<&str>) -> bool {
+    /// After an IP match:
+    /// - No identity lists → allow (IP-only).
+    /// - Only `tsig_names` → TSIG must match.
+    /// - Only `tls_names` → a TLS name must match.
+    /// - Both lists → TSIG match **or** TLS name match (zone `transfer_auth`
+    ///   already enforced "both" / "either" at the call site).
+    pub fn allows(&self, ip: IpAddr, auth: &AuthIds<'_>) -> bool {
         if self.entries.is_empty() {
             return false;
         }
-        // Walk entries in order. For each entry:
-        // - APL present: IP must match an allow prefix (first-match within entry).
-        // - TXT only: any IP, but TSIG must match.
-        // - Both: APL allow then TSIG must match.
         for ent in &self.entries {
             let ip_ok = if ent.prefixes.is_empty() {
-                // TXT-only entry: IP unrestricted for this entry.
                 true
             } else {
                 match apl_first_match(&ent.prefixes, ip) {
                     Some(true) => true,
-                    Some(false) => continue, // explicit deny for this entry → try next
-                    None => continue,        // no match → next entry
+                    Some(false) => continue,
+                    None => continue,
                 }
             };
             if !ip_ok {
                 continue;
             }
-            if ent.tsig_names.is_empty() {
+
+            let need_tsig = !ent.tsig_names.is_empty();
+            let need_tls = !ent.tls_names.is_empty();
+            if !need_tsig && !need_tls {
                 return true;
             }
-            if let Some(k) = tsig_key {
-                let kn = normalize_tsig_name(k);
-                if ent
-                    .tsig_names
-                    .iter()
-                    .any(|n| normalize_tsig_name(n) == kn)
-                {
+
+            let tsig_ok = if need_tsig {
+                auth.tsig_key
+                    .map(|k| {
+                        let kn = normalize_dns_name(k);
+                        ent.tsig_names
+                            .iter()
+                            .any(|n| normalize_dns_name(n) == kn)
+                    })
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            let tls_ok = if need_tls {
+                auth.tls_names.iter().any(|peer| {
+                    let pn = normalize_dns_name(peer);
+                    ent.tls_names
+                        .iter()
+                        .any(|n| normalize_dns_name(n) == pn)
+                })
+            } else {
+                false
+            };
+
+            if need_tsig && need_tls {
+                if tsig_ok || tls_ok {
                     return true;
                 }
+            } else if need_tsig {
+                if tsig_ok {
+                    return true;
+                }
+            } else if tls_ok {
+                return true;
             }
-            // IP allowed but TSIG required and missing/mismatched → try next entry
         }
         false
     }
 }
 
-fn normalize_tsig_name(s: &str) -> String {
-    let mut n = s.to_ascii_lowercase();
-    if !n.ends_with('.') {
+pub fn normalize_dns_name(s: &str) -> String {
+    let mut n = s.trim().to_ascii_lowercase();
+    if !n.is_empty() && !n.ends_with('.') {
         n.push('.');
     }
     n
@@ -135,9 +228,6 @@ pub struct Cidr {
 
 impl PeerAcl {
     /// Parse TOML string list: `"any"` / `"*"` / `"none"` / `"127.0.0.1"` / `"192.0.2.0/24"`.
-    ///
-    /// A single `"any"` or `"none"` entry (case-insensitive) selects that mode.
-    /// Otherwise every entry must be an IP or CIDR.
     pub fn parse_list(entries: &[String]) -> Result<Self> {
         if entries.is_empty() {
             return Ok(Self::None);
@@ -176,6 +266,14 @@ impl PeerAcl {
             Self::Any => true,
             Self::None => false,
             Self::Cidrs(list) => list.iter().any(|c| c.contains(ip)),
+        }
+    }
+
+    /// CIDR items for building a transfer APL-style policy (empty if Any/None).
+    pub fn cidrs(&self) -> &[Cidr] {
+        match self {
+            Self::Cidrs(c) => c,
+            _ => &[],
         }
     }
 }
@@ -257,11 +355,21 @@ mod tests {
     #[test]
     fn acl_ip_then_tsig() {
         let wire = encode_apl_presentation("1:10.0.0.0/8").unwrap();
-        let mut pol = AclPolicy::from_single_apl(&wire, "00-internal", vec!["k.".into()]).unwrap();
+        let mut pol =
+            AclPolicy::from_single_apl(&wire, "00-internal", vec!["k.".into()], Vec::new())
+                .unwrap();
         pol.sort_canonical();
-        assert!(pol.allows("10.1.2.3".parse().unwrap(), Some("k.")));
-        assert!(!pol.allows("10.1.2.3".parse().unwrap(), None));
-        assert!(!pol.allows("192.0.2.1".parse().unwrap(), Some("k.")));
+        let auth_ok = AuthIds {
+            tsig_key: Some("k."),
+            tls_names: &[],
+        };
+        let auth_none = AuthIds {
+            tsig_key: None,
+            tls_names: &[],
+        };
+        assert!(pol.allows("10.1.2.3".parse().unwrap(), &auth_ok));
+        assert!(!pol.allows("10.1.2.3".parse().unwrap(), &auth_none));
+        assert!(!pol.allows("192.0.2.1".parse().unwrap(), &auth_ok));
     }
 
     #[test]
@@ -271,10 +379,94 @@ mod tests {
                 label: "50-ext".into(),
                 prefixes: Vec::new(),
                 tsig_names: vec!["xfer.".into()],
+                tls_names: Vec::new(),
             }],
         };
-        assert!(pol.allows("203.0.113.1".parse().unwrap(), Some("xfer.")));
-        assert!(!pol.allows("203.0.113.1".parse().unwrap(), None));
+        assert!(pol.allows(
+            "203.0.113.1".parse().unwrap(),
+            &AuthIds {
+                tsig_key: Some("xfer."),
+                tls_names: &[],
+            }
+        ));
+        assert!(!pol.allows(
+            "203.0.113.1".parse().unwrap(),
+            &AuthIds {
+                tsig_key: None,
+                tls_names: &[],
+            }
+        ));
+    }
+
+    #[test]
+    fn tls_name_match() {
+        let pol = AclPolicy {
+            entries: vec![AclEntry {
+                label: String::new(),
+                prefixes: Vec::new(),
+                tsig_names: Vec::new(),
+                tls_names: vec!["ns2.example.net.".into()],
+            }],
+        };
+        let names = vec!["ns2.example.net.".to_string()];
+        assert!(pol.allows(
+            "203.0.113.1".parse().unwrap(),
+            &AuthIds {
+                tsig_key: None,
+                tls_names: &names,
+            }
+        ));
+        assert!(!pol.allows(
+            "203.0.113.1".parse().unwrap(),
+            &AuthIds {
+                tsig_key: None,
+                tls_names: &[],
+            }
+        ));
+    }
+
+    #[test]
+    fn either_tsig_or_tls_in_entry() {
+        let pol = AclPolicy {
+            entries: vec![AclEntry {
+                label: String::new(),
+                prefixes: Vec::new(),
+                tsig_names: vec!["xfer.".into()],
+                tls_names: vec!["ns2.example.net.".into()],
+            }],
+        };
+        let tls = vec!["ns2.example.net.".to_string()];
+        assert!(pol.allows(
+            "203.0.113.1".parse().unwrap(),
+            &AuthIds {
+                tsig_key: Some("xfer."),
+                tls_names: &[],
+            }
+        ));
+        assert!(pol.allows(
+            "203.0.113.1".parse().unwrap(),
+            &AuthIds {
+                tsig_key: None,
+                tls_names: &tls,
+            }
+        ));
+        assert!(!pol.allows(
+            "203.0.113.1".parse().unwrap(),
+            &AuthIds {
+                tsig_key: None,
+                tls_names: &[],
+            }
+        ));
+    }
+
+    #[test]
+    fn transfer_auth_modes() {
+        assert!(TransferAuth::Either.identities_ok(true, false));
+        assert!(TransferAuth::Either.identities_ok(false, true));
+        assert!(!TransferAuth::Either.identities_ok(false, false));
+        assert!(TransferAuth::Both.identities_ok(true, true));
+        assert!(!TransferAuth::Both.identities_ok(true, false));
+        assert!(!TransferAuth::Mtls.identities_ok(true, false));
     }
 
     #[test]

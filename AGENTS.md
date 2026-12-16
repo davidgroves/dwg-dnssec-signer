@@ -49,7 +49,7 @@ Settled product decisions (do not reopen without the user asking):
 | HSM PKCS#11 / KMIP | `src/crypto/hsm/` (`cryptoki`, `kmip-protocol`); inline `[hsm]`; offline `--hsm-config`; demo SoftHSM + Cosmian profile |
 | MTL-ML-DSA-44 (alg 19) / inline batch queue | `src/crypto/mtl.rs`, `src/inline/sign_queue.rs` |
 | Key rollover (RFC 6781/7583) | `src/crypto/rollover/`, `src/crypto/settime.rs`, `src/inline/keys.rs`, `src/inline/rollover_api.rs` |
-| Roll propose / candidate AXFR (point-in-time; invalidate on mutation) | `src/inline/candidate.rs`, `src/inline/review_serve.rs` (`[daemon].review_listen`); control `…/rollover/propose` + `…/candidate` |
+| Roll propose / candidate AXFR (point-in-time; invalidate on mutation) | `src/inline/candidate.rs`, `src/inline/review_serve.rs` (`[daemon].review_listen` / `review_tls` / `review_tls_names`); control `…/rollover/propose` + `…/candidate` |
 | Parent DS hooks / observer / agent | `src/inline/parent_ds.rs`, `src/inline/parent_agent/`, `src/bin/dwg-dnssec-parent-agent.rs`, `[hooks]` / `[zones.parent_ds]` in `src/inline/config.rs` |
 | Review gates (blocking approve/reject) | `src/review/`; offline `--review-unsigned` / `--review-signed`; inline `[review]` / `[zones.review]` (periodic publish only) |
 | KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs`, `tests/inline_common/parent.rs` |
@@ -62,6 +62,9 @@ Settled product decisions (do not reopen without the user asking):
 | Inline TOML config / multi-zone load | `src/inline/config.rs`, `src/inline/loader.rs` |
 | Catalog zones (RFC 9432) / templates | `src/inline/catalog/`, `[[templates]]` / `[[catalogs]]` |
 | Catalog XFR properties (draft-axu) | `src/inline/catalog/props.rs`, `src/inline/acl.rs`; per-catalog `[catalogs.xfr_properties]` |
+| XoT / TLS / ACME HTTP-01 | `src/inline/tls.rs`, `src/inline/acme.rs`, `[daemon.tls]` / `[daemon.tls.acme]` in `config.rs`; catalog TLSA → port 853 |
+| mTLS transfer ACL | `daemon.tls.client_ca_file` / `client_auth`; zone `transfer_auth` + `transfer_tls_names`; catalog `tls:` TXT; `AclEntry.tls_names` / `AuthIds` in `acl.rs`; outbound `upstream_tls_cert`/`key` |
+| Review listener mTLS | `daemon.review_tls` + `review_tls_names`; reuses `[daemon.tls]` material in `review_serve.rs` |
 | Inline RRSIG refresh (sharded sweep) | `src/inline/resign.rs` |
 | Inline periodic publish | `src/inline/publish.rs`, `ZoneRuntime` in `src/inline/serve.rs` |
 | Inline memory cap / streaming AXFR | `[daemon].memory_limit`, `src/inline/store/` (redb range: pred / descendants / owner RRSIGs), `axfr_snap.rs`, `AxfrBatcher` in `dnsmsg.rs` |
@@ -110,7 +113,7 @@ Settled product decisions (do not reopen without the user asking):
   `DWG_SKIP_BIND_CONTAINER=1`. Fail hard elsewhere with
   `DWG_REQUIRE_BIND_CONTAINER=1`.
 - Interactive demo lab lives under `demo/` (compose: primary → signer →
-  secondary + validator + tools). See `demo/README.md`; not a CI gate.
+  distribution + validator + tools). See `demo/README.md`; not a CI gate.
 - Alg 18 interop needs BIND ≥ 9.21.28 (the `:9.21` image currently ships that);
   the `alg18_mldsa_zone_validates_with_bind921` test skips if the container is
   missing or older. Do not require the container for the default `cargo test` path.
@@ -164,7 +167,8 @@ templates; multiple catalogs may use different defaults
 ([`src/inline/config.rs`](src/inline/config.rs), example
 `examples/inline-multizone.toml`); single-zone CLI flags still work.
 TCP AXFR/IXFR, UPDATE (prereqs + CLASS ANY deletes), NOTIFY (TCP+UDP),
-optional upstream IXFR/AXFR, outbound NOTIFY/DDNS, TSIG. Background
+optional upstream IXFR/AXFR, outbound NOTIFY (UDP/TCP/TLS via
+`egress.notify_transport` / `notify_wait_ack` / `notify_tls`) / DDNS, TSIG. Background
 signature refresh walks the RRSIG index with an expiry window and per-tick
 examine/resign budgets (`signing.refresh` / `budget` / `resign_limit`).
 Observability lives in [`src/inline/observe/`](src/inline/observe/): stdout

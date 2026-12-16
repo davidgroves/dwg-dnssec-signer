@@ -23,7 +23,7 @@ pub struct PrimaryEndpoint {
     pub label: String,
     pub addrs: Vec<IpAddr>,
     pub tsig: Option<String>,
-    /// TLSA present under a labeled primary → encrypted transport (unsupported).
+    /// TLSA present under a labeled primary → XoT on port 853 (RFC 9103).
     pub has_tlsa: bool,
 }
 
@@ -343,13 +343,24 @@ fn parse_acl_property(
             apl_rrset_to_prefixes(&slices)?
         };
         let mut tsig_names = Vec::new();
+        let mut tls_names = Vec::new();
         for rr in &txts {
-            tsig_names.push(normalize_key_name(&decode_txt(&rr.rdata)?));
+            let txt = decode_txt(&rr.rdata)?;
+            let trimmed = txt.trim();
+            if let Some(rest) = trimmed
+                .strip_prefix("tls:")
+                .or_else(|| trimmed.strip_prefix("TLS:"))
+            {
+                tls_names.push(normalize_key_name(rest));
+            } else {
+                tsig_names.push(normalize_key_name(trimmed));
+            }
         }
         entries.push(AclEntry {
             label,
             prefixes,
             tsig_names,
+            tls_names,
         });
     }
     if !any {
@@ -619,8 +630,59 @@ internal.acls.config.catalog.example. 0 IN APL 1:10.0.0.0/8
         let members = parse_members(&zone).unwrap();
         let props = resolve_member_props(&bundle, &members[0]);
         let acl = props.allow_transfer.as_ref().unwrap();
-        assert!(acl.allows("10.1.2.3".parse().unwrap(), None));
-        assert!(!acl.allows("192.0.2.1".parse().unwrap(), None));
+        let auth = crate::inline::acl::AuthIds {
+            tsig_key: None,
+            tls_names: &[],
+        };
+        assert!(acl.allows("10.1.2.3".parse().unwrap(), &auth));
+        assert!(!acl.allows("192.0.2.1".parse().unwrap(), &auth));
+    }
+
+    #[test]
+    fn allow_transfer_tls_txt_prefix() {
+        let (_d, zone) = load(
+            "\
+catalog.example. 3600 IN SOA ns.invalid. hostmaster.catalog.example. 1 7200 3600 1209600 3600
+catalog.example. 3600 IN NS invalid.
+version.catalog.example. 0 IN TXT \"2\"
+a1.zones.catalog.example. 0 IN PTR example.com.
+allow-transfer.a1.zones.catalog.example. 0 IN APL 1:0.0.0.0/0
+allow-transfer.a1.zones.catalog.example. 0 IN TXT \"tls:ns2.example.net.\"
+allow-transfer.a1.zones.catalog.example. 0 IN TXT \"xfer.key.\"
+",
+        );
+        let bundle = parse_xfr_bundle(&zone).unwrap();
+        let members = parse_members(&zone).unwrap();
+        let props = resolve_member_props(&bundle, &members[0]);
+        let acl = props.allow_transfer.as_ref().unwrap();
+        let ent = &acl.entries[0];
+        assert!(ent
+            .tls_names
+            .iter()
+            .any(|n| n == "ns2.example.net."));
+        assert!(ent.tsig_names.iter().any(|n| n == "xfer.key."));
+        let names = vec!["ns2.example.net.".to_string()];
+        assert!(acl.allows(
+            "192.0.2.1".parse().unwrap(),
+            &crate::inline::acl::AuthIds {
+                tsig_key: None,
+                tls_names: &names,
+            }
+        ));
+        assert!(acl.allows(
+            "192.0.2.1".parse().unwrap(),
+            &crate::inline::acl::AuthIds {
+                tsig_key: Some("xfer.key."),
+                tls_names: &[],
+            }
+        ));
+        assert!(!acl.allows(
+            "192.0.2.1".parse().unwrap(),
+            &crate::inline::acl::AuthIds {
+                tsig_key: None,
+                tls_names: &[],
+            }
+        ));
     }
 
     #[test]

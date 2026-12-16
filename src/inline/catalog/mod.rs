@@ -246,15 +246,23 @@ pub fn member_to_resolved_zone_with_props(
         publish_mode: tpl.publish_mode,
         publish_interval_secs: tpl.publish_interval_secs,
         zonemd: tpl.zonemd,
+        zonemd_scheme: tpl.zonemd_scheme,
         zonemd_ttl: tpl.zonemd_ttl,
         listen_tsig_names: tpl.listen_tsig_names.clone(),
         tsig_required: tpl.tsig_required,
+        transfer_auth: tpl.transfer_auth,
+        transfer_tls_names: tpl.transfer_tls_names.clone(),
         upstreams,
         refresh_secs: tpl.refresh_secs,
         notify_peers,
+        notify_opts: tpl.notify_opts.clone(),
         ddns: tpl.ddns.clone(),
         ddns_tsig: tpl.ddns_tsig.clone(),
-        allow_transfer,
+        allow_transfer: if xfr_properties {
+            allow_transfer
+        } else {
+            tpl.allow_transfer.clone()
+        },
         allow_query,
         allow_update: tpl.allow_update.clone(),
         allow_notify: tpl.allow_notify.clone(),
@@ -270,6 +278,9 @@ pub fn member_to_resolved_zone_with_props(
             ..Default::default()
         },
         apex_txt: tpl.apex_txt.clone(),
+        provide_zoneversion: tpl.provide_zoneversion,
+        provide_backend_version: tpl.provide_backend_version,
+        backend_version_rr: tpl.backend_version_rr,
         rollover_strategy: tpl.rollover_strategy.clone(),
     })
 }
@@ -277,18 +288,23 @@ pub fn member_to_resolved_zone_with_props(
 fn primaries_to_upstreams(primaries: &[PrimaryEndpoint]) -> Vec<UpstreamEndpoint> {
     let mut out = Vec::new();
     for p in primaries {
-        if p.has_tlsa {
-            // Encrypted transport not implemented — skip (do not cleartext).
-            continue;
-        }
         if p.addrs.is_empty() {
             continue;
         }
+        // TLSA under a labeled primary → XoT on 853 (RFC 9103). DoQ is explicit config only.
+        let (port, tls) = if p.has_tlsa { (853, true) } else { (53, false) };
         for addr in &p.addrs {
-            let sock = SocketAddr::new(*addr, 53);
+            let sock = SocketAddr::new(*addr, port);
             out.push(UpstreamEndpoint {
                 addr: sock.to_string(),
                 tsig: p.tsig.clone(),
+                tls,
+                tls_server_name: None,
+                tls_ca: None,
+                // Catalog TLSA pin validation is a follow-up; require web PKI / CA config.
+                tls_insecure: false,
+                tls_client_cert: None,
+                tls_client_key: None,
             });
         }
     }

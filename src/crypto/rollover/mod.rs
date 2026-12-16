@@ -4,6 +4,7 @@
 //! those timings, tracks operator-visible phases, and gates parent-DS steps on
 //! explicit acknowledgements (hooks never auto-complete a KSK roll).
 
+mod cds;
 mod hooks;
 mod live;
 mod method;
@@ -14,6 +15,7 @@ mod status;
 mod strategy;
 mod timing;
 
+pub use cds::roll_cds_overlay;
 pub use hooks::{
     dispatch_hooks, ds_cds_for_keys, hook_payload, hook_signature_hex, verify_hook_signature,
     AckKind, HookConfig, HookDelivery, HookEndpoint, HookEvent, HookPayload, HOOK_SIGNATURE_HEADER,
@@ -29,8 +31,8 @@ pub use orchestrator::{
 pub use phase::{phase_path, RolloverPhase};
 pub use state::{
     archive_finished_roll, load_roll_history, load_roll_state, roll_history_path, roll_state_path,
-    save_roll_state, Blocker, KeyTimingSnap, RollState, UndoFrame, ROLL_HISTORY_FILE,
-    ROLL_HISTORY_MAX,
+    save_roll_state, trim_roll_history, Blocker, KeyTimingSnap, RollState, UndoFrame,
+    ROLL_HISTORY_FILE, ROLL_HISTORY_MAX,
 };
 #[allow(unused_imports)] // migration / SidecarLiveState
 pub(crate) use state::{
@@ -38,9 +40,9 @@ pub(crate) use state::{
     load_roll_state_sidecar, save_roll_state_sidecar,
 };
 pub use status::{
-    infer_key_effective_state, next_timing_boundary, project_status, EffectiveKeyState, KeyStatus,
-    DnskeyEvidenceIssue, DnskeyEvidenceReport, ParentEvidenceIssue, ParentEvidenceReport,
-    RollStatusView, TimelineStep, WaitingOnParent,
+    explain_ds_ttl_soak, infer_key_effective_state, next_timing_boundary, project_status,
+    DnskeyEvidenceIssue, DnskeyEvidenceReport, EffectiveKeyState, KeyStatus, ParentEvidenceIssue,
+    ParentEvidenceReport, RollStatusView, TimelineStep, WaitExplain, WaitTerm, WaitingOnParent,
     ZoneKeyStatus,
 };
 pub use strategy::{

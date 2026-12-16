@@ -17,6 +17,7 @@ use crate::cli::ZonemdHash;
 use crate::denial::nsec3::base32hex_encode;
 use crate::mem::{MemoryBudget, Reservation};
 use crate::name::{encode_sort_key, labels_of, to_wire_name, SortKey};
+use crate::output::merkle3::{exclude_apex_rr, hash_rrset_owned, Merkle3Acc, SCHEME_MERKLE3};
 use crate::output::ZonemdHasher;
 use crate::rr::types::{self, rr_type_to_str, RrType};
 use crate::rr::{OwnerBlock, TypeBitmap};
@@ -90,10 +91,19 @@ struct SigInfo {
     ok: u64,
 }
 
-struct ZonemdCheck {
-    hasher: ZonemdHasher,
-    expected: Vec<u8>,
-    label: String,
+enum ZonemdCheck {
+    Simple {
+        hasher: ZonemdHasher,
+        expected: Vec<u8>,
+        label: String,
+    },
+    Merkle3 {
+        acc: Merkle3Acc,
+        apex: String,
+        hash: ZonemdHash,
+        expected: Vec<u8>,
+        label: String,
+    },
 }
 
 struct Nsec3Ctx {
@@ -543,16 +553,27 @@ impl<'a> Checker<'a> {
                     ));
                 }
             }
-            let hash = match (scheme, alg) {
-                (1, 1) => ZonemdHash::Sha384,
-                (1, 2) => ZonemdHash::Sha512,
-                _ => continue, // unsupported scheme/algorithm: ignorable per RFC 8976
+            let hash = match alg {
+                1 => ZonemdHash::Sha384,
+                2 => ZonemdHash::Sha512,
+                _ => continue, // unsupported algorithm: ignorable per RFC 8976
             };
-            self.zonemd.push(ZonemdCheck {
-                hasher: ZonemdHasher::new(hash, &self.zone),
-                expected: digest.to_vec(),
-                label: format!("scheme {scheme} alg {alg}"),
-            });
+            let label = format!("scheme {scheme} alg {alg}");
+            match scheme {
+                1 => self.zonemd.push(ZonemdCheck::Simple {
+                    hasher: ZonemdHasher::new(hash, &self.zone),
+                    expected: digest.to_vec(),
+                    label,
+                }),
+                SCHEME_MERKLE3 => self.zonemd.push(ZonemdCheck::Merkle3 {
+                    acc: Merkle3Acc::new(hash),
+                    apex: self.zone.clone(),
+                    hash,
+                    expected: digest.to_vec(),
+                    label,
+                }),
+                _ => continue, // unsupported scheme: ignorable per RFC 8976
+            }
         }
         Ok(())
     }
@@ -629,8 +650,40 @@ impl<'a> Checker<'a> {
             self.report.error(e);
         }
         for z in &mut self.zonemd {
-            for r in &b.records {
-                z.hasher.feed_rr(&b.owner, r.ttl, r.rtype, &r.rdata)?;
+            match z {
+                ZonemdCheck::Simple { hasher, .. } => {
+                    for r in &b.records {
+                        hasher.feed_rr(&b.owner, r.ttl, r.rtype, &r.rdata)?;
+                    }
+                }
+                ZonemdCheck::Merkle3 { acc, apex, hash, .. } => {
+                    let mut group: Vec<(u16, u32, Vec<u8>)> = b
+                        .records
+                        .iter()
+                        .map(|r| (r.rtype, r.ttl, r.rdata.clone()))
+                        .collect();
+                    group.sort_by(|a, c| a.0.cmp(&c.0).then_with(|| a.2.cmp(&c.2)));
+                    let mut i = 0;
+                    while i < group.len() {
+                        let rtype = group[i].0;
+                        let mut j = i + 1;
+                        while j < group.len() && group[j].0 == rtype {
+                            j += 1;
+                        }
+                        let mut rrs: Vec<(u32, Vec<u8>)> = Vec::new();
+                        for item in &group[i..j] {
+                            if exclude_apex_rr(apex, &b.owner, rtype, &item.2) {
+                                continue;
+                            }
+                            rrs.push((item.1, item.2.clone()));
+                        }
+                        if !rrs.is_empty() {
+                            let d = hash_rrset_owned(*hash, &b.owner, rtype, &rrs)?;
+                            acc.insert(&d)?;
+                        }
+                        i = j;
+                    }
+                }
             }
         }
         if let Some(limit) = self.soa_limit {
@@ -1138,12 +1191,29 @@ impl<'a> Checker<'a> {
         }
         for z in std::mem::take(&mut self.zonemd) {
             self.stats.zonemd_checked += 1;
-            let (_, _, _, digest) = z.hasher.finish();
-            if digest != z.expected {
+            let (label, expected, digest) = match z {
+                ZonemdCheck::Simple {
+                    hasher,
+                    expected,
+                    label,
+                } => {
+                    let (_, _, _, digest) = hasher.finish();
+                    (label, expected, digest)
+                }
+                ZonemdCheck::Merkle3 {
+                    mut acc,
+                    expected,
+                    label,
+                    ..
+                } => {
+                    let digest = acc.root()?;
+                    (label, expected, digest)
+                }
+            };
+            if digest != expected {
                 self.report.error(format!(
-                    "ZONEMD ({}) digest mismatch: zone has {}, computed {}",
-                    z.label,
-                    hex::encode(&z.expected),
+                    "ZONEMD ({label}) digest mismatch: zone has {}, computed {}",
+                    hex::encode(&expected),
                     hex::encode(&digest)
                 ));
             }

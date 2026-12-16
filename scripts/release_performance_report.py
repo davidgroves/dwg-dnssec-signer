@@ -488,7 +488,7 @@ def build_checks(ev: Evidence) -> list[Check]:
                     f"BREAK [{br.get('reason')}]: {br.get('detail')} — {detail}"
                     + (" [waived allow_break]" if waived else ""),
                     f"max_inflight={r.get('max_inflight_seen')} "
-                    f"lag_peak={r.get('secondary_lag_peak')}",
+                    f"lag_peak={r.get('distribution_lag_peak')}",
                 )
             )
         else:
@@ -499,7 +499,7 @@ def build_checks(ev: Evidence) -> list[Check]:
                     "Complete rapid+grow+mixed without break",
                     detail,
                     f"max_inflight={r.get('max_inflight_seen')} "
-                    f"lag_peak={r.get('secondary_lag_peak')}",
+                    f"lag_peak={r.get('distribution_lag_peak')}",
                 )
             )
     else:
@@ -507,7 +507,7 @@ def build_checks(ev: Evidence) -> list[Check]:
             Check(
                 "IXFR E2E pipeline stress",
                 "skip",
-                "Primary→signer→secondary E2E under overlap + growing batches",
+                "Primary→signer→distribution E2E under overlap + growing batches",
                 "No tmp/ixfr-e2e-stress/*/report.json — run ixfr_e2e_stress.py",
             )
         )
@@ -1067,7 +1067,7 @@ def build_html(ev: Evidence, run_dir: Path) -> str:
       <h3>IXFR E2E pipeline stress</h3>
       <ul>
         <li>Large synthetic zone (default 25M owners; push 50M–100M)</li>
-        <li>Clock: primary NOTIFY → signer IXFR/sign → secondary IXFR done</li>
+        <li>Clock: primary NOTIFY → signer IXFR/sign → distribution IXFR done</li>
         <li>Rapid overlap + growing batches + mixed; record break point</li>
       </ul>
     </div>

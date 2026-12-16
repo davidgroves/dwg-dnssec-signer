@@ -344,7 +344,9 @@
                     <td><button type="button" class="linkish" @click="openRoll(z.apex)" x-text="z.apex"></button></td>
                     <td><span class="gate-mark roll" x-text="z.roll_phase"></span></td>
                     <td class="muted" x-text="z.roll_method || '—'"></td>
-                    <td class="muted" x-text="(z.roll_strategy || '—') + (z.strategy_overridden ? ' (override)' : '')"></td>
+                    <td class="muted"
+                      :title="z.roll_strategy ? strategyLabelTitle(z.roll_strategy, z.strategy_overridden) : ''"
+                      x-text="(z.roll_strategy || '—') + (z.strategy_overridden ? ' (override)' : '')"></td>
                     <td><button type="button" class="primary" @click="openRoll(z.apex)">Open timeline</button></td>
                   </tr>
                 </template>
@@ -375,7 +377,118 @@
                 </div>
                 <div>
                   <span class="muted">Strategy</span>
-                  <strong x-text="(strategyView?.effective?.preset || 'custom') + (strategyView?.overridden ? ' (override)' : '')"></strong>
+                  <strong
+                    :title="strategyLabelTitle(strategyPresetName(strategyView?.effective), strategyView?.overridden)"
+                    x-text="strategyPresetName(strategyView?.effective) + (strategyView?.overridden ? ' (override)' : '')"></strong>
+                </div>
+              </div>
+
+              <div class="strategy-panel" x-show="strategyView" x-cloak>
+                <div class="strategy-panel-head">
+                  <h2>Strategy</h2>
+                  <p class="muted" x-text="strategyPresetBlurb(strategyPresetName(strategyView.effective))"></p>
+                </div>
+                <div class="strategy-facts">
+                  <div>
+                    <span class="muted">Preset</span>
+                    <strong x-text="strategyPresetName(strategyView.effective) + (strategyView.overridden ? ' (override)' : '')"></strong>
+                  </div>
+                  <div>
+                    <span class="muted">Auto-advance</span>
+                    <strong x-text="strategyView.effective?.auto_advance ? 'on' : 'off'"></strong>
+                  </div>
+                  <div>
+                    <span class="muted">ZSK interval</span>
+                    <strong x-text="fmtInterval(strategyView.effective?.zsk_interval_secs)"></strong>
+                  </div>
+                  <div>
+                    <span class="muted">KSK interval</span>
+                    <strong x-text="fmtInterval(strategyView.effective?.ksk_interval_secs)"></strong>
+                  </div>
+                  <div x-show="strategyView.effective?.method_zsk">
+                    <span class="muted">Default ZSK method</span>
+                    <strong x-text="strategyView.effective.method_zsk"></strong>
+                  </div>
+                  <div x-show="strategyView.effective?.method_ksk">
+                    <span class="muted">Default KSK method</span>
+                    <strong x-text="strategyView.effective.method_ksk"></strong>
+                  </div>
+                  <div>
+                    <span class="muted">History kept</span>
+                    <strong x-text="(strategyView.effective?.history_max ?? 10) + ' finished rolls'"></strong>
+                  </div>
+                </div>
+                <p class="muted strategy-override-meta" x-show="strategyView.overridden" x-cloak>
+                  Operator override
+                  <span x-show="strategyView.override_meta?.reason" x-text="'· ' + strategyView.override_meta.reason"></span>
+                  <span x-show="strategyView.override_meta?.set_by" x-text="'· by ' + strategyView.override_meta.set_by"></span>
+                  <span x-show="strategyView.override_meta?.set_at" x-text="'· ' + fmtTs(strategyView.override_meta.set_at)"></span>
+                  — overrides TOML <code>[zones.rollover]</code> and survives soft reload.
+                </p>
+                <table class="strategy-gates" aria-label="Strategy gates">
+                  <thead>
+                    <tr><th>Gate</th><th>Policy</th></tr>
+                  </thead>
+                  <tbody>
+                    <template x-for="g in strategyGateEntries(strategyView.effective)" :key="g.id">
+                      <tr :class="{
+                        current: strategyCurrentGateName() === g.id,
+                        inactive: g.inactive,
+                      }">
+                        <td>
+                          <span x-text="g.label"></span>
+                          <button type="button" class="strategy-gate-info" x-show="g.tip" x-cloak
+                            :title="g.tip" :aria-label="'About ' + g.label + ' gate: ' + g.tip">i</button>
+                          <span class="muted" x-show="strategyCurrentGateName() === g.id"> · current</span>
+                          <span class="muted strategy-gate-idle" x-show="g.inactive" x-cloak> · emergency_revoke only</span>
+                        </td>
+                        <td>
+                          <span class="gate-mark" :class="g.policy === 'auto' ? 'auto' : 'manual'" x-text="g.policy"></span>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+                <div class="strategy-edit" x-show="canOps" x-cloak>
+                  <p class="muted">Set a durable operator override (preset / auto-advance / intervals). Full gates and timing stay in TOML.</p>
+                  <form @submit.prevent="strategySave()">
+                    <label class="field">
+                      <span>Preset</span>
+                      <select x-model="strategyPreset">
+                        <option value="">Keep configured / leave unset</option>
+                        <template x-for="p in strategyPresets" :key="p">
+                          <option :value="p" :title="strategyPresetBlurb(p)" x-text="p"></option>
+                        </template>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Auto-advance</span>
+                      <select x-model="strategyAuto">
+                        <option value="">Leave unchanged</option>
+                        <option value="true">on</option>
+                        <option value="false">off</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>ZSK interval (secs)</span>
+                      <input type="number" min="0" step="1" x-model.number="strategyZsk" placeholder="blank = unchanged" />
+                    </label>
+                    <label class="field">
+                      <span>KSK interval (secs)</span>
+                      <input type="number" min="0" step="1" x-model.number="strategyKsk" placeholder="blank = unchanged" />
+                    </label>
+                    <label class="field strategy-reason">
+                      <span>Reason (required)</span>
+                      <input type="text" x-model="strategyReason" placeholder="Why change the strategy?" autocomplete="off" required />
+                    </label>
+                    <button type="submit" class="primary"
+                      :disabled="!!busyKey || !strategyReason.trim()" :class="btnClass('roll:strategy')"
+                      x-text="isBusy('roll:strategy') ? 'Working…' : 'Save override'"></button>
+                    <button type="button" x-show="strategyView.overridden"
+                      :disabled="!!busyKey" :class="btnClass('roll:strategy-clear')"
+                      @click="strategyClear()"
+                      x-text="isBusy('roll:strategy-clear') ? 'Working…' : 'Clear override'"></button>
+                  </form>
                 </div>
               </div>
 
@@ -394,7 +507,24 @@
                       </template>
                     </select>
                   </label>
-                  <button type="submit" :disabled="!!busyKey || !rollMethod" :class="btnClass('roll:start')"
+                  <label class="field" x-show="rollMethod === 'algorithm' || rollMethod === 'emergency_revoke' || rollAlgorithm" x-cloak>
+                    <span>Algorithm</span>
+                    <input x-model="rollAlgorithm" placeholder="13, ecdsap256sha256, …" size="22"
+                      :required="rollMethod === 'algorithm'" />
+                  </label>
+                  <label class="field" x-show="rollMethod === 'algorithm'" x-cloak>
+                    <span>RSA bits (alg 8)</span>
+                    <input x-model="rollBits" placeholder="2048 (default)" size="14" inputmode="numeric" />
+                  </label>
+                  <label class="field" x-show="rollMethod">
+                    <span>Successor key base (optional)</span>
+                    <input x-model="rollSuccessor" placeholder="/path/to/Kzone.+013+… (no suffix)" size="36" />
+                  </label>
+                  <label x-show="rollMethod === 'algorithm'" x-cloak>
+                    <input type="checkbox" x-model="rollAlgorithmCsk" />
+                    Force CSK (ignore split KSK+ZSK)
+                  </label>
+                  <button type="submit" :disabled="!!busyKey || !rollMethod || (rollMethod === 'algorithm' && !String(rollAlgorithm || '').trim())" :class="btnClass('roll:start')"
                     x-text="isBusy('roll:start') ? 'Working…' : (rollStatus.roll ? 'Start next rollover' : 'Start rollover')"></button>
                 </form>
               </div>
@@ -437,59 +567,88 @@
                         <span class="muted" x-show="rollStatus.roll?.resign_percent != null && rollStatus.roll.resign_percent < 100"
                           x-text="' · Resign ' + rollStatus.roll.resign_percent + '%'"></span>
                       </p>
+
+                      <!-- Why this wait is as long as it is (RFC 7583 timing breakdown) -->
+                      <div class="tl-wait-why" x-show="step.status === 'current' && rollWaitExplain()" x-cloak>
+                        <div class="tl-ds-label">Why this wait</div>
+                        <p class="tl-wait-title" x-text="rollWaitExplain().title"></p>
+                        <p class="tl-wait-why-body" x-text="rollWaitExplain().why"></p>
+                        <p class="tl-wait-formula" x-show="rollWaitExplain().formula"
+                          x-text="rollWaitExplain().formula"></p>
+                        <ul class="tl-wait-terms" x-show="(rollWaitExplain().terms || []).length">
+                          <template x-for="t in (rollWaitExplain().terms || [])" :key="t.name">
+                            <li>
+                              <code x-text="t.name"></code>
+                              <strong x-text="fmtDuration(t.seconds)"></strong>
+                              <span class="muted" x-text="' — ' + t.note"></span>
+                            </li>
+                          </template>
+                        </ul>
+                        <p class="muted tl-wait-remaining"
+                          x-show="rollWaitExplain().remaining_secs != null && rollWaitExplain().remaining_secs > 0"
+                          x-text="'Remaining ' + fmtDuration(rollWaitExplain().remaining_secs)
+                            + (rollWaitExplain().eligible_at ? (' · clears ' + fmtTs(rollWaitExplain().eligible_at)) : '')"></p>
+                      </div>
                       <p class="tl-times muted" x-show="step.status === 'upcoming'">
                         <span x-show="step.estimated_at" x-text="'Estimated ~' + fmtTs(step.estimated_at)"></span>
                         <span x-show="step.estimated"> (estimate)</span>
                       </p>
 
-                      <!-- Current-step controls: Approve / Advance / JFDI -->
-                      <div class="tl-controls" x-show="canOps && step.status === 'current' && rollStatus.roll && !rollPhaseTerminal()" x-cloak>
-                        <p class="jfdi-warn" x-show="rollNeedsApproval() && rollEvidence() && rollEvidence().ok === false && !rollEvidencePendingTtl()"
-                          x-text="rollAdvanceBlockedReason()"></p>
-                        <p class="muted" x-show="rollNeedsApproval() && rollEvidencePendingTtl()" x-cloak>
-                          Parent DS matches. Waiting DS TTL soak
-                          (<span x-text="fmtDuration(rollEvidenceTtlLeft())"></span> remaining;
-                          TTL <span x-text="(rollEvidence().ttl_ds || 0) + 's'"></span>)
-                          before ack is allowed.
-                        </p>
-                        <ul class="muted" x-show="rollNeedsApproval() && rollEvidence()?.details?.length && !rollEvidencePendingTtl()"
-                          style="margin:.35rem 0 .6rem 1.1rem; padding:0;">
+                      <!-- Live parent-DS / DNSKEY probes (visible on current step; not ops-only) -->
+                      <div class="tl-evidence" x-show="step.status === 'current' && rollWaitingOnParent()" x-cloak
+                        :class="rollEvidencePanelClass()">
+                        <div class="tl-ds-label" x-text="rollParentEvidenceLabel()"></div>
+                        <p class="tl-evidence-status" x-text="rollEvidenceStatusText()"></p>
+                        <ul class="tl-evidence-details" x-show="rollEvidence()?.details?.length">
                           <template x-for="line in (rollEvidence()?.details || [])" :key="line">
                             <li x-text="line"></li>
                           </template>
                         </ul>
-                        <button type="button" x-show="rollNeedsApproval() && rollEvidence()"
+                        <p class="muted tl-evidence-meta" x-show="rollEvidence()?.checked_at"
+                          x-text="'Last probed ' + fmtTs(rollEvidence().checked_at)"></p>
+                        <button type="button" x-show="canOps && rollEvidence()"
                           :disabled="!!busyKey" :class="btnClass('roll:refresh-ds')"
                           @click="rollRefreshDs()"
                           x-text="isBusy('roll:refresh-ds') ? 'Checking…' : 'Refresh DS check'"></button>
+                      </div>
+
+                      <div class="tl-evidence" x-show="step.status === 'current' && rollShowDnskeyEvidence()" x-cloak
+                        :class="rollDnskeyEvidencePanelClass()">
+                        <div class="tl-ds-label">DNSKEY publish check</div>
+                        <p class="tl-evidence-status" x-text="rollDnskeyEvidenceStatusText()"></p>
+                        <ul class="tl-evidence-details" x-show="rollDnskeyEvidence()?.details?.length">
+                          <template x-for="line in (rollDnskeyEvidence()?.details || [])" :key="line">
+                            <li x-text="line"></li>
+                          </template>
+                        </ul>
+                        <p class="muted tl-evidence-meta" x-show="rollDnskeyEvidence()?.checked_at"
+                          x-text="'Last probed ' + fmtTs(rollDnskeyEvidence().checked_at)"></p>
+                        <button type="button" x-show="canOps && rollDnskeyEvidence()"
+                          :disabled="!!busyKey" :class="btnClass('roll:refresh-dnskey')"
+                          @click="rollRefreshDnskey()"
+                          x-text="isBusy('roll:refresh-dnskey') ? 'Checking…' : 'Refresh DNSKEY check'"></button>
+                      </div>
+
+                      <!-- Current-step controls: Approve / Advance / JFDI -->
+                      <div class="tl-controls" x-show="canOps && step.status === 'current' && rollStatus.roll && !rollPhaseTerminal()" x-cloak>
                         <button type="button" class="primary" x-show="rollNeedsApproval()"
                           :disabled="!!busyKey || rollApproveBlockedByEvidence()" :class="btnClass('roll:approve')"
                           @click="rollApprove()"
                           x-text="isBusy('roll:approve') ? 'Working…' : rollApprovalLabel()"></button>
 
-                        <p class="jfdi-warn" x-show="!rollNeedsApproval() && rollDnskeyEvidence() && rollDnskeyEvidence().content_ok === false"
-                          x-text="rollAdvanceBlockedReason()"></p>
-                        <ul class="muted" x-show="!rollNeedsApproval() && rollDnskeyEvidence()?.details?.length && rollDnskeyEvidence().content_ok === false"
-                          style="margin:.35rem 0 .6rem 1.1rem; padding:0;">
-                          <template x-for="line in (rollDnskeyEvidence()?.details || [])" :key="line">
-                            <li x-text="line"></li>
-                          </template>
-                        </ul>
-                        <button type="button" x-show="rollDnskeyEvidence()"
-                          :disabled="!!busyKey" :class="btnClass('roll:refresh-dnskey')"
-                          @click="rollRefreshDnskey()"
-                          x-text="isBusy('roll:refresh-dnskey') ? 'Checking…' : 'Refresh DNSKEY check'"></button>
-
                         <button type="button" class="advance-go" x-show="rollShowAdvanceButton()"
                           :disabled="!!busyKey" :class="btnClass('roll:advance')"
                           @click="rollAdvance()"
-                          x-text="isBusy('roll:advance') ? 'Working…' : 'Click to Advance'"></button>
+                          x-text="isBusy('roll:advance') ? 'Working…' : (strategyCurrentGateName() ? ('Click to Advance (' + strategyCurrentGateName() + ')') : 'Click to Advance')"></button>
 
                         <p class="muted tl-auto-hint" x-show="rollShowAutoAdvanceHint()" x-cloak>
-                          Strategy will auto-advance this step — no click needed.
+                          Strategy will auto-advance this step
+                          <span x-show="strategyCurrentGateName()" x-text="' (' + strategyCurrentGateName() + ')'"></span>
+                          — no click needed.
                         </p>
                         <p class="muted tl-auto-hint" x-show="!rollNeedsApproval() && !rollCanAdvance() && !rollNeedsManualAdvance()" x-cloak>
-                          Waiting for auto-advance gates:
+                          Waiting for auto-advance
+                          <span x-show="strategyCurrentGateName()" x-text="' (' + strategyCurrentGateName() + ')'"></span>:
                           <span x-text="rollAdvanceBlockedReason()"></span>
                         </p>
 
@@ -540,7 +699,8 @@
 
               <div class="roll-history" x-show="(rollStatus.history || []).length" x-cloak>
                 <h2>Previous rolls</h2>
-                <p class="muted">Archived when a newer roll starts. Newest first.</p>
+                <p class="muted"
+                  x-text="'Archived when a newer roll starts · newest first · keeping ' + (rollStatus.history || []).length + ' of ' + (strategyView?.effective?.history_max ?? 10)"></p>
                 <template x-for="(past, pi) in (rollStatus.history || [])" :key="past.id || pi">
                   <details class="roll-history-item">
                     <summary>

@@ -62,11 +62,11 @@ echo "$metrics" | grep -E 'zonemd_last_milliseconds|zonemd_seconds_count|zonemd_
   exit 1
 }
 
-header "Secondary catches up (NOTIFY after publish)"
-wait_soa secondary demo "$serial_after" 0
-if ! dig_at_notsig secondary demo AXFR +noall +answer 2>/dev/null \
+header "Distribution catches up (NOTIFY after publish)"
+wait_soa distribution demo "$serial_after" 0
+if ! dig_at_notsig distribution demo AXFR +noall +answer 2>/dev/null \
   | grep -E '[[:space:]]IN[[:space:]]ZONEMD[[:space:]]' | head -2; then
-  echo "FAIL: secondary AXFR missing ZONEMD" >&2
+  echo "FAIL: distribution AXFR missing ZONEMD" >&2
   exit 1
 fi
 

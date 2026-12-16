@@ -1,12 +1,15 @@
 //! End-to-end sign pipeline.
 
-use crate::cli::{DenialMode, DnskeyPolicy, OutputOrder, SignArgs, ZonemdHash};
+use crate::cli::{DenialMode, DnskeyPolicy, OutputOrder, SignArgs, ZonemdHash, ZonemdScheme};
 use crate::crypto::keyfile::{load_key_pair, load_keys_from_dir, DnssecKey};
 use crate::denial::nsec::NsecRecord;
 use crate::denial::nsec3::{Nsec3ChainBuilder, Nsec3Params};
 use crate::mem::{format_bytes, parse_memory_limit, MemoryBudget};
 use crate::name::encode_sort_key;
-use crate::output::{OutputWriter, ZonemdHasher};
+use crate::output::merkle3::{
+    hash_owner_batch_parallel, Merkle3ColdBuilder, OwnerGroupOwned,
+};
+use crate::output::{write_presentation_rr, OutputWriter, ZonemdHasher};
 use crate::progress::{Progress, ProgressMode};
 use crate::rr::types::{self, RrType};
 use crate::rr::{OwnerBlock, TypeBitmap};
@@ -43,9 +46,14 @@ pub struct SignConfig {
     pub dnskey_policy: DnskeyPolicy,
     pub cds: bool,
     pub cdnskey: bool,
+    /// Key directory used for roll-aware CDS when `--cds` is set (optional).
+    pub key_dir: Option<PathBuf>,
     pub zonemd: Option<ZonemdHash>,
+    pub zonemd_scheme: crate::cli::ZonemdScheme,
     /// Signer-owned apex TXT annotation rules (optional).
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
+    /// Inject `_backend-version` TXT from input SOA serial.
+    pub backend_version: bool,
     pub order: OutputOrder,
     pub presorted: bool,
     pub direct_io: bool,
@@ -306,7 +314,9 @@ impl SignConfig {
             dnskey_policy: args.dnskey,
             cds: args.cds,
             cdnskey: args.cdnskey,
+            key_dir: args.key_dir.clone(),
             zonemd: args.zonemd,
+            zonemd_scheme: args.zonemd_scheme,
             apex_txt: {
                 let mut rules = Vec::with_capacity(args.apex_txt.len());
                 for (i, spec) in args.apex_txt.iter().enumerate() {
@@ -317,6 +327,7 @@ impl SignConfig {
                 }
                 rules
             },
+            backend_version: args.backend_version,
             order,
             presorted: args.presorted,
             direct_io: args.direct_io,
@@ -532,6 +543,9 @@ pub struct SignPipeline {
     plan: SigningPlan,
     /// Set when the apex block is first seen (always the first owner).
     apex_ttls: std::sync::OnceLock<ApexTtls>,
+    /// Queued after apex inject when `--backend-version` is set; drained in
+    /// canonical owner order.
+    pending_backend_version: std::sync::Mutex<Option<OwnerBlock>>,
 }
 
 impl SignPipeline {
@@ -548,7 +562,20 @@ impl SignPipeline {
             cfg,
             plan,
             apex_ttls: std::sync::OnceLock::new(),
+            pending_backend_version: std::sync::Mutex::new(None),
         })
+    }
+
+    fn take_pending_backend_version_before(&self, next: &crate::name::SortKey) -> Option<OwnerBlock> {
+        let mut g = self.pending_backend_version.lock().unwrap();
+        match g.as_ref() {
+            Some(b) if b.key <= *next => g.take(),
+            _ => None,
+        }
+    }
+
+    fn take_remaining_backend_version(&self) -> Option<OwnerBlock> {
+        self.pending_backend_version.lock().unwrap().take()
     }
 
     /// Resolve generated-record TTLs from the apex SOA, then add the apex DNSSEC records.
@@ -583,6 +610,7 @@ impl SignPipeline {
             self.cfg.dnskey_policy,
             self.cfg.cds,
             self.cfg.cdnskey,
+            self.cfg.key_dir.as_deref(),
             (ttls.dnskey, ttls.cds),
             nsec3param.map(|rd| (rd, ttls.nsec3param)),
         )?;
@@ -616,6 +644,17 @@ impl SignPipeline {
                 }
             }
             block.sort_records();
+        }
+        if self.cfg.backend_version {
+            let serial = soa_serial_from_block(&block).context("apex SOA for backend-version")?;
+            let soa_ttl = block
+                .records
+                .iter()
+                .find(|r| r.rtype == types::T_SOA)
+                .map(|r| r.ttl)
+                .unwrap_or(3600);
+            let bv = crate::backend_version::make_owner_block(&self.cfg.zone, serial, soa_ttl)?;
+            *self.pending_backend_version.lock().unwrap() = Some(bv);
         }
         self.plan.check_apex(&block)?;
         Ok(block)
@@ -830,30 +869,33 @@ impl SignPipeline {
         // spillable tuples for the subsequent NSEC3 pass.
         progress.phase(scan_phase);
         let body_path = self.cfg.tmp_dir.join("signed-body.txt");
-        // ZONEMD: wire RRs are spilled (grouped by owner) during emit and
-        // hashed in canonical order in the final merge (see below).
+        // ZONEMD: emit wire-only (no presentation scratch). Digest from the
+        // wire spill, then one wire→presentation pass into the final file.
         let zonemd_hash = self.cfg.zonemd;
+        let wire_only = zonemd_hash.is_some();
         let body_spill_path = self.cfg.tmp_dir.join("zonemd-body.spill");
         let available = self.cfg.budget.remaining();
         let _io = self
             .cfg
             .budget
             .reserve((available / 8).clamp(4 << 20, 32 << 20))?;
-        let body_spill = if zonemd_hash.is_some() {
-            Some(SpillWriter::create(&body_spill_path, self.cfg.direct_io)?)
-        } else {
-            None
-        };
         let window_bytes = (available / 6).min(512 << 20);
         let batch_bytes = window_bytes / 4;
         // One open batch, two queued batches, and the batch being written.
         let _jobs = self.cfg.budget.reserve(window_bytes + 4 * batch_bytes)?;
-        let mut body = EmitWriter::spawn(
-            OutputWriter::scratch(&body_path, self.cfg.direct_io)?,
-            body_spill,
-        )?;
+        let mut body = if wire_only {
+            EmitWriter::spawn_spill(SpillWriter::create(
+                &body_spill_path,
+                self.cfg.direct_io,
+            )?)?
+        } else {
+            EmitWriter::spawn(
+                OutputWriter::scratch(&body_path, self.cfg.direct_io)?,
+                None,
+            )?
+        };
         let segment_bytes = (available / 5).min(768 << 20);
-        let mut window = SignWindow::new(self.cfg.threads, window_bytes);
+        let mut window = SignWindow::with_render(self.cfg.threads, window_bytes, !wire_only);
 
         let scan_cfg = ZoneScanConfig {
             apex: self.cfg.zone.clone(),
@@ -912,6 +954,11 @@ impl SignPipeline {
         } else {
             for block in merged {
                 let block = block?;
+                if self.cfg.backend_version
+                    && crate::backend_version::is_backend_version_owner(&block.owner, &self.cfg.zone)
+                {
+                    continue;
+                }
                 stats.records_merged += block.records.len() as u64;
                 owners_seen += 1;
 
@@ -923,6 +970,24 @@ impl SignPipeline {
                     apex_injected = true;
                 } else if !apex_injected {
                     bail!("zone has no records at the apex {}", self.cfg.zone);
+                }
+
+                while let Some(bv) = self.take_pending_backend_version_before(&block.key) {
+                    owners_seen += 1;
+                    ensure!(
+                        block_est_bytes(&bv, &self.cfg.keys) <= segment_bytes / 2,
+                        "owner {} exceeds scan budget",
+                        bv.owner
+                    );
+                    self.enqueue_events(
+                        scan.push(bv)?,
+                        &mut nsec3,
+                        &mut batch,
+                        &mut batch_units,
+                        &mut window,
+                        &mut body,
+                        &mut stats,
+                    )?;
                 }
 
                 ensure!(
@@ -949,6 +1014,23 @@ impl SignPipeline {
                         &format!("{} rrsets signed", window.signed_count()),
                     );
                 }
+            }
+            if let Some(bv) = self.take_remaining_backend_version() {
+                owners_seen += 1;
+                ensure!(
+                    block_est_bytes(&bv, &self.cfg.keys) <= segment_bytes / 2,
+                    "owner {} exceeds scan budget",
+                    bv.owner
+                );
+                self.enqueue_events(
+                    scan.push(bv)?,
+                    &mut nsec3,
+                    &mut batch,
+                    &mut batch_units,
+                    &mut window,
+                    &mut body,
+                    &mut stats,
+                )?;
             }
             self.enqueue_events(
                 scan.finish()?,
@@ -1023,17 +1105,20 @@ impl SignPipeline {
         };
 
         if canonical {
-            // NSEC3 goes to its own file + wire spill so the canonical merge
-            // can interleave it with the body by owner.
+            // NSEC3: presentation scratch (no ZONEMD) or wire spill (ZONEMD).
             if let Some(records) = nsec3_records {
                 progress.phase(nsec3_sign_phase);
-                let nsec3_spill = zonemd_hash
-                    .map(|_| SpillWriter::create(&nsec3_spill_path, self.cfg.direct_io))
-                    .transpose()?;
-                let mut nsec3_writer = EmitWriter::spawn(
-                    OutputWriter::scratch(&nsec3_path, self.cfg.direct_io)?,
-                    nsec3_spill,
-                )?;
+                let mut nsec3_writer = if wire_only {
+                    EmitWriter::spawn_spill(SpillWriter::create(
+                        &nsec3_spill_path,
+                        self.cfg.direct_io,
+                    )?)?
+                } else {
+                    EmitWriter::spawn(
+                        OutputWriter::scratch(&nsec3_path, self.cfg.direct_io)?,
+                        None,
+                    )?
+                };
                 self.sign_nsec3_chain(
                     records,
                     &mut nsec3_writer,
@@ -1056,34 +1141,64 @@ impl SignPipeline {
                 phase_cpu = crate::mem::cpu_time_seconds();
             }
 
-            // Hash spilled wire RRs in canonical owner order, then sign the
-            // ZONEMD RRset.
+            // Hash spilled wire RRs, then sign the ZONEMD RRset.
             let mut extra_lines = Vec::new();
             if let Some(hash) = zonemd_hash {
                 progress.phase("zonemd");
-                let mut hasher = ZonemdHasher::new(hash, &self.cfg.zone);
-                hasher.set_serial(soa_serial);
-                progress.activity(
-                    "zonemd",
-                    "hashing zone in canonical order (single-threaded)...",
-                );
-                merge_spills_hash(
-                    &body_spill_path,
-                    if has_nsec3_file {
-                        Some(&nsec3_spill_path)
-                    } else {
-                        None
-                    },
-                    &self.cfg.zone,
-                    &mut hasher,
-                    self.cfg.direct_io,
-                )?;
-                progress.clear_activity("zonemd");
-                let (serial, _scheme, _alg, digest) = hasher.finish();
-                let zonemd_rdata = ZonemdHasher::rdata(serial, hash, &digest);
+                let scheme = self.cfg.zonemd_scheme;
+                let nsec3_spill = if has_nsec3_file {
+                    Some(nsec3_spill_path.as_path())
+                } else {
+                    None
+                };
+                let digest = match scheme {
+                    ZonemdScheme::Simple => {
+                        progress.activity(
+                            "zonemd",
+                            "hashing zone in canonical order (SIMPLE, single-threaded)...",
+                        );
+                        let mut hasher = ZonemdHasher::new(hash, &self.cfg.zone);
+                        hasher.set_serial(soa_serial);
+                        merge_spills_hash(
+                            &body_spill_path,
+                            nsec3_spill,
+                            &self.cfg.zone,
+                            &mut hasher,
+                            self.cfg.direct_io,
+                        )?;
+                        progress.clear_activity("zonemd");
+                        let (_serial, _scheme, _alg, digest) = hasher.finish();
+                        digest
+                    }
+                    ZonemdScheme::Merkle3 => {
+                        progress.activity(
+                            "zonemd",
+                            "hashing RRsets into MERKLE3 tree (parallel, out-of-core)...",
+                        );
+                        let m3_dir = self.cfg.tmp_dir.join("zonemd-merkle3");
+                        let digest = merge_spills_merkle3(
+                            &body_spill_path,
+                            nsec3_spill,
+                            &self.cfg.zone,
+                            hash,
+                            &m3_dir,
+                            self.cfg.direct_io,
+                        )?;
+                        progress.clear_activity("zonemd");
+                        digest
+                    }
+                };
+                let serial = soa_serial;
+                let zonemd_rdata = ZonemdHasher::rdata_scheme(serial, scheme, hash, &digest);
                 let zonemd_ttl = self.apex_ttls().zonemd;
-                let zonemd_line =
-                    ZonemdHasher::presentation(&self.cfg.zone, zonemd_ttl, serial, hash, &digest);
+                let zonemd_line = ZonemdHasher::presentation_scheme(
+                    &self.cfg.zone,
+                    zonemd_ttl,
+                    serial,
+                    scheme,
+                    hash,
+                    &digest,
+                );
                 extra_lines.push(zonemd_line);
                 for k in self.plan.keys(&self.cfg.keys, types::T_ZONEMD) {
                     let sig = sign_rrset(
@@ -1098,18 +1213,25 @@ impl SignPipeline {
                     extra_lines.push(rrsig_to_presentation(&self.cfg.zone, zonemd_ttl, &sig)?);
                     stats.rrsets_signed += 1;
                 }
-                progress.done_phase("ZONEMD computed and signed");
+                progress.done_phase(match scheme {
+                    ZonemdScheme::Simple => "ZONEMD SIMPLE computed and signed",
+                    ZonemdScheme::Merkle3 => "ZONEMD MERKLE3 computed and signed",
+                });
                 push_phase(&mut stats, "zonemd", phase_start, phase_cpu);
                 phase_start = std::time::Instant::now();
                 phase_cpu = crate::mem::cpu_time_seconds();
             }
 
-            // Merge body + NSEC3 presentation by owner, inserting ZONEMD
-            // (and its RRSIGs) at the apex.
+            // Final output: wire→presentation (ZONEMD) or presentation merge.
             progress.phase("merge+write");
-            expected_bytes += extra_lines.iter().map(|s| line_bytes(s)).sum::<u64>();
             let mut final_out = OutputWriter::create(&self.cfg.output)?;
-            let merge_msg = if !has_nsec3_file {
+            let merge_msg = if wire_only && !has_nsec3_file {
+                "rendering signed zone from wire spill..."
+            } else if wire_only && opt_out {
+                "merging wire body + NSEC3 opt-out into final output..."
+            } else if wire_only {
+                "merging wire body + NSEC3 into final output..."
+            } else if !has_nsec3_file {
                 "writing signed NSEC zone..."
             } else if opt_out {
                 "merging body + NSEC3 opt-out into final output..."
@@ -1117,18 +1239,36 @@ impl SignPipeline {
                 "merging body + NSEC3 into final output..."
             };
             progress.activity("merge", merge_msg);
-            merge_presentation(
-                &body_path,
-                if has_nsec3_file {
-                    Some(&nsec3_path)
-                } else {
-                    None
-                },
-                &self.cfg.zone,
-                &extra_lines,
-                &mut final_out,
-                self.cfg.direct_io,
-            )?;
+            if wire_only {
+                let written = merge_wire_to_presentation(
+                    &body_spill_path,
+                    if has_nsec3_file {
+                        Some(nsec3_spill_path.as_path())
+                    } else {
+                        None
+                    },
+                    &self.cfg.zone,
+                    &extra_lines,
+                    &mut final_out,
+                    self.cfg.direct_io,
+                )?;
+                // Emit counted spill records, not presentation bytes.
+                expected_bytes = written;
+            } else {
+                expected_bytes += extra_lines.iter().map(|s| line_bytes(s)).sum::<u64>();
+                merge_presentation(
+                    &body_path,
+                    if has_nsec3_file {
+                        Some(&nsec3_path)
+                    } else {
+                        None
+                    },
+                    &self.cfg.zone,
+                    &extra_lines,
+                    &mut final_out,
+                    self.cfg.direct_io,
+                )?;
+            }
             final_out.flush()?;
             progress.clear_activity("merge");
             progress.done_phase(&format!("output {}", self.cfg.output.display()));
@@ -1421,6 +1561,11 @@ impl SignPipeline {
 
             for block in merged {
                 let block = block?;
+                if self.cfg.backend_version
+                    && crate::backend_version::is_backend_version_owner(&block.owner, &self.cfg.zone)
+                {
+                    continue;
+                }
                 stats.records_merged += block.records.len() as u64;
                 owners_seen += 1;
 
@@ -1430,6 +1575,48 @@ impl SignPipeline {
                     apex_injected = true;
                 } else if !apex_injected {
                     bail!("zone has no records at the apex {}", self.cfg.zone);
+                }
+
+                while let Some(bv) = self.take_pending_backend_version_before(&block.key) {
+                    owners_seen += 1;
+                    let child = child_of_apex(&bv.owner, &self.cfg.zone);
+                    let child_changed = seg_child.as_deref() != Some(child);
+                    let charge = block_est_bytes(&bv, &self.cfg.keys);
+                    ensure!(
+                        charge <= segment_budget_bytes,
+                        "owner {} exceeds segment budget",
+                        bv.owner
+                    );
+                    if !segment.is_empty()
+                        && (seg_bytes + charge > hard_segment
+                            || (child_changed
+                                && (segment.len() >= self.cfg.segment_owners
+                                    || seg_bytes >= self.cfg.segment_bytes)))
+                    {
+                        let blocks = std::mem::take(&mut segment);
+                        let bytes = seg_bytes;
+                        seg_bytes = 0;
+                        spawn_seg!(blocks, bytes);
+                    }
+                    while pending.len() >= max_segments
+                        || in_flight_bytes + seg_bytes + charge > segment_budget_bytes
+                    {
+                        process_next!();
+                    }
+                    if current_cut
+                        .as_ref()
+                        .is_some_and(|cut| !cut.is_ancestor_of(&bv.key))
+                    {
+                        current_cut = None;
+                    }
+                    if segment.is_empty() {
+                        segment_cut = current_cut.clone();
+                    }
+                    if child_changed {
+                        seg_child = Some(child.to_string());
+                    }
+                    seg_bytes += charge;
+                    segment.push(bv);
                 }
 
                 let child = child_of_apex(&block.owner, &self.cfg.zone);
@@ -1490,6 +1677,41 @@ impl SignPipeline {
                         &format!("{} rrsets signed", window.signed_count()),
                     );
                 }
+            }
+            if let Some(bv) = self.take_remaining_backend_version() {
+                owners_seen += 1;
+                let child = child_of_apex(&bv.owner, &self.cfg.zone);
+                let child_changed = seg_child.as_deref() != Some(child);
+                let charge = block_est_bytes(&bv, &self.cfg.keys);
+                ensure!(
+                    charge <= segment_budget_bytes,
+                    "owner {} exceeds segment budget",
+                    bv.owner
+                );
+                if !segment.is_empty()
+                    && (seg_bytes + charge > hard_segment
+                        || (child_changed
+                            && (segment.len() >= self.cfg.segment_owners
+                                || seg_bytes >= self.cfg.segment_bytes)))
+                {
+                    let blocks = std::mem::take(&mut segment);
+                    let bytes = seg_bytes;
+                    seg_bytes = 0;
+                    spawn_seg!(blocks, bytes);
+                }
+                while pending.len() >= max_segments
+                    || in_flight_bytes + seg_bytes + charge > segment_budget_bytes
+                {
+                    process_next!();
+                }
+                if segment.is_empty() {
+                    segment_cut = current_cut.clone();
+                }
+                if child_changed {
+                    seg_child = Some(child.to_string());
+                }
+                seg_bytes += charge;
+                segment.push(bv);
             }
             if !segment.is_empty() {
                 let blocks = std::mem::take(&mut segment);
@@ -1889,12 +2111,34 @@ impl EmitWriter {
                 let mut bytes = 0;
                 while let Ok(job) = rx.recv() {
                     signed += job.rrsigs.len() as u64;
-                    bytes += write_job(job, &mut out, spill.as_mut())?;
+                    bytes += write_job(job, Some(&mut out), spill.as_mut())?;
                 }
                 out.flush()?;
                 if let Some(s) = spill.as_mut() {
                     s.flush()?;
                 }
+                Ok((signed, bytes))
+            })
+            .context("spawn emit writer")?;
+        Ok(Self {
+            tx: Some(tx),
+            handle: Some(handle),
+        })
+    }
+
+    /// Wire spill only (ZONEMD path): no presentation scratch file.
+    fn spawn_spill(mut spill: SpillWriter) -> Result<Self> {
+        let (tx, rx) = crossbeam_channel::bounded::<CompletedJob>(2);
+        let handle = std::thread::Builder::new()
+            .name("emit-writer".into())
+            .spawn(move || -> Result<(u64, u64)> {
+                let mut signed = 0u64;
+                let mut bytes = 0;
+                while let Ok(job) = rx.recv() {
+                    signed += job.rrsigs.len() as u64;
+                    bytes += write_job::<std::fs::File>(job, None, Some(&mut spill))?;
+                }
+                spill.flush()?;
                 Ok((signed, bytes))
             })
             .context("spawn emit writer")?;
@@ -1934,21 +2178,34 @@ fn line_bytes(line: &str) -> u64 {
     line.len() as u64 + u64::from(!line.ends_with('\n'))
 }
 
-/// Emit one completed job in plan order; spill wire RRs for ZONEMD if asked.
+fn presentation_line(rr: &WireRr) -> Result<String> {
+    if !rr.line.is_empty() {
+        return Ok(rr.line.clone());
+    }
+    if rr.rtype == types::T_RRSIG {
+        rrsig_to_presentation(&rr.owner, rr.ttl, &rr.rdata)
+    } else {
+        write_presentation_rr(&rr.owner, rr.ttl, rr.rtype, &rr.rdata)
+    }
+}
+
+/// Emit one completed job in plan order; optionally spill wire RRs.
 fn write_job<W: std::io::Write>(
     job: CompletedJob,
-    out: &mut OutputWriter<W>,
-    spill: Option<&mut SpillWriter>,
+    mut out: Option<&mut OutputWriter<W>>,
+    mut spill: Option<&mut SpillWriter>,
 ) -> Result<u64> {
-    let mut spill = spill;
     let mut bytes = 0;
     for item in &job.plan {
         let rr = match item {
             PlanItem::Unsigned(i) => &job.unsigned[*i],
             PlanItem::Rrsig(i) => &job.rrsigs[*i],
         };
-        out.write_line(&rr.line)?;
-        bytes += line_bytes(&rr.line);
+        if let Some(out) = out.as_deref_mut() {
+            let line = presentation_line(rr)?;
+            out.write_line(&line)?;
+            bytes += line_bytes(&line);
+        }
         if let Some(s) = spill.as_deref_mut() {
             s.push(rr)?;
         }
@@ -2127,6 +2384,78 @@ fn merge_spills_hash(
     hasher: &mut ZonemdHasher,
     direct: bool,
 ) -> Result<()> {
+    for_each_spill_owner_group(body_path, nsec3_path, apex, direct, |owner, group| {
+        for rr in group {
+            hasher.feed_rr(owner, rr.ttl, rr.rtype, &rr.rdata)?;
+        }
+        Ok(())
+    })
+}
+
+/// Build MERKLE3 digest from wire spills: batch owners, parallel RRset hash,
+/// serial digest spill, parallel L1 fold.
+fn merge_spills_merkle3(
+    body_path: &std::path::Path,
+    nsec3_path: Option<&std::path::Path>,
+    apex: &str,
+    hash: ZonemdHash,
+    m3_dir: &std::path::Path,
+    direct: bool,
+) -> Result<Vec<u8>> {
+    /// Soft cap on owner-group batch heap before a parallel hash wave.
+    const BATCH_BYTES: usize = 16 << 20;
+
+    let _ = std::fs::remove_dir_all(m3_dir);
+    let mut cold = Merkle3ColdBuilder::create(hash, m3_dir, direct)?;
+    let mut batch: Vec<OwnerGroupOwned> = Vec::new();
+    let mut batch_bytes = 0usize;
+
+    let flush = |batch: &mut Vec<OwnerGroupOwned>,
+                 batch_bytes: &mut usize,
+                 cold: &mut Merkle3ColdBuilder|
+     -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let leaves = hash_owner_batch_parallel(hash, apex, batch)?;
+        for leaf in &leaves {
+            cold.push_digest(&leaf.digest)?;
+        }
+        batch.clear();
+        *batch_bytes = 0;
+        Ok(())
+    };
+
+    for_each_spill_owner_group(body_path, nsec3_path, apex, direct, |owner, group| {
+        let og = OwnerGroupOwned {
+            owner: owner.to_owned(),
+            rows: group
+                .iter()
+                .map(|rr| (rr.rtype, rr.ttl, rr.rdata.clone()))
+                .collect(),
+        };
+        let sz = og.estimated_bytes();
+        if !batch.is_empty() && batch_bytes.saturating_add(sz) > BATCH_BYTES {
+            flush(&mut batch, &mut batch_bytes, &mut cold)?;
+        }
+        batch_bytes = batch_bytes.saturating_add(sz);
+        batch.push(og);
+        Ok(())
+    })?;
+    flush(&mut batch, &mut batch_bytes, &mut cold)?;
+
+    let root = cold.finish()?;
+    Merkle3ColdBuilder::cleanup_dir(m3_dir);
+    Ok(root)
+}
+
+fn for_each_spill_owner_group(
+    body_path: &std::path::Path,
+    nsec3_path: Option<&std::path::Path>,
+    apex: &str,
+    direct: bool,
+    mut f: impl FnMut(&str, &[WireRr]) -> Result<()>,
+) -> Result<()> {
     let mut a = SpillGroupReader::open(body_path, direct)?;
     let mut b = match nsec3_path {
         Some(p) => Some(SpillGroupReader::open(p, direct)?),
@@ -2165,9 +2494,8 @@ fn merge_spills_hash(
             );
             group.sort_unstable_by(|a, b| (a.rtype, &a.rdata).cmp(&(b.rtype, &b.rdata)));
         }
-        for rr in group {
-            hasher.feed_rr(&rr.owner, rr.ttl, rr.rtype, &rr.rdata)?;
-        }
+        let owner = group[0].owner.clone();
+        f(&owner, &group)?;
     }
     Ok(())
 }
@@ -2316,6 +2644,38 @@ fn merge_presentation(
     Ok(())
 }
 
+/// Merge body (+ optional NSEC3) wire spills into presentation output, inserting
+/// apex extras (ZONEMD + RRSIGs) after the apex owner group. Returns bytes written.
+fn merge_wire_to_presentation(
+    body_path: &std::path::Path,
+    nsec3_path: Option<&std::path::Path>,
+    apex: &str,
+    apex_extra_lines: &[String],
+    out: &mut OutputWriter,
+    direct: bool,
+) -> Result<u64> {
+    let mut bytes = 0u64;
+    let apex_norm = apex.to_ascii_lowercase();
+    let mut inserted = false;
+    for_each_spill_owner_group(body_path, nsec3_path, apex, direct, |owner, group| {
+        for rr in group {
+            let line = presentation_line(rr)?;
+            out.write_line(&line)?;
+            bytes += line_bytes(&line);
+        }
+        if !inserted && owner.eq_ignore_ascii_case(&apex_norm) {
+            for line in apex_extra_lines {
+                out.write_line(line)?;
+                bytes += line_bytes(line);
+            }
+            inserted = true;
+        }
+        Ok(())
+    })?;
+    ensure!(inserted, "missing apex in wire presentation merge");
+    Ok(bytes)
+}
+
 fn soa_serial_from_block(block: &OwnerBlock) -> Result<u32> {
     let soa = block
         .records
@@ -2339,6 +2699,38 @@ fn soa_serial_from_block(block: &OwnerBlock) -> Result<u32> {
     Ok(u32::from_be_bytes(soa.rdata[i..i + 4].try_into().unwrap()))
 }
 
+/// Resolve CDS/CDNSKEY for offline `sign --cds`, honouring roll-phase policy
+/// when `{key_dir}/.dwg-rollover.json` is present.
+fn resolve_offline_cds(
+    cds: bool,
+    cdnskey: bool,
+    key_dir: Option<&std::path::Path>,
+) -> Result<(crate::zone::scan::CdsMode, bool)> {
+    use crate::crypto::rollover::{load_roll_state, roll_cds_overlay};
+    use crate::zone::scan::CdsMode;
+    if !cds && !cdnskey {
+        return Ok((CdsMode::None, false));
+    }
+    if let Some(dir) = key_dir {
+        if let Some(state) = load_roll_state(dir)? {
+            if let Some((mode, emit)) = roll_cds_overlay(&state) {
+                // Active parent-DS roll: `--cds` means "follow the phase", not
+                // "advertise every SEP". Suppress during double_sign / prepublish.
+                return match mode {
+                    CdsMode::None => Ok((CdsMode::None, false)),
+                    other => Ok((other, cdnskey || emit)),
+                };
+            }
+        }
+    }
+    let mode = if cds {
+        CdsMode::SepKeys { include_tags: None }
+    } else {
+        CdsMode::None
+    };
+    Ok((mode, cdnskey))
+}
+
 fn inject_apex_dnssec(
     mut block: OwnerBlock,
     keys: &[DnssecKey],
@@ -2346,6 +2738,7 @@ fn inject_apex_dnssec(
     policy: DnskeyPolicy,
     cds: bool,
     cdnskey: bool,
+    key_dir: Option<&std::path::Path>,
     (dnskey_ttl, cds_ttl): (u32, u32),
     nsec3param: Option<(Vec<u8>, u32)>,
 ) -> Result<OwnerBlock> {
@@ -2363,16 +2756,20 @@ fn inject_apex_dnssec(
             }
         }
     }
-    block
-        .records
-        .retain(|r| !(cds && r.rtype == types::T_CDS || cdnskey && r.rtype == types::T_CDNSKEY));
-    let cds_mode = if cds {
-        crate::zone::scan::CdsMode::SepKeys { include_tags: None }
-    } else {
-        crate::zone::scan::CdsMode::None
-    };
-    for (t, ttl, rd) in
-        apex_dnssec_records(&block.owner, keys, now, cds_mode, cdnskey, dnskey_ttl, cds_ttl)?
+    let (cds_mode, emit_cdnskey) = resolve_offline_cds(cds, cdnskey, key_dir)?;
+    let strip_cds = !matches!(cds_mode, crate::zone::scan::CdsMode::None);
+    block.records.retain(|r| {
+        !(strip_cds && r.rtype == types::T_CDS || emit_cdnskey && r.rtype == types::T_CDNSKEY)
+    });
+    for (t, ttl, rd) in apex_dnssec_records(
+        &block.owner,
+        keys,
+        now,
+        cds_mode,
+        emit_cdnskey,
+        dnskey_ttl,
+        cds_ttl,
+    )?
     {
         // Avoid dup DNSKEY if keep and already present
         if t == types::T_DNSKEY

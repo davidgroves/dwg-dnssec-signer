@@ -9,6 +9,15 @@ resign_interval_secs = 30
 log_level = "info"
 log_format = "json"
 metrics_listen = "0.0.0.0:9100"
+
+# Lab XoT (TCP/853) + DoQ/XoQ (UDP/853); PEMs from demo/scripts/00-bootstrap.sh.
+[daemon.tls]
+listen = "0.0.0.0:853"
+cert_file = "/tls/server.crt"
+key_file = "/tls/server.key"
+
+[daemon.quic]
+listen = "0.0.0.0:853"
 # Cap RSS so the 100k bench zone uses redb + streaming AXFR (requires data_root).
 memory_limit = "2G"
 # Control REST API for bench refresh / status (Bearer token in secrets).
@@ -107,7 +116,7 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [templates.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 # Signer-owned apex TXT: unsigned SOA serial (rewritten on IXFR/AXFR only).
 [[templates.apex_txt]]
@@ -131,7 +140,7 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [templates.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 [[templates.apex_txt]]
 match = "^#Unsigned_Serial:"
@@ -157,7 +166,7 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [catalogs.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 
 # ---------------------------------------------------------------------------
@@ -192,7 +201,7 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [zones.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 # Signer-owned apex TXT: unsigned SOA serial (rewritten on IXFR/AXFR only).
 [[zones.apex_txt]]
@@ -207,8 +216,9 @@ timeout_ms = 5000
 require_parent_evidence = true
 
 [zones.dnskey_evidence]
-servers = ["secondary:53"]
+servers = ["distribution:53"]
 tsig = "xfer.lab."
+require_dnskey_evidence = true
 
 # Continuous lab rolls: ~2–3 ZSKs (~12s) then a KSK (~40s). Low TTLs + short RRSIGs.
 # parent-agent-fastroll UPDATEs DS in fastroll with --ds-ttl 2.
@@ -239,7 +249,7 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 5
 [zones.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 [zones.rollover]
 strategy = "lab_fast"
@@ -247,6 +257,8 @@ zsk_interval_secs = 12
 ksk_interval_secs = 40
 method_zsk = "zsk_pre_publication"
 method_ksk = "ksk_double_ds"
+# Cap finished-roll history (default 10); continuous lab rolls would grow forever.
+history_max = 10
 [zones.rollover.timing]
 ttl_dnskey = 2
 ttl_ds = 2
@@ -279,8 +291,84 @@ timeout_ms = 5000
 require_parent_evidence = true
 
 [zones.dnskey_evidence]
-servers = ["secondary:53"]
+servers = ["distribution:53"]
 tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+# Lab fiction: continuous algorithm rolls (15→13→14→8→16…) driven by
+# compose `algcycle-driver` via ctl. Daemon auto-advances; intervals 0 so it
+# does not also schedule ZSK/KSK. parent-agent-algcycle UPDATEs DS in algcycle.
+[[zones]]
+name = "child.algcycle."
+[zones.denial]
+mode = "nsec3"
+opt_out = true
+ttl = 2
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+20s"
+refresh = "8s"
+resign_interval_secs = 2
+budget = 200
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "5s"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 5
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[zones.rollover]
+strategy = "lab_fast"
+zsk_interval_secs = 0
+ksk_interval_secs = 0
+method_zsk = "zsk_pre_publication"
+method_ksk = "csk"
+history_max = 10
+[zones.rollover.timing]
+ttl_dnskey = 2
+ttl_ds = 2
+ttl_data = 2
+propagation_delay = 2
+publish_safety = 1
+signature_validity = 8
+retire_safety = 1
+parent_registration_delay = 0
+[zones.hooks]
+retries = 2
+[[zones.hooks.endpoints]]
+type = "http"
+url = "http://parent-agent-algcycle:9200/hook"
+timeout_ms = 5000
+secret_file = "/secrets/hook.secret"
+events = [
+  "rollover.parent_ds_needed",
+  "rollover.parent_ds_remove_needed",
+  "rollover.parent_ds_rollback_needed",
+  "rollover.parent_ds_remove_rollback_needed",
+  "rollover.blocked",
+  "rollover.completed",
+]
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "algcycle."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
 
 # Manual roll demos: ~30s timing gates; strategy=manual (UI Approve/Next to advance).
 # Parent DS for KSK/CSK TLDs lives in fake-root zone ".".
@@ -312,7 +400,7 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 30
 [zones.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 [zones.rollover]
 strategy = "manual"
@@ -326,8 +414,9 @@ signature_validity = 10
 retire_safety = 10
 parent_registration_delay = 0
 [zones.dnskey_evidence]
-servers = ["secondary:53"]
+servers = ["distribution:53"]
 tsig = "xfer.lab."
+require_dnskey_evidence = true
 
 [[zones]]
 name = "manual-ksk-roll."
@@ -356,7 +445,7 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 30
 [zones.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 [zones.rollover]
 strategy = "manual"
@@ -392,8 +481,9 @@ timeout_ms = 5000
 require_parent_evidence = true
 
 [zones.dnskey_evidence]
-servers = ["secondary:53"]
+servers = ["distribution:53"]
 tsig = "xfer.lab."
+require_dnskey_evidence = true
 
 [[zones]]
 name = "manual-csk-roll."
@@ -422,7 +512,7 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 30
 [zones.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 [zones.rollover]
 strategy = "manual"
@@ -458,8 +548,9 @@ timeout_ms = 5000
 require_parent_evidence = true
 
 [zones.dnskey_evidence]
-servers = ["secondary:53"]
+servers = ["distribution:53"]
 tsig = "xfer.lab."
+require_dnskey_evidence = true
 
 # SoftHSM PKCS#11 CSK (alg 13). Keys: 11-hsm-pkcs11.sh → /keys/pkcs11
 [[zones]]
@@ -485,11 +576,15 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [zones.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
 
 # Cosmian KMIP CSK (alg 13). Keys: 12-hsm-kmip.sh → /keys/kmip
 [[zones]]
@@ -515,11 +610,15 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [zones.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
 
 # Opt-in bench zone (~100k owners after bench-00-genzone.sh).
 [[zones]]
@@ -545,7 +644,7 @@ upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 15
 [zones.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
@@ -559,7 +658,7 @@ mode = "nsec3"
 opt_out = true
 [zones.signing]
 # Deep journal so rapid overlapping IXFRs are not immediately truncated;
-# overflow (secondary forced to AXFR) is still a measured break signal.
+# overflow (distribution forced to AXFR) is still a measured break signal.
 journal = 512
 inception = "now-1h"
 expiration = "now+14d"
@@ -578,7 +677,7 @@ upstream_tsig = "xfer.lab."
 # NOTIFY-driven; keep poll fallback short for stress.
 refresh_secs = 2
 [zones.egress]
-notify = ["secondary:53"]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"

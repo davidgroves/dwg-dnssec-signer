@@ -178,12 +178,21 @@ pub enum RolloverCmd {
         successor: Option<PathBuf>,
         #[arg(long)]
         algorithm: Option<String>,
+        /// RSA modulus bits when minting a successor (alg 8; default 2048)
+        #[arg(long)]
+        bits: Option<u32>,
+        /// Algorithm roll: mint a single CSK even if the zone has ZSKs
+        #[arg(long, default_value_t = false)]
+        algorithm_csk: bool,
         /// DNSKEY RRset TTL used for Ipublication / Iretire (seconds)
         #[arg(long)]
         timing_ttl_dnskey: Option<u32>,
         /// Parent DS TTL estimate (seconds)
         #[arg(long)]
         timing_ttl_ds: Option<u32>,
+        /// Longest authoritative data RR TTL (algorithm-roll publish/drain)
+        #[arg(long)]
+        timing_ttl_data: Option<u32>,
         /// Longest RRSIG validity used for Iretire (seconds)
         #[arg(long)]
         timing_signature_validity: Option<u32>,
@@ -359,10 +368,21 @@ pub struct SignArgs {
     #[arg(long, value_enum)]
     pub zonemd: Option<ZonemdHash>,
 
+    /// ZONEMD collation scheme (`simple` = RFC 8976; `merkle3` = experimental
+    /// draft-aklpdw-dnsop-zonemd-incremental, private-use scheme 240)
+    #[arg(long, value_enum, default_value_t = ZonemdScheme::Simple)]
+    pub zonemd_scheme: ZonemdScheme,
+
     /// Signer-owned apex TXT: `match=REGEX;template=TEXT` (optional `;ttl=N`).
     /// Repeatable. `{serial}` in template is the input SOA serial.
     #[arg(long = "apex-txt", value_name = "SPEC")]
     pub apex_txt: Vec<String>,
+
+    /// Publish `_backend-version.<apex> TXT "<input-SOA-serial>"` (draft-ubbink
+    /// BACKEND-SERIAL carrier). No released secondary consumes ZONEVERSION
+    /// BACKEND-SERIAL yet; the RR is for dig / future consumers.
+    #[arg(long, default_value_t = false)]
+    pub backend_version: bool,
 
     /// Output record order
     #[arg(long, value_enum, default_value_t = OutputOrder::Sectioned)]
@@ -571,6 +591,15 @@ pub enum OutputOrder {
 pub enum ZonemdHash {
     Sha384,
     Sha512,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum ZonemdScheme {
+    /// RFC 8976 SIMPLE collation (scheme 1).
+    #[default]
+    Simple,
+    /// MERKLE3 incremental collation (experimental private-use scheme 240).
+    Merkle3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

@@ -591,6 +591,10 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
         rt.notify_peers = notify_peers;
         changed = true;
     }
+    if rt.notify_opts != z.notify_opts {
+        rt.notify_opts = z.notify_opts.clone();
+        changed = true;
+    }
     if rt.ddns_peers != z.ddns {
         rt.ddns_peers = z.ddns.clone();
         changed = true;
@@ -601,6 +605,10 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
     }
     if rt.allow_transfer != z.allow_transfer {
         rt.allow_transfer = z.allow_transfer.clone();
+        changed = true;
+    }
+    if rt.transfer_auth != z.transfer_auth {
+        rt.transfer_auth = z.transfer_auth;
         changed = true;
     }
     if rt.allow_query != z.allow_query {
@@ -650,6 +658,16 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
 
     if rt.zonemd != z.zonemd {
         rt.zonemd = z.zonemd;
+        if let Some(st) = rt.merkle3.as_mut() {
+            st.valid = false;
+        }
+        changed = true;
+    }
+    if rt.zonemd_scheme != z.zonemd_scheme {
+        rt.zonemd_scheme = z.zonemd_scheme;
+        if let Some(st) = rt.merkle3.as_mut() {
+            st.valid = false;
+        }
         changed = true;
     }
     if rt.zonemd_ttl != z.zonemd_ttl {
@@ -664,6 +682,25 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
             let mut ev = WideEvent::new("daemon.reload");
             ev.set_str("zone", rt.apex());
             ev.warn(format!("apex_txt reapply failed: {e:#}"));
+        }
+    }
+    if rt.provide_zoneversion != z.provide_zoneversion {
+        rt.provide_zoneversion = z.provide_zoneversion;
+        changed = true;
+    }
+    let old_bv_rr = rt.backend_version_rr_enabled();
+    if rt.provide_backend_version != z.provide_backend_version
+        || rt.backend_version_rr != z.backend_version_rr
+    {
+        rt.provide_backend_version = z.provide_backend_version;
+        rt.backend_version_rr = z.backend_version_rr;
+        changed = true;
+        if old_bv_rr != rt.backend_version_rr_enabled() {
+            if let Err(e) = reapply_backend_version_after_reload(rt, old_bv_rr) {
+                let mut ev = WideEvent::new("daemon.reload");
+                ev.set_str("zone", rt.apex());
+                ev.warn(format!("backend_version reapply failed: {e:#}"));
+            }
         }
     }
 
@@ -739,6 +776,55 @@ fn apex_txt_rules_eq(
         })
 }
 
+fn reapply_backend_version_after_reload(rt: &mut ZoneRuntime, was_enabled: bool) -> Result<()> {
+    if rt.zone.store.backend_is_empty()? {
+        return Ok(());
+    }
+    let from = rt.zone.soa_serial();
+    let serial = rt.zone.unsigned_soa_serial();
+    let mut diff = SignedDiff {
+        from_serial: from,
+        to_serial: from,
+        changes: Vec::new(),
+    };
+    rt.zone.begin_write()?;
+    let enabled = rt.backend_version_rr_enabled();
+    let changed = match crate::inline::backend_version::sync_backend_version_replacing(
+        &mut rt.zone,
+        &mut diff,
+        was_enabled,
+        enabled,
+        serial,
+        "reload",
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            rt.zone.abort_write();
+            return Err(e);
+        }
+    };
+    if !changed {
+        rt.zone.abort_write();
+        return Ok(());
+    }
+    let to = from.wrapping_add(1);
+    match crate::inline::apply::bump_soa_serial(&mut rt.zone, &mut diff, to).and_then(|_| {
+        crate::inline::sign_queue::flush_signatures(&mut rt.zone, &mut diff)?;
+        rt.zone.set_soa_serial(to)?;
+        Ok(())
+    }) {
+        Ok(()) => rt.zone.commit_write()?,
+        Err(e) => {
+            rt.zone.abort_write();
+            return Err(e);
+        }
+    }
+    diff.from_serial = from;
+    diff.to_serial = to;
+    rt.after_mutation(MutationKind::Diff(diff));
+    Ok(())
+}
+
 fn soft_update_catalog_members(
     st: &mut ServeState,
     keys: &TsigKeyStore,
@@ -801,6 +887,12 @@ fn resolve_upstreams(z: &ResolvedZone, keys: &TsigKeyStore) -> Vec<RuntimeUpstre
             Some(RuntimeUpstream {
                 addr: u.addr.clone(),
                 tsig,
+                tls: u.tls,
+                tls_server_name: u.tls_server_name.clone(),
+                tls_ca: u.tls_ca.clone(),
+                tls_insecure: u.tls_insecure,
+                tls_client_cert: u.tls_client_cert.clone(),
+                tls_client_key: u.tls_client_key.clone(),
             })
         })
         .collect()
@@ -832,7 +924,14 @@ fn upstreams_eq(a: &[RuntimeUpstream], b: &[RuntimeUpstream]) -> bool {
         return false;
     }
     a.iter().zip(b).all(|(x, y)| {
-        x.addr == y.addr && tsig_opt_eq(&x.tsig, &y.tsig)
+        x.addr == y.addr
+            && tsig_opt_eq(&x.tsig, &y.tsig)
+            && x.tls == y.tls
+            && x.tls_server_name == y.tls_server_name
+            && x.tls_ca == y.tls_ca
+            && x.tls_insecure == y.tls_insecure
+            && x.tls_client_cert == y.tls_client_cert
+            && x.tls_client_key == y.tls_client_key
     })
 }
 
@@ -986,6 +1085,10 @@ mod tests {
             tcp_idle_secs: 60,
             review_listen: String::new(),
             review_allow_transfer: crate::inline::acl::PeerAcl::loopback(),
+            review_tls: false,
+            review_tls_names: Vec::new(),
+            tls: None,
+            quic: None,
             otlp_endpoint: None,
             otlp_service_name: None,
             hooks: None,
@@ -1039,10 +1142,12 @@ mod tests {
             upstreams: Vec::new(),
             refresh_secs: 0,
             notify_peers: Vec::new(),
+            notify_opts: crate::inline::notify::NotifySendOpts::default(),
             ddns_peers: Vec::new(),
             egress_tsig: None,
             allow_transfer: TransferAcl::Unrestricted,
             allow_query: None,
+            transfer_auth: crate::inline::acl::TransferAuth::Open,
             allow_update: crate::inline::acl::PeerAcl::loopback(),
             allow_notify: crate::inline::acl::PeerAcl::Any,
             refresh_tx: None,
@@ -1055,8 +1160,13 @@ mod tests {
             published: None,
             pending: crate::inline::publish::PendingPublish::default(),
             zonemd: None,
+            zonemd_scheme: crate::cli::ZonemdScheme::Simple,
             zonemd_ttl: None,
+            merkle3: None,
             apex_txt: Vec::new(),
+            provide_zoneversion: true,
+            provide_backend_version: false,
+            backend_version_rr: true,
             blocked: false,
             frozen: false,
             pending_review: None,
@@ -1087,12 +1197,16 @@ mod tests {
             publish_mode: PublishMode::Stream,
             publish_interval_secs: 0,
             zonemd: None,
+            zonemd_scheme: crate::cli::ZonemdScheme::Simple,
             zonemd_ttl: None,
             listen_tsig_names: Vec::new(),
             tsig_required: false,
+            transfer_auth: crate::inline::acl::TransferAuth::Open,
+            transfer_tls_names: Vec::new(),
             upstreams: Vec::new(),
             refresh_secs: 0,
             notify_peers: Vec::new(),
+            notify_opts: crate::inline::notify::NotifySendOpts::default(),
             ddns: Vec::new(),
             ddns_tsig: None,
             allow_transfer: TransferAcl::Unrestricted,
@@ -1109,6 +1223,9 @@ mod tests {
                 ..Default::default()
             },
             apex_txt: Vec::new(),
+            provide_zoneversion: true,
+            provide_backend_version: false,
+            backend_version_rr: true,
             rollover_strategy: crate::crypto::rollover::RolloverStrategy::default(),
         };
         let mut skipped = Vec::new();
@@ -1188,10 +1305,12 @@ mod tests {
             upstreams: Vec::new(),
             refresh_secs: 0,
             notify_peers: Vec::new(),
+            notify_opts: crate::inline::notify::NotifySendOpts::default(),
             ddns_peers: Vec::new(),
             egress_tsig: None,
             allow_transfer: TransferAcl::Unrestricted,
             allow_query: None,
+            transfer_auth: crate::inline::acl::TransferAuth::Open,
             allow_update: crate::inline::acl::PeerAcl::loopback(),
             allow_notify: crate::inline::acl::PeerAcl::Any,
             refresh_tx: None,
@@ -1204,8 +1323,13 @@ mod tests {
             published: None,
             pending: crate::inline::publish::PendingPublish::default(),
             zonemd: None,
+            zonemd_scheme: crate::cli::ZonemdScheme::Simple,
             zonemd_ttl: None,
+            merkle3: None,
             apex_txt: Vec::new(),
+            provide_zoneversion: true,
+            provide_backend_version: false,
+            backend_version_rr: true,
             blocked: false,
             frozen: false,
             pending_review: None,
@@ -1236,12 +1360,16 @@ mod tests {
             publish_mode: PublishMode::Stream,
             publish_interval_secs: 0,
             zonemd: None,
+            zonemd_scheme: crate::cli::ZonemdScheme::Simple,
             zonemd_ttl: None,
             listen_tsig_names: Vec::new(),
             tsig_required: false,
+            transfer_auth: crate::inline::acl::TransferAuth::Open,
+            transfer_tls_names: Vec::new(),
             upstreams: Vec::new(),
             refresh_secs: 0,
             notify_peers: Vec::new(),
+            notify_opts: crate::inline::notify::NotifySendOpts::default(),
             ddns: Vec::new(),
             ddns_tsig: None,
             allow_transfer: TransferAcl::Unrestricted,
@@ -1263,6 +1391,9 @@ mod tests {
                 None,
             )
             .unwrap()],
+            provide_zoneversion: true,
+            provide_backend_version: false,
+            backend_version_rr: true,
             rollover_strategy: crate::crypto::rollover::RolloverStrategy::default(),
         };
 

@@ -212,6 +212,15 @@ pub trait ZoneStore: Send + Sync {
         Ok(())
     }
 
+    /// Persist MERKLE3 leaf index. Default: no-op.
+    fn save_merkle3_blob(&mut self, _bytes: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    /// Load MERKLE3 leaf index. Default: none.
+    fn load_merkle3_blob(&self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
     /// Downcast to [`RedbStore`] when the backend is durable.
     fn as_redb(&self) -> Option<&RedbStore> {
         None

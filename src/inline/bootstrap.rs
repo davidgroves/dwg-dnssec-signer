@@ -27,6 +27,18 @@ pub fn bootstrap_from_zonefile_with(
     dnskey_ttl: u32,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
 ) -> Result<()> {
+    bootstrap_from_zonefile_full(zone, path, now, dnskey_ttl, apex_txt, false)
+}
+
+/// Bootstrap with apex TXT and optional `_backend-version` TXT.
+pub fn bootstrap_from_zonefile_full(
+    zone: &mut InlineZone,
+    path: &Path,
+    now: i64,
+    dnskey_ttl: u32,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
+) -> Result<()> {
     zone.begin_write()?;
     zone.store.clear_all()?;
 
@@ -57,7 +69,7 @@ pub fn bootstrap_from_zonefile_with(
         zone.store.insert_data(key, entry)?;
     }
 
-    sync_apex_dnssec(
+    let _ = sync_apex_dnssec(
         zone,
         now,
         &ApexDnssecPolicy {
@@ -73,6 +85,9 @@ pub fn bootstrap_from_zonefile_with(
     let serial = read_soa_serial(&apex_data).context("reading apex SOA serial")?;
     crate::inline::apex_txt::inject_into_owner_data(&mut apex_data, apex_txt, serial)?;
     zone.store.insert_data(apex_key, apex_data)?;
+    if backend_version_rr {
+        crate::inline::backend_version::inject_into_zone(zone, serial)?;
+    }
     zone.set_soa_serial(serial)?;
     zone.set_unsigned_soa_serial(serial)?;
 
@@ -88,6 +103,9 @@ pub fn bootstrap_from_zonefile_with(
     zone.commit_write()?;
     if !apex_txt.is_empty() {
         crate::inline::apex_txt::note_inject(zone.cfg.apex.as_str(), serial);
+    }
+    if backend_version_rr {
+        crate::inline::backend_version::note_inject(zone.cfg.apex.as_str(), serial);
     }
     Ok(())
 }

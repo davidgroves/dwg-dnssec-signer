@@ -2,11 +2,12 @@
 
 use crate::inline::apply::{apply_rr_delta_with, bump_soa_serial, ApplyOpts};
 use crate::inline::bootstrap::read_soa_serial;
-use crate::inline::client::{self, IxfrResult};
+use crate::inline::client::{self, ConnectOpts, IxfrResult};
 use crate::inline::diff::SignedDiff;
 use crate::inline::nsec3_incr;
 use crate::inline::nsec_incr;
 use crate::inline::state::{DenialMode, InlineZone, OwnerData};
+use crate::inline::tls::ClientTlsOpts;
 use crate::inline::tsig::TsigKey;
 use crate::inline::view::{soa_rr, WireRr};
 use crate::rr::types;
@@ -64,6 +65,12 @@ pub struct RefreshFetchPlan {
 pub struct UpstreamTry<'a> {
     pub addr: &'a str,
     pub tsig: Option<&'a TsigKey>,
+    pub tls: bool,
+    pub tls_server_name: Option<&'a str>,
+    pub tls_ca: Option<&'a std::path::Path>,
+    pub tls_insecure: bool,
+    pub tls_client_cert: Option<&'a std::path::Path>,
+    pub tls_client_key: Option<&'a std::path::Path>,
 }
 
 /// Try each upstream's network fetch in order until one succeeds.
@@ -76,7 +83,23 @@ pub fn fetch_from_upstreams(
     ensure!(!upstreams.is_empty(), "no upstreams configured");
     let mut last_err: Option<anyhow::Error> = None;
     for (i, u) in upstreams.iter().enumerate() {
-        match fetch_from_upstream(plan, u.addr, force, force_axfr, u.tsig) {
+        match fetch_from_upstream(
+            plan,
+            u.addr,
+            force,
+            force_axfr,
+            u.tsig,
+            &ConnectOpts {
+                tls: u.tls,
+                tls_opts: ClientTlsOpts {
+                    server_name: u.tls_server_name.map(|s| s.to_string()),
+                    ca_file: u.tls_ca.map(|p| p.to_path_buf()),
+                    insecure: u.tls_insecure,
+                    client_cert_file: u.tls_client_cert.map(|p| p.to_path_buf()),
+                    client_key_file: u.tls_client_key.map(|p| p.to_path_buf()),
+                },
+            },
+        ) {
             Ok(o) => return Ok(o),
             Err(e) => {
                 crate::inline::observe::emit_lifecycle(
@@ -102,6 +125,7 @@ pub fn apply_fetched_xfr(
     fetched: FetchedXfr,
     now: i64,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
 ) -> Result<RefreshOutcome> {
     match fetched {
         FetchedXfr::Unchanged { .. } => Ok(RefreshOutcome::Unchanged),
@@ -136,7 +160,8 @@ pub fn apply_fetched_xfr(
                     ("serial_to", serde_json::json!(to_serial)),
                 ],
             );
-            let diff = apply_upstream_ixfr(zone, &deltas, to_serial, apex_txt)?;
+            let diff =
+                apply_upstream_ixfr(zone, &deltas, to_serial, apex_txt, backend_version_rr)?;
             Ok(RefreshOutcome::Incremental(diff))
         }
         FetchedXfr::Axfr { peer, reason, rrs } => {
@@ -149,7 +174,7 @@ pub fn apply_fetched_xfr(
                     ("reason", serde_json::json!(reason)),
                 ],
             );
-            load_axfr_into_zone(zone, &rrs, now, apex_txt)?;
+            load_axfr_into_zone(zone, &rrs, now, apex_txt, backend_version_rr)?;
             Ok(RefreshOutcome::Replaced)
         }
     }
@@ -163,6 +188,7 @@ pub fn refresh_from_upstreams(
     force: bool,
     force_axfr: bool,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
 ) -> Result<RefreshOutcome> {
     let plan = RefreshFetchPlan {
         apex: zone.cfg.apex.clone(),
@@ -175,28 +201,31 @@ pub fn refresh_from_upstreams(
         },
     };
     let fetched = fetch_from_upstreams(&plan, upstreams, force, force_axfr)?;
-    apply_fetched_xfr(zone, fetched, now, apex_txt)
+    apply_fetched_xfr(zone, fetched, now, apex_txt, backend_version_rr)
 }
 
 /// Network pull only (no zone mutation). Safe to run without ServeState locked.
 pub fn fetch_from_upstream(
     plan: &RefreshFetchPlan,
-    upstream: impl ToSocketAddrs,
+    upstream: &str,
     force: bool,
     force_axfr: bool,
     tsig: Option<&TsigKey>,
+    connect: &ConnectOpts,
 ) -> Result<FetchedXfr> {
     let apex = plan.apex.as_str();
-    let addrs: Vec<_> = upstream
+    // Preserve hostname for SNI; still verify it resolves.
+    let mut addrs = upstream
         .to_socket_addrs()
-        .context("resolve upstream")?
-        .collect();
-    ensure!(!addrs.is_empty(), "upstream resolved to no addresses");
-    let addr = addrs[0];
-    let peer = addr.to_string();
-    let (remote_serial, _) = client::query_soa_serial(addr, apex, tsig)?;
+        .with_context(|| format!("resolve upstream {upstream}"))?;
+    ensure!(
+        addrs.next().is_some(),
+        "upstream {upstream} resolved to no addresses"
+    );
+    let peer = upstream.to_string();
+    let (remote_serial, _) = client::query_soa_serial_opts(upstream, apex, tsig, connect)?;
     if plan.empty || plan.local_serial == 0 {
-        let rrs = client::axfr_pull(addr, apex, tsig)?;
+        let rrs = client::axfr_pull_opts(upstream, apex, tsig, connect)?;
         return Ok(FetchedXfr::Axfr {
             peer,
             reason: "empty",
@@ -204,7 +233,7 @@ pub fn fetch_from_upstream(
         });
     }
     if force_axfr {
-        let rrs = client::axfr_pull(addr, apex, tsig)?;
+        let rrs = client::axfr_pull_opts(upstream, apex, tsig, connect)?;
         return Ok(FetchedXfr::Axfr {
             peer,
             reason: "force_axfr",
@@ -230,7 +259,14 @@ pub fn fetch_from_upstream(
         );
     }
 
-    match client::ixfr_pull(addr, apex, plan.local_serial, &plan.local_soa_rdata, tsig) {
+    match client::ixfr_pull_opts(
+        upstream,
+        apex,
+        plan.local_serial,
+        &plan.local_soa_rdata,
+        tsig,
+        connect,
+    ) {
         Ok(IxfrResult::UpToDate) => Ok(FetchedXfr::Unchanged {
             peer,
             remote_serial,
@@ -242,7 +278,7 @@ pub fn fetch_from_upstream(
             deltas,
         }),
         Ok(IxfrResult::Diffs(_)) => {
-            let rrs = client::axfr_pull(addr, apex, tsig)?;
+            let rrs = client::axfr_pull_opts(upstream, apex, tsig, connect)?;
             Ok(FetchedXfr::Axfr {
                 peer,
                 reason: "empty_ixfr",
@@ -265,7 +301,7 @@ pub fn fetch_from_upstream(
                     ("error.message", serde_json::json!(format!("{e:#}"))),
                 ],
             );
-            let rrs = client::axfr_pull(addr, apex, tsig)?;
+            let rrs = client::axfr_pull_opts(upstream, apex, tsig, connect)?;
             Ok(FetchedXfr::Axfr {
                 peer,
                 reason: "ixfr_fallback",
@@ -278,12 +314,13 @@ pub fn fetch_from_upstream(
 /// Convenience: fetch + apply while holding whatever lock the caller already has.
 pub fn refresh_from_upstream(
     zone: &mut InlineZone,
-    upstream: impl ToSocketAddrs,
+    upstream: &str,
     now: i64,
     force: bool,
     force_axfr: bool,
     tsig: Option<&TsigKey>,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
 ) -> Result<RefreshOutcome> {
     let plan = RefreshFetchPlan {
         apex: zone.cfg.apex.clone(),
@@ -295,8 +332,15 @@ pub fn refresh_from_upstream(
             Vec::new()
         },
     };
-    let fetched = fetch_from_upstream(&plan, upstream, force, force_axfr, tsig)?;
-    apply_fetched_xfr(zone, fetched, now, apex_txt)
+    let fetched = fetch_from_upstream(
+        &plan,
+        upstream,
+        force,
+        force_axfr,
+        tsig,
+        &ConnectOpts::default(),
+    )?;
+    apply_fetched_xfr(zone, fetched, now, apex_txt, backend_version_rr)
 }
 
 /// Apply upstream IXFR deltas, set SOA to `remote_serial`, and return one signed
@@ -306,6 +350,7 @@ pub fn apply_upstream_ixfr(
     deltas: &[crate::inline::apply::UnsignedDelta],
     remote_serial: u32,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
 ) -> Result<SignedDiff> {
     let from = zone.soa_serial();
     let mut diff = apply_rr_delta_with(
@@ -322,6 +367,12 @@ pub fn apply_upstream_ixfr(
         .and_then(|_| {
             zone.set_unsigned_soa_serial(remote_serial)?;
             crate::inline::apex_txt::sync_apex_txt(zone, &mut diff, apex_txt, remote_serial)?;
+            crate::inline::backend_version::sync_backend_version(
+                zone,
+                &mut diff,
+                backend_version_rr,
+                remote_serial,
+            )?;
             crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
             zone.set_soa_serial(remote_serial)?;
             Ok(())
@@ -343,6 +394,7 @@ pub fn load_axfr_into_zone(
     rrs: &[WireRr],
     now: i64,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
 ) -> Result<()> {
     zone.begin_write()?;
     zone.store.clear_all()?;
@@ -397,6 +449,9 @@ pub fn load_axfr_into_zone(
     let serial = read_soa_serial(&entry)?;
     crate::inline::apex_txt::inject_into_owner_data(&mut entry, apex_txt, serial)?;
     zone.store.insert_data(apex_key.clone(), entry)?;
+    if backend_version_rr {
+        crate::inline::backend_version::inject_into_zone(zone, serial)?;
+    }
 
     zone.set_soa_serial(serial)?;
     zone.set_unsigned_soa_serial(serial)?;
@@ -415,6 +470,9 @@ pub fn load_axfr_into_zone(
     zone.commit_write()?;
     if !apex_txt.is_empty() {
         crate::inline::apex_txt::note_inject(zone.cfg.apex.as_str(), serial);
+    }
+    if backend_version_rr {
+        crate::inline::backend_version::note_inject(zone.cfg.apex.as_str(), serial);
     }
     Ok(())
 }
@@ -481,6 +539,7 @@ mod tests {
             )],
             5,
             &[],
+            false,
         )
         .unwrap();
         assert_eq!(diff.from_serial, 1);
@@ -513,6 +572,7 @@ mod tests {
             )],
             5,
             &rules,
+            false,
         )
         .unwrap();
         let apex = zone.store.get_data(&zone.apex_key().unwrap()).unwrap().unwrap();

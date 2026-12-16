@@ -66,14 +66,16 @@ fn algorithm_csk_offline_full_roll() {
     let s = rollover_advance(&fx.keys, t_after_ds, 100);
     assert_eq!(phase_of(&s), "wait_rrsig_drain");
 
-    let s = rollover_advance(&fx.keys, t_after_ds, 100);
+    // Algorithm rolls start a fresh idrain (prop + data TTL + retire) here.
+    let t_drain = t_after_ds + idrain_secs();
+    let s = rollover_advance(&fx.keys, t_drain, 100);
     assert_eq!(phase_of(&s), "cds_remove_old");
 
-    let s = rollover_advance(&fx.keys, t_after_ds, 100);
+    let s = rollover_advance(&fx.keys, t_drain, 100);
     assert_eq!(phase_of(&s), "wait_parent_ds_remove");
 
-    rollover_ack(&fx.keys, t_after_ds, "parent_ds_remove_seen");
-    let t_retire = t_after_ds + ids_secs();
+    rollover_ack(&fx.keys, t_drain, "parent_ds_remove_seen");
+    let t_retire = t_drain + ids_secs();
     let s = rollover_advance(&fx.keys, t_retire, 100);
     assert_eq!(phase_of(&s), "retire_old");
 

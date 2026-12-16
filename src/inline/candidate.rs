@@ -184,7 +184,14 @@ pub fn build_roll_candidate(
     };
 
     let mut shadow = InlineZone::with_store(live.cfg.clone(), keys.clone(), now, store)?;
-    install_keys(&mut shadow, keys, now, &policy)?;
+    shadow.begin_write()?;
+    match install_keys(&mut shadow, keys, now, &policy) {
+        Ok(_) => shadow.commit_write()?,
+        Err(e) => {
+            shadow.abort_write();
+            return Err(e);
+        }
+    }
 
     sweep_keyset_clean(&mut shadow, resign, now)?;
 

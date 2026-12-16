@@ -228,6 +228,8 @@ pub fn dump_signed_zonefile(
 ) -> Result<()> {
     use crate::inline::view::for_each_signed_rr;
     use crate::output::write_presentation_rr;
+    use crate::rr::types::T_RRSIG;
+    use crate::sign::rrsig::rrsig_to_presentation;
     use std::fs::File;
 
     if let Some(parent) = path.parent() {
@@ -237,7 +239,13 @@ pub fn dump_signed_zonefile(
     let mut f = File::create(path)
         .with_context(|| format!("creating review dump {}", path.display()))?;
     for_each_signed_rr(store, denial, nsec3, &mut |rr| {
-        let line = write_presentation_rr(&rr.owner, rr.ttl, rr.rtype, &rr.rdata)?;
+        // RRSIG needs the dedicated formatter (signer name + times); generic
+        // write_presentation_rr deliberately refuses TYPE 46.
+        let line = if rr.rtype == T_RRSIG {
+            rrsig_to_presentation(&rr.owner, rr.ttl, &rr.rdata)?
+        } else {
+            write_presentation_rr(&rr.owner, rr.ttl, rr.rtype, &rr.rdata)?
+        };
         writeln!(f, "{line}")?;
         Ok(true)
     })?;

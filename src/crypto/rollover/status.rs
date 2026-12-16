@@ -1,7 +1,9 @@
 //! Status projection for keys and active rolls.
 
+use super::method::RolloverMethod;
 use super::phase::RolloverPhase;
 use super::state::{load_roll_history, load_roll_state, Blocker, RollState};
+use super::timing::TimingPolicy;
 use crate::crypto::DnssecKey;
 use crate::sign::rrsig::SigningPlan;
 use anyhow::Result;
@@ -236,12 +238,16 @@ pub struct DnskeyEvidenceReport {
 
 impl DnskeyEvidenceReport {
     pub fn passed(now: i64) -> Self {
+        Self::passed_with_details(now, Vec::new())
+    }
+
+    pub fn passed_with_details(now: i64, details: Vec<String>) -> Self {
         Self {
             ok: true,
             content_ok: true,
             summary: "DNSKEY live checks passed.".into(),
             issues: Vec::new(),
-            details: Vec::new(),
+            details,
             checked_at: now,
         }
     }
@@ -267,6 +273,38 @@ impl DnskeyEvidenceReport {
         }
         format!("{} {}", self.summary, self.details.join(" "))
     }
+}
+
+/// One addend in a timing wait (RFC 7583-style).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WaitTerm {
+    /// Config field or derived label (`propagation_delay`, `ttl_dnskey`, …).
+    pub name: String,
+    pub seconds: u32,
+    /// Why this term is in the sum.
+    pub note: String,
+}
+
+/// Why the current gate is waiting, with a timing breakdown when applicable.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WaitExplain {
+    /// `ipublish` | `iretire` | `ids` | `idrain` | `retire_safety` | `ds_ttl_soak`
+    /// | `resign` | `parent_ack` | `trust_anchor` | `manual` | `diverged` | `other`
+    pub kind: String,
+    pub title: String,
+    /// Plain-language reason for this wait.
+    pub why: String,
+    /// Human arithmetic, e.g. `2 + 2 + 1 = 5s (ipublish)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formula: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<WaitTerm>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_secs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eligible_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_secs: Option<i64>,
 }
 
 /// One step on the operator-facing roll timeline.
@@ -350,6 +388,9 @@ pub struct RollStatusView {
     /// Vertical timeline for the UI (happy-path phases for this method).
     #[serde(default)]
     pub timeline: Vec<TimelineStep>,
+    /// Why the current wait is as long as it is (timing formula + terms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_explain: Option<WaitExplain>,
     pub created_at: i64,
 }
 
@@ -473,6 +514,383 @@ fn blocker_human(b: &super::state::Blocker, now: i64) -> String {
         }
         Manual { reason } => format!("Manual hold: {reason}"),
         Diverged { detail } => format!("Timings diverged: {detail}"),
+    }
+}
+
+fn wait_term(name: &str, seconds: u32, note: &str) -> WaitTerm {
+    WaitTerm {
+        name: name.into(),
+        seconds,
+        note: note.into(),
+    }
+}
+
+fn format_sum(terms: &[WaitTerm], label: &str) -> (u32, String) {
+    let total: u32 = terms.iter().map(|t| t.seconds).fold(0, u32::saturating_add);
+    let parts: Vec<String> = terms.iter().map(|t| t.seconds.to_string()).collect();
+    let formula = if parts.is_empty() {
+        format!("0s ({label})")
+    } else {
+        format!("{} = {total}s ({label})", parts.join(" + "))
+    };
+    (total, formula)
+}
+
+fn remaining_until(eligible_at: Option<i64>, now: i64) -> Option<i64> {
+    eligible_at.map(|at| (at - now).max(0))
+}
+
+/// RFC 7583 Ipublication: DprpC + TTL + publish-safety.
+fn explain_ipublish(timing: &TimingPolicy, eligible_at: Option<i64>, now: i64) -> WaitExplain {
+    let publish_ttl = timing.publish_ttl();
+    let mut terms = vec![
+        wait_term(
+            "propagation_delay",
+            timing.propagation_delay,
+            "Time for the new DNSKEY (and dual-signed data) to reach all secondaries / edges",
+        ),
+    ];
+    if timing.ttl_data != 0 && timing.ttl_data != timing.ttl_dnskey {
+        terms.push(wait_term(
+            "publish_ttl",
+            publish_ttl,
+            &format!(
+                "max(ttl_dnskey={}s, ttl_data={}s) so caches of either RRset expire",
+                timing.ttl_dnskey, timing.ttl_data
+            ),
+        ));
+    } else {
+        terms.push(wait_term(
+            "ttl_dnskey",
+            timing.ttl_dnskey,
+            "DNSKEY TTL — resolvers may cache the old RRset this long",
+        ));
+    }
+    terms.push(wait_term(
+        "publish_safety",
+        timing.publish_safety,
+        "Extra margin after publish before treating the key as universally visible (RFC 7583)",
+    ));
+    let (total, formula) = format_sum(&terms, "ipublish");
+    WaitExplain {
+        kind: "ipublish".into(),
+        title: "Waiting for DNSKEY / data publish to propagate".into(),
+        why: "New key material must be visible everywhere before it starts (or continues) signing. \
+              The wait is propagation delay + the relevant TTL + publish-safety."
+            .into(),
+        formula: Some(formula),
+        terms,
+        total_secs: Some(total),
+        eligible_at,
+        remaining_secs: remaining_until(eligible_at, now),
+    }
+}
+
+/// RFC 7583 Iretire: signature validity + DprpC + TTL + retire-safety.
+fn explain_iretire(timing: &TimingPolicy, eligible_at: Option<i64>, now: i64) -> WaitExplain {
+    let terms = vec![
+        wait_term(
+            "signature_validity",
+            timing.signature_validity,
+            "Longest RRSIG lifetime that may still be signed by the old key",
+        ),
+        wait_term(
+            "propagation_delay",
+            timing.propagation_delay,
+            "Time for updated (re-signed) data to reach all secondaries",
+        ),
+        wait_term(
+            "ttl_dnskey",
+            timing.ttl_dnskey,
+            "DNSKEY TTL — old key may still appear published in caches",
+        ),
+        wait_term(
+            "retire_safety",
+            timing.retire_safety,
+            "Extra margin before deleting the old key (RFC 7583 retire-safety)",
+        ),
+    ];
+    let (total, formula) = format_sum(&terms, "iretire");
+    WaitExplain {
+        kind: "iretire".into(),
+        title: "Waiting for old signatures to drain".into(),
+        why: "The old key stopped signing, but RRSIGs it already produced can live until \
+              signature_validity elapses, then caches and secondaries must catch up."
+            .into(),
+        formula: Some(formula),
+        terms,
+        total_secs: Some(total),
+        eligible_at,
+        remaining_secs: remaining_until(eligible_at, now),
+    }
+}
+
+/// After parent publishes new DS: DprpP + TTLds + registration + publish-safety.
+fn explain_ids(timing: &TimingPolicy, eligible_at: Option<i64>, now: i64) -> WaitExplain {
+    let mut terms = vec![
+        wait_term(
+            "propagation_delay",
+            timing.propagation_delay,
+            "Parent-side / resolver path delay after the DS change",
+        ),
+        wait_term(
+            "ttl_ds",
+            timing.ttl_ds,
+            "DS TTL — validators may keep the previous DS RRset this long",
+        ),
+    ];
+    if timing.parent_registration_delay > 0 {
+        terms.push(wait_term(
+            "parent_registration_delay",
+            timing.parent_registration_delay,
+            "Extra delay when the parent registry is slow to publish DS",
+        ));
+    }
+    terms.push(wait_term(
+        "publish_safety",
+        timing.publish_safety,
+        "Extra margin after the new DS is considered published",
+    ));
+    let (total, formula) = format_sum(&terms, "ids");
+    WaitExplain {
+        kind: "ids".into(),
+        title: "Waiting for parent DS change to propagate".into(),
+        why: "After the parent DS is updated (or removed), validators must see the new DS \
+              everywhere before the child stops relying on the previous chain of trust."
+            .into(),
+        formula: Some(formula),
+        terms,
+        total_secs: Some(total),
+        eligible_at,
+        remaining_secs: remaining_until(eligible_at, now),
+    }
+}
+
+/// Algorithm-roll drain: DprpC + data TTL + retire-safety.
+fn explain_idrain(timing: &TimingPolicy, eligible_at: Option<i64>, now: i64) -> WaitExplain {
+    let data_ttl = timing.effective_ttl_data();
+    let terms = vec![
+        wait_term(
+            "propagation_delay",
+            timing.propagation_delay,
+            "Time for re-signed data (new algorithm) to reach all secondaries",
+        ),
+        wait_term(
+            "ttl_data",
+            data_ttl,
+            "Longest authoritative data RR TTL — old-algorithm RRSIGs may remain cached",
+        ),
+        wait_term(
+            "retire_safety",
+            timing.retire_safety,
+            "Extra margin before dropping old-algorithm DNSKEY / DS advertisements",
+        ),
+    ];
+    let (total, formula) = format_sum(&terms, "idrain");
+    WaitExplain {
+        kind: "idrain".into(),
+        title: "Waiting for old-algorithm signatures to leave caches".into(),
+        why: "Algorithm rolls keep dual-signing until data-plane RRSIGs for the old \
+              algorithm expire from caches, then the old key/DS can be removed safely."
+            .into(),
+        formula: Some(formula),
+        terms,
+        total_secs: Some(total),
+        eligible_at,
+        remaining_secs: remaining_until(eligible_at, now),
+    }
+}
+
+/// DS TTL soak after parent content evidence matches (used by control after probe).
+pub fn explain_ds_ttl_soak(ttl_ds: u32, eligible_at: i64, now: i64) -> WaitExplain {
+    let terms = vec![wait_term(
+        "ttl_ds",
+        ttl_ds,
+        "Configured DS TTL soak after every parent NS returns matching DS",
+    )];
+    let (total, formula) = format_sum(&terms, "ds_ttl_soak");
+    WaitExplain {
+        kind: "ds_ttl_soak".into(),
+        title: "Parent DS matches — soaking DS TTL".into(),
+        why: "Content checks passed on all configured parent servers. \
+              Waiting one DS TTL so resolvers that cached the previous \
+              DS can expire it before we treat the parent change as complete."
+            .into(),
+        formula: Some(formula),
+        terms,
+        total_secs: Some(total),
+        eligible_at: Some(eligible_at),
+        remaining_secs: remaining_until(Some(eligible_at), now),
+    }
+}
+
+fn explain_retire_safety(timing: &TimingPolicy, eligible_at: Option<i64>, now: i64) -> WaitExplain {
+    let terms = vec![wait_term(
+        "retire_safety",
+        timing.retire_safety,
+        "Configured retire-safety margin before the final delete of the old key",
+    )];
+    let (total, formula) = format_sum(&terms, "retire_safety");
+    WaitExplain {
+        kind: "retire_safety".into(),
+        title: "Retire-safety hold before removing the old key".into(),
+        why: "A short configured margin after the old key is inactivated, before unlinking \
+              / destroying key material."
+            .into(),
+        formula: Some(formula),
+        terms,
+        total_secs: Some(total),
+        eligible_at,
+        remaining_secs: remaining_until(eligible_at, now),
+    }
+}
+
+fn explain_propagation_for_phase(
+    r: &RollState,
+    eligible_at: i64,
+    now: i64,
+) -> WaitExplain {
+    let timing = &r.timing;
+    match r.phase {
+        RolloverPhase::Prepublish | RolloverPhase::DoubleSign => {
+            explain_ipublish(timing, Some(eligible_at), now)
+        }
+        RolloverPhase::ActivateNew => {
+            // ZSK/CSK activate starts an iretire clock; other methods use ipublish.
+            if matches!(
+                r.method,
+                RolloverMethod::ZskPrePublication | RolloverMethod::Csk
+            ) {
+                explain_iretire(timing, Some(eligible_at), now)
+            } else {
+                explain_ipublish(timing, Some(eligible_at), now)
+            }
+        }
+        RolloverPhase::WaitRrsigDrain => {
+            if matches!(r.method, RolloverMethod::Algorithm) {
+                explain_idrain(timing, Some(eligible_at), now)
+            } else {
+                explain_iretire(timing, Some(eligible_at), now)
+            }
+        }
+        RolloverPhase::WaitParentDs | RolloverPhase::WaitParentDsRemove => {
+            explain_ids(timing, Some(eligible_at), now)
+        }
+        RolloverPhase::RetireOld => explain_retire_safety(timing, Some(eligible_at), now),
+        RolloverPhase::WaitTrustAnchor => explain_ids(timing, Some(eligible_at), now),
+        _ => {
+            // Generic fallback: show configured ipublish as the usual publish wait.
+            let mut expl = explain_ipublish(timing, Some(eligible_at), now);
+            expl.kind = "other".into();
+            expl.title = "Timing / propagation wait".into();
+            expl
+        }
+    }
+}
+
+fn wait_explain_for(
+    r: &RollState,
+    live_blocker: &Option<Blocker>,
+    waiting_on_parent: &Option<WaitingOnParent>,
+    now: i64,
+) -> Option<WaitExplain> {
+    match live_blocker {
+        Some(Blocker::Propagation { eligible_at }) => {
+            Some(explain_propagation_for_phase(r, *eligible_at, now))
+        }
+        Some(Blocker::Resign { percent }) => Some(WaitExplain {
+            kind: "resign".into(),
+            title: "Waiting for zone re-sign onto the new key".into(),
+            why: format!(
+                "Background resign has covered {percent}% of the keyset; advance needs 100% \
+                 so every RRset is signed by the new active key before the old one is retired."
+            ),
+            formula: None,
+            terms: vec![],
+            total_secs: None,
+            eligible_at: None,
+            remaining_secs: None,
+        }),
+        Some(Blocker::WaitingParentDs)
+        | Some(Blocker::WaitingParentDsRemove)
+        | Some(Blocker::WaitingParentDsRollback)
+        | Some(Blocker::WaitingParentDsRemoveRollback) => {
+            // Prefer DS TTL soak when evidence already matches.
+            if let Some(w) = waiting_on_parent {
+                if let Some(ev) = &w.evidence {
+                    if ev.content_ok && !ev.ok {
+                        if let Some(at) = ev.eligible_at {
+                            let ttl = ev.ttl_ds.unwrap_or(r.timing.ttl_ds);
+                            return Some(explain_ds_ttl_soak(ttl, at, now));
+                        }
+                    }
+                }
+            }
+            let (title, why) = match live_blocker {
+                Some(Blocker::WaitingParentDs) => (
+                    "Waiting for parent to publish new DS",
+                    "This is an operator / parent-agent step, not a local timer. \
+                     After the DS is published and acked, a separate ids wait \
+                     (propagation + DS TTL + publish-safety) starts.",
+                ),
+                Some(Blocker::WaitingParentDsRemove) => (
+                    "Waiting for parent to remove old DS",
+                    "Operator / parent-agent must remove the old DS at the parent. \
+                     After ack, an ids soak covers DS TTL + propagation.",
+                ),
+                Some(Blocker::WaitingParentDsRollback) => (
+                    "Rollback: waiting to remove the new DS at the parent",
+                    "Reverse the parent DS add before local key timings can be undone.",
+                ),
+                _ => (
+                    "Rollback: waiting to restore the old DS at the parent",
+                    "Reverse the parent DS removal before local key timings can be undone.",
+                ),
+            };
+            Some(WaitExplain {
+                kind: "parent_ack".into(),
+                title: title.into(),
+                why: why.into(),
+                formula: None,
+                terms: vec![],
+                total_secs: None,
+                eligible_at: None,
+                remaining_secs: None,
+            })
+        }
+        Some(Blocker::WaitingTrustAnchor) => Some(WaitExplain {
+            kind: "trust_anchor".into(),
+            title: "Waiting for trust-anchor confirmation".into(),
+            why: "A human or external process must confirm the trust-anchor update \
+                  (not a local TTL timer)."
+                .into(),
+            formula: None,
+            terms: vec![],
+            total_secs: None,
+            eligible_at: None,
+            remaining_secs: None,
+        }),
+        Some(Blocker::Manual { reason }) => Some(WaitExplain {
+            kind: "manual".into(),
+            title: "Manual hold".into(),
+            why: reason.clone(),
+            formula: None,
+            terms: vec![],
+            total_secs: None,
+            eligible_at: None,
+            remaining_secs: None,
+        }),
+        Some(Blocker::Diverged { detail }) => Some(WaitExplain {
+            kind: "diverged".into(),
+            title: "Key timings diverged from roll state".into(),
+            why: detail.clone(),
+            formula: None,
+            terms: vec![],
+            total_secs: None,
+            eligible_at: None,
+            remaining_secs: None,
+        }),
+        None => None,
     }
 }
 
@@ -630,6 +1048,7 @@ fn roll_view(r: &RollState, keys: &[DnssecKey], now: i64) -> RollStatusView {
         operator_steps.push(r_for_action.recommended_action());
     }
     let timeline = project_timeline(r, keys);
+    let wait_explain = wait_explain_for(r, &live_blocker, &waiting_on_parent, now);
     RollStatusView {
         id: r.id.clone(),
         method: r.method.as_str().into(),
@@ -658,6 +1077,7 @@ fn roll_view(r: &RollState, keys: &[DnssecKey], now: i64) -> RollStatusView {
         hook_last_error: r.hook_last_error.clone(),
         operator_steps,
         timeline,
+        wait_explain,
         created_at: r.created_at,
     }
 }
@@ -705,7 +1125,8 @@ fn phase_dwell_secs(phase: RolloverPhase, timing: &super::timing::TimingPolicy) 
     match phase {
         RolloverPhase::Prepublish | RolloverPhase::DoubleSign => iv.ipublish,
         RolloverPhase::WaitParentDs | RolloverPhase::WaitParentDsRemove => iv.ids,
-        RolloverPhase::WaitRrsigDrain => iv.iretire,
+        // Prefer idrain (data TTL path); same magnitude as iretire when ttl_data mirrors.
+        RolloverPhase::WaitRrsigDrain => iv.idrain.max(iv.iretire),
         RolloverPhase::WaitTrustAnchor => iv.ids,
         // Local work / CDS / activate / retire / remove — typically immediate once gated.
         _ => 0,
@@ -1152,5 +1573,29 @@ mod tests {
             .iter()
             .any(|a| a.contains("Parent must REMOVE DS")));
         assert!(remove.actions.iter().any(|a| a.contains("1")));
+    }
+
+    #[test]
+    fn wait_explain_breaks_down_ipublish() {
+        let mut r = sample_roll(RolloverPhase::Prepublish, Some(1_005));
+        r.timing = TimingPolicy {
+            ttl_dnskey: 2,
+            ttl_ds: 2,
+            signature_validity: 8,
+            propagation_delay: 2,
+            publish_safety: 1,
+            retire_safety: 1,
+            parent_registration_delay: 0,
+            ttl_data: 0,
+        };
+        r.blocker = Some(Blocker::Propagation { eligible_at: 1_005 });
+        let view = roll_view(&r, &[], 1_000);
+        let w = view.wait_explain.expect("wait_explain");
+        assert_eq!(w.kind, "ipublish");
+        assert_eq!(w.total_secs, Some(5)); // 2+2+1
+        assert!(w.formula.as_deref().unwrap().contains("2 + 2 + 1 = 5s"));
+        assert_eq!(w.remaining_secs, Some(5));
+        assert_eq!(w.terms.len(), 3);
+        assert!(w.why.contains("propagation"));
     }
 }

@@ -1,7 +1,7 @@
 //! TOML configuration for `dwg-dnssec-signer-inline serve`.
 
 use crate::crypto::rollover::HookConfig;
-use crate::inline::acl::{AclPolicy, PeerAcl};
+use crate::inline::acl::{AclPolicy, AuthIds, PeerAcl, TransferAuth};
 use crate::inline::dnskey_evidence::DnskeyEvidenceConfig;
 use crate::inline::parent_ds::ParentDsConfig;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
@@ -18,6 +18,18 @@ use std::path::{Path, PathBuf};
 pub struct UpstreamEndpoint {
     pub addr: String,
     pub tsig: Option<String>,
+    /// Pull over TLS (RFC 9103 XoT); default port in catalog TLSA case is 853.
+    pub tls: bool,
+    /// SNI / certificate name; required when `addr` is an IP.
+    pub tls_server_name: Option<String>,
+    /// Optional PEM CA path for upstream verify (else web PKI).
+    pub tls_ca: Option<PathBuf>,
+    /// Lab only: skip TLS verify.
+    pub tls_insecure: bool,
+    /// Client certificate for outbound mTLS.
+    pub tls_client_cert: Option<PathBuf>,
+    /// Client key for outbound mTLS.
+    pub tls_client_key: Option<PathBuf>,
 }
 
 /// One outbound NOTIFY peer (host:port + optional TSIG key name).
@@ -40,20 +52,26 @@ pub enum TransferAcl {
 }
 
 impl TransferAcl {
-    pub fn allows(&self, ip: std::net::IpAddr, tsig_key: Option<&str>) -> bool {
+    pub fn allows(&self, ip: std::net::IpAddr, auth: &AuthIds<'_>) -> bool {
         match self {
             Self::Unrestricted => true,
             Self::DenyAll => false,
-            Self::Policy(p) => p.allows(ip, tsig_key),
+            Self::Policy(p) => p.allows(ip, auth),
         }
     }
 }
 
-fn upstreams_from_ingress(ingress: &IngressSection) -> Vec<UpstreamEndpoint> {
+fn upstreams_from_ingress(ingress: &IngressSection, base: &Path) -> Vec<UpstreamEndpoint> {
     match &ingress.upstream {
         Some(addr) => vec![UpstreamEndpoint {
             addr: addr.clone(),
             tsig: ingress.upstream_tsig.as_ref().map(|s| normalize_name(s)),
+            tls: ingress.upstream_tls,
+            tls_server_name: ingress.upstream_tls_server_name.clone(),
+            tls_ca: ingress.upstream_tls_ca.clone().map(|p| abs(base, p)),
+            tls_insecure: ingress.upstream_tls_insecure,
+            tls_client_cert: ingress.upstream_tls_cert.clone().map(|p| abs(base, p)),
+            tls_client_key: ingress.upstream_tls_key.clone().map(|p| abs(base, p)),
         }],
         None => Vec::new(),
     }
@@ -69,6 +87,39 @@ fn notify_peers_from_egress(egress: &EgressSection) -> Vec<NotifyPeerSpec> {
             tsig: tsig.clone(),
         })
         .collect()
+}
+
+fn notify_opts_from_egress(
+    egress: &EgressSection,
+    base: &Path,
+    ctx: &str,
+) -> Result<crate::inline::notify::NotifySendOpts> {
+    use crate::inline::notify::{NotifySendOpts, NotifyTransport};
+    use crate::inline::tls::ClientTlsOpts;
+
+    let transport = match &egress.notify_transport {
+        None => NotifyTransport::Udp,
+        Some(s) => NotifyTransport::parse(s).with_context(|| format!("{ctx}.egress.notify_transport"))?,
+    };
+    let tls = if egress.notify_tls {
+        if transport == NotifyTransport::Udp {
+            bail!("{ctx}.egress.notify_tls requires notify_transport tcp or udp_then_tcp");
+        }
+        Some(ClientTlsOpts {
+            server_name: egress.notify_tls_server_name.clone(),
+            ca_file: egress.notify_tls_ca.clone().map(|p| abs(base, p)),
+            insecure: egress.notify_tls_insecure,
+            client_cert_file: egress.notify_tls_cert.clone().map(|p| abs(base, p)),
+            client_key_file: egress.notify_tls_key.clone().map(|p| abs(base, p)),
+        })
+    } else {
+        None
+    };
+    Ok(NotifySendOpts {
+        transport,
+        wait_ack: egress.notify_wait_ack,
+        tls,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -271,8 +322,73 @@ pub struct DaemonSection {
     /// Peer ACL for candidate AXFR (CIDRs). Empty = loopback only.
     #[serde(default)]
     pub review_allow_transfer: Vec<String>,
+    /// Wrap `review_listen` with `[daemon.tls]` (same cert / client CA).
+    #[serde(default)]
+    pub review_tls: bool,
+    /// Optional mTLS SAN/CN allowlist for the review listener.
+    #[serde(default)]
+    pub review_tls_names: Vec<String>,
     #[serde(default)]
     pub otlp: OtlpSection,
+    /// Optional XFR-over-TLS (RFC 9103) listener + PEM / ACME settings.
+    #[serde(default)]
+    pub tls: Option<DaemonTlsSection>,
+    /// Optional DNS-over-QUIC / XoQ (RFC 9250) listener; reuses `[daemon.tls]` material.
+    #[serde(default)]
+    pub quic: Option<DaemonQuicSection>,
+}
+
+/// `[daemon.quic]` — inbound DoQ listen (UDP). Certificate material comes from `[daemon.tls]`.
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct DaemonQuicSection {
+    /// Empty = DoQ listener disabled.
+    #[serde(default)]
+    pub listen: String,
+}
+
+/// `[daemon.tls]` — inbound XoT listen and certificate material.
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct DaemonTlsSection {
+    /// Empty = TLS listener disabled.
+    #[serde(default)]
+    pub listen: String,
+    pub cert_file: Option<PathBuf>,
+    pub key_file: Option<PathBuf>,
+    /// Combined PEM (certs + key). Mutually exclusive with cert_file/key_file.
+    pub pem_file: Option<PathBuf>,
+    /// PEM CA for verifying client certificates (mTLS).
+    pub client_ca_file: Option<PathBuf>,
+    /// `none` | `optional` | `required` (default none).
+    #[serde(default)]
+    pub client_auth: Option<String>,
+    #[serde(default)]
+    pub acme: Option<DaemonTlsAcmeSection>,
+}
+
+/// Optional `[daemon.tls.acme]` Let's Encrypt HTTP-01.
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct DaemonTlsAcmeSection {
+    #[serde(default)]
+    pub enabled: bool,
+    pub domain: Option<String>,
+    pub email: Option<String>,
+    /// ACME directory URL (default: Let's Encrypt production).
+    #[serde(default = "default_acme_directory")]
+    pub directory: String,
+    /// HTTP-01 challenge listen (default `0.0.0.0:80`).
+    #[serde(default = "default_acme_listen")]
+    pub listen: String,
+    /// Account key storage; empty → `{paths.data_root}/tls/acme` or `./tls/acme`.
+    #[serde(default)]
+    pub storage_dir: Option<PathBuf>,
+}
+
+fn default_acme_directory() -> String {
+    "https://acme-v02.api.letsencrypt.org/directory".into()
+}
+
+fn default_acme_listen() -> String {
+    "0.0.0.0:80".into()
 }
 
 fn default_max_connections() -> usize {
@@ -303,7 +419,11 @@ impl Default for DaemonSection {
             tcp_idle_secs: default_tcp_idle_secs(),
             review_listen: String::new(),
             review_allow_transfer: Vec::new(),
+            review_tls: false,
+            review_tls_names: Vec::new(),
             otlp: OtlpSection::default(),
+            tls: None,
+            quic: None,
         }
     }
 }
@@ -445,6 +565,15 @@ pub struct ZoneSection {
     /// Signer-owned apex TXT annotations (`[[zones.apex_txt]]`).
     #[serde(default)]
     pub apex_txt: Vec<ApexTxtSection>,
+    /// Honour EDNS ZONEVERSION (RFC 9660) with SOA-SERIAL. Default true.
+    #[serde(default = "default_true")]
+    pub provide_zoneversion: bool,
+    /// Opt-in ZONEVERSION BACKEND-SERIAL (draft-ubbink; Private Use type 246).
+    #[serde(default)]
+    pub provide_backend_version: bool,
+    /// When [`Self::provide_backend_version`], also publish `_backend-version` TXT.
+    #[serde(default = "default_true")]
+    pub backend_version_rr: bool,
     /// Rollover strategy (`[zones.rollover]`). Default = manual.
     #[serde(default)]
     pub rollover: RolloverSection,
@@ -472,6 +601,10 @@ pub struct ZoneAclSection {
     /// CIDRs / `any` / `none`. Default when omitted: `any` (NOTIFY from any peer).
     #[serde(default)]
     pub allow_notify: Option<Vec<String>>,
+    /// CIDRs / `any` / `none` for inbound AXFR/IXFR. Default when omitted: unrestricted
+    /// (catalog overlays may still set a policy).
+    #[serde(default)]
+    pub allow_transfer: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -550,9 +683,13 @@ pub struct SigningSection {
     /// Publish coalescing interval when `publish_mode = "periodic"` (`60s`, `5m`, …).
     #[serde(default)]
     pub publish_interval: String,
-    /// Apex ZONEMD hash (`sha384` / `sha512`). Requires `publish_mode = "periodic"`.
+    /// Apex ZONEMD hash (`sha384` / `sha512`). SIMPLE requires periodic publish;
+    /// MERKLE3 may use stream or periodic.
     #[serde(default)]
     pub zonemd: String,
+    /// ZONEMD collation: `simple` (default) or `merkle3` (experimental).
+    #[serde(default)]
+    pub zonemd_scheme: String,
     /// ZONEMD TTL (`3600`, `1h`, …). Empty = match SOA TTL (RFC 8976 SHOULD).
     #[serde(default)]
     pub zonemd_ttl: String,
@@ -572,6 +709,7 @@ impl Default for SigningSection {
             publish_mode: default_publish_mode(),
             publish_interval: String::new(),
             zonemd: String::new(),
+            zonemd_scheme: String::new(),
             zonemd_ttl: String::new(),
         }
     }
@@ -606,6 +744,12 @@ pub struct ZoneListenSection {
     pub tsig: Vec<String>,
     #[serde(default)]
     pub tsig_required: bool,
+    /// `open` | `tsig` | `mtls` | `either` | `both` (default open).
+    #[serde(default)]
+    pub transfer_auth: Option<String>,
+    /// Allowed TLS client identities (SAN DNS / CN) for transfer ACL.
+    #[serde(default)]
+    pub transfer_tls_names: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -614,6 +758,20 @@ pub struct IngressSection {
     pub upstream_tsig: Option<String>,
     #[serde(default)]
     pub refresh_secs: u64,
+    /// Fetch upstream XFR over TLS (XoT).
+    #[serde(default)]
+    pub upstream_tls: bool,
+    /// SNI / certificate name when `upstream` is an IP (or to override hostname).
+    pub upstream_tls_server_name: Option<String>,
+    /// Optional PEM CA for upstream TLS verify.
+    pub upstream_tls_ca: Option<PathBuf>,
+    /// Lab only: skip upstream TLS verify.
+    #[serde(default)]
+    pub upstream_tls_insecure: bool,
+    /// Client certificate PEM for outbound mTLS.
+    pub upstream_tls_cert: Option<PathBuf>,
+    /// Client private key PEM for outbound mTLS.
+    pub upstream_tls_key: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -624,6 +782,21 @@ pub struct EgressSection {
     pub ddns: Vec<String>,
     pub notify_tsig: Option<String>,
     pub ddns_tsig: Option<String>,
+    /// `udp` (default) | `tcp` | `udp_then_tcp`.
+    #[serde(default)]
+    pub notify_transport: Option<String>,
+    /// Wait for NOTIFY response (default false).
+    #[serde(default)]
+    pub notify_wait_ack: bool,
+    /// Wrap the TCP leg with TLS (ALPN `dot`); requires tcp or udp_then_tcp.
+    #[serde(default)]
+    pub notify_tls: bool,
+    pub notify_tls_server_name: Option<String>,
+    pub notify_tls_ca: Option<PathBuf>,
+    #[serde(default)]
+    pub notify_tls_insecure: bool,
+    pub notify_tls_cert: Option<PathBuf>,
+    pub notify_tls_key: Option<PathBuf>,
 }
 
 /// Per-zone / template rollover strategy (`[zones.rollover]` / `[templates.rollover]`).
@@ -647,6 +820,9 @@ pub struct RolloverSection {
     /// Unlink local key files at RemoveOld (default true).
     #[serde(default)]
     pub purge_deleted_keys: Option<bool>,
+    /// Max finished key-roll entries kept in zone history (default 10).
+    #[serde(default)]
+    pub history_max: Option<usize>,
     #[serde(default)]
     pub timing: Option<RolloverTimingSection>,
     #[serde(default)]
@@ -659,6 +835,8 @@ pub struct RolloverSection {
 pub struct RolloverTimingSection {
     pub ttl_dnskey: Option<u32>,
     pub ttl_ds: Option<u32>,
+    /// Longest authoritative data RR TTL (algorithm-roll publish/drain).
+    pub ttl_data: Option<u32>,
     pub signature_validity: Option<u32>,
     pub propagation_delay: Option<u32>,
     pub publish_safety: Option<u32>,
@@ -696,6 +874,15 @@ pub struct TemplateSection {
     /// Signer-owned apex TXT annotations (`[[templates.apex_txt]]`).
     #[serde(default)]
     pub apex_txt: Vec<ApexTxtSection>,
+    /// Honour EDNS ZONEVERSION (RFC 9660) with SOA-SERIAL. Default true.
+    #[serde(default = "default_true")]
+    pub provide_zoneversion: bool,
+    /// Opt-in ZONEVERSION BACKEND-SERIAL (draft-ubbink; Private Use type 246).
+    #[serde(default)]
+    pub provide_backend_version: bool,
+    /// When [`Self::provide_backend_version`], also publish `_backend-version` TXT.
+    #[serde(default = "default_true")]
+    pub backend_version_rr: bool,
     #[serde(default)]
     pub rollover: RolloverSection,
 }
@@ -788,15 +975,20 @@ pub struct ResolvedZone {
     pub publish_mode: PublishMode,
     /// Seconds between coalesced publishes; `0` when [`PublishMode::Stream`].
     pub publish_interval_secs: u64,
-    /// Apex ZONEMD algorithm when set (periodic publish only).
+    /// Apex ZONEMD algorithm when set.
     pub zonemd: Option<crate::cli::ZonemdHash>,
+    /// ZONEMD collation scheme (ignored when `zonemd` is None).
+    pub zonemd_scheme: crate::cli::ZonemdScheme,
     /// Explicit ZONEMD TTL; `None` = use SOA TTL at publish time.
     pub zonemd_ttl: Option<u32>,
     pub listen_tsig_names: Vec<String>,
     pub tsig_required: bool,
+    pub transfer_auth: TransferAuth,
+    pub transfer_tls_names: Vec<String>,
     pub upstreams: Vec<UpstreamEndpoint>,
     pub refresh_secs: u64,
     pub notify_peers: Vec<NotifyPeerSpec>,
+    pub notify_opts: crate::inline::notify::NotifySendOpts,
     pub ddns: Vec<String>,
     pub ddns_tsig: Option<String>,
     pub allow_transfer: TransferAcl,
@@ -818,6 +1010,12 @@ pub struct ResolvedZone {
     pub dnskey_evidence: DnskeyEvidenceConfig,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
+    /// Honour EDNS ZONEVERSION SOA-SERIAL on authoritative replies.
+    pub provide_zoneversion: bool,
+    /// Emit ZONEVERSION BACKEND-SERIAL (Private Use 246) from unsigned SOA.
+    pub provide_backend_version: bool,
+    /// Publish `_backend-version` TXT when [`Self::provide_backend_version`].
+    pub backend_version_rr: bool,
     /// Configured rollover strategy (TOML baseline; override may sit in key_dir).
     pub rollover_strategy: crate::crypto::rollover::RolloverStrategy,
 }
@@ -825,6 +1023,11 @@ pub struct ResolvedZone {
 impl ResolvedZone {
     pub fn has_upstream(&self) -> bool {
         !self.upstreams.is_empty()
+    }
+
+    /// Inject/maintain `_backend-version` TXT in the zone.
+    pub fn backend_version_rr_enabled(&self) -> bool {
+        self.provide_backend_version && self.backend_version_rr
     }
 }
 
@@ -848,12 +1051,18 @@ pub struct ResolvedTemplate {
     pub publish_mode: PublishMode,
     pub publish_interval_secs: u64,
     pub zonemd: Option<crate::cli::ZonemdHash>,
+    pub zonemd_scheme: crate::cli::ZonemdScheme,
     pub zonemd_ttl: Option<u32>,
     pub listen_tsig_names: Vec<String>,
     pub tsig_required: bool,
+    pub transfer_auth: TransferAuth,
+    pub transfer_tls_names: Vec<String>,
+    /// Static allow_transfer CIDRs from template ACL (Unrestricted when empty/any).
+    pub allow_transfer: TransferAcl,
     pub upstreams: Vec<UpstreamEndpoint>,
     pub refresh_secs: u64,
     pub notify_peers: Vec<NotifyPeerSpec>,
+    pub notify_opts: crate::inline::notify::NotifySendOpts,
     pub ddns: Vec<String>,
     /// Default NOTIFY TSIG when catalog `notify` omits a key.
     pub notify_tsig: Option<String>,
@@ -862,8 +1071,17 @@ pub struct ResolvedTemplate {
     pub allow_notify: PeerAcl,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
+    pub provide_zoneversion: bool,
+    pub provide_backend_version: bool,
+    pub backend_version_rr: bool,
     /// Rollover strategy inherited by catalog members from this template.
     pub rollover_strategy: crate::crypto::rollover::RolloverStrategy,
+}
+
+impl ResolvedTemplate {
+    pub fn backend_version_rr_enabled(&self) -> bool {
+        self.provide_backend_version && self.backend_version_rr
+    }
 }
 
 /// One catalog zone + template selection policy.
@@ -884,6 +1102,23 @@ pub struct ResolvedPaths {
     pub data_root: Option<PathBuf>,
     pub keys_root: Option<PathBuf>,
     pub zones_root: Option<PathBuf>,
+}
+
+/// Resolved inbound XoT + optional ACME.
+#[derive(Debug, Clone)]
+pub struct ResolvedTls {
+    pub listen: String,
+    pub material: crate::inline::tls::TlsMaterial,
+    pub server_opts: crate::inline::tls::ServerTlsOpts,
+    pub acme: Option<crate::inline::acme::AcmeConfig>,
+}
+
+/// Resolved inbound DoQ / XoQ (shares TLS material).
+#[derive(Debug, Clone)]
+pub struct ResolvedQuic {
+    pub listen: String,
+    pub material: crate::inline::tls::TlsMaterial,
+    pub server_opts: crate::inline::tls::ServerTlsOpts,
 }
 
 /// Resolved daemon config ready to load zones.
@@ -913,6 +1148,14 @@ pub struct ResolvedConfig {
     pub review_listen: String,
     /// Peer ACL for candidate AXFR (default loopback).
     pub review_allow_transfer: PeerAcl,
+    /// Wrap review listener with `[daemon.tls]`.
+    pub review_tls: bool,
+    /// Optional mTLS SAN/CN allowlist for review AXFR.
+    pub review_tls_names: Vec<String>,
+    /// Inbound XoT; `None` = disabled.
+    pub tls: Option<ResolvedTls>,
+    /// Inbound DoQ / XoQ; `None` = disabled.
+    pub quic: Option<ResolvedQuic>,
     pub otlp_endpoint: Option<String>,
     pub otlp_service_name: Option<String>,
     /// Top-level `[hooks]` (inherited by zones without an override).
@@ -959,7 +1202,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
             templates
                 .insert(
                     name.clone(),
-                    resolve_template(t, raw.daemon.resign_interval_secs)?,
+                    resolve_template(t, raw.daemon.resign_interval_secs, base)?,
                 )
                 .is_none(),
             "duplicate template {name}"
@@ -1100,6 +1343,20 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
             .context("daemon.review_allow_transfer")?
     };
 
+    let review_tls = raw.daemon.review_tls;
+    let review_tls_names: Vec<String> = raw
+        .daemon
+        .review_tls_names
+        .iter()
+        .map(|s| normalize_name(s))
+        .collect();
+
+    let tls = resolve_daemon_tls(raw.daemon.tls, paths.data_root.as_ref(), base)?;
+    if review_tls && tls.is_none() {
+        bail!("daemon.review_tls requires [daemon.tls] certificate material");
+    }
+    let quic = resolve_daemon_quic(raw.daemon.quic, tls.as_ref())?;
+
     Ok(ResolvedConfig {
         listen: raw.daemon.listen,
         listen_udp: raw.daemon.listen_udp,
@@ -1117,6 +1374,10 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         tcp_idle_secs: raw.daemon.tcp_idle_secs.max(1),
         review_listen: raw.daemon.review_listen,
         review_allow_transfer,
+        review_tls,
+        review_tls_names,
+        tls,
+        quic,
         otlp_endpoint,
         otlp_service_name,
         hooks: raw.hooks,
@@ -1129,7 +1390,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
     })
 }
 
-fn resolve_zone_acls(acl: &ZoneAclSection, ctx: &str) -> Result<(PeerAcl, PeerAcl)> {
+fn resolve_zone_acls(acl: &ZoneAclSection, ctx: &str) -> Result<(PeerAcl, PeerAcl, TransferAcl)> {
     let allow_update = match &acl.allow_update {
         None => PeerAcl::loopback(),
         Some(list) => PeerAcl::parse_list(list)
@@ -1140,7 +1401,84 @@ fn resolve_zone_acls(acl: &ZoneAclSection, ctx: &str) -> Result<(PeerAcl, PeerAc
         Some(list) => PeerAcl::parse_list(list)
             .with_context(|| format!("{ctx}.acl.allow_notify"))?,
     };
-    Ok((allow_update, allow_notify))
+    let allow_transfer = match &acl.allow_transfer {
+        None => TransferAcl::Unrestricted,
+        Some(list) => transfer_acl_from_peer_list(list, ctx)?,
+    };
+    Ok((allow_update, allow_notify, allow_transfer))
+}
+
+/// Build a transfer ACL from CIDR list + optional identity names (filled later).
+fn transfer_acl_from_peer_list(list: &[String], ctx: &str) -> Result<TransferAcl> {
+    let peer = PeerAcl::parse_list(list).with_context(|| format!("{ctx}.acl.allow_transfer"))?;
+    match peer {
+        PeerAcl::Any => Ok(TransferAcl::Unrestricted),
+        PeerAcl::None => Ok(TransferAcl::DenyAll),
+        PeerAcl::Cidrs(cidrs) => {
+            use crate::inline::acl::AclEntry;
+            use crate::rr::apl::AplItem;
+            let mut prefixes = Vec::new();
+            for c in &cidrs {
+                let (family, address) = match c.addr {
+                    std::net::IpAddr::V4(v4) => (1u16, v4.octets().to_vec()),
+                    std::net::IpAddr::V6(v6) => (2u16, v6.octets().to_vec()),
+                };
+                prefixes.push(AplItem {
+                    family,
+                    prefix: c.prefix,
+                    negation: false,
+                    address,
+                });
+            }
+            Ok(TransferAcl::Policy(AclPolicy {
+                entries: vec![AclEntry {
+                    label: String::new(),
+                    prefixes,
+                    tsig_names: Vec::new(),
+                    tls_names: Vec::new(),
+                }],
+            }))
+        }
+    }
+}
+
+fn enrich_transfer_acl(
+    mut acl: TransferAcl,
+    tsig_names: &[String],
+    tls_names: &[String],
+) -> TransferAcl {
+    use crate::inline::acl::AclEntry;
+    match &mut acl {
+        TransferAcl::Policy(pol) => {
+            for e in &mut pol.entries {
+                if e.tsig_names.is_empty() && !tsig_names.is_empty() {
+                    e.tsig_names = tsig_names.to_vec();
+                }
+                if e.tls_names.is_empty() && !tls_names.is_empty() {
+                    e.tls_names = tls_names.to_vec();
+                }
+            }
+        }
+        TransferAcl::Unrestricted if !tsig_names.is_empty() || !tls_names.is_empty() => {
+            return TransferAcl::Policy(AclPolicy {
+                entries: vec![AclEntry {
+                    label: String::new(),
+                    prefixes: Vec::new(),
+                    tsig_names: tsig_names.to_vec(),
+                    tls_names: tls_names.to_vec(),
+                }],
+            });
+        }
+        _ => {}
+    }
+    acl
+}
+
+fn parse_transfer_auth(listen: &ZoneListenSection, ctx: &str) -> Result<TransferAuth> {
+    match &listen.transfer_auth {
+        None => Ok(TransferAuth::Open),
+        Some(s) => TransferAuth::parse(s).with_context(|| format!("{ctx}.listen.transfer_auth")),
+    }
 }
 
 fn resolve_control_store_dir(
@@ -1310,14 +1648,31 @@ fn resolve_zone(
     let denial = parse_denial(&z.denial.mode, name)?;
     let resign = resolve_resign_fields(&z.signing, name, daemon_resign_interval)?;
     let (publish_mode, publish_interval_secs) = resolve_publish_fields(&z.signing, name)?;
-    let (zonemd, zonemd_ttl) = resolve_zonemd_fields(&z.signing, name, publish_mode)?;
-    let (allow_update, allow_notify) = resolve_zone_acls(&z.acl, &format!("zone {name}"))?;
+    let (zonemd, zonemd_scheme, zonemd_ttl) =
+        resolve_zonemd_fields(&z.signing, name, publish_mode)?;
+    let (allow_update, allow_notify, allow_transfer_base) =
+        resolve_zone_acls(&z.acl, &format!("zone {name}"))?;
     let review = resolve_review(
         z.review.as_ref(),
         daemon_review,
         publish_mode,
         &format!("zone {name}"),
     )?;
+    let listen_tsig_names: Vec<String> = z
+        .listen
+        .tsig
+        .iter()
+        .map(|s| normalize_name(s))
+        .collect();
+    let transfer_tls_names: Vec<String> = z
+        .listen
+        .transfer_tls_names
+        .iter()
+        .map(|s| normalize_name(s))
+        .collect();
+    let transfer_auth = parse_transfer_auth(&z.listen, &format!("zone {name}"))?;
+    let allow_transfer =
+        enrich_transfer_acl(allow_transfer_base, &listen_tsig_names, &transfer_tls_names);
 
     Ok(ResolvedZone {
         name: name.to_string(),
@@ -1345,20 +1700,19 @@ fn resolve_zone(
         publish_mode,
         publish_interval_secs,
         zonemd,
+        zonemd_scheme,
         zonemd_ttl,
-        listen_tsig_names: z
-            .listen
-            .tsig
-            .iter()
-            .map(|s| normalize_name(s))
-            .collect(),
+        listen_tsig_names,
         tsig_required: z.listen.tsig_required,
-        upstreams: upstreams_from_ingress(&z.ingress),
+        transfer_auth,
+        transfer_tls_names,
+        upstreams: upstreams_from_ingress(&z.ingress, base),
         refresh_secs: z.ingress.refresh_secs,
         notify_peers: notify_peers_from_egress(&z.egress),
+        notify_opts: notify_opts_from_egress(&z.egress, base, &format!("zone {name}"))?,
         ddns: z.egress.ddns.clone(),
         ddns_tsig: z.egress.ddns_tsig.as_ref().map(|s| normalize_name(s)),
-        allow_transfer: TransferAcl::Unrestricted,
+        allow_transfer,
         allow_query: None,
         allow_update,
         allow_notify,
@@ -1375,6 +1729,9 @@ fn resolve_zone(
             .resolve()
             .with_context(|| format!("zone {name}: dnskey_evidence"))?,
         apex_txt: resolve_apex_txt(&z.apex_txt, &format!("zone {name}"))?,
+        provide_zoneversion: z.provide_zoneversion,
+        provide_backend_version: z.provide_backend_version,
+        backend_version_rr: z.backend_version_rr,
         rollover_strategy: resolve_rollover_section(&z.rollover, &format!("zone {name}"))?,
     })
 }
@@ -1404,6 +1761,7 @@ fn resolve_rollover_section(
         checks: None,
         resign_percent: sec.resign_percent,
         purge_deleted_keys: sec.purge_deleted_keys,
+        history_max: sec.history_max,
     };
 
     if let Some(ref m) = sec.method_zsk {
@@ -1423,6 +1781,9 @@ fn resolve_rollover_section(
         }
         if let Some(v) = t.ttl_ds {
             base.ttl_ds = v;
+        }
+        if let Some(v) = t.ttl_data {
+            base.ttl_data = v;
         }
         if let Some(v) = t.signature_validity {
             base.signature_validity = v;
@@ -1479,7 +1840,8 @@ fn resolve_rollover_section(
         || patch.gates.is_some()
         || patch.checks.is_some()
         || patch.resign_percent.is_some()
-        || patch.purge_deleted_keys.is_some();
+        || patch.purge_deleted_keys.is_some()
+        || patch.history_max.is_some();
     if has_patch {
         strategy.merge_patch(&patch);
         // Keep the preset name when only intervals/timing were overlaid on a named preset.
@@ -1575,13 +1937,23 @@ fn resolve_zonemd_fields(
     s: &SigningSection,
     ctx: &str,
     mode: PublishMode,
-) -> Result<(Option<crate::cli::ZonemdHash>, Option<u32>)> {
+) -> Result<(
+    Option<crate::cli::ZonemdHash>,
+    crate::cli::ZonemdScheme,
+    Option<u32>,
+)> {
     let hash = parse_zonemd_hash(&s.zonemd)
         .with_context(|| format!("{ctx} signing.zonemd"))?;
-    if hash.is_some() && mode != PublishMode::Periodic {
+    let scheme = parse_zonemd_scheme(&s.zonemd_scheme)
+        .with_context(|| format!("{ctx} signing.zonemd_scheme"))?;
+    if hash.is_some()
+        && mode != PublishMode::Periodic
+        && scheme == crate::cli::ZonemdScheme::Simple
+    {
         bail!(
-            "{ctx}: signing.zonemd requires publish_mode=periodic \
-             (ZONEMD is computed only at coalesced publish time; stream mode refuses to start)"
+            "{ctx}: signing.zonemd with scheme=simple requires publish_mode=periodic \
+             (SIMPLE ZONEMD is computed only at coalesced publish time; use \
+             zonemd_scheme=merkle3 for stream mode)"
         );
     }
     let ttl = if s.zonemd_ttl.trim().is_empty() {
@@ -1598,7 +1970,10 @@ fn resolve_zonemd_fields(
     if ttl.is_some() && hash.is_none() {
         bail!("{ctx}: signing.zonemd_ttl set without signing.zonemd");
     }
-    Ok((hash, ttl))
+    if !s.zonemd_scheme.trim().is_empty() && hash.is_none() {
+        bail!("{ctx}: signing.zonemd_scheme set without signing.zonemd");
+    }
+    Ok((hash, scheme, ttl))
 }
 
 fn parse_zonemd_hash(s: &str) -> Result<Option<crate::cli::ZonemdHash>> {
@@ -1610,14 +1985,42 @@ fn parse_zonemd_hash(s: &str) -> Result<Option<crate::cli::ZonemdHash>> {
     }
 }
 
-fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<ResolvedTemplate> {
+fn parse_zonemd_scheme(s: &str) -> Result<crate::cli::ZonemdScheme> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "" | "simple" => Ok(crate::cli::ZonemdScheme::Simple),
+        "merkle3" | "merkle" => Ok(crate::cli::ZonemdScheme::Merkle3),
+        other => bail!("unknown zonemd_scheme {other} (want simple|merkle3)"),
+    }
+}
+
+fn resolve_template(
+    t: &TemplateSection,
+    daemon_resign_interval: u64,
+    base: &Path,
+) -> Result<ResolvedTemplate> {
     let name = t.name.trim();
     let denial = parse_denial(&t.denial.mode, name)?;
     let resign = resolve_resign_fields(&t.signing, name, daemon_resign_interval)?;
     let (publish_mode, publish_interval_secs) = resolve_publish_fields(&t.signing, name)?;
-    let (zonemd, zonemd_ttl) = resolve_zonemd_fields(&t.signing, name, publish_mode)?;
-    let (allow_update, allow_notify) =
+    let (zonemd, zonemd_scheme, zonemd_ttl) =
+        resolve_zonemd_fields(&t.signing, name, publish_mode)?;
+    let (allow_update, allow_notify, allow_transfer_base) =
         resolve_zone_acls(&t.acl, &format!("template {name}"))?;
+    let listen_tsig_names: Vec<String> = t
+        .listen
+        .tsig
+        .iter()
+        .map(|s| normalize_name(s))
+        .collect();
+    let transfer_tls_names: Vec<String> = t
+        .listen
+        .transfer_tls_names
+        .iter()
+        .map(|s| normalize_name(s))
+        .collect();
+    let transfer_auth = parse_transfer_auth(&t.listen, &format!("template {name}"))?;
+    let allow_transfer =
+        enrich_transfer_acl(allow_transfer_base, &listen_tsig_names, &transfer_tls_names);
     Ok(ResolvedTemplate {
         name: name.to_string(),
         denial,
@@ -1640,23 +2043,26 @@ fn resolve_template(t: &TemplateSection, daemon_resign_interval: u64) -> Result<
         publish_mode,
         publish_interval_secs,
         zonemd,
+        zonemd_scheme,
         zonemd_ttl,
-        listen_tsig_names: t
-            .listen
-            .tsig
-            .iter()
-            .map(|s| normalize_name(s))
-            .collect(),
+        listen_tsig_names,
         tsig_required: t.listen.tsig_required,
-        upstreams: upstreams_from_ingress(&t.ingress),
+        transfer_auth,
+        transfer_tls_names,
+        allow_transfer,
+        upstreams: upstreams_from_ingress(&t.ingress, base),
         refresh_secs: t.ingress.refresh_secs,
         notify_peers: notify_peers_from_egress(&t.egress),
+        notify_opts: notify_opts_from_egress(&t.egress, base, &format!("template {name}"))?,
         ddns: t.egress.ddns.clone(),
         notify_tsig: t.egress.notify_tsig.as_ref().map(|s| normalize_name(s)),
         ddns_tsig: t.egress.ddns_tsig.as_ref().map(|s| normalize_name(s)),
         allow_update,
         allow_notify,
         apex_txt: resolve_apex_txt(&t.apex_txt, &format!("template {name}"))?,
+        provide_zoneversion: t.provide_zoneversion,
+        provide_backend_version: t.provide_backend_version,
+        backend_version_rr: t.backend_version_rr,
         rollover_strategy: resolve_rollover_section(&t.rollover, &format!("template {name}"))?,
     })
 }
@@ -1697,22 +2103,39 @@ fn resolve_catalog(
             publish_mode: c.signing.publish_mode.clone(),
             publish_interval: c.signing.publish_interval.clone(),
             zonemd: c.signing.zonemd.clone(),
+            zonemd_scheme: c.signing.zonemd_scheme.clone(),
             zonemd_ttl: c.signing.zonemd_ttl.clone(),
         },
         listen: ZoneListenSection {
             tsig: c.listen.tsig.clone(),
             tsig_required: c.listen.tsig_required,
+            transfer_auth: c.listen.transfer_auth.clone(),
+            transfer_tls_names: c.listen.transfer_tls_names.clone(),
         },
         ingress: IngressSection {
             upstream: c.ingress.upstream.clone(),
             upstream_tsig: c.ingress.upstream_tsig.clone(),
             refresh_secs: c.ingress.refresh_secs,
+            upstream_tls: c.ingress.upstream_tls,
+            upstream_tls_server_name: c.ingress.upstream_tls_server_name.clone(),
+            upstream_tls_ca: c.ingress.upstream_tls_ca.clone(),
+            upstream_tls_insecure: c.ingress.upstream_tls_insecure,
+            upstream_tls_cert: c.ingress.upstream_tls_cert.clone(),
+            upstream_tls_key: c.ingress.upstream_tls_key.clone(),
         },
         egress: EgressSection {
             notify: c.egress.notify.clone(),
             ddns: c.egress.ddns.clone(),
             notify_tsig: c.egress.notify_tsig.clone(),
             ddns_tsig: c.egress.ddns_tsig.clone(),
+            notify_transport: c.egress.notify_transport.clone(),
+            notify_wait_ack: c.egress.notify_wait_ack,
+            notify_tls: c.egress.notify_tls,
+            notify_tls_server_name: c.egress.notify_tls_server_name.clone(),
+            notify_tls_ca: c.egress.notify_tls_ca.clone(),
+            notify_tls_insecure: c.egress.notify_tls_insecure,
+            notify_tls_cert: c.egress.notify_tls_cert.clone(),
+            notify_tls_key: c.egress.notify_tls_key.clone(),
         },
         acl: c.acl.clone(),
         hooks: c.hooks.clone(),
@@ -1720,6 +2143,9 @@ fn resolve_catalog(
         parent_ds: c.parent_ds.clone(),
         dnskey_evidence: c.dnskey_evidence.clone(),
         apex_txt: Vec::new(),
+        provide_zoneversion: true,
+        provide_backend_version: false,
+        backend_version_rr: true,
         rollover: RolloverSection::default(),
     };
     let zone = resolve_zone(
@@ -1747,6 +2173,120 @@ fn parse_denial(mode: &str, ctx: &str) -> Result<DenialMode> {
         "nsec3" => Ok(DenialMode::Nsec3),
         other => bail!("{ctx}: unknown denial mode {other}"),
     }
+}
+
+fn resolve_daemon_quic(
+    section: Option<DaemonQuicSection>,
+    tls: Option<&ResolvedTls>,
+) -> Result<Option<ResolvedQuic>> {
+    let Some(section) = section else {
+        return Ok(None);
+    };
+    if section.listen.trim().is_empty() {
+        return Ok(None);
+    }
+    let tls = tls.context(
+        "daemon.quic requires [daemon.tls] certificate material (cert_file/key_file or pem_file)",
+    )?;
+    // Validate DoQ ALPN / TLS 1.3 config loads with the shared material.
+    crate::inline::tls::build_quic_server_config(&tls.material, &tls.server_opts)
+        .context("daemon.quic: failed to build QUIC TLS config from daemon.tls material")?;
+    Ok(Some(ResolvedQuic {
+        listen: section.listen,
+        material: tls.material.clone(),
+        server_opts: tls.server_opts.clone(),
+    }))
+}
+
+fn resolve_daemon_tls(
+    section: Option<DaemonTlsSection>,
+    data_root: Option<&PathBuf>,
+    base: &Path,
+) -> Result<Option<ResolvedTls>> {
+    let Some(section) = section else {
+        return Ok(None);
+    };
+    if section.listen.trim().is_empty() {
+        return Ok(None);
+    }
+    let cert_file = section.cert_file.map(|p| abs(base, p));
+    let key_file = section.key_file.map(|p| abs(base, p));
+    let pem_file = section.pem_file.map(|p| abs(base, p));
+    let material =
+        crate::inline::tls::material_from_paths(cert_file, key_file, pem_file)
+            .context("daemon.tls")?;
+
+    let client_auth = match &section.client_auth {
+        None => crate::inline::tls::ClientAuthMode::None,
+        Some(s) => crate::inline::tls::ClientAuthMode::parse(s).context("daemon.tls.client_auth")?,
+    };
+    let client_ca_file = section.client_ca_file.map(|p| abs(base, p));
+    if client_auth != crate::inline::tls::ClientAuthMode::None && client_ca_file.is_none() {
+        bail!("daemon.tls.client_ca_file required when client_auth is set");
+    }
+    let server_opts = crate::inline::tls::ServerTlsOpts {
+        client_auth,
+        client_ca_file,
+    };
+
+    let acme = match section.acme {
+        Some(a) if a.enabled => {
+            let domain = a
+                .domain
+                .filter(|s| !s.trim().is_empty())
+                .context("daemon.tls.acme.domain required when enabled")?;
+            let (cert_file, key_file) =
+                crate::inline::acme::require_separate_material(&material)?;
+            let storage_dir = match a.storage_dir {
+                Some(p) if !p.as_os_str().is_empty() => abs(base, p),
+                _ => match data_root {
+                    Some(root) => abs(base, root.join("tls/acme")),
+                    None => abs(base, PathBuf::from("tls/acme")),
+                },
+            };
+            Some(crate::inline::acme::AcmeConfig {
+                domain,
+                email: a.email.filter(|s| !s.trim().is_empty()),
+                directory: if a.directory.trim().is_empty() {
+                    default_acme_directory()
+                } else {
+                    a.directory
+                },
+                listen: if a.listen.trim().is_empty() {
+                    default_acme_listen()
+                } else {
+                    a.listen
+                },
+                storage_dir,
+                cert_file,
+                key_file,
+            })
+        }
+        _ => None,
+    };
+
+    // When ACME is enabled and certs are not yet present, skip readability check
+    // (ACME will issue before/at start). Otherwise require loadable material.
+    if acme.is_none() {
+        crate::inline::tls::build_server_config(&material, &server_opts)
+            .context("daemon.tls: failed to load certificate material")?;
+    } else if matches!(
+        &material,
+        crate::inline::tls::TlsMaterial::Separate {
+            cert_file,
+            key_file
+        } if cert_file.is_file() && key_file.is_file()
+    ) {
+        crate::inline::tls::build_server_config(&material, &server_opts)
+            .context("daemon.tls: failed to load certificate material")?;
+    }
+
+    Ok(Some(ResolvedTls {
+        listen: section.listen,
+        material,
+        server_opts,
+        acme,
+    }))
 }
 
 fn load_tsig_key(k: &TsigKeySection, base: &Path) -> Result<TsigKey> {
@@ -2010,6 +2550,18 @@ mode = "nsec"
         assert_eq!(s.zsk_interval_secs, Some(10));
         assert_eq!(s.ksk_interval_secs, Some(30));
         assert_eq!(s.preset.as_deref(), Some("lab_fast"));
+        assert_eq!(s.history_max, 10);
+    }
+
+    #[test]
+    fn resolve_rollover_history_max() {
+        let sec = RolloverSection {
+            strategy: Some("manual".into()),
+            history_max: Some(3),
+            ..Default::default()
+        };
+        let s = resolve_rollover_section(&sec, "test").unwrap();
+        assert_eq!(s.history_max, 3);
     }
 
     #[test]
@@ -2055,7 +2607,7 @@ publish_mode = "periodic"
     }
 
     #[test]
-    fn reject_stream_with_zonemd() {
+    fn reject_stream_with_simple_zonemd() {
         let dir = TempDir::new().unwrap();
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
@@ -2077,6 +2629,82 @@ zonemd = "sha384"
             err.contains("zonemd") && err.contains("periodic"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn notify_tls_rejects_udp_transport() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.egress]
+notify = ["192.0.2.54:53"]
+notify_transport = "udp"
+notify_tls = true
+"#,
+        )
+        .unwrap();
+        let err = load_file(&cfg_path).unwrap_err().to_string();
+        assert!(
+            err.contains("notify_tls") && err.contains("tcp"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn review_tls_requires_daemon_tls() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[daemon]
+review_listen = "127.0.0.1:4541"
+review_tls = true
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+"#,
+        )
+        .unwrap();
+        let err = load_file(&cfg_path).unwrap_err().to_string();
+        assert!(
+            err.contains("review_tls") && err.contains("daemon.tls"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn allow_stream_with_merkle3_zonemd() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.signing]
+publish_mode = "stream"
+zonemd = "sha384"
+zonemd_scheme = "merkle3"
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones[0].zonemd, Some(crate::cli::ZonemdHash::Sha384));
+        assert_eq!(r.zones[0].zonemd_scheme, crate::cli::ZonemdScheme::Merkle3);
+        assert_eq!(r.zones[0].publish_mode, PublishMode::Stream);
     }
 
     #[test]

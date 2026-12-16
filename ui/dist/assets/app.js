@@ -38,6 +38,10 @@ function app() {
     rollApex: '',
     rollLive: false,
     rollMethod: '',
+    rollAlgorithm: '',
+    rollSuccessor: '',
+    rollBits: '',
+    rollAlgorithmCsk: false,
     _rollAbort: null,
     rollMethods: [
       'zsk_pre_publication', 'zsk_double_signature', 'ksk_double_ds', 'ksk_double_ksk',
@@ -481,11 +485,101 @@ function app() {
     fmtInterval(s) {
       return s ? this.fmtDuration(s) : 'off';
     },
+    strategyPresetBlurb(name) {
+      switch (name) {
+        case 'manual':
+          return 'Daemon never advances; every gate waits for an operator.';
+        case 'supervised':
+          return 'You start the roll and ack parent DS / trust-anchor; propagation, resign, and remove-old auto-advance.';
+        case 'automatic':
+          return 'Daemon advances all gates except trust-anchor (always manual); no schedule unless intervals are set.';
+        case 'lab_fast':
+          return 'Like automatic: all gates auto except trust-anchor; tiny timing and short ZSK/KSK intervals (lab only).';
+        default:
+          return 'Configured or patched policy; gates and schedule shown below.';
+      }
+    },
+    strategyPresetName(eff) {
+      return (eff && eff.preset) || 'custom';
+    },
+    strategyLabelTitle(preset, overridden) {
+      const name = preset || 'custom';
+      let t = name + ' — ' + this.strategyPresetBlurb(name);
+      if (overridden) t += ' (operator override)';
+      return t;
+    },
+    /** trust_anchor gate is only live during an emergency_revoke roll. */
+    strategyTrustAnchorActive() {
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll || this.rollPhaseTerminal()) return false;
+      return roll.method === 'emergency_revoke';
+    },
+    strategyGateTooltip(id, policy, eff) {
+      if (id !== 'trust_anchor') return '';
+      const preset = this.strategyPresetName(eff);
+      let tip =
+        'Only applies to method emergency_revoke (phases revoking / wait_trust_anchor). '
+        + 'Ordinary ZSK, KSK, CSK, and algorithm rolls never use this gate — those wait on '
+        + 'parent_ds / parent_ds_remove (parent publishes or removes DS), not trust anchors. '
+        + 'RFC 5011 is about resolvers that pin a DNSKEY as a trust anchor (e.g. the root); '
+        + 'this signer cannot observe whether those validators have accepted a new TA, so an '
+        + 'operator must ack trust_anchor_seen before the roll can leave that phase.';
+      if (policy === 'manual' && (preset === 'automatic' || preset === 'lab_fast')) {
+        tip += ' Kept manual even on ' + preset + ' for that reason (not a misconfiguration).';
+      }
+      if (!this.strategyTrustAnchorActive()) {
+        tip += ' Greyed out until an emergency_revoke roll is in progress.';
+      }
+      return tip;
+    },
+    strategyGateEntries(eff) {
+      const gates = (eff && eff.gates) || {};
+      const keys = [
+        'start', 'propagation', 'resign', 'parent_ds',
+        'parent_ds_remove', 'trust_anchor', 'remove_old',
+      ];
+      return keys.map((id) => {
+        const policy = gates[id] || 'manual';
+        const inactive = id === 'trust_anchor' && !this.strategyTrustAnchorActive();
+        return {
+          id,
+          label: id,
+          policy,
+          inactive,
+          tip: this.strategyGateTooltip(id, policy, eff),
+        };
+      });
+    },
+    /**
+     * Which logical gate the current roll step maps to (for matrix highlight + hints).
+     * Same mapping as rollCurrentGatePolicy, but returns the gate id.
+     */
+    strategyCurrentGateName() {
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll || this.rollPhaseTerminal()) return '';
+      const blockers = roll.blockers || [];
+      const b = blockers.length ? String(blockers[0]) : '';
+      if (b.startsWith('propagation')) return 'propagation';
+      if (b.startsWith('resign_')) return 'resign';
+      if (b === 'waiting_parent_ds') return 'parent_ds';
+      if (b === 'waiting_parent_ds_remove') return 'parent_ds_remove';
+      if (b === 'waiting_trust_anchor') return 'trust_anchor';
+      if (b.startsWith('waiting_parent_ds_rollback') || b.startsWith('waiting_parent_ds_remove_rollback')) {
+        return '';
+      }
+      if (b.startsWith('manual:') || b.startsWith('diverged:')) return '';
+      const phase = roll.phase;
+      if (phase === 'remove_old' || phase === 'retire_old') return 'remove_old';
+      if (phase === 'wait_trust_anchor' || phase === 'revoking') return 'trust_anchor';
+      if (phase === 'wait_parent_ds') return 'parent_ds';
+      if (phase === 'wait_parent_ds_remove') return 'parent_ds_remove';
+      return '';
+    },
     rollBadgeTitle(z) {
       const parts = [];
       if (z.roll_method) parts.push(z.roll_method);
       if (z.roll_strategy) parts.push('strategy ' + z.roll_strategy + (z.strategy_overridden ? ' (override)' : ''));
-      return parts.join(' · ');
+      return parts.join(' · ') || this.strategyLabelTitle(z.roll_strategy, z.strategy_overridden);
     },
     /** Zones with a non-terminal roll_phase (active key roll). */
     zonesInRoll() {
@@ -580,6 +674,19 @@ function app() {
       }
       return at == null || at <= now;
     },
+    rollWaitExplain() {
+      void this.nowMs;
+      const roll = this.rollStatus && this.rollStatus.roll;
+      if (!roll || !roll.wait_explain) return null;
+      const w = roll.wait_explain;
+      // Refresh remaining locally so the countdown moves between SSE updates.
+      if (w.eligible_at != null) {
+        const now = Math.floor(this.nowMs / 1000);
+        const left = Math.max(0, Number(w.eligible_at) - now);
+        return Object.assign({}, w, { remaining_secs: left });
+      }
+      return w;
+    },
     rollAdvanceBlockedReason() {
       void this.nowMs;
       const roll = this.rollStatus && this.rollStatus.roll;
@@ -587,6 +694,18 @@ function app() {
       const now = Math.floor(this.nowMs / 1000);
       const blockers = roll.blockers || [];
       const at = roll.next_eligible_at != null ? Number(roll.next_eligible_at) : null;
+      const wx = this.rollWaitExplain();
+
+      // Prefer structured wait_explain when a timer is running.
+      if (wx && wx.eligible_at != null && Number(wx.eligible_at) > now) {
+        const left = Number(wx.remaining_secs != null ? wx.remaining_secs : (wx.eligible_at - now));
+        const formula = wx.formula ? (' · ' + wx.formula) : '';
+        return wx.title + ' until ' + this.fmtTs(wx.eligible_at)
+          + ' (' + this.fmtDuration(left) + ' remaining)' + formula;
+      }
+      if (wx && (wx.kind === 'resign' || wx.kind === 'parent_ack' || wx.kind === 'trust_anchor' || wx.kind === 'manual')) {
+        return wx.title + (wx.why ? (': ' + wx.why) : '');
+      }
 
       // Live propagation / publish-safety countdown (prefer structured fields).
       let propUntil = at;
@@ -673,6 +792,23 @@ function app() {
       const cur = (roll.timeline || []).find((s) => s.status === 'current' && s.needs_approval);
       return (cur && cur.approval_label) || 'Approve';
     },
+    rollWaitingOnParent() {
+      return !!(this.rollStatus?.roll?.waiting_on_parent);
+    },
+    rollParentEvidenceAction() {
+      return this.rollStatus?.roll?.waiting_on_parent?.action || '';
+    },
+    rollParentEvidenceIsRemove() {
+      const a = this.rollParentEvidenceAction();
+      return a === 'remove' || a === 'rollback_remove_new';
+    },
+    rollParentEvidenceLabel() {
+      if (this.rollParentEvidenceIsRemove()) return 'Parent DS removal check';
+      if (this.rollParentEvidenceAction() === 'rollback_restore_old') {
+        return 'Parent DS restore check (rollback)';
+      }
+      return 'Parent DS publish check';
+    },
     rollEvidence() {
       return this.rollStatus?.roll?.waiting_on_parent?.evidence || null;
     },
@@ -685,6 +821,38 @@ function app() {
       if (!ev || ev.eligible_at == null) return 0;
       const now = Math.floor((this.nowMs || Date.now()) / 1000);
       return Math.max(0, Number(ev.eligible_at) - now);
+    },
+    rollEvidencePanelClass() {
+      const ev = this.rollEvidence();
+      if (!ev) return 'missing';
+      if (ev.ok) return 'ok';
+      if (this.rollEvidencePendingTtl()) return 'soak';
+      return 'fail';
+    },
+    rollEvidenceStatusText() {
+      const ev = this.rollEvidence();
+      const remove = this.rollParentEvidenceIsRemove();
+      if (!ev) {
+        return 'Ack-only: no live parent DS probe on this zone '
+          + '(set [zones.parent_ds] require_parent_evidence = true to verify DS at the parent).';
+      }
+      if (ev.ok) {
+        return ev.summary
+          || (remove
+            ? 'Old DS gone at configured parent servers; ack allowed.'
+            : 'Parent DS matches at configured parent servers; ack allowed.');
+      }
+      if (this.rollEvidencePendingTtl()) {
+        return (remove
+          ? 'Old DS removed at parent. Waiting DS TTL soak ('
+          : 'Parent DS matches. Waiting DS TTL soak (')
+          + this.fmtDuration(this.rollEvidenceTtlLeft())
+          + ' remaining; TTL ' + (ev.ttl_ds || 0) + 's) before ack is allowed.';
+      }
+      return ev.summary
+        || (remove
+          ? 'Old DS still present (or not confirmed removed) at configured parent servers.'
+          : 'Parent DS does not match yet at configured parent servers.');
     },
     rollApproveBlockedByEvidence() {
       const ev = this.rollEvidence();
@@ -700,6 +868,30 @@ function app() {
     },
     rollDnskeyEvidence() {
       return this.rollStatus?.roll?.dnskey_evidence || null;
+    },
+    rollDnskeyPublishPhase() {
+      const phase = this.rollStatus?.roll?.phase;
+      return phase === 'prepublish' || phase === 'double_sign' || phase === 'activate_new';
+    },
+    rollShowDnskeyEvidence() {
+      return !!(this.rollDnskeyEvidence() || this.rollDnskeyPublishPhase());
+    },
+    rollDnskeyEvidencePanelClass() {
+      const ev = this.rollDnskeyEvidence();
+      if (!ev) return 'missing';
+      if (ev.ok || ev.content_ok) return 'ok';
+      return 'fail';
+    },
+    rollDnskeyEvidenceStatusText() {
+      const ev = this.rollDnskeyEvidence();
+      if (!ev) {
+        return 'No DNSKEY publish probe attached '
+          + '(enable [zones.dnskey_evidence] require_dnskey_evidence; default is on).';
+      }
+      if (ev.ok || ev.content_ok) {
+        return ev.summary || 'Successor DNSKEY tags visible at configured auth servers.';
+      }
+      return ev.summary || 'Successor DNSKEY not yet visible at configured auth servers.';
     },
     async rollRefreshDnskey() {
       const apex = this.rollApex || (this.zoneDetail && this.zoneDetail.apex);
@@ -746,10 +938,34 @@ function app() {
     rollStart() {
       const apex = this.rollApex;
       if (!this.rollMethod) return;
+      if (this.rollMethod === 'algorithm' && !String(this.rollAlgorithm || '').trim()) {
+        this.error = 'Algorithm rolls require a target algorithm (number or mnemonic).';
+        return;
+      }
       const body = { method: this.rollMethod };
+      const alg = String(this.rollAlgorithm || '').trim();
+      if (alg) body.algorithm = alg;
+      const succ = String(this.rollSuccessor || '').trim();
+      if (succ) body.successor = succ;
+      const bits = String(this.rollBits || '').trim();
+      if (bits) {
+        const n = Number(bits);
+        if (!Number.isFinite(n) || n <= 0) {
+          this.error = 'RSA bits must be a positive number (2048, 3072, 4096, or 8192).';
+          return;
+        }
+        body.bits = n;
+      }
+      if (this.rollMethod === 'algorithm' && this.rollAlgorithmCsk) {
+        body.algorithm_csk = true;
+      }
+      let detail = 'Generates successor key(s) and begins the ' + this.rollMethod + ' roll.';
+      if (this.rollMethod === 'algorithm') {
+        detail = 'Publishes and dual-signs with algorithm ' + alg + ', then drives parent DS add/remove.';
+      }
       this.askConfirm({
         title: 'Start rollover for ' + (apex || '') + '?',
-        detail: 'Generates successor key(s) and begins the ' + this.rollMethod + ' roll.',
+        detail,
         confirmLabel: 'Start rollover',
         run: () => this.rollRun('roll:start', '', { body: JSON.stringify(body) }, 'Rollover started'),
       });
@@ -834,8 +1050,14 @@ function app() {
       const body = { reason };
       if (this.strategyPreset) body.preset = this.strategyPreset;
       if (this.strategyAuto !== '') body.auto_advance = this.strategyAuto === 'true';
-      if (typeof this.strategyZsk === 'number') body.zsk_interval_secs = this.strategyZsk;
-      if (typeof this.strategyKsk === 'number') body.ksk_interval_secs = this.strategyKsk;
+      const zsk = Number(this.strategyZsk);
+      const ksk = Number(this.strategyKsk);
+      if (this.strategyZsk !== null && this.strategyZsk !== '' && Number.isFinite(zsk)) {
+        body.zsk_interval_secs = zsk;
+      }
+      if (this.strategyKsk !== null && this.strategyKsk !== '' && Number.isFinite(ksk)) {
+        body.ksk_interval_secs = ksk;
+      }
       await this.withBusy('roll:strategy', async () => {
         await this.api(this.rollPath(apex, '/strategy'), { method: 'PUT', body: JSON.stringify(body) });
         this.strategyReason = '';

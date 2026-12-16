@@ -24,8 +24,11 @@ pub fn run(args: RolloverArgs) -> Result<()> {
             method,
             successor,
             algorithm,
+            bits,
+            algorithm_csk,
             timing_ttl_dnskey,
             timing_ttl_ds,
+            timing_ttl_data,
             timing_signature_validity,
             timing_propagation_delay,
             timing_publish_safety,
@@ -45,6 +48,7 @@ pub fn run(args: RolloverArgs) -> Result<()> {
             let timing = timing_policy_from_flags(
                 timing_ttl_dnskey,
                 timing_ttl_ds,
+                timing_ttl_data,
                 timing_signature_validity,
                 timing_propagation_delay,
                 timing_publish_safety,
@@ -61,7 +65,8 @@ pub fn run(args: RolloverArgs) -> Result<()> {
                     successor,
                     algorithm,
                     timing: Some(timing),
-                    algorithm_csk: true,
+                    algorithm_csk,
+                    bits,
                     purge_deleted_keys: None,
                     ..Default::default()
                 },
@@ -129,6 +134,7 @@ pub fn run(args: RolloverArgs) -> Result<()> {
 fn timing_policy_from_flags(
     ttl_dnskey: Option<u32>,
     ttl_ds: Option<u32>,
+    ttl_data: Option<u32>,
     signature_validity: Option<u32>,
     propagation_delay: Option<u32>,
     publish_safety: Option<u32>,
@@ -141,6 +147,9 @@ fn timing_policy_from_flags(
     }
     if let Some(v) = ttl_ds {
         t.ttl_ds = v;
+    }
+    if let Some(v) = ttl_data {
+        t.ttl_data = v;
     }
     if let Some(v) = signature_validity {
         t.signature_validity = v;

@@ -5,6 +5,7 @@
 
 pub mod acl;
 pub mod apex_txt;
+pub mod backend_version;
 pub mod apply;
 pub mod axfr_snap;
 pub mod bootstrap;
@@ -40,6 +41,9 @@ pub mod sign_queue;
 pub mod state;
 pub mod store;
 pub mod tsig;
+pub mod tls;
+pub mod quic;
+pub mod acme;
 pub mod verify_chain;
 pub mod view;
 pub mod zonemd;

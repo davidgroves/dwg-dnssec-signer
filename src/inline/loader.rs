@@ -504,12 +504,13 @@ pub fn load_zone_runtime(
     if empty || z.rebootstrap {
         if let Some(boot) = &z.bootstrap {
             if boot.exists() {
-                crate::inline::bootstrap::bootstrap_from_zonefile_with(
+                crate::inline::bootstrap::bootstrap_from_zonefile_full(
                     &mut zone,
                     boot,
                     now,
                     3600,
                     &z.apex_txt,
+                    z.backend_version_rr_enabled(),
                 )
                 .with_context(|| format!("bootstrap {}", boot.display()))?;
             } else if z.has_upstream() {
@@ -563,6 +564,12 @@ pub fn load_zone_runtime(
             Some(RuntimeUpstream {
                 addr: u.addr.clone(),
                 tsig,
+                tls: u.tls,
+                tls_server_name: u.tls_server_name.clone(),
+                tls_ca: u.tls_ca.clone(),
+                tls_insecure: u.tls_insecure,
+                tls_client_cert: u.tls_client_cert.clone(),
+                tls_client_key: u.tls_client_key.clone(),
             })
         })
         .collect();
@@ -668,6 +675,8 @@ pub fn load_zone_runtime(
         zone.store.load_publish_gates().unwrap_or((false, false));
     let (blocked, frozen) = if let Some(store) = &live_store {
         let _ = store.migrate_zone_from_sidecars(&z.name, &z.key_dir, true);
+        // Cap roll history to the zone's configured retention (default 10).
+        let _ = store.trim_history(&z.name, z.rollover_strategy.history_max);
         let _ = store.migrate_gates_if_absent(&z.name, meta_blocked, meta_frozen);
         match store.load_gates(&z.name)? {
             Some(g) => (g.blocked, g.frozen),
@@ -675,6 +684,17 @@ pub fn load_zone_runtime(
         }
     } else {
         (meta_blocked, meta_frozen)
+    };
+
+    let merkle3 = match (
+        z.zonemd_scheme,
+        z.zonemd,
+        zone.store.load_merkle3_blob().ok().flatten(),
+    ) {
+        (crate::cli::ZonemdScheme::Merkle3, Some(_), Some(bytes)) => {
+            crate::inline::zonemd::Merkle3ZoneState::decode(&bytes).ok()
+        }
+        _ => None,
     };
 
     Ok(ZoneRuntime {
@@ -690,10 +710,12 @@ pub fn load_zone_runtime(
         upstreams,
         refresh_secs: z.refresh_secs,
         notify_peers,
+        notify_opts: z.notify_opts.clone(),
         ddns_peers: z.ddns.clone(),
         egress_tsig,
         allow_transfer: z.allow_transfer.clone(),
         allow_query: z.allow_query.clone(),
+        transfer_auth: z.transfer_auth,
         allow_update: z.allow_update.clone(),
         allow_notify: z.allow_notify.clone(),
         refresh_tx: None,
@@ -714,8 +736,13 @@ pub fn load_zone_runtime(
         published,
         pending,
         zonemd: z.zonemd,
+        zonemd_scheme: z.zonemd_scheme,
         zonemd_ttl: z.zonemd_ttl,
+        merkle3,
         apex_txt: z.apex_txt.clone(),
+        provide_zoneversion: z.provide_zoneversion,
+        provide_backend_version: z.provide_backend_version,
+        backend_version_rr: z.backend_version_rr,
         blocked,
         frozen,
         pending_review: None,
@@ -770,6 +797,7 @@ fn bootstrap_from_upstreams(
             false,
             tsig,
             &z.apex_txt,
+            z.backend_version_rr_enabled(),
         ) {
             Ok(_) => return Ok(()),
             Err(e) => last_err = Some(e),

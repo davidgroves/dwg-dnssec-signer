@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 pub const ROLL_STATE_FILE: &str = ".dwg-rollover.json";
 /// Compact archive of finished rolls (newest first). Written when a new roll starts.
 pub const ROLL_HISTORY_FILE: &str = ".dwg-rollover-history.json";
-/// Cap archived rolls per zone (oldest dropped).
-pub const ROLL_HISTORY_MAX: usize = 32;
+/// Default cap on archived rolls per zone (oldest dropped).
+/// Overridable via `[zones.rollover] history_max` / strategy `history_max`.
+pub const ROLL_HISTORY_MAX: usize = 10;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -245,11 +246,11 @@ pub fn load_roll_history(key_dir: &Path) -> Result<Vec<RollState>> {
 
 /// Archive a terminal roll before starting a new one. No-op if not terminal.
 /// Dedupes by `id` (idempotent if called twice).
-pub fn archive_finished_roll(key_dir: &Path, finished: &RollState) -> Result<()> {
+pub fn archive_finished_roll(key_dir: &Path, finished: &RollState, max: usize) -> Result<()> {
     if let Some(live) = super::live::active_zone_live_state() {
-        return live.archive_finished(finished);
+        return live.archive_finished(finished, max);
     }
-    archive_finished_roll_sidecar(key_dir, finished)
+    archive_finished_roll_sidecar(key_dir, finished, max)
 }
 
 pub(crate) fn load_roll_state_sidecar(key_dir: &Path) -> Result<Option<RollState>> {
@@ -305,7 +306,11 @@ fn save_roll_history_sidecar(key_dir: &Path, entries: &[RollState]) -> Result<()
     Ok(())
 }
 
-pub(crate) fn archive_finished_roll_sidecar(key_dir: &Path, finished: &RollState) -> Result<()> {
+pub(crate) fn archive_finished_roll_sidecar(
+    key_dir: &Path,
+    finished: &RollState,
+    max: usize,
+) -> Result<()> {
     if !finished.phase.is_terminal() {
         return Ok(());
     }
@@ -316,8 +321,26 @@ pub(crate) fn archive_finished_roll_sidecar(key_dir: &Path, finished: &RollState
     let mut archived = finished.clone();
     archived.undo_stack.clear();
     entries.insert(0, archived);
-    if entries.len() > ROLL_HISTORY_MAX {
-        entries.truncate(ROLL_HISTORY_MAX);
+    let cap = max.min(entries.len());
+    if entries.len() > cap {
+        entries.truncate(cap);
     }
+    save_roll_history_sidecar(key_dir, &entries)
+}
+
+/// Drop oldest archived rolls so `entries.len() <= max` (newest first).
+pub fn trim_roll_history(key_dir: &Path, max: usize) -> Result<()> {
+    if let Some(live) = super::live::active_zone_live_state() {
+        return live.trim_history(max);
+    }
+    trim_roll_history_sidecar(key_dir, max)
+}
+
+pub(crate) fn trim_roll_history_sidecar(key_dir: &Path, max: usize) -> Result<()> {
+    let mut entries = load_roll_history_sidecar(key_dir)?;
+    if entries.len() <= max {
+        return Ok(());
+    }
+    entries.truncate(max);
     save_roll_history_sidecar(key_dir, &entries)
 }

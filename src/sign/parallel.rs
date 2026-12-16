@@ -193,7 +193,7 @@ pub struct CompletedJob {
     pub est_bytes: usize,
 }
 
-fn complete(mut job: SignJob) -> Result<CompletedJob> {
+fn complete(mut job: SignJob, render_presentation: bool) -> Result<CompletedJob> {
     // push_* and append generate consecutive indexes within each kind.
     // Do not let a bad plan silently omit a task or emit one twice.
     let (mut unsigned, mut signatures) = (0, 0);
@@ -209,18 +209,21 @@ fn complete(mut job: SignJob) -> Result<CompletedJob> {
         "incomplete signing plan"
     );
 
-    let render = |rr: &mut WireRr| -> Result<()> {
-        if rr.line.is_empty() {
-            rr.line = crate::output::write_presentation_rr(&rr.owner, rr.ttl, rr.rtype, &rr.rdata)?;
+    if render_presentation {
+        let render = |rr: &mut WireRr| -> Result<()> {
+            if rr.line.is_empty() {
+                rr.line =
+                    crate::output::write_presentation_rr(&rr.owner, rr.ttl, rr.rtype, &rr.rdata)?;
+            }
+            Ok(())
+        };
+        if job.unsigned.len() >= 8 {
+            job.unsigned.par_iter_mut().try_for_each(render)?;
+        } else {
+            job.unsigned.iter_mut().try_for_each(render)?;
         }
-        Ok(())
-    };
-    if job.unsigned.len() >= 8 {
-        job.unsigned.par_iter_mut().try_for_each(render)?;
-    } else {
-        job.unsigned.iter_mut().try_for_each(render)?;
     }
-    let rrsigs = sign_tasks(&job.tasks)?;
+    let rrsigs = sign_tasks(&job.tasks, render_presentation)?;
     ensure!(rrsigs.len() == signatures, "missing RRSIGs");
     Ok(CompletedJob {
         seq: job.seq,
@@ -231,7 +234,7 @@ fn complete(mut job: SignJob) -> Result<CompletedJob> {
     })
 }
 
-fn wire_from_task(task: &SignTask, rdata: Vec<u8>) -> Result<WireRr> {
+fn wire_from_task(task: &SignTask, rdata: Vec<u8>, render_presentation: bool) -> Result<WireRr> {
     let prefix = 18 + crate::name::wire::to_wire_name(&task.key.name)?.len();
     let expected = task.key.algorithm.signature_len();
     ensure!(
@@ -240,7 +243,11 @@ fn wire_from_task(task: &SignTask, rdata: Vec<u8>) -> Result<WireRr> {
         task.owner,
         task.rtype
     );
-    let line = rrsig_to_presentation(&task.owner, task.ttl, &rdata)?;
+    let line = if render_presentation {
+        rrsig_to_presentation(&task.owner, task.ttl, &rdata)?
+    } else {
+        String::new()
+    };
     Ok(WireRr {
         owner: task.owner.clone(),
         ttl: task.ttl,
@@ -250,7 +257,7 @@ fn wire_from_task(task: &SignTask, rdata: Vec<u8>) -> Result<WireRr> {
     })
 }
 
-fn sign_one_task(t: &SignTask) -> Result<WireRr> {
+fn sign_one_task(t: &SignTask, render_presentation: bool) -> Result<WireRr> {
     let refs: Vec<&[u8]> = t.rdatas.iter().map(Vec::as_slice).collect();
     let rdata = sign_rrset(
         &t.owner,
@@ -261,19 +268,25 @@ fn sign_one_task(t: &SignTask) -> Result<WireRr> {
         t.inception,
         t.expiration,
     )?;
-    wire_from_task(t, rdata)
+    wire_from_task(t, rdata, render_presentation)
 }
 
 /// Conventional keys sign in parallel per task; batch-signed keys (MTL) group by key.
-fn sign_tasks(tasks: &[SignTask]) -> Result<Vec<WireRr>> {
+fn sign_tasks(tasks: &[SignTask], render_presentation: bool) -> Result<Vec<WireRr>> {
     if tasks.is_empty() {
         return Ok(Vec::new());
     }
     if !tasks.iter().any(|t| t.key.algorithm.is_batch_signed()) {
         return if tasks.len() >= 8 {
-            tasks.par_iter().map(sign_one_task).collect()
+            tasks
+                .par_iter()
+                .map(|t| sign_one_task(t, render_presentation))
+                .collect()
         } else {
-            tasks.iter().map(sign_one_task).collect()
+            tasks
+                .iter()
+                .map(|t| sign_one_task(t, render_presentation))
+                .collect()
         };
     }
 
@@ -294,14 +307,14 @@ fn sign_tasks(tasks: &[SignTask]) -> Result<Vec<WireRr>> {
     if conventional.len() >= 8 {
         let signed: Vec<(usize, WireRr)> = conventional
             .par_iter()
-            .map(|&i| Ok((i, sign_one_task(&tasks[i])?)))
+            .map(|&i| Ok((i, sign_one_task(&tasks[i], render_presentation)?)))
             .collect::<Result<_>>()?;
         for (i, rr) in signed {
             out[i] = Some(rr);
         }
     } else {
         for i in conventional {
-            out[i] = Some(sign_one_task(&tasks[i])?);
+            out[i] = Some(sign_one_task(&tasks[i], render_presentation)?);
         }
     }
     for indexes in by_key.values() {
@@ -325,7 +338,7 @@ fn sign_tasks(tasks: &[SignTask]) -> Result<Vec<WireRr>> {
             .collect();
         let signed = sign_rrsets_with_key(key, &requests)?;
         for (&i, rdata) in indexes.iter().zip(signed) {
-            out[i] = Some(wire_from_task(&tasks[i], rdata)?);
+            out[i] = Some(wire_from_task(&tasks[i], rdata, render_presentation)?);
         }
     }
     out.into_iter()
@@ -339,6 +352,8 @@ struct Workers {
     wake: Sender<()>,
     pending: AtomicU64,
     signed: AtomicU64,
+    /// When false, leave presentation `line` empty (wire spill / late render).
+    render_presentation: bool,
 }
 
 impl Workers {
@@ -351,7 +366,9 @@ impl Workers {
 
     fn run(&self, job: SignJob, tx: Sender<CompletedJob>) {
         let seq = job.seq;
-        match catch_unwind(AssertUnwindSafe(|| complete(job))) {
+        match catch_unwind(AssertUnwindSafe(|| {
+            complete(job, self.render_presentation)
+        })) {
             Ok(Ok(done)) => {
                 self.signed
                     .fetch_add(done.rrsigs.len() as u64, Ordering::Relaxed);
@@ -389,6 +406,12 @@ pub struct SignWindow {
 
 impl SignWindow {
     pub fn new(threads: usize, max_bytes: usize) -> Self {
+        Self::with_render(threads, max_bytes, true)
+    }
+
+    /// Like [`new`](Self::new). When `render_presentation` is false, workers
+    /// skip building presentation lines (ZONEMD wire-only emit path).
+    pub fn with_render(threads: usize, max_bytes: usize, render_presentation: bool) -> Self {
         let (wake, failed) = bounded(1);
         Self {
             jobs: VecDeque::new(),
@@ -397,6 +420,7 @@ impl SignWindow {
                 wake,
                 pending: AtomicU64::new(0),
                 signed: AtomicU64::new(0),
+                render_presentation,
             }),
             failed,
             next_submit: 0,
@@ -698,7 +722,7 @@ mod tests {
         let mut missing = job(0);
         missing.push_task(task(TestSigner::Good));
         missing.plan.pop();
-        assert!(complete(missing).is_err());
+        assert!(complete(missing, true).is_err());
     }
 
     #[test]

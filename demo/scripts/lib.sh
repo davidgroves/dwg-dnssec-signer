@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared helpers for demo scripts. Sourced by 01–07.
+# Shared helpers for demo scripts. Sourced by 01–16.
 # shellcheck disable=SC2034
 
 set -euo pipefail
@@ -84,7 +84,7 @@ wait_soa() {
 }
 
 # The inline daemon answers QUERY for SOA / AXFR / IXFR only (not ordinary A/NS).
-# Use AXFR (or dig the secondary/validator) to inspect signed owner names.
+# Use AXFR (or dig the distribution/validator) to inspect signed owner names.
 axfr_has() {
   # axfr_has <host> <zone> <grep_pattern>
   # dig presentation uses tabs between columns — prefer [[:space:]] over ' '.

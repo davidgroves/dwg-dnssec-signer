@@ -1,6 +1,6 @@
 [package]
 name = "dwg-dnssec-signer"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 rust-version = "1.89"
 description = "Memory-bounded DNSSEC zone signer for very large zones"
@@ -93,6 +93,15 @@ prometheus = "0.14.0"
 ureq = "3.6.0"
 axum = { version = "0.8", features = ["json"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
+# XoT (RFC 9103) + optional ACME HTTP-01 for the inline daemon.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+# DoQ / XoQ (RFC 9250) inbound island for the inline daemon.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rustls-pemfile = "2"
+webpki-roots = "1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+instant-acme = { version = "0.8", default-features = false, features = ["aws-lc-rs", "hyper-rustls", "rcgen"] }
+x509-parser = "0.17"
 tower = { version = "0.5.3", features = ["util"] }
 utoipa = { version = "6.0.0", features = ["axum_extras"] }
 utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }

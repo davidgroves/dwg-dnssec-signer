@@ -46,10 +46,10 @@ chmod a+rw "$OUT" || true
 BYTES=$(stat -c%s "$OUT" 2>/dev/null || stat -f%z "$OUT")
 echo
 echo "Wrote $OUT ($OWNERS owners, $BYTES bytes)."
-echo "Reload lab (primary needs the new file; signer/secondary need empty data for clean AXFR bootstrap):"
-echo "  cd demo && docker compose stop primary signer secondary"
-echo "  docker compose rm -f -v secondary  # drop secondary-data volume if serials are stale"
-echo "  docker volume rm dwg-inline-lab_secondary-data dwg-inline-lab_signer-data 2>/dev/null || true"
+echo "Reload lab (primary needs the new file; signer/distribution need empty data for clean AXFR bootstrap):"
+echo "  cd demo && docker compose stop primary signer distribution"
+echo "  docker compose rm -f -v distribution  # drop distribution-data volume if serials are stale"
+echo "  docker volume rm dwg-inline-lab_distribution-data dwg-inline-lab_signer-data 2>/dev/null || true"
 echo "  docker compose up -d"
-echo "Then wait until dig @secondary ixfrstress SOA works, and run:"
+echo "Then wait until dig @distribution ixfrstress SOA works, and run:"
 echo "  ./scripts/ixfr_e2e_stress.py   # or demo/scripts/ixfr-stress-run.sh"

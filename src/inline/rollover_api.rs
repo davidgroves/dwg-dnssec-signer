@@ -6,9 +6,9 @@ use crate::crypto::rollover::{
     rollback_rollover, safe_abort_rollover,
     ds_cds_for_keys, effective_strategy, hook_payload, load_roll_state, load_schedule_state,
     load_strategy_override, project_status, reconcile_rollover, save_schedule_state,
-    save_strategy_override, start_rollover, suggest_ds_for_roll, AckKind, HookEvent, HookPayload,
-    RolloverMethod, RolloverStrategy, RolloverStrategyPatch, RollState, ScheduledRollKind,
-    StartRolloverOpts, StrategyOverride, TimingPolicy, ZoneKeyStatus,
+    save_strategy_override, start_rollover, suggest_ds_for_roll, trim_roll_history, AckKind,
+    HookEvent, HookPayload, RolloverMethod, RolloverStrategy, RolloverStrategyPatch, RollState,
+    ScheduledRollKind, StartRolloverOpts, StrategyOverride, TimingPolicy, ZoneKeyStatus,
 };
 use crate::crypto::settime::{set_key_timing, KeyTimingUpdate};
 use crate::crypto::{Algorithm, DnssecKey};
@@ -158,7 +158,7 @@ pub fn zone_reload_keys(
     key_dir: &Path,
     now: i64,
     base_policy: ApexDnssecPolicy,
-) -> Result<ZoneKeyStatus> {
+) -> Result<(ZoneKeyStatus, Option<crate::inline::diff::SignedDiff>)> {
     let policy = policy_for_roll(key_dir, base_policy)?;
     reload_keys(zone, key_dir, now, &policy)
 }
@@ -360,6 +360,8 @@ pub fn zone_strategy_tick(
         return Ok(false);
     }
     let strategy = effective_strategy(configured, key_dir)?.0;
+    // Keep finished-roll history bounded (lab_fast demos roll often).
+    let _ = trim_roll_history(key_dir, strategy.history_max);
     let mut reloaded = false;
 
     if let Some(roll) = load_roll_state(key_dir)? {
@@ -428,6 +430,7 @@ pub fn zone_strategy_tick(
             timing: strategy.timing.clone(),
             algorithm_csk: false,
             purge_deleted_keys: Some(strategy.purge_deleted_keys),
+            history_max: Some(strategy.history_max),
             ..Default::default()
         };
         match rollover_start(&zone.cfg.apex, key_dir, now, opts, hooks) {

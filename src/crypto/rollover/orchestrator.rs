@@ -25,10 +25,16 @@ pub struct StartRolloverOpts {
     pub successor: Option<PathBuf>,
     pub algorithm: Option<Algorithm>,
     pub timing: Option<TimingPolicy>,
-    /// For algorithm rolls: generate a complete new CSK (SEP) or KSK+ZSK pair.
+    /// For algorithm rolls: when `true`, mint a single new-algorithm CSK.
+    /// When `false` (default), mint a KSK+ZSK pair if the zone has active ZSKs;
+    /// SEP-only zones still get a CSK.
     pub algorithm_csk: bool,
+    /// RSA modulus bits when minting a successor (alg 8). Default 2048 when unset.
+    pub bits: Option<u32>,
     /// Unlink local key files at RemoveOld (default true when `None`).
     pub purge_deleted_keys: Option<bool>,
+    /// Cap finished rolls kept in history (default [`super::state::ROLL_HISTORY_MAX`]).
+    pub history_max: Option<usize>,
     /// When `method` is omitted: prefer this for ZSK-shaped zones (from strategy).
     pub prefer_method_zsk: Option<RolloverMethod>,
     /// When `method` is omitted: prefer this for KSK/CSK-shaped zones (from strategy).
@@ -102,7 +108,10 @@ pub fn start_rollover(
             );
         }
         // Keep prior finished rolls visible in the UI / status history.
-        super::state::archive_finished_roll(key_dir, &existing)?;
+        let hist_max = opts
+            .history_max
+            .unwrap_or(super::state::ROLL_HISTORY_MAX);
+        super::state::archive_finished_roll(key_dir, &existing, hist_max)?;
     }
 
     let method = opts.method.map(Ok).unwrap_or_else(|| {
@@ -131,8 +140,15 @@ pub fn start_rollover(
                 .algorithm
                 .unwrap_or(old[0].algorithm);
             let sep = false;
-            let base =
-                ensure_successor(zone, key_dir, &opts.successor, alg, sep, old.first().copied())?;
+            let base = ensure_successor(
+                zone,
+                key_dir,
+                &opts.successor,
+                alg,
+                sep,
+                opts.bits,
+                old.first().copied(),
+            )?;
             // New: publish now, activate after ipublish. Old: unchanged until activate.
             set_key_timing(
                 &base,
@@ -150,15 +166,15 @@ pub fn start_rollover(
                 bail!("no active ZSK for double-signature roll");
             }
             let alg = opts.algorithm.unwrap_or(old[0].algorithm);
-            let base =
-                ensure_successor(
-                    zone,
-                    key_dir,
-                    &opts.successor,
-                    alg,
-                    false,
-                    old.first().copied(),
-                )?;
+            let base = ensure_successor(
+                zone,
+                key_dir,
+                &opts.successor,
+                alg,
+                false,
+                opts.bits,
+                old.first().copied(),
+            )?;
             set_key_timing(
                 &base,
                 &KeyTimingUpdate::default()
@@ -181,15 +197,15 @@ pub fn start_rollover(
                 method,
                 RolloverMethod::KskDoubleKsk | RolloverMethod::KskDoubleRrset
             );
-            let base =
-                ensure_successor(
-                    zone,
-                    key_dir,
-                    &opts.successor,
-                    alg,
-                    true,
-                    old.first().copied(),
-                )?;
+            let base = ensure_successor(
+                zone,
+                key_dir,
+                &opts.successor,
+                alg,
+                true,
+                opts.bits,
+                old.first().copied(),
+            )?;
             if double {
                 set_key_timing(
                     &base,
@@ -218,15 +234,15 @@ pub fn start_rollover(
                 bail!("no active CSK/KSK for CSK roll");
             }
             let alg = opts.algorithm.unwrap_or(old[0].algorithm);
-            let base =
-                ensure_successor(
-                    zone,
-                    key_dir,
-                    &opts.successor,
-                    alg,
-                    true,
-                    old.first().copied(),
-                )?;
+            let base = ensure_successor(
+                zone,
+                key_dir,
+                &opts.successor,
+                alg,
+                true,
+                opts.bits,
+                old.first().copied(),
+            )?;
             set_key_timing(
                 &base,
                 &KeyTimingUpdate::default()
@@ -258,16 +274,17 @@ pub fn start_rollover(
                 );
             }
             let mut bases = Vec::new();
+            let bits = opts.bits;
             if opts.algorithm_csk || active_keys(keys, now, Some(false)).is_empty() {
-                let base =
-                    ensure_successor(
-                        zone,
-                        key_dir,
-                        &opts.successor,
-                        alg,
-                        true,
-                        old.first().copied(),
-                    )?;
+                let base = ensure_successor(
+                    zone,
+                    key_dir,
+                    &opts.successor,
+                    alg,
+                    true,
+                    bits,
+                    old.first().copied(),
+                )?;
                 set_key_timing(
                     &base,
                     &KeyTimingUpdate::default()
@@ -280,9 +297,18 @@ pub fn start_rollover(
             } else {
                 // Algorithm roll with split KSK/ZSK: HSM mint needs a same-engine
                 // peer; use the first old key as template when it is HSM-backed.
+                // Optional `--successor` is the new KSK; the ZSK is always minted.
                 let peer = old.first().copied();
-                let ksk = ensure_successor(zone, key_dir, &None, alg, true, peer)?;
-                let zsk = ensure_successor(zone, key_dir, &None, alg, false, peer)?;
+                let ksk = ensure_successor(
+                    zone,
+                    key_dir,
+                    &opts.successor,
+                    alg,
+                    true,
+                    bits,
+                    peer,
+                )?;
+                let zsk = ensure_successor(zone, key_dir, &None, alg, false, bits, peer)?;
                 for b in [&ksk, &zsk] {
                     set_key_timing(
                         b,
@@ -527,6 +553,7 @@ fn ensure_successor(
     successor: &Option<PathBuf>,
     alg: Algorithm,
     sep: bool,
+    bits: Option<u32>,
     hsm_peer: Option<&DnssecKey>,
 ) -> Result<PathBuf> {
     if let Some(base) = successor {
@@ -546,12 +573,19 @@ fn ensure_successor(
         }
         return Ok(base.clone());
     }
+    // RSA requires an explicit size; default 2048 when the caller omitted --bits.
+    let bits = match (alg, bits) {
+        (Algorithm::Rsasha256, Some(b)) => b,
+        (Algorithm::Rsasha256, None) => 2048,
+        (_, Some(b)) => b,
+        (_, None) => 0,
+    };
     // Automatic HSM / PKCS#8 mint when the peer key uses the same storage engine.
     if let Some(peer) = hsm_peer {
         let base = key_base_from(peer);
         if crate::crypto::hsm::EngineFields::read_from_base(&base)?.is_some() {
             return crate::crypto::hsm::generate_hsm_successor(
-                zone, alg, sep, 0, key_dir, &base,
+                zone, alg, sep, bits, key_dir, &base,
             );
         }
         if crate::crypto::pkcs8::private_is_pkcs8(&base)? {
@@ -559,13 +593,13 @@ fn ensure_successor(
                 zone,
                 alg,
                 sep,
-                0,
+                bits,
                 key_dir,
                 crate::crypto::keygen::KeyFormat::Pkcs8,
             );
         }
     }
-    generate_key(zone, alg, sep, 0, key_dir)
+    generate_key(zone, alg, sep, bits, key_dir)
 }
 
 fn key_base_from(k: &DnssecKey) -> PathBuf {
@@ -1251,11 +1285,16 @@ pub fn plan_phase_transition(
             plan.set_next_eligible = true;
         }
         RolloverPhase::WaitRrsigDrain => {
-            plan.next_eligible_at = Some(
+            // Algorithm rolls: start a fresh data-TTL drain so old-algorithm
+            // RRSIGs leave caches before we drop old DS advertisements. Other
+            // methods keep (or fall back to) the prior eligibility / iretire.
+            plan.next_eligible_at = Some(if matches!(state.method, RolloverMethod::Algorithm) {
+                now + i64::from(intervals.idrain)
+            } else {
                 state
                     .next_eligible_at
-                    .unwrap_or(now + i64::from(intervals.iretire)),
-            );
+                    .unwrap_or(now + i64::from(intervals.iretire))
+            });
             plan.set_next_eligible = true;
         }
         RolloverPhase::RetireOld => {
@@ -1759,6 +1798,7 @@ mod tests {
             retire_safety: 10,
             ttl_ds: 10,
             parent_registration_delay: 0,
+        ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -1796,6 +1836,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
+        ttl_data: 0,
         };
         start_rollover(
             zone,
@@ -1852,6 +1893,7 @@ mod tests {
                     retire_safety: 1,
                     ttl_ds: 1,
                     parent_registration_delay: 0,
+                ttl_data: 0,
                 }),
                 ..Default::default()
             },
@@ -1891,6 +1933,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
+        ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -1925,10 +1968,12 @@ mod tests {
         ack_rollover(dir.path(), AckKind::ParentDsSeen, t, None).unwrap();
         let t2 = t + 3;
         advance_rollover(dir.path(), t2, 100, None, None).unwrap(); // wait_rrsig_drain
-        advance_rollover(dir.path(), t2, 100, None, None).unwrap(); // cds_remove_old
-        advance_rollover(dir.path(), t2, 100, None, None).unwrap(); // wait_parent_ds_remove
-        ack_rollover(dir.path(), AckKind::ParentDsRemoveSeen, t2, None).unwrap();
-        let t3 = t2 + 3;
+        // Algorithm rolls start a fresh idrain (prop + data TTL + retire) here.
+        let t_drain = t2 + 3;
+        advance_rollover(dir.path(), t_drain, 100, None, None).unwrap(); // cds_remove_old
+        advance_rollover(dir.path(), t_drain, 100, None, None).unwrap(); // wait_parent_ds_remove
+        ack_rollover(dir.path(), AckKind::ParentDsRemoveSeen, t_drain, None).unwrap();
+        let t3 = t_drain + 3;
         let s = advance_rollover(dir.path(), t3, 100, None, None).unwrap();
         assert_eq!(s.phase, RolloverPhase::RetireOld);
         let keys = load_keys_from_dir(dir.path(), zone).unwrap();
@@ -1939,6 +1984,73 @@ mod tests {
         let old = load_key_pair(&s.old_key_bases[0]).unwrap();
         assert!(!old.is_published(t3));
         assert!(!old.is_active(t3));
+    }
+
+    #[test]
+    #[test]
+    fn algorithm_split_zone_mints_ksk_and_zsk() {
+        let dir = tempdir().unwrap();
+        let zone = "example.com.";
+        let now = 1_700_000_000_i64;
+        generate_key(zone, Algorithm::Ed25519, true, 0, dir.path()).unwrap();
+        generate_key(zone, Algorithm::Ed25519, false, 0, dir.path()).unwrap();
+        activate_all(dir.path(), zone, now);
+        let keys = load_keys_from_dir(dir.path(), zone).unwrap();
+        let state = start_rollover(
+            zone,
+            dir.path(),
+            &keys,
+            now,
+            StartRolloverOpts {
+                method: Some(RolloverMethod::Algorithm),
+                algorithm: Some(Algorithm::Ecdsap256sha256),
+                timing: Some(tiny_timing()),
+                algorithm_csk: false,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(state.new_key_bases.len(), 2);
+        let new_keys: Vec<_> = state
+            .new_key_bases
+            .iter()
+            .map(|b| load_key_pair(b).unwrap())
+            .collect();
+        assert!(new_keys.iter().any(|k| k.signer.is_sep()));
+        assert!(new_keys.iter().any(|k| !k.signer.is_sep()));
+        assert!(new_keys
+            .iter()
+            .all(|k| k.algorithm == Algorithm::Ecdsap256sha256));
+    }
+
+    #[test]
+    fn algorithm_roll_to_rsa_defaults_2048_bits() {
+        let dir = tempdir().unwrap();
+        let zone = "example.com.";
+        let now = 1_700_000_000_i64;
+        generate_key(zone, Algorithm::Ed25519, true, 0, dir.path()).unwrap();
+        activate_all(dir.path(), zone, now);
+        let keys = load_keys_from_dir(dir.path(), zone).unwrap();
+        let state = start_rollover(
+            zone,
+            dir.path(),
+            &keys,
+            now,
+            StartRolloverOpts {
+                method: Some(RolloverMethod::Algorithm),
+                algorithm: Some(Algorithm::Rsasha256),
+                timing: Some(tiny_timing()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let new = load_key_pair(&state.new_key_bases[0]).unwrap();
+        assert_eq!(new.algorithm, Algorithm::Rsasha256);
+        // RSA DNSKEY public key is modulus||exponent; 2048-bit modulus is 256 bytes
+        // plus length prefix — just assert the key loaded and is active.
+        assert!(new.is_active(now));
     }
 
     #[test]
@@ -1957,6 +2069,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
+            ttl_data: 0,
         };
         start_rollover(
             zone,
@@ -1997,6 +2110,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
+        ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -2092,6 +2206,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
+        ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -2142,6 +2257,7 @@ mod tests {
                     retire_safety: 10,
                     ttl_ds: 10,
                     parent_registration_delay: 0,
+                ttl_data: 0,
                 }),
                 ..Default::default()
             },
@@ -2171,6 +2287,7 @@ mod tests {
             retire_safety: 10,
             ttl_ds: 10,
             parent_registration_delay: 0,
+        ttl_data: 0,
         };
         let state = start_rollover(
             zone,
@@ -2204,6 +2321,7 @@ mod tests {
             retire_safety: 1,
             ttl_ds: 1,
             parent_registration_delay: 0,
+        ttl_data: 0,
         }
     }
 

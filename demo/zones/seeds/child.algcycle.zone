@@ -1,0 +1,11 @@
+$TTL 2
+@	IN SOA	ns.child.algcycle. admin.child.algcycle. (
+			1          ; serial
+			30         ; refresh
+			10         ; retry
+			300        ; expire
+			2          ; minimum
+			)
+		NS	ns.child.algcycle.
+ns.child.algcycle.	A	10.66.0.10
+www.child.algcycle.	A	192.0.2.82

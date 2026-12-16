@@ -55,18 +55,24 @@ impl RolloverPhase {
     pub fn description(self) -> &'static str {
         match self {
             Self::Planned => "Rollover planned; timings not yet applied",
-            Self::Prepublish => "Successor published in DNSKEY but not yet signing",
-            Self::DoubleSign => "Old and new keys both actively signing",
+            Self::Prepublish => {
+                "Successor published in DNSKEY but not yet signing (live DNSKEY probe when configured)"
+            }
+            Self::DoubleSign => {
+                "Old and new keys both actively signing (live DNSKEY probe when configured)"
+            }
             Self::CdsPublish => "Publishing CDS/CDNSKEY for the parent to consume",
             Self::WaitParentDs => {
-                "Waiting for parental agent ack that the new DS is in the parent"
+                "Waiting for new DS at the parent (live probe when configured, then ack / parental agent)"
             }
-            Self::ActivateNew => "Successor is (or becomes) the active signer",
+            Self::ActivateNew => {
+                "Successor is (or becomes) the active signer (live DNSKEY probe when configured)"
+            }
             Self::WaitRrsigDrain => "Waiting for signatures by the old key to expire",
             Self::RetireOld => "Old key marked Inactive (no longer signing)",
             Self::CdsRemoveOld => "Updating CDS/CDNSKEY to drop the old key",
             Self::WaitParentDsRemove => {
-                "Waiting for parental agent ack that the old DS was removed"
+                "Waiting for old DS removal at the parent (live probe when configured, then ack / parental agent)"
             }
             Self::RemoveOld => "Old key Delete/unpublish from DNSKEY",
             Self::Revoking => "REVOKE bit set on the emergency key",

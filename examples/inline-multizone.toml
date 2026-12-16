@@ -34,6 +34,8 @@ metrics_listen = "127.0.0.1:9100"
 # Requires publish_mode = periodic. Under memory_limit uses data_dir/candidate/.
 # review_listen = "127.0.0.1:4541"
 # review_allow_transfer = ["127.0.0.0/8", "::1/128"]
+# review_tls = true                      # requires [daemon.tls] below
+# review_tls_names = ["auditor.example.net."]
 # [daemon.proxy_auth]  # enable only behind a header-rewriting proxy
 # enabled = false
 # [daemon.authz]
@@ -45,6 +47,29 @@ metrics_listen = "127.0.0.1:9100"
 # endpoint = "http://127.0.0.1:4318"
 # endpoint = "http://[::1]:4318"
 # service_name = "dwg-dnssec-signer-inline"
+
+# XFR-over-TLS (RFC 9103). Plaintext listen above stays enabled.
+# [daemon.tls]
+# listen = "0.0.0.0:853"
+# cert_file = "tls/fullchain.pem"
+# key_file = "tls/privkey.pem"
+# Or combined PEM (certs + key in one file):
+# pem_file = "tls/combined.pem"
+# Optional mTLS for inbound XoT (handshake):
+# client_ca_file = "tls/clients-ca.pem"
+# client_auth = "optional"   # or "required"
+#
+# Optional Let's Encrypt HTTP-01 (requires cert_file+key_file, not pem_file):
+# [daemon.tls.acme]
+# enabled = true
+# domain = "xfr.example.net"
+# email = "ops@example.net"
+# directory = "https://acme-v02.api.letsencrypt.org/directory"
+# listen = "0.0.0.0:80"
+#
+# DNS-over-QUIC / XoQ (RFC 9250). UDP 853; reuses [daemon.tls] certificate material.
+# [daemon.quic]
+# listen = "0.0.0.0:853"
 
 [paths]
 data_root = "data"
@@ -63,6 +88,11 @@ secret_file = "secrets/xfer.b64"
 # type = "http"
 # url = "http://127.0.0.1:9053/hook"
 # events = ["rollover.parent_ds_needed", "rollover.parent_ds_remove_needed"]
+
+# Optional per-zone / template rollover (also [[templates.rollover]]).
+# [zones.rollover]
+# strategy = "manual"          # manual | supervised | automatic | lab_fast
+# history_max = 10             # finished rolls kept in history (default 10)
 
 # Optional: signed-publish review gate (requires publish_mode=periodic).
 # [review]
@@ -99,12 +129,24 @@ resign_limit = 50       # max resigns per tick
 [templates.listen]
 tsig = ["xfer.example."]
 tsig_required = true
+# transfer_auth = "both"              # open|tsig|mtls|either|both
+# transfer_tls_names = ["ns2.example.net."]
 [templates.ingress]
 upstream = "192.0.2.53:53"
 upstream_tsig = "xfer.example."
 refresh_secs = 60
+# upstream_tls = true
+# upstream_tls_server_name = "primary.example.net"
+# upstream_tls_ca = "tls/primary-ca.pem"
+# upstream_tls_cert = "tls/client.pem"   # outbound mTLS to upstream
+# upstream_tls_key = "tls/client-key.pem"
 [templates.egress]
 notify = ["192.0.2.54:53"]
+# notify_transport = "udp"          # default | tcp | udp_then_tcp
+# notify_wait_ack = false
+# notify_tls = true                 # TLS on TCP leg (requires tcp / udp_then_tcp)
+# notify_tls_server_name = "ns2.example.net"
+# notify_tls_ca = "tls/peer-ca.pem"
 ddns = ["192.0.2.55:53"]
 
 [[templates]]
@@ -187,3 +229,8 @@ notify = ["192.0.2.54:53"]
 # match = "^#Unsigned_Serial:"
 # template = "#Unsigned_Serial: {serial}"
 # ttl = 3600
+# RFC 9660 ZONEVERSION (SOA-SERIAL) defaults on. Opt-in BACKEND-SERIAL
+# (Private Use 246) + `_backend-version` TXT — nothing released consumes it yet.
+# provide_zoneversion = true
+# provide_backend_version = false
+# backend_version_rr = true

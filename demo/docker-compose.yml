@@ -1,4 +1,4 @@
-# Interactive lab: BIND primary → inline signer → BIND secondary + validator + tools.
+# Interactive lab: BIND primary → inline signer → BIND distribution (+ Knot XoT/DoQ) + validator + tools.
 # See demo/README.md. Run from repo root or demo/:
 #   ./scripts/00-bootstrap.sh && docker compose up --build -d
 
@@ -6,6 +6,9 @@ name: dwg-inline-lab
 
 x-bind-image: &bind_image
   image: ${BIND_IMAGE:-internetsystemsconsortium/bind9:9.21}
+
+x-knot-image: &knot_image
+  image: ${KNOT_IMAGE:-cznic/knot:3.6}
 
 services:
   primary:
@@ -28,7 +31,7 @@ services:
       retries: 20
     restart: unless-stopped
 
-  # Fake root + parent of lab TLDs (writable . and fastroll. for parent-agent DS UPDATEs).
+  # Fake root + parent of lab TLDs (writable . / fastroll. / algcycle. for parent-agent DS UPDATEs).
   fake-root:
     <<: *bind_image
     hostname: fake-root
@@ -95,6 +98,7 @@ services:
       - ./config/signer/inline.toml:/config/inline.toml:ro
       - ./keys:/keys
       - ./secrets:/secrets:ro
+      - ./tls:/tls:ro
       - ./zones/signer-bootstrap:/zones:ro
       - ./hsm:/hsm
       - signer-data:/data
@@ -116,6 +120,8 @@ services:
     ports:
       - "${SIGNER_DNS_PORT:-15353}:53/tcp"
       - "${SIGNER_DNS_PORT:-15353}:53/udp"
+      - "${SIGNER_XOT_PORT:-15358}:853/tcp"
+      - "${SIGNER_DOQ_PORT:-15358}:853/udp"
       - "${SIGNER_METRICS_PORT:-19100}:9100"
       - "${SIGNER_CONTROL_PORT:-19101}:9101"
     depends_on:
@@ -280,19 +286,54 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  secondary:
+  # Parent-agent for child.algcycle → DS UPDATEs in fake-root `algcycle.`.
+  parent-agent-algcycle:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: parent-agent-algcycle
+    networks:
+      lab:
+        ipv4_address: 10.66.0.29
+    volumes:
+      - ./secrets:/secrets:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S=$$(tr -d '\n' </secrets/xfer.b64)
+        T=$$(tr -d '\n' </secrets/control.token)
+        exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --listen 0.0.0.0:9200 \
+          --parent fake-root:53 \
+          --parent-zone algcycle. \
+          --child child.algcycle. \
+          --signer-url http://signer:9101 \
+          --signer-token "$$T" \
+          --hook-secret-file /secrets/hook.secret \
+          --tsig "xfer.lab.:hmac-sha512:$$S" \
+          --confirm-timeout-secs 60 \
+          --ds-ttl 2
+    depends_on:
+      fake-root:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  distribution:
     <<: *bind_image
-    hostname: secondary
+    hostname: distribution
     networks:
       lab:
         ipv4_address: 10.66.0.30
     volumes:
-      - ./config/secondary/named.conf:/etc/bind/named.conf:ro
+      - ./config/distribution/named.conf:/etc/bind/named.conf:ro
       - ./secrets:/etc/bind/secrets:ro
-      - secondary-data:/var/cache/bind
+      - distribution-data:/var/cache/bind
     ports:
-      - "${SECONDARY_DNS_PORT:-15355}:53/tcp"
-      - "${SECONDARY_DNS_PORT:-15355}:53/udp"
+      - "${DISTRIBUTION_DNS_PORT:-15355}:53/tcp"
+      - "${DISTRIBUTION_DNS_PORT:-15355}:53/udp"
     depends_on:
       signer:
         condition: service_healthy
@@ -302,6 +343,61 @@ services:
       timeout: 5s
       retries: 30
       start_period: 10s
+    restart: unless-stopped
+
+  # Knot slaves for encrypted XFR interop; validator + dnskey_evidence stay on BIND distribution.
+  distribution-knot-xot:
+    <<: *knot_image
+    hostname: distribution-knot-xot
+    command: ["knotd", "-c", "/config/knot.conf"]
+    networks:
+      lab:
+        ipv4_address: 10.66.0.31
+    volumes:
+      - ./config/distribution-knot-xot/knot.conf:/config/knot.conf:ro
+      - ./secrets:/secrets:ro
+      - ./tls:/tls:ro
+      - distribution-knot-xot-data:/storage
+      - distribution-knot-xot-rundir:/rundir
+    ports:
+      - "${DISTRIBUTION_KNOT_XOT_DNS_PORT:-15357}:53/tcp"
+      - "${DISTRIBUTION_KNOT_XOT_DNS_PORT:-15357}:53/udp"
+    depends_on:
+      signer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "kdig +timeout=2 +retry=2 @127.0.0.1 demo SOA >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 15s
+    restart: unless-stopped
+
+  distribution-knot-doq:
+    <<: *knot_image
+    hostname: distribution-knot-doq
+    command: ["knotd", "-c", "/config/knot.conf"]
+    networks:
+      lab:
+        ipv4_address: 10.66.0.32
+    volumes:
+      - ./config/distribution-knot-doq/knot.conf:/config/knot.conf:ro
+      - ./secrets:/secrets:ro
+      - ./tls:/tls:ro
+      - distribution-knot-doq-data:/storage
+      - distribution-knot-doq-rundir:/rundir
+    ports:
+      - "${DISTRIBUTION_KNOT_DOQ_DNS_PORT:-15359}:53/tcp"
+      - "${DISTRIBUTION_KNOT_DOQ_DNS_PORT:-15359}:53/udp"
+    depends_on:
+      signer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "kdig +timeout=2 +retry=2 @127.0.0.1 demo SOA >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 15s
     restart: unless-stopped
 
   validator:
@@ -318,7 +414,7 @@ services:
       - "${VALIDATOR_DNS_PORT:-15356}:53/tcp"
       - "${VALIDATOR_DNS_PORT:-15356}:53/udp"
     depends_on:
-      secondary:
+      distribution:
         condition: service_healthy
     healthcheck:
       # No internet root in the lab; probe local named rather than ".".
@@ -344,7 +440,7 @@ services:
     depends_on:
       - primary
       - signer
-      - secondary
+      - distribution
       - validator
       - lgtm
     restart: unless-stopped
@@ -369,6 +465,38 @@ services:
         condition: service_healthy
       signer:
         condition: service_healthy
+    restart: unless-stopped
+
+  # Lab fiction: cycle DNSSEC algorithms on child.algcycle via ctl rollover-start.
+  algcycle-driver:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: algcycle-driver
+    networks:
+      lab:
+        ipv4_address: 10.66.0.72
+    entrypoint: ["/bin/sh", "/scripts/algcycle-loop.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+    environment:
+      ALGCYCLE_ZONE: child.algcycle.
+      ALGCYCLE_ALGS: ${ALGCYCLE_ALGS:-15,13,14,8,16}
+      ALGCYCLE_BITS: ${ALGCYCLE_BITS:-2048}
+      ALGCYCLE_INTERVAL_SECS: ${ALGCYCLE_INTERVAL_SECS:-8}
+      ALGCYCLE_CONTROL_URL: http://signer:9101
+      ALGCYCLE_TOKEN_FILE: /secrets/control.token
+      ALGCYCLE_TSIG_SECRET_FILE: /secrets/xfer.b64
+      ALGCYCLE_TSIG_NAME: xfer.lab.
+      ALGCYCLE_DNSKEY_SERVER: distribution
+    depends_on:
+      signer:
+        condition: service_healthy
+      distribution:
+        condition: service_healthy
+      parent-agent-algcycle:
+        condition: service_started
     restart: unless-stopped
 
   # Web UI auth front (Caddy basic auth → X-Auth-Request-* headers).
@@ -417,7 +545,11 @@ networks:
 
 volumes:
   signer-data:
-  secondary-data:
+  distribution-data:
+  distribution-knot-xot-data:
+  distribution-knot-xot-rundir:
+  distribution-knot-doq-data:
+  distribution-knot-doq-rundir:
   validator-data:
   lgtm-data:
   cosmian-data:

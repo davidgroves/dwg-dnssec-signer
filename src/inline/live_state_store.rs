@@ -118,8 +118,11 @@ impl LiveStateStore {
             }
         }
         if self.load_history(&apex)?.is_empty() {
-            let hist = load_roll_history_sidecar(key_dir)?;
+            let mut hist = load_roll_history_sidecar(key_dir)?;
             if !hist.is_empty() {
+                if hist.len() > ROLL_HISTORY_MAX {
+                    hist.truncate(ROLL_HISTORY_MAX);
+                }
                 self.save_history(&apex, &hist)?;
                 imported = true;
                 if delete_sidecars {
@@ -217,7 +220,7 @@ impl LiveStateStore {
         put_json(&self.db, T_ZONE_ROLL_HISTORY, apex, &entries)
     }
 
-    pub fn archive_finished(&self, apex: &str, finished: &RollState) -> Result<()> {
+    pub fn archive_finished(&self, apex: &str, finished: &RollState, max: usize) -> Result<()> {
         if !finished.phase.is_terminal() {
             return Ok(());
         }
@@ -228,9 +231,19 @@ impl LiveStateStore {
         let mut archived = finished.clone();
         archived.undo_stack.clear();
         entries.insert(0, archived);
-        if entries.len() > ROLL_HISTORY_MAX {
-            entries.truncate(ROLL_HISTORY_MAX);
+        let cap = max.min(entries.len());
+        if entries.len() > cap {
+            entries.truncate(cap);
         }
+        self.save_history(apex, &entries)
+    }
+
+    pub fn trim_history(&self, apex: &str, max: usize) -> Result<()> {
+        let mut entries = self.load_history(apex)?;
+        if entries.len() <= max {
+            return Ok(());
+        }
+        entries.truncate(max);
         self.save_history(apex, &entries)
     }
 
@@ -444,8 +457,11 @@ impl ZoneLiveState for StoreZoneLiveState {
     fn load_history(&self) -> Result<Vec<RollState>> {
         self.store.load_history(&self.apex)
     }
-    fn archive_finished(&self, finished: &RollState) -> Result<()> {
-        self.store.archive_finished(&self.apex, finished)
+    fn archive_finished(&self, finished: &RollState, max: usize) -> Result<()> {
+        self.store.archive_finished(&self.apex, finished, max)
+    }
+    fn trim_history(&self, max: usize) -> Result<()> {
+        self.store.trim_history(&self.apex, max)
     }
     fn load_strategy_override(&self) -> Result<Option<StrategyOverride>> {
         self.store.load_strategy_override(&self.apex)
@@ -697,7 +713,23 @@ mod tests {
         let mut finished = sample_roll();
         finished.phase = RolloverPhase::Done;
         finished.id = "roll-done".into();
-        store.archive_finished(apex, &finished).unwrap();
+        store
+            .archive_finished(apex, &finished, ROLL_HISTORY_MAX)
+            .unwrap();
+        assert_eq!(store.load_history(apex).unwrap().len(), 1);
+
+        // history_max trims oldest (newest first).
+        for i in 0..5 {
+            let mut r = sample_roll();
+            r.phase = RolloverPhase::Done;
+            r.id = format!("roll-{i}");
+            store.archive_finished(apex, &r, 3).unwrap();
+        }
+        let hist = store.load_history(apex).unwrap();
+        assert_eq!(hist.len(), 3);
+        assert_eq!(hist[0].id, "roll-4");
+        assert_eq!(hist[2].id, "roll-2");
+        store.trim_history(apex, 1).unwrap();
         assert_eq!(store.load_history(apex).unwrap().len(), 1);
 
         let sched = StrategyScheduleState {

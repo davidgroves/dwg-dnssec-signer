@@ -316,10 +316,24 @@ enum CtlCommand {
         /// zsk_pre_publication | zsk_double_signature | ksk_double_ds | ksk_double_ksk | csk | algorithm | …
         #[arg(long)]
         method: String,
+        /// Target algorithm (required for `algorithm` rolls; number or mnemonic)
+        #[arg(long)]
+        algorithm: Option<String>,
+        /// Existing successor key base (without .key/.private)
+        #[arg(long)]
+        successor: Option<String>,
+        /// RSA modulus bits when minting a successor (alg 8; default 2048)
+        #[arg(long)]
+        bits: Option<u32>,
+        /// Algorithm roll: mint a single CSK even if the zone has ZSKs
+        #[arg(long, default_value_t = false)]
+        algorithm_csk: bool,
         #[arg(long)]
         timing_ttl_dnskey: Option<u32>,
         #[arg(long)]
         timing_ttl_ds: Option<u32>,
+        #[arg(long)]
+        timing_ttl_data: Option<u32>,
         #[arg(long)]
         timing_propagation_delay: Option<u32>,
         #[arg(long)]
@@ -620,6 +634,11 @@ fn run_serve(args: ServeArgs) -> Result<()> {
     let mut reload_ctx: Option<Arc<ReloadContext>> = None;
     let mut control_opts = ServeControlOpts::default();
 
+    let mut tls_listen = String::new();
+    let mut tls_state: Option<dwg_dnssec_signer::inline::tls::TlsServerState> = None;
+    let mut acme_cfg: Option<dwg_dnssec_signer::inline::acme::AcmeConfig> = None;
+    let mut quic_cfg: Option<dwg_dnssec_signer::inline::config::ResolvedQuic> = None;
+
     let (
         state,
         listen,
@@ -631,6 +650,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         control_token,
         review_listen,
         review_allow_transfer,
+        review_tls,
+        review_tls_names,
     ) = if let Some(cfg_path) = &args.config {
         let mut cfg = load_file(cfg_path)?;
         let overrides = CliOverrides {
@@ -654,6 +675,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         let control_token = cfg.control_token.clone();
         let review_listen = cfg.review_listen.clone();
         let review_allow_transfer = cfg.review_allow_transfer.clone();
+        let review_tls = cfg.review_tls;
+        let review_tls_names = cfg.review_tls_names.clone();
         let metrics_listen = cfg.metrics_listen.clone();
         let boot = BootDaemonSnapshot {
             listen: listen.clone(),
@@ -678,6 +701,21 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         }
         let state = serve_state_from_config(&cfg)?;
         control_opts = serve_control_opts_from_cfg(&cfg)?;
+        if let Some(tls) = &cfg.tls {
+            tls_listen = tls.listen.clone();
+            acme_cfg = tls.acme.clone();
+            if acme_cfg.is_some() {
+                ensure_bootstrap_certs(&tls.material)?;
+            }
+            tls_state = Some(
+                dwg_dnssec_signer::inline::tls::TlsServerState::load(
+                    tls.material.clone(),
+                    tls.server_opts.clone(),
+                )
+                .context("daemon.tls certificate material")?,
+            );
+        }
+        quic_cfg = cfg.quic.clone();
         reload_ctx = Some(Arc::new(ReloadContext::new(
             cfg_path.clone(),
             overrides,
@@ -694,6 +732,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             control_token,
             review_listen,
             review_allow_transfer,
+            review_tls,
+            review_tls_names,
         )
     } else {
         let zone_name = args
@@ -799,6 +839,12 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             Some(addr) => vec![dwg_dnssec_signer::inline::serve::RuntimeUpstream {
                 addr: addr.clone(),
                 tsig: upstream_tsig,
+                tls: false,
+                tls_server_name: None,
+                tls_ca: None,
+                tls_insecure: false,
+                tls_client_cert: None,
+                tls_client_key: None,
             }],
             None => Vec::new(),
         };
@@ -828,10 +874,12 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             upstreams,
             refresh_secs: args.refresh_secs,
             notify_peers,
+            notify_opts: dwg_dnssec_signer::inline::notify::NotifySendOpts::default(),
             ddns_peers: args.ddns_peers.clone(),
             egress_tsig,
             allow_transfer: dwg_dnssec_signer::inline::config::TransferAcl::Unrestricted,
             allow_query: None,
+            transfer_auth: dwg_dnssec_signer::inline::acl::TransferAuth::Open,
             allow_update: dwg_dnssec_signer::inline::acl::PeerAcl::Any,
             allow_notify: dwg_dnssec_signer::inline::acl::PeerAcl::Any,
             refresh_tx: None,
@@ -844,8 +892,13 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             published: None,
             pending: dwg_dnssec_signer::inline::publish::PendingPublish::default(),
             zonemd: None,
+            zonemd_scheme: dwg_dnssec_signer::cli::ZonemdScheme::Simple,
             zonemd_ttl: None,
+            merkle3: None,
             apex_txt: Vec::new(),
+            provide_zoneversion: true,
+            provide_backend_version: false,
+            backend_version_rr: true,
             blocked: false,
             frozen: false,
             pending_review: None,
@@ -883,6 +936,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             control_token,
             String::new(),
             dwg_dnssec_signer::inline::acl::PeerAcl::loopback(),
+            false,
+            Vec::new(),
         )
     };
 
@@ -919,9 +974,63 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             ),
             review_listen,
             review_allow_transfer,
+            review_tls,
+            review_tls_names,
+            tls: tls_state,
+            tls_listen,
+            acme: acme_cfg,
+            quic: quic_cfg,
         },
         state,
     )
+}
+
+/// If ACME is enabled and cert/key files are missing, write a short-lived
+/// self-signed pair so the XoT listener can bind; ACME overwrites them on issue.
+fn ensure_bootstrap_certs(
+    material: &dwg_dnssec_signer::inline::tls::TlsMaterial,
+) -> Result<()> {
+    use dwg_dnssec_signer::inline::tls::TlsMaterial;
+    let TlsMaterial::Separate {
+        cert_file,
+        key_file,
+    } = material
+    else {
+        return Ok(());
+    };
+    if cert_file.is_file() && key_file.is_file() {
+        return Ok(());
+    }
+    eprintln!(
+        "warning: daemon.tls certs missing; writing ephemeral self-signed to {} \
+         (ACME will replace)",
+        cert_file.display()
+    );
+    if let Some(parent) = cert_file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if let Some(parent) = key_file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let key = rcgen::KeyPair::generate().context("generate bootstrap TLS key")?;
+    let mut params = rcgen::CertificateParams::new(vec!["localhost".into()])
+        .context("bootstrap TLS params")?;
+    // Expire quickly so ACME's renew-before-expiry logic issues a real cert soon.
+    let now = time::OffsetDateTime::now_utc();
+    params.not_before = now - time::Duration::minutes(1);
+    params.not_after = now + time::Duration::hours(1);
+    params
+        .key_usages
+        .push(rcgen::KeyUsagePurpose::DigitalSignature);
+    params
+        .extended_key_usages
+        .push(rcgen::ExtendedKeyUsagePurpose::ServerAuth);
+    let cert = params
+        .self_signed(&key)
+        .context("bootstrap self-signed cert")?;
+    std::fs::write(cert_file, cert.pem())?;
+    std::fs::write(key_file, key.serialize_pem())?;
+    Ok(())
 }
 
 fn serve_control_opts_from_cfg(
@@ -1078,8 +1187,13 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         CtlCommand::RolloverStart {
             apex,
             method,
+            algorithm,
+            successor,
+            bits,
+            algorithm_csk,
             timing_ttl_dnskey,
             timing_ttl_ds,
+            timing_ttl_data,
             timing_propagation_delay,
             timing_publish_safety,
             timing_signature_validity,
@@ -1087,11 +1201,26 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             timing_parent_registration_delay,
         } => {
             let mut body = json!({ "method": method });
+            if let Some(v) = algorithm {
+                body["algorithm"] = json!(v);
+            }
+            if let Some(v) = successor {
+                body["successor"] = json!(v);
+            }
+            if let Some(v) = bits {
+                body["bits"] = json!(v);
+            }
+            if *algorithm_csk {
+                body["algorithm_csk"] = json!(true);
+            }
             if let Some(v) = timing_ttl_dnskey {
                 body["timing_ttl_dnskey"] = json!(v);
             }
             if let Some(v) = timing_ttl_ds {
                 body["timing_ttl_ds"] = json!(v);
+            }
+            if let Some(v) = timing_ttl_data {
+                body["timing_ttl_data"] = json!(v);
             }
             if let Some(v) = timing_propagation_delay {
                 body["timing_propagation_delay"] = json!(v);

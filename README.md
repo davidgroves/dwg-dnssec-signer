@@ -88,7 +88,9 @@ Destination must be a writable regular file or absent (not a symlink).
 | `--dnskey keep\|drop-foreign` | Zone DNSKEYs already present |
 | `--cds` / `--cdnskey` | Emit CDS / CDNSKEY for KSK/CSK |
 | `--zonemd sha384\|sha512` | Implies `--order canonical` |
+| `--zonemd-scheme simple\|merkle3` | Collation (`simple` = RFC 8976; `merkle3` = experimental draft-aklpdw, private-use scheme 240) |
 | `--apex-txt SPEC` | Signer-owned apex TXT (`match=REGEX;template=TEXT`; optional `;ttl=N`; `{serial}` = input SOA; repeatable) |
+| `--backend-version` | Publish `_backend-version` TXT with the input SOA serial (draft-ubbink carrier) |
 | `--order sectioned\|canonical` | Default `sectioned` |
 | `--presorted` | Input already in canonical owner order; skip external sort |
 | `--inception` / `--expiration` / `--now` | Absolute (`YYYYMMDDHHMMSS` / unixtime) or relative (`+30d`, `now+1w`; units `s`/`mi`/`h`/`d`/`w`/`mo`/`y`). Default inception=now, expiration=now+30d |
@@ -111,6 +113,65 @@ including jitter must be under 2³¹ seconds.
 dwg-dnssec-signer keygen --zone com. --algorithm mldsa44 --role ksk --out-dir keys/
 dwg-dnssec-signer ds --key keys/Kcom.+018+12345 --digest sha256 --cds --cdnskey
 ```
+
+## Algorithm rollover
+
+Use **`method=algorithm`** to change the zone’s DNSSEC algorithm (not a
+same-algorithm ZSK/KSK/CSK roll with a different `--algorithm`). The liberal
+RFC 6781 path publishes and dual-signs the new algorithm immediately, then
+drives parent DS add/remove like a KSK/CSK roll:
+
+`double_sign → cds_publish → wait_parent_ds → wait_rrsig_drain → cds_remove_old → wait_parent_ds_remove → retire_old → remove_old → done`
+
+### Offline
+
+```bash
+# Start (mints a new-alg CSK by default; split KSK+ZSK zones mint a pair unless
+# --algorithm-csk). Pass --successor / --bits 2048 for pre-made or RSA keys.
+dwg-dnssec-signer rollover start \
+  --zone example.com. --key-dir keys/ \
+  --method algorithm --algorithm 13
+
+# Re-sign so both algorithms appear in DNSKEY + RRSIGs.
+dwg-dnssec-signer sign … --key-dir keys/ --cds
+
+# After ipublish (propagation + max(DNSKEY, data) TTL + safety):
+dwg-dnssec-signer rollover advance --key-dir keys/ --resign-percent 100
+# → cds_publish → wait_parent_ds
+
+dwg-dnssec-signer rollover ds --key-dir keys/
+# Submit new DS at the parent, then:
+dwg-dnssec-signer rollover ack --key-dir keys/ --kind parent_ds_seen
+
+# After ids, advance through wait_rrsig_drain (data-TTL drain) → cds_remove_old
+# → wait_parent_ds_remove; remove old DS; ack parent_ds_remove_seen; advance to
+# retire_old; re-sign; advance through remove_old → done.
+```
+
+With an active roll, `sign --cds` follows the roll phase (no CDS during
+`double_sign`; old+new at `cds_publish`; new only from `cds_remove_old`).
+Timing flag `--timing-ttl-data` sets the longest authoritative data RR TTL used
+for algorithm-roll publish/drain waits (defaults to the DNSKEY TTL).
+
+### Inline
+
+```bash
+dwg-dnssec-signer-inline ctl rollover-start example.com. \
+  --method algorithm --algorithm 13
+# RSA target: add --bits 2048. Pre-made key: --successor /path/to/K….
+# Force a CSK on a split-key zone: --algorithm-csk.
+
+# Or raw REST:
+curl -sS -X POST -H "Authorization: Bearer $DWG_CONTROL_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"method":"algorithm","algorithm":"13"}' \
+  "$CONTROL/v1/zones/example.com./rollover"
+```
+
+After start, the daemon resigns, emits phase-aware CDS, and can auto-advance
+timer/resign gates (`[zones.rollover]`). Parent DS still needs a human ack or
+`dwg-dnssec-parent-agent`. Watch with `ctl rollover-watch` / the Web UI Key roll
+view (algorithm + optional bits/successor on start).
 
 ## Verify
 
@@ -137,6 +198,17 @@ local SOA) immediately using that same unsigned serial — not a resign-advanced
 working serial. Catalog members pick up template `apex_txt` changes on soft
 reload too.
 
+**ZONEVERSION (RFC 9660):** when a query carries an empty EDNS ZONEVERSION
+option, authoritative SOA/AXFR/IXFR replies include TYPE 0 (SOA-SERIAL) with
+the **serving** SOA serial (`provide_zoneversion`, default on). Opt-in
+`provide_backend_version` also emits Private Use TYPE 246 (BACKEND-SERIAL from
+[draft-ubbink](https://datatracker.ietf.org/doc/html/draft-ubbink-dnsop-backend-serial-zoneversion-00))
+from `unsigned_soa_serial`, and by default publishes
+`_backend-version.<apex> TXT "<serial>"` (`backend_version_rr`). Offline
+`--backend-version` writes the same RR from the input SOA. **Nothing released
+consumes BACKEND-SERIAL yet** (BIND/Knot only do SOA-SERIAL); keep `apex_txt`
+for a portable unsigned-serial signal through ordinary secondaries.
+
 Under `publish_mode = "periodic"`, dig/AXFR see the **published** view: an
 ingest or soft-reload rewrite lands in the working store first and becomes
 query-visible only after the publish timer or `ctl publish`. Watch
@@ -144,7 +216,7 @@ query-visible only after the publish timer or `ctl publish`. Watch
 `inline_apex_txt_rewrites_total`.
 
 **Interactive lab:** see [`demo/README.md`](demo/README.md) (docker-compose:
-BIND primary → inline signer → BIND secondary + validating resolver + tools).
+BIND primary → inline signer → BIND distribution + validating resolver + tools).
 
 ```bash
 # Multi-zone / catalogs (recommended)
@@ -239,19 +311,72 @@ RRs (`primaries`, `notify`, `allow-transfer`, `allow-query`, apex `groups`);
 other catalogs stay template-only unless they enable it too. Member overrides
 group overrides apex overrides the template. Without an `allow-transfer`
 property, member AXFR/IXFR is denied. Set `allow_override = false` to ignore
-catalog overlays (logged). DoT/DoQ via TLSA under `primaries` is not
-implemented: those primaries are skipped.
+catalog overlays (logged). TLSA under a labeled `primaries` name selects
+XFR-over-TLS (XoT) on TCP port 853 and DNS-over-QUIC / XoQ (RFC 9250) on UDP
+port 853 when `[daemon.quic]` is enabled (shares `[daemon.tls]` certificate
+material). Catalog TLSA still maps to XoT. On `allow-transfer`,
+plain TXT values are TSIG key names; `tls:`-prefixed TXT values are mTLS
+client identities (DNS SAN / CN).
 
 ### Transfers, UPDATE, NOTIFY, DDNS
 
 | Direction | Behaviour |
 |-----------|-----------|
-| Outbound AXFR/IXFR | Answers from the **published** signed view + bounded journal |
+| Outbound AXFR/IXFR | Answers from the **published** signed view + bounded journal (plaintext TCP, or XoT when configured) |
 | Inbound XFR | Unsigned pull from `ingress.upstream` on NOTIFY or `refresh_secs`; IXFR with AXFR fallback; re-sign locally |
 | UPDATE | Apply RR deltas, maintain NSEC/NSEC3; stream mode journals immediately |
-| Outbound NOTIFY | UDP to `egress.notify` after a published change (see publish mode) |
+| Outbound NOTIFY | To `egress.notify` after a published change; transport `udp` (default) / `tcp` / `udp_then_tcp`, optional `notify_wait_ack`, optional TLS (`notify_tls`) on the TCP leg |
 | Outbound DDNS | Push signed changes as UPDATE to `egress.ddns` peers |
-| TSIG | `[[tsig.keys]]` / `--tsig-key`; required on listen when configured |
+| TSIG | `[[tsig.keys]]` / `--tsig-key`; per-zone `listen.tsig_required` and/or `transfer_auth` |
+| XoT (RFC 9103) | Optional `[daemon.tls]` listen (typically `:853`, ALPN `dot`); PEM via `cert_file`+`key_file` or combined `pem_file`. Optional client CA for mTLS. Optional `[daemon.tls.acme]` HTTP-01. Upstream: `ingress.upstream_tls` (+ SNI / CA / client cert). |
+| Transfer auth | Per-zone `listen.transfer_auth`: `open` \| `tsig` \| `mtls` \| `either` \| `both` (default `open`). mTLS identity = client cert DNS SAN (else CN). |
+
+#### XFR-over-TLS
+
+```toml
+[daemon.tls]
+listen = "0.0.0.0:853"
+cert_file = "/etc/ssl/xfr/fullchain.pem"
+key_file = "/etc/ssl/xfr/privkey.pem"
+# Or: pem_file = "/etc/ssl/xfr/combined.pem"
+# Optional mTLS (handshake): request/require a client cert signed by this CA.
+# client_ca_file = "/etc/ssl/xfr/clients-ca.pem"
+# client_auth = "optional"   # or "required"; omit / "none" = no client auth
+
+# Optional — omit for operator-managed certs (certbot, enterprise CA, …).
+# [daemon.tls.acme]
+# enabled = true
+# domain = "xfr.example.net"
+# email = "ops@example.net"
+# listen = "0.0.0.0:80"   # HTTP-01 only; needs public A/AAAA + bind on :80
+```
+
+Per-zone transfer ACL (TSIG and/or mTLS):
+
+```toml
+[zones.listen]
+transfer_auth = "both"                 # open|tsig|mtls|either|both
+transfer_tls_names = ["ns2.example.net."]
+tsig = ["xfer.key."]
+# tsig_required = false               # do not force TSIG on mTLS paths; use transfer_auth
+
+[zones.acl]
+allow_transfer = ["192.0.2.0/24"]      # optional IP CIDRs for static zones
+```
+
+Catalog `allow-transfer` TXT values prefixed `tls:` (case-insensitive) are TLS client identities; plain TXT remains TSIG key names.
+
+Upstream pull over TLS:
+
+```toml
+[zones.ingress]
+upstream = "primary.example.net:853"
+upstream_tls = true
+# upstream_tls_server_name = "primary.example.net"  # required if upstream is an IP
+# upstream_tls_ca = "certs/primary-ca.pem"
+# upstream_tls_cert = "certs/client.pem"            # outbound mTLS
+# upstream_tls_key = "certs/client-key.pem"
+```
 
 ### Publish mode
 
@@ -267,16 +392,24 @@ replace still clears IXFR history at publish time. Without a memory cap,
 periodic mode keeps an in-RAM published snapshot (warns with redb). With
 `memory_limit`, published content is copied into durable redb tables.
 
-Optional `signing.zonemd = "sha384"` / `"sha512"` (periodic only; stream +
-ZONEMD is a fatal config error). At each publish the daemon hashes the
-working zone under that zone’s mutex (single-threaded SIMPLE digest), then
-publishes apex ZONEMD + RRSIG. The interval is a **minimum between publish
-starts for that zone** — while ZONEMD runs, that zone’s schedule stretches,
-but other zones keep serving (per-zone locks; ServeState is only held briefly
-for demux). A too-low interval does not parallelize hashing within one zone;
-Prometheus `zonemd_seconds` / `zonemd_last_milliseconds` and `zone.publish`
-field `zonemd_ms` show the cost. On `.com`-scale zones expect on the order
-of minutes per publish.
+Optional `signing.zonemd = "sha384"` / `"sha512"`. Default collation is
+RFC 8976 SIMPLE (`signing.zonemd_scheme = "simple"`), which requires
+periodic publish (stream + SIMPLE is a fatal config error). Experimental
+`zonemd_scheme = "merkle3"` (draft-aklpdw-dnsop-zonemd-incremental, private-use
+scheme 240) supports incremental updates and may be used with stream or
+periodic publish; leaf digests are persisted in redb when `--data-dir` is set.
+Offline ZONEMD (SIMPLE or MERKLE3) emits a wire spill only during sign—no
+presentation scratch—then hashes that spill and renders the final zone in one
+wire→presentation pass. MERKLE3 cold builds hash RRsets in parallel (rayon)
+then fold L1 buckets concurrently under an RSS budget; the first inline publish
+after bootstrap/AXFR uses the same parallel rebuild before switching to
+incremental refreshes. At each publish (or stream mutation for MERKLE3) the daemon updates
+the digest under that zone’s mutex, then publishes apex ZONEMD + RRSIG. The
+interval is a **minimum between publish starts for that zone** — while ZONEMD
+runs, that zone’s schedule stretches, but other zones keep serving. Prometheus
+`zonemd_seconds` / `zonemd_last_milliseconds` and `zone.publish` field
+`zonemd_ms` show the cost. On `.com`-scale zones SIMPLE expect on the order of
+minutes per publish; MERKLE3 keeps churn updates cheap after the cold build.
 
 Optional `[review]` / `[zones.review]` runs a blocking external program after
 SOA/ZONEMD prep and before the published cutover (`mode = "script"`,
@@ -367,7 +500,7 @@ Extra routes: `POST …/resign/pause|resume`, `GET /v1/metrics/snapshot`, `POST 
 |--------------|---------------|--------------|---------------------|
 | **redb** working tables | Last **committed** write txn (UPDATE/resign/ingress) | In-flight staging (aborted by redb) | Reopen `zone.redb`; committed owners/denial/RRSIGs intact |
 | **redb** published (`pdata`/…) | Last successful periodic publish | Unpublished dirty window | Working SOA may be ahead of published; loader marks zone dirty (`zone.publish_recover`) so publish resumes promptly |
-| **IXFR journal** (redb) | Last `save_journal` (stream: each mutation; periodic: each publish / clean shutdown) | Unsaved journal window | Secondaries may need AXFR if journal gap |
+| **IXFR journal** (redb) | Last `save_journal` (stream: each mutation; periodic: each publish / clean shutdown) | Unsaved journal window | Distributions may need AXFR if journal gap |
 | **MemoryStore** | Nothing | Entire zone | Must re-bootstrap from zonefile/upstream |
 | **state.redb** live state / API keys | Committed rows (gates, roll, strategy, keys) | Uncommitted mint | Reopen; migrate legacy `control.redb` once |
 | In-RAM `pending` / cursors | — | Dirty flags, resign cursors | See durable publish recover above; cursors restart from beginning |
@@ -393,6 +526,9 @@ snapshot** of the zone that *would* result from the next roll step — without
 writing key timings yet. Enable `[daemon].review_listen` and AXFR that
 snapshot for external audit (`dig @… AXFR`), then `rollover-commit` to write
 timings and promote the exact reviewed bytes (or `rollover-discard`).
+Set `review_tls = true` to wrap the review listener with `[daemon.tls]`
+(same cert / client CA as XoT); optional `review_tls_names` restricts which
+client identities may pull the candidate.
 
 The candidate is intentionally a frozen snapshot. Background resign, UPDATE,
 upstream XFR, and any other working-zone mutation **invalidate** it
@@ -428,8 +564,10 @@ while connected).
 
 **Rollover strategies** (`[zones.rollover]` / presets `manual` |
 `supervised` | `automatic` | `lab_fast`): control auto-advance, per-gate
-manual vs auto, scheduled ZSK/KSK starts, and default timing. TOML is the
-**configured** baseline; `PUT …/rollover/strategy` writes a durable
+manual vs auto, scheduled ZSK/KSK starts, and default timing.
+`history_max` (default **10**) caps finished rolls kept in zone history
+(newest first; oldest dropped) so continuous lab rolls cannot grow forever.
+TOML is the **configured** baseline; `PUT …/rollover/strategy` writes a durable
 operator **override** in `state.redb` (survives reload; offline CLI still
 uses `{key_dir}/.dwg-strategy.json`; `DELETE` clears it). Soft reload
 refreshes configured but keeps overrides.
@@ -521,17 +659,23 @@ Prometheus names are prefixed `inline_` (registry namespace). Useful series:
 | `--upstream` / `[….ingress]` | Upstream `host:port` / `[ipv6]:port` for IXFR/AXFR |
 | `--refresh-secs` / `ingress.refresh_secs` | SOA poll interval (`0` = NOTIFY only) |
 | `--notify` / `[….egress].notify` | Outbound NOTIFY peers (`host:port` / `[ipv6]:port`) |
+| `[….egress].notify_transport` | `udp` (default) \| `tcp` \| `udp_then_tcp` |
+| `[….egress].notify_wait_ack` | Wait for NOTIFY response (default false) |
+| `[….egress].notify_tls` | TLS on TCP leg (ALPN `dot`); needs tcp / udp_then_tcp; optional SNI/CA/client cert |
 | `--ddns-peer` / `egress.ddns` | Outbound DDNS UPDATE peers (same address forms) |
 | `--tsig-key` / `[[tsig.keys]]` | Listen (and default upstream/egress) TSIG |
 | `--journal` / `signing.journal` | Bounded signed-diff journal depth |
 | `signing.publish_mode` | `stream` (default) or `periodic` |
 | `signing.publish_interval` | Required when periodic (`60s`, `5m`, …) |
-| `signing.zonemd` | `sha384` / `sha512`; requires periodic publish |
+| `signing.zonemd` | `sha384` / `sha512`; SIMPLE requires periodic publish |
+| `signing.zonemd_scheme` | `simple` (default) or `merkle3` (allows stream publish) |
 | `signing.zonemd_ttl` | Optional; default matches SOA TTL |
 | `[review]` / `[zones.review]` | Signed-publish gate (`mode=script\|hold`); requires periodic publish |
 | `[daemon].review_listen` | TCP listen for roll-candidate AXFR; empty disables |
 | `[daemon].review_allow_transfer` | Peer CIDRs for candidate AXFR (default loopback) |
-| `[zones.rollover]` | Strategy preset / schedule / timing / gates (see Control API) |
+| `[daemon].review_tls` | Wrap review listener with `[daemon.tls]` (requires TLS material) |
+| `[daemon].review_tls_names` | Optional mTLS SAN/CN allowlist for candidate AXFR |
+| `[zones.rollover]` | Strategy preset / schedule / timing / gates / `history_max` (default 10) |
 | `signing.refresh` / `budget` / `resign_limit` | Resign window + per-tick budgets |
 | `[daemon].resign_interval_secs` | Default seconds between resign ticks |
 | `--log-level` / `[daemon].log_level` | `error\|warn\|info\|debug` |
@@ -581,10 +725,15 @@ default (`--key-format bind`).
 ## Limits (v1)
 
 - No BIND raw/compressed I/O
-- Inline daemon: experimental; ZONEMD only with periodic publish; use
-  `--data-dir` and optional `--memory-limit` for large zones; not an
-  OpenTelemetry SDK integration
+- Inline daemon: experimental; SIMPLE ZONEMD needs periodic publish (MERKLE3
+  may use stream); use `--data-dir` and optional `--memory-limit` for large
+  zones; not an OpenTelemetry SDK integration
 - RSA below 2048 bits rejected
 - No 32-bit ARM
 - Keep key directories private and separate from scratch/output; `keygen`
   creates owner-only private files on Unix and will not overwrite a key pair
+
+## Security
+
+Not expected for production use at present. Report issues (ideally with a fix
+PR) via [SECURITY.md](SECURITY.md).

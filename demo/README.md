@@ -2,16 +2,21 @@
 
 Interactive docker-compose lab for development and demos:
 
-**BIND primary** (unsigned) → **`dwg-dnssec-signer-inline`** → **BIND secondary** (signed slave), plus a **validating resolver** and a **tools** container (`dig` / `nsupdate` / `delv` / `dnssec-verify` from ISC BIND 9.21).
+**BIND primary** (unsigned) → **`dwg-dnssec-signer-inline`** → **BIND distribution** (signed slave) plus **Knot** slaves over **XoT** and **DoQ**, and a **validating resolver** / **tools** container (`dig` / `nsupdate` / `delv` / `dnssec-verify` from ISC BIND 9.21). Validator and `dnskey_evidence` stay on the BIND distribution. Edge is outside this lab.
 
 ```text
-  tools / changer ──nsupdate/dig──► primary ──NOTIFY/XFR──► signer ──NOTIFY/XFR──► secondary
+  tools / changer ──nsupdate/dig──► primary ──NOTIFY/XFR──► signer ──NOTIFY/XFR──► distribution (BIND)
                                       │                        │
-                                      │   parent-agent ──UPDATE DS──► fake-root (zone . / fastroll.)
+                                      │                        ├── XoT :853/tcp ──► distribution-knot-xot
+                                      │                        ├── DoQ :853/udp ──► distribution-knot-doq
+                                      │                        └── NOTIFY UDP :53 ──► both Knots
+                                      │                        │
+                                      │   parent-agent ──UPDATE DS──► fake-root (zone . / fastroll. / algcycle.)
                                       │                        │
                                       │                   parent_ds evidence ◄── fake-root
                                       │                        ├── metrics + OTLP ──► lgtm (Grafana)
   tools ──delv────────────────────────┴────────────────────────┴──► validator (trust-anchor)
+  algcycle-driver ──ctl algorithm rolls──► signer (child.algcycle.)
 ```
 
 ## Prerequisites
@@ -24,7 +29,9 @@ Interactive docker-compose lab for development and demos:
 Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
 lab-only — never reuse outside this compose stack**). Bootstrap generates
 file CSKs plus SoftHSM PKCS#11 (`pkcs11`) and Cosmian KMIP
-(`kmip`) keys, and refreshes BIND key includes from `xfer.b64`.
+(`kmip`) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
+key includes from `xfer.b64`, and writes self-signed XoT/DoQ PEMs under
+`demo/tls/` (`server.crt` / `server.key` / `ca.crt`).
 
 ## Quick start
 
@@ -38,7 +45,9 @@ docker compose up --build -d
 ./scripts/01-soa-and-axfr.sh
 ./scripts/02-update-via-nsupdate.sh
 ./scripts/03-primary-notify-ixfr.sh
-./scripts/04-secondary-catchup.sh
+./scripts/04-distribution-catchup.sh
+./scripts/15-knot-xot-catchup.sh         # Knot distribution over XoT
+./scripts/16-knot-doq-catchup.sh         # Knot distribution over DoQ
 ./scripts/05-catalog-add-member.sh
 ./scripts/06-delv-trust-anchor.sh
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
@@ -58,17 +67,21 @@ cd demo && docker compose down -v
 | Service     | Role                                      | Host port (default) |
 |-------------|-------------------------------------------|---------------------|
 | `primary`   | Unsigned TLD / child content              | 15354 → 53        |
-| `fake-root` | Fake root + parent (writable `.` / `fastroll.`) | —            |
-| `signer`    | Inline incremental signer                 | 15353 → 53, 19100 metrics, 19101 control |
+| `fake-root` | Fake root + parent (writable `.` / `fastroll.` / `algcycle.`) | —            |
+| `signer`    | Inline incremental signer                 | 15353 → 53, 15358 → 853/tcp (XoT) + 853/udp (DoQ), 19100 metrics, 19101 control |
 | `ui-proxy`  | Caddy basic-auth → control Web UI | 19180 → 80 |
 | `parent-agent` | Hook → DS UPDATE in fake-root `.` for `demo.` | 19200 → 9200 |
 | `parent-agent-fastroll` | Hook → DS UPDATE in `fastroll.` for `child.fastroll.` | — |
+| `parent-agent-algcycle` | Hook → DS UPDATE in `algcycle.` for `child.algcycle.` | — |
 | `parent-agent-manual-ksk` | Hook → DS UPDATE in `.` for `manual-ksk-roll.` | — |
 | `parent-agent-manual-csk` | Hook → DS UPDATE in `.` for `manual-csk-roll.` | — |
-| `secondary` | Signed slave of `demo`             | 15355 → 53          |
+| `distribution` | Signed slave of `demo` (BIND)      | 15355 → 53          |
+| `distribution-knot-xot` | Knot slave via XoT (`tls: on`) | 15357 → 53     |
+| `distribution-knot-doq` | Knot slave via DoQ (`quic: on`) | 15359 → 53    |
 | `validator` | Validating resolver (DS trust-anchor)     | 15356 → 53          |
 | `lgtm`      | Grafana LGTM (Prom/Loki/OTLP; anon Admin) | 13000 UI, 14318 OTLP/HTTP |
 | `changer`   | Continuous zone + catalog mutations       | —                   |
+| `algcycle-driver` | Lab fiction: cycle DNSSEC algs on `child.algcycle.` via ctl | — |
 | `tools`     | BIND 9.21 CLI (`dig`, `nsupdate`, `delv`) | —                   |
 | `kms`       | Cosmian/Eviden KMS (KMIP for `kmip`) | 19998 → 9998, 15696 → 5696 |
 
@@ -83,21 +96,30 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `02-update-via-nsupdate.sh` | TSIG UPDATE on the signer; confirm via AXFR |
 | `03-primary-notify-ixfr.sh` | Primary change → NOTIFY → IXFR → publish → TXT serial update |
 | `10-apex-txt-reload.sh` | Soft-reload apex TXT template; unsigned serial preserved; `ctl publish` |
-| `04-secondary-catchup.sh` | Secondary QUERY/AXFR matches signer after NOTIFY |
+| `04-distribution-catchup.sh` | BIND distribution QUERY/AXFR matches signer after NOTIFY |
+| `15-knot-xot-catchup.sh` | Knot XoT distribution QUERY/AXFR matches signer |
+| `16-knot-doq-catchup.sh` | Knot DoQ distribution QUERY/AXFR matches signer |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
 | `06-delv-trust-anchor.sh` | `delv @validator` with a real DS trust-anchor |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
 | `13-fastroll-watch.sh` | Continuous ZSK~10s / KSK~30s on `child.fastroll` → DS in `fastroll` |
+| `14-alg-cycle-watch.sh` | Lab fiction: continuous algorithm rolls on `child.algcycle` (15→13→14→8→16) → DS in `algcycle` |
 | *(UI)* | Manual rolls: `manual-zsk-roll` / `manual-ksk-roll` / `manual-csk-roll` (~30s gates; Approve/Next) |
+
+**Algorithm cycle (lab fiction):** compose service `algcycle-driver` repeatedly
+starts `method=algorithm` rolls on `child.algcycle.` (default cycle
+15→13→14→8→16). Not a real-world cadence — useful for watching dual-sign +
+parent DS churn. Pause with `docker compose stop algcycle-driver`. Re-bootstrap
+after pulling so keys/DS for `algcycle.` exist.
 | `11-hsm-pkcs11.sh` | SoftHSM **PKCS#11** CSK for `pkcs11` (bootstrap); `ctl rollover-start pkcs11. --method csk` |
 | `12-hsm-kmip.sh` | Cosmian **KMIP** CSK for `kmip` (certs + `kms` + keygen); `ctl rollover-start kmip. --method csk` |
 | `bench-00-genzone.sh` | Generate ~100k-owner `bench` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
 
 Note: the inline daemon answers ordinary QUERYs only for **SOA** (plus **AXFR/IXFR**).
-Use AXFR (or dig the secondary / `delv` the validator) to inspect A/RRSIG owners.
+Use AXFR (or dig the distribution / `delv` the validator) to inspect A/RRSIG owners.
 
 Interactive shell:
 
@@ -118,9 +140,9 @@ docker compose exec tools bash
 |------|---------|
 | `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM `[hsm]` |
 | `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG |
-| `config/fake-root/named.conf` | Fake root + `fastroll.` (writable parent DS) |
+| `config/fake-root/named.conf` | Fake root + `fastroll.` / `algcycle.` (writable parent DS) |
 | `zones/fake-root/root.zone` | Root zone: TLD NS/glue/DS (rewritten by bootstrap) |
-| `config/secondary/named.conf` | Slave of signed `demo` + `pkcs11` + `kmip` |
+| `config/distribution/named.conf` | Slave of signed `demo` + `pkcs11` + `kmip` |
 | `config/validator/named.conf` | Recursor + `static-stub` + trust-anchors include |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
 | `config/hsm/` | SoftHSM / Cosmian lab notes |
@@ -137,11 +159,11 @@ Run bootstrap first so `/secrets/xfer.b64` exists. Check `docker compose logs si
 **dig @signer returns REFUSED**  
 Listen TSIG is required when keys are configured. Use `-y hmac-sha512:xfer.lab.:$(cat secrets/xfer.b64)` (scripts do this via `lib.sh`).
 
-**Secondary stuck on old serial**  
-Re-run `04-secondary-catchup.sh`, or `docker compose restart secondary`. Confirm signer `egress.notify` reaches `secondary:53`.
+**Distribution stuck on old serial**  
+Re-run `04-distribution-catchup.sh`, or `docker compose restart distribution`. Confirm signer `egress.notify` reaches `distribution:53`. After renaming from the old `secondary` service, drop stale volumes (`docker compose down -v` or remove `…_secondary-data`) so serials bootstrap cleanly.
 
 **delv does not validate**  
-Ensure `06` runs after secondary has current data (`04`). Re-run `00-bootstrap.sh` only if you rotated the demo CSK (then recreate the trust-anchor and restart validator).
+Ensure `06` runs after distribution has current data (`04`). Re-run `00-bootstrap.sh` only if you rotated the demo CSK (then recreate the trust-anchor and restart validator).
 
 **Catalog member missing**  
 Confirm primary catalog UPDATE succeeded (`dig @primary m2.zones.catalog PTR`). Signer refresh is 15s; script 05 waits and nudges.
@@ -177,7 +199,7 @@ inline daemon). Fold gate + inline results into a PDF with
 
 ### IXFR E2E pipeline stress (large synthetic)
 
-Measures primary NOTIFY → signer IXFR/sign → secondary IXFR latency under
+Measures primary NOTIFY → signer IXFR/sign → distribution IXFR latency under
 **rapid overlapping** small updates and **growing** batches (plus a mixed
 phase). Default zone size is intentionally large (25M owners; raise with
 `IXFR_STRESS_OWNERS`). A BREAK exits **1** by default (release hygiene);
@@ -186,7 +208,7 @@ phase). Default zone size is intentionally large (25M owners; raise with
 ```bash
 ./scripts/00-bootstrap.sh
 ./scripts/ixfr-stress-00-genzone.sh
-docker compose up --build -d   # wait for secondary SOA on ixfrstress
+docker compose up --build -d   # wait for distribution SOA on ixfrstress
 ./scripts/ixfr-stress-run.sh
 # Optional: after the lab is ready, fold into prep-release
 # RUN_IXFR=1 ../scripts/release_gates.sh

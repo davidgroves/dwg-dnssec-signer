@@ -158,6 +158,10 @@ pub struct RolloverStrategy {
     /// At RemoveOld, unlink local key files (and destroy HSM objects). Default true.
     #[serde(default = "default_purge_deleted_keys")]
     pub purge_deleted_keys: bool,
+    /// Max finished rolls kept in zone history (newest first). Default
+    /// [`super::state::ROLL_HISTORY_MAX`].
+    #[serde(default = "default_history_max")]
+    pub history_max: usize,
 }
 
 fn default_resign_percent() -> u8 {
@@ -166,6 +170,10 @@ fn default_resign_percent() -> u8 {
 
 fn default_purge_deleted_keys() -> bool {
     true
+}
+
+fn default_history_max() -> usize {
+    super::state::ROLL_HISTORY_MAX
 }
 
 impl Default for RolloverStrategy {
@@ -191,6 +199,7 @@ impl RolloverStrategy {
             ],
             resign_percent: 100,
             purge_deleted_keys: true,
+            history_max: default_history_max(),
         }
     }
 
@@ -210,6 +219,7 @@ impl RolloverStrategy {
             ],
             resign_percent: 100,
             purge_deleted_keys: true,
+            history_max: default_history_max(),
         }
     }
 
@@ -230,6 +240,7 @@ impl RolloverStrategy {
             ],
             resign_percent: 100,
             purge_deleted_keys: true,
+            history_max: default_history_max(),
         }
     }
 
@@ -245,6 +256,7 @@ impl RolloverStrategy {
             publish_safety: 1,
             retire_safety: 1,
             parent_registration_delay: 0,
+        ttl_data: 0,
         });
         // ~2–3 ZSK cycles then a KSK (ZSK preferred when both due).
         s.zsk_interval_secs = Some(12);
@@ -331,6 +343,9 @@ impl RolloverStrategy {
         }
         if let Some(v) = patch.purge_deleted_keys {
             self.purge_deleted_keys = v;
+        }
+        if let Some(v) = patch.history_max {
+            self.history_max = v;
         }
         if patch.preset.is_none() {
             self.preset = Some("custom".into());
@@ -442,6 +457,7 @@ pub struct RolloverStrategyPatch {
     pub checks: Option<Vec<RollCheck>>,
     pub resign_percent: Option<u8>,
     pub purge_deleted_keys: Option<bool>,
+    pub history_max: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

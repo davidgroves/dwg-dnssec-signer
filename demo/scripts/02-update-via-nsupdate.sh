@@ -18,4 +18,4 @@ axfr_has signer demo. '^smoke\.demo\.example\.' | head -5
 
 echo
 echo "OK — signer accepted UPDATE, bumped serial, and signed the RRset."
-echo "    Secondary should catch up after NOTIFY (see 04-secondary-catchup.sh)."
+echo "    Distribution should catch up after NOTIFY (see 04-distribution-catchup.sh)."

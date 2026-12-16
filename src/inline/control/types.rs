@@ -297,11 +297,20 @@ pub struct RolloverStartBody {
     /// Target DNSSEC algorithm (number or mnemonic). Required for `algorithm` rolls.
     #[serde(default)]
     pub algorithm: Option<String>,
+    /// RSA modulus bits when minting a successor (alg 8; default 2048).
+    #[serde(default)]
+    pub bits: Option<u32>,
+    /// Algorithm roll: mint a single CSK even if the zone has active ZSKs.
+    #[serde(default)]
+    pub algorithm_csk: Option<bool>,
     /// DNSKEY TTL for timing intervals (seconds).
     #[serde(default)]
     pub timing_ttl_dnskey: Option<u32>,
     #[serde(default)]
     pub timing_ttl_ds: Option<u32>,
+    /// Longest authoritative data RR TTL (algorithm-roll publish/drain).
+    #[serde(default)]
+    pub timing_ttl_data: Option<u32>,
     #[serde(default)]
     pub timing_signature_validity: Option<u32>,
     #[serde(default)]

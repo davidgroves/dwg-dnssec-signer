@@ -51,7 +51,7 @@ for i in $(seq 1 60); do
   sleep 1
 done
 
-header "Publish so secondaries / dig see ingress (periodic mode)"
+header "Publish so slaves / dig see ingress (periodic mode)"
 ctl publish "$ZONE"
 sleep 1
 
