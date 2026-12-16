@@ -27,4 +27,4 @@ grep -v '^;' "$OUT.raw" | grep -v '^$' > "$OUT" || true
 # Heuristic: AXFR fallback has exactly two identical SOA serials bookending full zone
 soa_count="$(awk 'BEGIN{IGNORECASE=1} $0 ~ /SOA/ {c++} END{print c+0}' "$OUT")"
 log "IXFR dump: $OUT (soa_rrs=$soa_count)"
-cp "$OUT.raw" "${OUT}.raw"
+# Dig output kept as "$OUT.raw"; presentation (no comments) is "$OUT".

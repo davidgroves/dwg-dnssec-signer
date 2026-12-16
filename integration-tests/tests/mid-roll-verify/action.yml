@@ -26,7 +26,9 @@ runs:
         KEYS="$DWG_WORKDIR/keys"
         IN="$ROOT/fixtures/zones/example.zone"
 
-        "$SCRIPTS/make_zone_keys.sh" "$ZONE" 13 "$KEYS"
+        # ZSK double-signature needs a published ZSK + SEP (CSK-only refuses).
+        dwg-dnssec-signer keygen --zone "$ZONE" --algorithm 13 --role ksk --out-dir "$KEYS"
+        dwg-dnssec-signer keygen --zone "$ZONE" --algorithm 13 --role zsk --out-dir "$KEYS"
 
         sign_and_verify() {
           local tag="$1"

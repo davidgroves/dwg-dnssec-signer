@@ -6,13 +6,13 @@ $ORIGIN denial.test.
 ns1     IN A   192.0.2.1
 alpha   IN A   192.0.2.2
 gamma   IN A   192.0.2.6
-# ENT↔NT: ent.only removed; ent now only has a child
+; ENT->NT: ent.only removed; ent now only has a child
 ent.child IN A 192.0.2.7
-# occlusion: add glue under delegation then make it authoritative
+; occlusion: add glue under delegation then make it authoritative
 deleg   IN NS  ns.deleg.denial.test.
 ns.deleg IN A  192.0.2.5
 deleg   IN A   192.0.2.8
-# hash-boundary-ish names
+; hash-boundary-ish names
 B       IN A   192.0.2.9
 b.b     IN A   192.0.2.10
 bB      IN A   192.0.2.11
