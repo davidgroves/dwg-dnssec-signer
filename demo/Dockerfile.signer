@@ -2,7 +2,7 @@
 # Build context = repository root:
 #   docker compose -f demo/docker-compose.yml build signer
 
-FROM rust:1.89-bookworm AS builder
+FROM rust:1.100-bookworm AS builder
 
 WORKDIR /src
 RUN apt-get update \
