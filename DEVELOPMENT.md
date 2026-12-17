@@ -303,7 +303,9 @@ cargo run --locked --example generate_pkg_assets -- target/pkg-assets
 `Formula/dwg-dnssec-signer.rb` in
 [`davidgroves/homebrew-tap`](https://github.com/davidgroves/homebrew-tap) on
 each Release (`macos-aarch64` tarball URL + sha256), then runs `brew audit` /
-`brew test` on `macos-15`. One-time setup:
+`brew test` on `macos-15`. `release.yml` calls it via `workflow_call` after
+`gh release create` (`GITHUB_TOKEN` does not fire `release: published` for
+sibling workflows). One-time setup:
 
 ```bash
 ./scripts/setup_homebrew_tap.sh              # create tap, seed formula, set secret
