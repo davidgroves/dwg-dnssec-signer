@@ -1,7 +1,5 @@
 //! Algorithm 19 (MTL-ML-DSA-44) inline queue behaviour.
 
-#![cfg(test)]
-
 use crate::crypto::algorithm::Algorithm;
 use crate::crypto::keygen::generate_key;
 use crate::inline::apply::{apply_rr_delta, UnsignedDelta};

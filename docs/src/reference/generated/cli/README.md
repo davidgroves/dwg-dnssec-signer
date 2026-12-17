@@ -11,7 +11,7 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-ctl`](inline-ctl.md) | `dwg-dnssec-signer-inline ctl` | 4 |
 | [`inline-ctl-backup`](inline-ctl-backup.md) | `dwg-dnssec-signer-inline ctl backup` | 3 |
 | [`inline-ctl-block`](inline-ctl-block.md) | `dwg-dnssec-signer-inline ctl block` | 1 |
-| [`inline-ctl-config`](inline-ctl-config.md) | `dwg-dnssec-signer-inline ctl config` | 0 |
+| [`inline-ctl-config`](inline-ctl-config.md) | `dwg-dnssec-signer-inline ctl config` | 1 |
 | [`inline-ctl-config-effective`](inline-ctl-config-effective.md) | `dwg-dnssec-signer-inline ctl config-effective` | 1 |
 | [`inline-ctl-config-summary`](inline-ctl-config-summary.md) | `dwg-dnssec-signer-inline ctl config-summary` | 0 |
 | [`inline-ctl-csync-clear`](inline-ctl-csync-clear.md) | `dwg-dnssec-signer-inline ctl csync-clear` | 1 |

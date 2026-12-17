@@ -13,7 +13,7 @@
 | `--no-udp` | flag | `off` | — | Disable UDP on --listen (NOTIFY still accepted over TCP) |
 | `--notify` | `<NOTIFY_PEERS>` | — | — | Peers to NOTIFY after a successful sign/refresh (`host:port` or `[ipv6]:port`, repeatable) |
 | `--ddns-peer` | `<DDNS_PEERS>` | — | — | Peers to push signed UPDATE after local UPDATE (`host:port` or `[ipv6]:port`, repeatable) |
-| `--denial` | `nsec` \| `nsec3` | `nsec` | — |  |
+| `--denial` | `nsec` \| `nsec3` \| `nsec3optout` | `nsec` | — |  |
 | `--nsec3-iterations` | `<NSEC3_ITERATIONS>` | `0` | — |  |
 | `--nsec3-salt` | `<NSEC3_SALT>` | `""` | — |  |
 | `--nsec3-opt-out` | flag | `off` | — |  |

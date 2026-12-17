@@ -1,7 +1,5 @@
 //! MemoryStore vs RedbStore parity after identical deltas.
 
-#![cfg(test)]
-
 use crate::crypto::algorithm::Algorithm;
 use crate::crypto::keygen::generate_key;
 use crate::inline::apply::{apply_rr_delta, UnsignedDelta};

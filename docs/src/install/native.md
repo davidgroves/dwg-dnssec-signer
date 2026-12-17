@@ -72,7 +72,7 @@ sudo apt install ./dwg-dnssec-signer_0.5.3-1~trixie_amd64.deb
 
 ## crates.io
 
-Requires Rust **1.89+**, a C toolchain, and Make:
+Requires Rust **1.100+**, a C toolchain, and Make:
 
 ```bash
 cargo install dwg-dnssec-signer --locked

@@ -2028,8 +2028,8 @@ impl SignPipeline {
     ) -> Result<Vec<SignJob>> {
         let mut jobs = Vec::new();
         let mut nsec_rec: Option<NsecRecord> = None;
-        let include_chain = !matches!(class, OwnerClass::Glue | OwnerClass::Occluded)
-            && !(self.cfg.denial.opt_out() && class == OwnerClass::InsecureDelegation);
+        let include_chain = !(matches!(class, OwnerClass::Glue | OwnerClass::Occluded)
+            || (self.cfg.denial.opt_out() && class == OwnerClass::InsecureDelegation));
 
         if include_chain {
             match self.cfg.denial {

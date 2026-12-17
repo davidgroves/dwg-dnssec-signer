@@ -95,7 +95,7 @@ lab walkthrough see [Demo lab](../tutorials/demo-lab.md).
 
 ## From-source image
 
-`Dockerfile.source` builds with `rust:1.89-bookworm` into the same distroless
+`Dockerfile.source` builds with `rust:1.100-bookworm` into the same distroless
 runtime. Use it for local image builds when release artifacts are unavailable.
 
 ## Apple Silicon note

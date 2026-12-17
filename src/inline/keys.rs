@@ -141,8 +141,8 @@ pub fn sync_apex_dnssec(
     let before_types: BTreeSet<_> = before.iter().map(|(t, _, _)| *t).collect();
 
     entry.records.retain(|r| {
-        !matches!(r.rtype, types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY)
-            && !(manage_csync && r.rtype == types::T_CSYNC)
+        !(matches!(r.rtype, types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY)
+            || (manage_csync && r.rtype == types::T_CSYNC))
     });
     validate_peers_against_local(&zone.keys, &zone.peer_dnskeys, now, &zone.cfg.sign_alg)?;
     if matches!(policy.cds_mode, CdsMode::DeleteAll) && !zone.peer_dnskeys.is_empty() {

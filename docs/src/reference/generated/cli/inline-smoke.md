@@ -4,5 +4,5 @@
 | Option | Value | Default | Required | Description |
 |--------|-------|---------|----------|-------------|
 | `--zone` | `<ZONE>` | `example.` | — |  |
-| `--denial` | `nsec` \| `nsec3` | `nsec` | — |  |
+| `--denial` | `nsec` \| `nsec3` \| `nsec3optout` | `nsec` | — |  |
 | `--updates` | `<UPDATES>` | `10` | — |  |

@@ -12,7 +12,7 @@ runs `--check` on docs/CLI changes. See
 
 ## Build
 
-The locked dependencies require Rust 1.89 or newer, including `keccak`
+The locked dependencies require Rust 1.100 or newer, including `keccak`
 through the pinned Ed448 provider. Install a native C toolchain and Make
 (`build-essential` on Debian/Raspberry Pi OS, Xcode Command Line Tools on
 macOS). Use the ARM64 host toolchain on M-series Macs and 64-bit Pi 4/5
@@ -87,7 +87,7 @@ from each run. This workload does not replace either Linux scale gate.
 ### Validation snapshot
 
 On x86_64 Linux (AMD Ryzen AI 7 350, 16 logical CPUs), the locked
-all-targets check passed with Rust 1.89.0 and the release suite passed on
+all-targets check passed with Rust 1.100.1 and the release suite passed on
 stable. A four-worker Criterion `--quick` run measured 2.73 million flat
 records/s and 2.42 million records/s with fallback. Both builds use the
 portable parser on this host; differences here do not measure NEON.

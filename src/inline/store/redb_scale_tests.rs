@@ -1,7 +1,5 @@
 //! Prove redb hot paths stay range-based (not whole-table) under large zones.
 
-#![cfg(test)]
-
 use crate::crypto::algorithm::Algorithm;
 use crate::crypto::keygen::generate_key;
 use crate::inline::apply::{apply_rr_delta, UnsignedDelta};
