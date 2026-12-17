@@ -14,6 +14,7 @@
 #   PKG_REPO_MAX_TAGS          — how many recent tags to index (default: 20)
 #   PKG_REPO_BASE              — Pages URL (default: https://<owner>.github.io/<repo>)
 set -euo pipefail
+trap 'echo "ERROR line=$LINENO exit=$?" >&2' ERR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:?usage: $0 <out-dir>}"
@@ -42,7 +43,7 @@ WORKDIR="$(mktemp -d)"
 GNUPGHOME="$(mktemp -d)"
 export GNUPGHOME
 cleanup() { rm -rf "$WORKDIR" "$GNUPGHOME"; }
-trap cleanup EXIT
+trap 'cleanup' EXIT
 
 printf '%s\n' "$PKG_REPO_GPG_PRIVATE_KEY" | gpg --batch --import
 if [[ -n "${PKG_REPO_GPG_PASSPHRASE:-}" ]]; then
@@ -109,30 +110,35 @@ if [[ ${#TAGS[@]} -eq 0 ]]; then
   exit 0
 fi
 
+echo "tags=${#TAGS[@]}: ${TAGS[*]}"
 for tag in "${TAGS[@]}"; do
   mkdir -p "$WORKDIR/dl/$tag"
-  gh release download "$tag" --repo "$REPO" --dir "$WORKDIR/dl/$tag" \
-    --pattern '*.deb' --pattern '*.rpm' --clobber 2>/dev/null || true
+  echo "download $tag"
+  if ! gh release download "$tag" --repo "$REPO" --dir "$WORKDIR/dl/$tag" \
+      -p '*.deb' -p '*.rpm' --clobber; then
+    echo "download $tag: no matching assets or error (continuing)" >&2
+  fi
 done
+echo "downloads done files=$(find "$WORKDIR/dl" -type f | wc -l)"
 
 # --- APT: relative Filename under pool/ ------------------------------------
-# apt always does URIs + Filename (no absolute https:// support). Absolute
-# release URLs become …/deb/https://… and 404. Mirror .debs onto Pages;
-# GitHub Release assets remain the canonical upload. RPM still uses absolute
-# hrefs (dnf supports them).
+# apt always joins URIs+Filename; absolute https:// Filenames become
+# <URIs>/https://... and 404. Mirror .debs onto Pages. RPM still uses
+# absolute hrefs (dnf supports them).
 POOL_DIR="$OUT/deb/pool/main/dwg-dnssec-signer"
 mkdir -p "$POOL_DIR"
-while IFS= read -r -d '' deb; do
-  cp -f "$deb" "$POOL_DIR/$(basename "$deb")"
-done < <(find "$WORKDIR/dl" -type f -name '*.deb' -print0)
+echo "copying debs into pool"
+find "$WORKDIR/dl" -type f -name '*.deb' -exec cp -f {} "$POOL_DIR/" \;
+echo "pool has $(find "$POOL_DIR" -type f -name '*.deb' | wc -l) debs"
 
+shopt -s nullglob
 for suite in trixie sid; do
   for arch in amd64 arm64; do
     pkgdir="$WORKDIR/apt/${suite}/main/binary-${arch}"
     mkdir -p "$pkgdir"
     : >"$pkgdir/Packages"
     found=0
-    while IFS= read -r -d '' deb; do
+    for deb in "$POOL_DIR"/*.deb; do
       base="$(basename "$deb")"
       [[ "$base" == *"_${arch}.deb" ]] || continue
       [[ "$base" == *"${suite}"* ]] || continue
@@ -141,22 +147,27 @@ for suite in trixie sid; do
       rm -rf "$tmp"
       mkdir -p "$tmp"
       ln -sf "$deb" "$tmp/$base"
-      block="$(dpkg-scanpackages --multiversion "$tmp" /dev/null 2>/dev/null \
-        | sed "s|^Filename: .*|Filename: ${rel}|")"
+      # dpkg-scanpackages may exit non-zero on override warnings; keep going.
+      block="$(
+        dpkg-scanpackages --multiversion "$tmp" /dev/null 2>/dev/null \
+          | sed "s|^Filename: .*|Filename: ${rel}|"
+        true
+      )"
       if [[ -n "$block" ]]; then
         printf '%s\n\n' "$block" >>"$pkgdir/Packages"
         found=1
       fi
-    done < <(find "$POOL_DIR" -type f -name '*.deb' -print0)
+    done
 
     if [[ "$found" -eq 1 ]]; then
       gzip -9n -c "$pkgdir/Packages" >"$pkgdir/Packages.gz"
+      echo "apt ${suite}/${arch}: $(grep -c '^Package:' "$pkgdir/Packages" || true) package(s)"
     else
       rm -rf "$pkgdir"
     fi
   done
 
-  if [[ -d "$WORKDIR/apt/${suite}/main" ]] && find "$WORKDIR/apt/${suite}/main" -name Packages -print -quit | grep -q .; then
+  if [[ -n "$(find "$WORKDIR/apt/${suite}/main" -name Packages -print -quit 2>/dev/null || true)" ]]; then
     mkdir -p "$OUT/deb/dists/${suite}/main"
     cp -a "$WORKDIR/apt/${suite}/main/." "$OUT/deb/dists/${suite}/main/"
     (
@@ -179,22 +190,25 @@ Suites: ${suite}
 Components: main
 Signed-By: /etc/apt/keyrings/dwg-dnssec-signer.asc
 EOF
+    echo "signed apt suite ${suite}"
   fi
 done
+shopt -u nullglob
 
 # --- RPM: createrepo then absolute hrefs ---------------------------------
 for el in el9 el10; do
   tree="$WORKDIR/rpm/${el}"
   mkdir -p "$tree"
   found=0
-  while IFS= read -r -d '' rpm; do
+  for rpm in "$WORKDIR/dl"/*/*.rpm; do
+    [[ -f "$rpm" ]] || continue
     base="$(basename "$rpm")"
     [[ "$base" == *".${el}."* ]] || continue
     tag="$(basename "$(dirname "$rpm")")"
     mkdir -p "$tree/$tag"
     ln -sf "$rpm" "$tree/$tag/$base"
     found=1
-  done < <(find "$WORKDIR/dl" -type f -name '*.rpm' -print0)
+  done
 
   [[ "$found" -eq 1 ]] || continue
 
