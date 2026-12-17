@@ -16,6 +16,10 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-17
+
+Feedback / evaluation release. Entire project remains Experimental.
+
 ### Added
 
 - Maturity contract: entire project Experimental / rapidly changing; offline
@@ -40,4 +44,5 @@ The project remains **Experimental** and not for production use; see
 - Operator docs and SECURITY point at the maturity contract for component
   stance.
 
-[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.5.4...HEAD
+[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.5.4...v0.6.0
