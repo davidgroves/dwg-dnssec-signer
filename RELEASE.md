@@ -270,6 +270,8 @@ docker pull "$DWG_BIND_IMAGE"
    tree that already includes `release-baselines/vX.Y.Z.json`.
 
    - Tag the commit; `release.yml` publishes crates, release tarballs, and GHCR
+   - Side effects on `release: published`: `pages-repo.yml` (apt/dnf indexes)
+     and `homebrew-tap.yml` (macOS formula bump + `brew audit`/`test`)
    - **After** the GitHub Release exists, attach the report zip (durable asset;
      Actions artifacts expire). The baseline must already be in git from step 4:
 

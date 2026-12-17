@@ -154,6 +154,7 @@ Settled product decisions (do not reopen without the user asking):
 | Prep-release offline gates | `scripts/release_gates.sh` (integration + **system tests** + stress + `.com`; optional `RUN_IXFR=1`) |
 | Container system tests (small-zone E2E) | `./act-wrapper` / `scripts/run_system_tests.sh`; layout `integration-tests/` — peers + BIND/ldns **in-image only**; never full-zone `.com` verify |
 | Release performance report | `scripts/release_performance_report.sh --run-gates --run-perf-matrix` → `tmp/release-reports/` (never commit); offline/daemon matrices; **commit** baseline via `install_release_baseline.sh` *before* tag; zip attach with `attach_release_report.sh` — see § HOW TO CUT A RELEASE |
+| Homebrew tap (macOS aarch64) | `davidgroves/homebrew-tap`; bump via `scripts/update_homebrew_formula.sh` / `.github/workflows/homebrew-tap.yml` on Release; setup `scripts/setup_homebrew_tap.sh` |
 | Offline alg×denial matrix | `scripts/bench_offline_matrix.sh` (1M owners / 10% secure default) |
 | Daemon paced rate matrix | `demo/scripts/bench-04-alg-notify-rate.sh` / `scripts/bench_daemon_matrix.sh` (X=10/s Y=32) |
 | IXFR E2E pipeline stress | `scripts/ixfr_e2e_stress.py` + `demo/scripts/ixfr-stress-*.sh` (BREAK → exit 1) |
