@@ -69,8 +69,9 @@ See [HSM backup cadence](hsm.md#hsm-backup-cadence-spare--for-later-keys).
 Under `publish_mode = periodic`, `ctl rollover-propose` builds a point-in-time
 snapshot without writing key timings. Enable `[daemon].review_listen`, AXFR
 the candidate for audit, then `rollover-commit` or `rollover-discard`.
-Mutations invalidate the candidate. See README-era behaviour in the control
-API; lab: `demo/scripts/24-review-gate.sh`.
+Mutations invalidate the candidate. Cargo gate:
+`cargo test --test inline_candidate -- --test-threads=1`; lab:
+`demo/scripts/24-review-gate.sh`.
 
 ## Multi-signer (Model 2)
 
