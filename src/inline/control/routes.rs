@@ -138,12 +138,18 @@ pub fn router(state: ControlState) -> Router {
             "/v1/zones/{apex}/multi-signer/ns/{name}",
             delete(peer_ns_remove),
         )
-        .route("/v1/zones/{apex}/multi-signer/join", post(multi_signer_join))
+        .route(
+            "/v1/zones/{apex}/multi-signer/join",
+            post(multi_signer_join),
+        )
         .route(
             "/v1/zones/{apex}/multi-signer/join/advance",
             post(multi_signer_advance),
         )
-        .route("/v1/zones/{apex}/multi-signer/leave", post(multi_signer_leave))
+        .route(
+            "/v1/zones/{apex}/multi-signer/leave",
+            post(multi_signer_leave),
+        )
         .route(
             "/v1/zones/{apex}/multi-signer/leave/advance",
             post(multi_signer_advance),
@@ -1933,7 +1939,10 @@ pub async fn peer_ns_add(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
-    body: Result<Json<crate::inline::control::types::PeerNsAddBody>, axum::extract::rejection::JsonRejection>,
+    body: Result<
+        Json<crate::inline::control::types::PeerNsAddBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
 ) -> Response {
     if let Err(e) = auth.0.require_operator() {
         return e.into_response();
@@ -2021,7 +2030,10 @@ pub async fn multi_signer_join(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
-    body: Result<Json<crate::inline::control::types::MultiSignerJoinBody>, axum::extract::rejection::JsonRejection>,
+    body: Result<
+        Json<crate::inline::control::types::MultiSignerJoinBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
 ) -> Response {
     if let Err(e) = auth.0.require_operator() {
         return e.into_response();
@@ -2069,7 +2081,10 @@ pub async fn multi_signer_leave(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
-    body: Result<Json<crate::inline::control::types::MultiSignerLeaveBody>, axum::extract::rejection::JsonRejection>,
+    body: Result<
+        Json<crate::inline::control::types::MultiSignerLeaveBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
 ) -> Response {
     if let Err(e) = auth.0.require_operator() {
         return e.into_response();
@@ -2117,7 +2132,10 @@ pub async fn multi_signer_advance(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
-    body: Result<Json<crate::inline::control::types::MultiSignerAdvanceBody>, axum::extract::rejection::JsonRejection>,
+    body: Result<
+        Json<crate::inline::control::types::MultiSignerAdvanceBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
 ) -> Response {
     if let Err(e) = auth.0.require_operator() {
         return e.into_response();

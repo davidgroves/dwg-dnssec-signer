@@ -661,13 +661,12 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
                 .unwrap_or(0)
         };
         let mut need_reload = false;
-        if peers != rt.zone.peer_dnskeys {
-            if validate_peers_against_local(&rt.zone.keys, &peers, now, &rt.zone.cfg.sign_alg)
+        if peers != rt.zone.peer_dnskeys
+            && validate_peers_against_local(&rt.zone.keys, &peers, now, &rt.zone.cfg.sign_alg)
                 .is_ok()
-            {
-                rt.zone.peer_dnskeys = peers;
-                need_reload = true;
-            }
+        {
+            rt.zone.peer_dnskeys = peers;
+            need_reload = true;
         }
         let api_ns = crate::inline::peer_ns::load_peer_ns_sidecar(&z.key_dir).unwrap_or_default();
         let ns = crate::inline::peer_ns::merge_peer_ns(&z.multi_signer.toml_ns, &api_ns);

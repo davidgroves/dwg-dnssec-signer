@@ -2341,7 +2341,9 @@ fn peer_ns_summary(n: &crate::inline::peer_ns::PeerNs) -> PeerNsSummary {
     }
 }
 
-fn recipe_summary(r: &crate::inline::multi_signer_recipe::MultiSignerRecipe) -> MultiSignerRecipeSummary {
+fn recipe_summary(
+    r: &crate::inline::multi_signer_recipe::MultiSignerRecipe,
+) -> MultiSignerRecipeSummary {
     MultiSignerRecipeSummary {
         kind: match r.kind {
             crate::inline::multi_signer_recipe::RecipeKind::Join => "join".into(),

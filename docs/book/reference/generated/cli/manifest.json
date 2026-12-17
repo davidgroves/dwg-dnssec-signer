@@ -1,0 +1,482 @@
+{
+  "inline-ctl": [
+    "url",
+    "token",
+    "token-file",
+    "quiet"
+  ],
+  "inline-ctl-backup": [
+    "output",
+    "no-toml",
+    "redact-secrets"
+  ],
+  "inline-ctl-block": [
+    "apex"
+  ],
+  "inline-ctl-config": [
+    "output"
+  ],
+  "inline-ctl-config-effective": [
+    "output"
+  ],
+  "inline-ctl-config-summary": [],
+  "inline-ctl-csync-clear": [
+    "apex"
+  ],
+  "inline-ctl-csync-get": [
+    "apex"
+  ],
+  "inline-ctl-csync-set": [
+    "apex",
+    "flags",
+    "types",
+    "ttl",
+    "immediate",
+    "soaminimum"
+  ],
+  "inline-ctl-event": [
+    "apex",
+    "name"
+  ],
+  "inline-ctl-events": [],
+  "inline-ctl-freeze": [
+    "apex"
+  ],
+  "inline-ctl-keys-mint": [
+    "apex",
+    "algorithm",
+    "role",
+    "engine",
+    "hsm-server",
+    "size",
+    "spare"
+  ],
+  "inline-ctl-keys-reload": [
+    "apex"
+  ],
+  "inline-ctl-live-config": [
+    "apex"
+  ],
+  "inline-ctl-log-level": [
+    "level"
+  ],
+  "inline-ctl-ms-abort": [
+    "apex"
+  ],
+  "inline-ctl-ms-advance": [
+    "apex",
+    "ack"
+  ],
+  "inline-ctl-ms-join": [
+    "apex",
+    "provider",
+    "ns",
+    "a",
+    "aaaa"
+  ],
+  "inline-ctl-ms-leave": [
+    "apex",
+    "provider"
+  ],
+  "inline-ctl-ms-ns-add": [
+    "apex",
+    "name",
+    "provider",
+    "a",
+    "aaaa",
+    "ttl"
+  ],
+  "inline-ctl-ms-ns-remove": [
+    "apex",
+    "name",
+    "provider"
+  ],
+  "inline-ctl-ms-status": [
+    "apex"
+  ],
+  "inline-ctl-notify": [
+    "apex"
+  ],
+  "inline-ctl-peer-dnskey-add": [
+    "apex",
+    "key",
+    "presentation",
+    "provider"
+  ],
+  "inline-ctl-peer-dnskey-list": [
+    "apex"
+  ],
+  "inline-ctl-peer-dnskey-remove": [
+    "apex",
+    "key-tag"
+  ],
+  "inline-ctl-publish": [
+    "apex"
+  ],
+  "inline-ctl-refresh": [
+    "apex",
+    "force",
+    "axfr"
+  ],
+  "inline-ctl-reload": [],
+  "inline-ctl-restore": [
+    "file",
+    "apply-toml",
+    "force"
+  ],
+  "inline-ctl-review-approve": [
+    "id"
+  ],
+  "inline-ctl-review-reject": [
+    "id"
+  ],
+  "inline-ctl-reviews": [],
+  "inline-ctl-rollover-abort": [
+    "zone"
+  ],
+  "inline-ctl-rollover-ack": [
+    "zone",
+    "kind"
+  ],
+  "inline-ctl-rollover-advance": [
+    "apex",
+    "resign-percent",
+    "jfdi"
+  ],
+  "inline-ctl-rollover-candidate": [
+    "apex"
+  ],
+  "inline-ctl-rollover-commit": [
+    "apex"
+  ],
+  "inline-ctl-rollover-discard": [
+    "apex"
+  ],
+  "inline-ctl-rollover-ds": [
+    "zone"
+  ],
+  "inline-ctl-rollover-propose": [
+    "apex",
+    "resign-percent",
+    "jfdi"
+  ],
+  "inline-ctl-rollover-reconcile": [
+    "zone"
+  ],
+  "inline-ctl-rollover-start": [
+    "apex",
+    "method",
+    "algorithm",
+    "successor",
+    "bits",
+    "algorithm-csk",
+    "timing-ttl-dnskey",
+    "timing-ttl-ds",
+    "timing-ttl-data",
+    "timing-propagation-delay",
+    "timing-publish-safety",
+    "timing-signature-validity",
+    "timing-retire-safety",
+    "timing-parent-registration-delay"
+  ],
+  "inline-ctl-rollover-status": [
+    "apex"
+  ],
+  "inline-ctl-rollover-strategy": [
+    "zone"
+  ],
+  "inline-ctl-rollover-strategy-clear": [
+    "zone"
+  ],
+  "inline-ctl-rollover-strategy-set": [
+    "zone",
+    "preset",
+    "auto-advance",
+    "zsk-interval-secs",
+    "ksk-interval-secs",
+    "reason"
+  ],
+  "inline-ctl-rollover-watch": [
+    "zone",
+    "interval-ms"
+  ],
+  "inline-ctl-shutdown": [
+    "wait",
+    "timeout-secs"
+  ],
+  "inline-ctl-skr-import": [
+    "apex",
+    "path",
+    "text"
+  ],
+  "inline-ctl-skr-show": [
+    "apex"
+  ],
+  "inline-ctl-status": [],
+  "inline-ctl-unblock": [
+    "apex"
+  ],
+  "inline-ctl-unfreeze": [
+    "apex"
+  ],
+  "inline-ctl-zone": [
+    "apex"
+  ],
+  "inline-ctl-zones": [],
+  "inline-load": [
+    "zone",
+    "input",
+    "key-dir",
+    "denial",
+    "nsec3-iterations",
+    "nsec3-salt",
+    "nsec3-opt-out",
+    "updates"
+  ],
+  "inline-serve": [
+    "config",
+    "zone",
+    "input",
+    "key-dir",
+    "listen",
+    "upstream",
+    "refresh-secs",
+    "no-udp",
+    "notify",
+    "ddns-peer",
+    "denial",
+    "nsec3-iterations",
+    "nsec3-salt",
+    "nsec3-opt-out",
+    "journal",
+    "tsig-key",
+    "tsig-file",
+    "upstream-tsig-key",
+    "egress-tsig-key",
+    "tsig-required",
+    "data-dir",
+    "rebootstrap",
+    "log-level",
+    "log-format",
+    "metrics-listen",
+    "otlp-endpoint",
+    "memory-limit",
+    "control-listen",
+    "control-token",
+    "control-token-file",
+    "ui-dir"
+  ],
+  "inline-smoke": [
+    "zone",
+    "denial",
+    "updates"
+  ],
+  "offline": [
+    "setup-autocomplete"
+  ],
+  "offline-ds": [
+    "key",
+    "digest",
+    "cds",
+    "cdnskey"
+  ],
+  "offline-genzone": [
+    "owners",
+    "secure-frac",
+    "apex",
+    "output",
+    "progress"
+  ],
+  "offline-keygen": [
+    "zone",
+    "algorithm",
+    "role",
+    "bits",
+    "out-dir",
+    "key-format",
+    "engine",
+    "hsm-server",
+    "hsm-config",
+    "spare"
+  ],
+  "offline-ksk-export-public": [
+    "key",
+    "out-dir"
+  ],
+  "offline-ksk-import": [
+    "skr",
+    "key-dir",
+    "zone"
+  ],
+  "offline-ksk-request": [
+    "zone",
+    "key-dir",
+    "output",
+    "from",
+    "to",
+    "slot-secs",
+    "validity-secs",
+    "dnskey-ttl",
+    "id",
+    "previous-skr"
+  ],
+  "offline-ksk-show": [
+    "key-dir",
+    "skr",
+    "zone",
+    "now"
+  ],
+  "offline-ksk-sign": [
+    "ksr",
+    "key-dir",
+    "zone",
+    "output",
+    "id",
+    "cds",
+    "cdnskey",
+    "now"
+  ],
+  "offline-rollover": [
+    "now"
+  ],
+  "offline-rollover-abort": [
+    "key-dir"
+  ],
+  "offline-rollover-ack": [
+    "key-dir",
+    "kind"
+  ],
+  "offline-rollover-advance": [
+    "key-dir",
+    "resign-percent",
+    "jfdi"
+  ],
+  "offline-rollover-ds": [
+    "key-dir"
+  ],
+  "offline-rollover-show": [
+    "key-dir"
+  ],
+  "offline-rollover-start": [
+    "zone",
+    "key-dir",
+    "method",
+    "successor",
+    "algorithm",
+    "bits",
+    "algorithm-csk",
+    "timing-ttl-dnskey",
+    "timing-ttl-ds",
+    "timing-ttl-data",
+    "timing-signature-validity",
+    "timing-propagation-delay",
+    "timing-publish-safety",
+    "timing-retire-safety",
+    "timing-parent-registration-delay"
+  ],
+  "offline-rollover-status": [
+    "zone",
+    "key-dir"
+  ],
+  "offline-settime": [
+    "key",
+    "publish",
+    "activate",
+    "inactive",
+    "delete"
+  ],
+  "offline-sign": [
+    "zone",
+    "input",
+    "output",
+    "key-dir",
+    "key",
+    "hsm-config",
+    "denial",
+    "nsec3-salt",
+    "nsec3-iterations",
+    "nsec-ttl",
+    "allow-nonstandard-denial-ttl",
+    "nsec3param-ttl",
+    "dnskey-ttl",
+    "cds-ttl",
+    "zonemd-ttl",
+    "memory-limit",
+    "tmpdir",
+    "start-clean",
+    "skip-clean",
+    "threads",
+    "sign-batch-owners",
+    "sign-batch-bytes",
+    "sign-batch-tasks",
+    "segment-owners",
+    "segment-bytes",
+    "serial",
+    "dnskey",
+    "extra-dnskey",
+    "cds",
+    "cdnskey",
+    "skr",
+    "zonemd",
+    "zonemd-scheme",
+    "apex-txt",
+    "backend-version",
+    "order",
+    "presorted",
+    "direct-io",
+    "inception",
+    "expiration",
+    "jitter",
+    "now",
+    "multi-alg-policy",
+    "rrsig-algorithms",
+    "ds-algorithms",
+    "verify-after",
+    "trust-anchor",
+    "review-unsigned",
+    "review-signed",
+    "review-timeout",
+    "stats",
+    "progress-lines",
+    "tui",
+    "quiet"
+  ],
+  "offline-verify": [
+    "zone",
+    "input",
+    "now",
+    "publication",
+    "multi-alg-rules",
+    "trust-anchor",
+    "allow-nonstandard-denial-ttl",
+    "direct-io",
+    "memory-limit",
+    "tmpdir",
+    "start-clean",
+    "skip-clean",
+    "threads",
+    "stats"
+  ],
+  "parent-agent": [
+    "listen",
+    "parent",
+    "parent-zone",
+    "child",
+    "signer-url",
+    "signer-token",
+    "tsig",
+    "tsig-ds-queries",
+    "cds-poll",
+    "child-server",
+    "cds-poll-interval-secs",
+    "cds-owned-tags",
+    "csync-poll",
+    "csync-poll-interval-secs",
+    "csync-ttl",
+    "dsync-listen",
+    "confirm-timeout-secs",
+    "ds-ttl",
+    "hook-secret-file",
+    "hook-secret"
+  ]
+}

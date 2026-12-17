@@ -651,12 +651,7 @@ mod tests {
             &mut zone,
             &[
                 UnsignedDelta::add("example.com.", T_NS, 3600, rogue.clone()),
-                UnsignedDelta::add(
-                    "demo2.example.com.",
-                    T_A,
-                    300,
-                    vec![198, 51, 100, 2],
-                ),
+                UnsignedDelta::add("demo2.example.com.", T_A, 300, vec![198, 51, 100, 2]),
             ],
             7,
             &[],

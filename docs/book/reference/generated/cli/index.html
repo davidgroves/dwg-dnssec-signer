@@ -1,0 +1,328 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Clap inventories</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../../../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../../../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../../../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../../../css/general-e96d0476.css">
+        <link rel="stylesheet" href="../../../css/chrome-d279d366.css">
+        <link rel="stylesheet" href="../../../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../../../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../../../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../../../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../../../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../../../";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../../../searchindex-ada98ab8.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../../../toc-7f305e04.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../../../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title"></h1>
+
+                    <div class="right-buttons">
+                        <a href="../../../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <!-- Generated by examples/docs_gen_cli.rs — do not hand-edit. -->
+<h1 id="clap-option-inventories"><a class="header" href="#clap-option-inventories">Clap option inventories</a></h1>
+<p>Short clap help for each command, regenerated by <code>cargo run --locked --example docs_gen_cli -- write</code> (or <code>./scripts/docs_generate_reference.sh</code>).</p>
+<p>Longer narrative lives in the ARM pages and optional fragments under <code>docs/src/reference/fragments/&lt;cmd-id&gt;/&lt;flag&gt;.md</code>.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Id</th><th>Command</th><th>Args</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="inline-ctl.html"><code>inline-ctl</code></a></td><td><code>dwg-dnssec-signer-inline ctl</code></td><td>4</td></tr>
+<tr><td><a href="inline-ctl-backup.html"><code>inline-ctl-backup</code></a></td><td><code>dwg-dnssec-signer-inline ctl backup</code></td><td>3</td></tr>
+<tr><td><a href="inline-ctl-block.html"><code>inline-ctl-block</code></a></td><td><code>dwg-dnssec-signer-inline ctl block</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-config.html"><code>inline-ctl-config</code></a></td><td><code>dwg-dnssec-signer-inline ctl config</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-config-effective.html"><code>inline-ctl-config-effective</code></a></td><td><code>dwg-dnssec-signer-inline ctl config-effective</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-config-summary.html"><code>inline-ctl-config-summary</code></a></td><td><code>dwg-dnssec-signer-inline ctl config-summary</code></td><td>0</td></tr>
+<tr><td><a href="inline-ctl-csync-clear.html"><code>inline-ctl-csync-clear</code></a></td><td><code>dwg-dnssec-signer-inline ctl csync-clear</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-csync-get.html"><code>inline-ctl-csync-get</code></a></td><td><code>dwg-dnssec-signer-inline ctl csync-get</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-csync-set.html"><code>inline-ctl-csync-set</code></a></td><td><code>dwg-dnssec-signer-inline ctl csync-set</code></td><td>6</td></tr>
+<tr><td><a href="inline-ctl-event.html"><code>inline-ctl-event</code></a></td><td><code>dwg-dnssec-signer-inline ctl event</code></td><td>2</td></tr>
+<tr><td><a href="inline-ctl-events.html"><code>inline-ctl-events</code></a></td><td><code>dwg-dnssec-signer-inline ctl events</code></td><td>0</td></tr>
+<tr><td><a href="inline-ctl-freeze.html"><code>inline-ctl-freeze</code></a></td><td><code>dwg-dnssec-signer-inline ctl freeze</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-keys-mint.html"><code>inline-ctl-keys-mint</code></a></td><td><code>dwg-dnssec-signer-inline ctl keys-mint</code></td><td>7</td></tr>
+<tr><td><a href="inline-ctl-keys-reload.html"><code>inline-ctl-keys-reload</code></a></td><td><code>dwg-dnssec-signer-inline ctl keys-reload</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-live-config.html"><code>inline-ctl-live-config</code></a></td><td><code>dwg-dnssec-signer-inline ctl live-config</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-log-level.html"><code>inline-ctl-log-level</code></a></td><td><code>dwg-dnssec-signer-inline ctl log-level</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-ms-abort.html"><code>inline-ctl-ms-abort</code></a></td><td><code>dwg-dnssec-signer-inline ctl ms-abort</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-ms-advance.html"><code>inline-ctl-ms-advance</code></a></td><td><code>dwg-dnssec-signer-inline ctl ms-advance</code></td><td>2</td></tr>
+<tr><td><a href="inline-ctl-ms-join.html"><code>inline-ctl-ms-join</code></a></td><td><code>dwg-dnssec-signer-inline ctl ms-join</code></td><td>5</td></tr>
+<tr><td><a href="inline-ctl-ms-leave.html"><code>inline-ctl-ms-leave</code></a></td><td><code>dwg-dnssec-signer-inline ctl ms-leave</code></td><td>2</td></tr>
+<tr><td><a href="inline-ctl-ms-ns-add.html"><code>inline-ctl-ms-ns-add</code></a></td><td><code>dwg-dnssec-signer-inline ctl ms-ns-add</code></td><td>6</td></tr>
+<tr><td><a href="inline-ctl-ms-ns-remove.html"><code>inline-ctl-ms-ns-remove</code></a></td><td><code>dwg-dnssec-signer-inline ctl ms-ns-remove</code></td><td>3</td></tr>
+<tr><td><a href="inline-ctl-ms-status.html"><code>inline-ctl-ms-status</code></a></td><td><code>dwg-dnssec-signer-inline ctl ms-status</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-notify.html"><code>inline-ctl-notify</code></a></td><td><code>dwg-dnssec-signer-inline ctl notify</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-peer-dnskey-add.html"><code>inline-ctl-peer-dnskey-add</code></a></td><td><code>dwg-dnssec-signer-inline ctl peer-dnskey-add</code></td><td>4</td></tr>
+<tr><td><a href="inline-ctl-peer-dnskey-list.html"><code>inline-ctl-peer-dnskey-list</code></a></td><td><code>dwg-dnssec-signer-inline ctl peer-dnskey-list</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-peer-dnskey-remove.html"><code>inline-ctl-peer-dnskey-remove</code></a></td><td><code>dwg-dnssec-signer-inline ctl peer-dnskey-remove</code></td><td>2</td></tr>
+<tr><td><a href="inline-ctl-publish.html"><code>inline-ctl-publish</code></a></td><td><code>dwg-dnssec-signer-inline ctl publish</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-refresh.html"><code>inline-ctl-refresh</code></a></td><td><code>dwg-dnssec-signer-inline ctl refresh</code></td><td>3</td></tr>
+<tr><td><a href="inline-ctl-reload.html"><code>inline-ctl-reload</code></a></td><td><code>dwg-dnssec-signer-inline ctl reload</code></td><td>0</td></tr>
+<tr><td><a href="inline-ctl-restore.html"><code>inline-ctl-restore</code></a></td><td><code>dwg-dnssec-signer-inline ctl restore</code></td><td>3</td></tr>
+<tr><td><a href="inline-ctl-review-approve.html"><code>inline-ctl-review-approve</code></a></td><td><code>dwg-dnssec-signer-inline ctl review-approve</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-review-reject.html"><code>inline-ctl-review-reject</code></a></td><td><code>dwg-dnssec-signer-inline ctl review-reject</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-reviews.html"><code>inline-ctl-reviews</code></a></td><td><code>dwg-dnssec-signer-inline ctl reviews</code></td><td>0</td></tr>
+<tr><td><a href="inline-ctl-rollover-abort.html"><code>inline-ctl-rollover-abort</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-abort</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-rollover-ack.html"><code>inline-ctl-rollover-ack</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-ack</code></td><td>2</td></tr>
+<tr><td><a href="inline-ctl-rollover-advance.html"><code>inline-ctl-rollover-advance</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-advance</code></td><td>3</td></tr>
+<tr><td><a href="inline-ctl-rollover-candidate.html"><code>inline-ctl-rollover-candidate</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-candidate</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-rollover-commit.html"><code>inline-ctl-rollover-commit</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-commit</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-rollover-discard.html"><code>inline-ctl-rollover-discard</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-discard</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-rollover-ds.html"><code>inline-ctl-rollover-ds</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-ds</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-rollover-propose.html"><code>inline-ctl-rollover-propose</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-propose</code></td><td>3</td></tr>
+<tr><td><a href="inline-ctl-rollover-reconcile.html"><code>inline-ctl-rollover-reconcile</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-reconcile</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-rollover-start.html"><code>inline-ctl-rollover-start</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-start</code></td><td>14</td></tr>
+<tr><td><a href="inline-ctl-rollover-status.html"><code>inline-ctl-rollover-status</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-status</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-rollover-strategy.html"><code>inline-ctl-rollover-strategy</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-strategy</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-rollover-strategy-clear.html"><code>inline-ctl-rollover-strategy-clear</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-strategy-clear</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-rollover-strategy-set.html"><code>inline-ctl-rollover-strategy-set</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-strategy-set</code></td><td>6</td></tr>
+<tr><td><a href="inline-ctl-rollover-watch.html"><code>inline-ctl-rollover-watch</code></a></td><td><code>dwg-dnssec-signer-inline ctl rollover-watch</code></td><td>2</td></tr>
+<tr><td><a href="inline-ctl-shutdown.html"><code>inline-ctl-shutdown</code></a></td><td><code>dwg-dnssec-signer-inline ctl shutdown</code></td><td>2</td></tr>
+<tr><td><a href="inline-ctl-skr-import.html"><code>inline-ctl-skr-import</code></a></td><td><code>dwg-dnssec-signer-inline ctl skr-import</code></td><td>3</td></tr>
+<tr><td><a href="inline-ctl-skr-show.html"><code>inline-ctl-skr-show</code></a></td><td><code>dwg-dnssec-signer-inline ctl skr-show</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-status.html"><code>inline-ctl-status</code></a></td><td><code>dwg-dnssec-signer-inline ctl status</code></td><td>0</td></tr>
+<tr><td><a href="inline-ctl-unblock.html"><code>inline-ctl-unblock</code></a></td><td><code>dwg-dnssec-signer-inline ctl unblock</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-unfreeze.html"><code>inline-ctl-unfreeze</code></a></td><td><code>dwg-dnssec-signer-inline ctl unfreeze</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-zone.html"><code>inline-ctl-zone</code></a></td><td><code>dwg-dnssec-signer-inline ctl zone</code></td><td>1</td></tr>
+<tr><td><a href="inline-ctl-zones.html"><code>inline-ctl-zones</code></a></td><td><code>dwg-dnssec-signer-inline ctl zones</code></td><td>0</td></tr>
+<tr><td><a href="inline-load.html"><code>inline-load</code></a></td><td><code>dwg-dnssec-signer-inline load</code></td><td>8</td></tr>
+<tr><td><a href="inline-serve.html"><code>inline-serve</code></a></td><td><code>dwg-dnssec-signer-inline serve</code></td><td>31</td></tr>
+<tr><td><a href="inline-smoke.html"><code>inline-smoke</code></a></td><td><code>dwg-dnssec-signer-inline smoke</code></td><td>3</td></tr>
+<tr><td><a href="offline.html"><code>offline</code></a></td><td><code>dwg-dnssec-signer</code></td><td>1</td></tr>
+<tr><td><a href="offline-ds.html"><code>offline-ds</code></a></td><td><code>dwg-dnssec-signer ds</code></td><td>4</td></tr>
+<tr><td><a href="offline-genzone.html"><code>offline-genzone</code></a></td><td><code>dwg-dnssec-signer genzone</code></td><td>5</td></tr>
+<tr><td><a href="offline-keygen.html"><code>offline-keygen</code></a></td><td><code>dwg-dnssec-signer keygen</code></td><td>10</td></tr>
+<tr><td><a href="offline-ksk-export-public.html"><code>offline-ksk-export-public</code></a></td><td><code>dwg-dnssec-signer ksk export-public</code></td><td>2</td></tr>
+<tr><td><a href="offline-ksk-import.html"><code>offline-ksk-import</code></a></td><td><code>dwg-dnssec-signer ksk import</code></td><td>3</td></tr>
+<tr><td><a href="offline-ksk-request.html"><code>offline-ksk-request</code></a></td><td><code>dwg-dnssec-signer ksk request</code></td><td>10</td></tr>
+<tr><td><a href="offline-ksk-show.html"><code>offline-ksk-show</code></a></td><td><code>dwg-dnssec-signer ksk show</code></td><td>4</td></tr>
+<tr><td><a href="offline-ksk-sign.html"><code>offline-ksk-sign</code></a></td><td><code>dwg-dnssec-signer ksk sign</code></td><td>8</td></tr>
+<tr><td><a href="offline-rollover.html"><code>offline-rollover</code></a></td><td><code>dwg-dnssec-signer rollover</code></td><td>1</td></tr>
+<tr><td><a href="offline-rollover-abort.html"><code>offline-rollover-abort</code></a></td><td><code>dwg-dnssec-signer rollover abort</code></td><td>1</td></tr>
+<tr><td><a href="offline-rollover-ack.html"><code>offline-rollover-ack</code></a></td><td><code>dwg-dnssec-signer rollover ack</code></td><td>2</td></tr>
+<tr><td><a href="offline-rollover-advance.html"><code>offline-rollover-advance</code></a></td><td><code>dwg-dnssec-signer rollover advance</code></td><td>3</td></tr>
+<tr><td><a href="offline-rollover-ds.html"><code>offline-rollover-ds</code></a></td><td><code>dwg-dnssec-signer rollover ds</code></td><td>1</td></tr>
+<tr><td><a href="offline-rollover-show.html"><code>offline-rollover-show</code></a></td><td><code>dwg-dnssec-signer rollover show</code></td><td>1</td></tr>
+<tr><td><a href="offline-rollover-start.html"><code>offline-rollover-start</code></a></td><td><code>dwg-dnssec-signer rollover start</code></td><td>15</td></tr>
+<tr><td><a href="offline-rollover-status.html"><code>offline-rollover-status</code></a></td><td><code>dwg-dnssec-signer rollover status</code></td><td>2</td></tr>
+<tr><td><a href="offline-settime.html"><code>offline-settime</code></a></td><td><code>dwg-dnssec-signer settime</code></td><td>5</td></tr>
+<tr><td><a href="offline-sign.html"><code>offline-sign</code></a></td><td><code>dwg-dnssec-signer sign</code></td><td>54</td></tr>
+<tr><td><a href="offline-verify.html"><code>offline-verify</code></a></td><td><code>dwg-dnssec-signer verify</code></td><td>14</td></tr>
+<tr><td><a href="parent-agent.html"><code>parent-agent</code></a></td><td><code>dwg-dnssec-parent-agent</code></td><td>20</td></tr>
+</tbody>
+</table>
+</div>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../../../reference/generated/index.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../../../reference/fragments/index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../../../reference/generated/index.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../../../reference/fragments/index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../../../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../../../mark-09e88c2c.min.js"></script>
+        <script src="../../../searcher-09f2665d.js"></script>
+
+        <script src="../../../clipboard-1626706a.min.js"></script>
+        <script src="../../../highlight-abc7f01d.js"></script>
+        <script src="../../../book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

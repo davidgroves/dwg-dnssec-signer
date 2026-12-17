@@ -115,6 +115,68 @@ _No options or arguments._
 |--------|-------|---------|----------|-------------|
 | `<LEVEL>` | `<LEVEL>` | — | — |  |
 
+### `ms-abort`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+
+### `ms-advance`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `--ack` | `<ACK>` | — | — |  |
+
+### `ms-join`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `--provider` | `<PROVIDER>` | — | yes |  |
+| `--ns` | `<NAMESERVERS>` | — | — | NS hostname (repeatable via multiple --ns) |
+| `--a` | `<A>` | — | — |  |
+| `--aaaa` | `<AAAA>` | — | — |  |
+
+### `ms-leave`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `--provider` | `<PROVIDER>` | — | yes |  |
+
+### `ms-ns-add`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `--name` | `<NAME>` | — | yes |  |
+| `--provider` | `<PROVIDER>` | — | yes |  |
+| `--a` | `<A>` | — | — |  |
+| `--aaaa` | `<AAAA>` | — | — |  |
+| `--ttl` | `<TTL>` | — | — |  |
+
+### `ms-ns-remove`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `--name` | `<NAME>` | — | yes |  |
+| `--provider` | `<PROVIDER>` | — | — |  |
+
+### `ms-status`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+
 ### `notify`
 
 

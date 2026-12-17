@@ -86,8 +86,7 @@ impl MultiSignerRecipe {
             created_at: now,
             updated_at: now,
             last_error: None,
-            next_action: "Import peer DNSKEY/SEP (ctl peer-dnskey-add), then advance"
-                .into(),
+            next_action: "Import peer DNSKEY/SEP (ctl peer-dnskey-add), then advance".into(),
         })
     }
 
@@ -103,8 +102,7 @@ impl MultiSignerRecipe {
             created_at: now,
             updated_at: now,
             last_error: None,
-            next_action: "Advance to drop this provider's NS from the union, then CSYNC"
-                .into(),
+            next_action: "Advance to drop this provider's NS from the union, then CSYNC".into(),
         })
     }
 

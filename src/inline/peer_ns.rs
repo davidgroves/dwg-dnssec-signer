@@ -22,17 +22,12 @@ pub const PEER_NS_SIDECAR: &str = ".dwg-peer-ns.json";
 pub const LOCAL_PROVIDER: &str = "local";
 
 /// Where a peer/local NS entry came from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PeerNsOrigin {
     Toml,
+    #[default]
     Api,
-}
-
-impl Default for PeerNsOrigin {
-    fn default() -> Self {
-        Self::Api
-    }
 }
 
 /// One nameserver in the multi-signer NS union, owned by a provider.
@@ -145,10 +140,10 @@ pub fn load_peer_ns_sidecar(key_dir: &Path) -> Result<Vec<PeerNs>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let txt = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    let file: PeerNsSidecar = serde_json::from_str(&txt)
-        .with_context(|| format!("parsing {}", path.display()))?;
+    let txt =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let file: PeerNsSidecar =
+        serde_json::from_str(&txt).with_context(|| format!("parsing {}", path.display()))?;
     let mut out = Vec::new();
     for e in file.entries {
         out.push(e.normalize()?);
@@ -216,7 +211,12 @@ pub fn sync_apex_ns(zone: &mut InlineZone, entries: &[PeerNs]) -> Result<SignedD
     let ns_ttl = normalized.iter().map(|e| e.ttl).min().unwrap_or(3600);
 
     // Group glue by owner (in-bailiwick only).
-    let mut glue_by_owner: BTreeMap<String, (Vec<Vec<u8>>, Vec<Vec<u8>>, u32)> = BTreeMap::new();
+    struct GlueSlot {
+        a: Vec<Vec<u8>>,
+        aaaa: Vec<Vec<u8>>,
+        ttl: u32,
+    }
+    let mut glue_by_owner: BTreeMap<String, GlueSlot> = BTreeMap::new();
     for e in &normalized {
         if !in_bailiwick(&e.name, &apex) {
             if !e.a.is_empty() || !e.aaaa.is_empty() {
@@ -232,18 +232,22 @@ pub fn sync_apex_ns(zone: &mut InlineZone, entries: &[PeerNs]) -> Result<SignedD
         let aaaa = e.aaaa_rdatas()?;
         let slot = glue_by_owner
             .entry(e.name.clone())
-            .or_insert_with(|| (Vec::new(), Vec::new(), e.ttl));
+            .or_insert_with(|| GlueSlot {
+                a: Vec::new(),
+                aaaa: Vec::new(),
+                ttl: e.ttl,
+            });
         for rd in a {
-            if !slot.0.contains(&rd) {
-                slot.0.push(rd);
+            if !slot.a.contains(&rd) {
+                slot.a.push(rd);
             }
         }
         for rd in aaaa {
-            if !slot.1.contains(&rd) {
-                slot.1.push(rd);
+            if !slot.aaaa.contains(&rd) {
+                slot.aaaa.push(rd);
             }
         }
-        slot.2 = slot.2.min(e.ttl);
+        slot.ttl = slot.ttl.min(e.ttl);
     }
 
     let mut apex_entry = zone
@@ -264,7 +268,7 @@ pub fn sync_apex_ns(zone: &mut InlineZone, entries: &[PeerNs]) -> Result<SignedD
 
     let ns_unchanged = before_ns_set == desired_ns;
     let mut glue_unchanged = true;
-    for (owner, (want_a, want_aaaa, _)) in &glue_by_owner {
+    for (owner, slot) in &glue_by_owner {
         let key = zone.owner_key(owner)?;
         let cur = zone.store.get_data(&key)?;
         let cur_a: BTreeSet<Vec<u8>> = cur
@@ -287,8 +291,8 @@ pub fn sync_apex_ns(zone: &mut InlineZone, entries: &[PeerNs]) -> Result<SignedD
                     .collect()
             })
             .unwrap_or_default();
-        let want_a: BTreeSet<_> = want_a.iter().cloned().collect();
-        let want_aaaa: BTreeSet<_> = want_aaaa.iter().cloned().collect();
+        let want_a: BTreeSet<_> = slot.a.iter().cloned().collect();
+        let want_aaaa: BTreeSet<_> = slot.aaaa.iter().cloned().collect();
         if cur_a != want_a || cur_aaaa != want_aaaa {
             glue_unchanged = false;
             break;
@@ -347,7 +351,7 @@ pub fn sync_apex_ns(zone: &mut InlineZone, entries: &[PeerNs]) -> Result<SignedD
     zone.store.insert_data(apex_key.clone(), apex_entry)?;
 
     // --- glue owners ---
-    for (owner, (want_a, want_aaaa, ttl)) in &glue_by_owner {
+    for (owner, slot) in &glue_by_owner {
         touched.insert(owner.clone());
         let key = zone.owner_key(owner)?;
         let mut entry = zone.store.get_data(&key)?.unwrap_or_else(|| OwnerData {
@@ -370,26 +374,26 @@ pub fn sync_apex_ns(zone: &mut InlineZone, entries: &[PeerNs]) -> Result<SignedD
             .records
             .retain(|r| r.rtype != types::T_A && r.rtype != types::T_AAAA);
         for r in &before_a {
-            if !want_a.contains(&r.rdata) {
+            if !slot.a.contains(&r.rdata) {
                 diff.push_delete(owner.clone(), types::T_A, r.ttl, r.rdata.clone());
             }
         }
         for r in &before_aaaa {
-            if !want_aaaa.contains(&r.rdata) {
+            if !slot.aaaa.contains(&r.rdata) {
                 diff.push_delete(owner.clone(), types::T_AAAA, r.ttl, r.rdata.clone());
             }
         }
-        for rd in want_a {
+        for rd in &slot.a {
             if !before_a.iter().any(|r| &r.rdata == rd) {
-                diff.push_add(owner.clone(), types::T_A, *ttl, rd.clone());
+                diff.push_add(owner.clone(), types::T_A, slot.ttl, rd.clone());
             }
-            entry.upsert_rr(types::T_A, *ttl, rd.clone());
+            entry.upsert_rr(types::T_A, slot.ttl, rd.clone());
         }
-        for rd in want_aaaa {
+        for rd in &slot.aaaa {
             if !before_aaaa.iter().any(|r| &r.rdata == rd) {
-                diff.push_add(owner.clone(), types::T_AAAA, *ttl, rd.clone());
+                diff.push_add(owner.clone(), types::T_AAAA, slot.ttl, rd.clone());
             }
-            entry.upsert_rr(types::T_AAAA, *ttl, rd.clone());
+            entry.upsert_rr(types::T_AAAA, slot.ttl, rd.clone());
         }
         if entry.records.is_empty() {
             zone.store.remove_data(&key)?;
@@ -474,9 +478,10 @@ pub fn update_targets_owned(zone: &InlineZone, owner: &str, rtype: u16) -> bool 
         // Apex NS RRset, or delete-name / delete-rrset ANY that would wipe it.
         return rtype == types::T_NS || rtype == types::T_ANY;
     }
-    let managed_glue = zone.peer_ns.iter().any(|n| {
-        InlineZone::normalize_owner(&n.name) == owner && in_bailiwick(&n.name, &apex)
-    });
+    let managed_glue = zone
+        .peer_ns
+        .iter()
+        .any(|n| InlineZone::normalize_owner(&n.name) == owner && in_bailiwick(&n.name, &apex));
     if !managed_glue {
         return false;
     }
@@ -522,8 +527,7 @@ pub fn strip_upstream_apex_ns(zone: &mut InlineZone) -> Result<()> {
         if !had {
             continue;
         }
-        glue
-            .records
+        glue.records
             .retain(|r| r.rtype != types::T_A && r.rtype != types::T_AAAA);
         if glue.records.is_empty() {
             zone.store.remove_data(&key)?;
@@ -537,11 +541,7 @@ pub fn strip_upstream_apex_ns(zone: &mut InlineZone) -> Result<()> {
 /// If `ns_merge` is on and no `provider=local` entries exist, adopt the current
 /// apex NS (+ in-bailiwick glue) as local. Returns true when entries were added.
 pub fn ensure_local_seeded(zone: &mut InlineZone) -> Result<bool> {
-    if zone
-        .peer_ns
-        .iter()
-        .any(|n| n.provider == LOCAL_PROVIDER)
-    {
+    if zone.peer_ns.iter().any(|n| n.provider == LOCAL_PROVIDER) {
         return Ok(false);
     }
     let seeded = seed_local_from_apex(zone)?;
@@ -570,12 +570,8 @@ pub fn seed_local_from_apex(zone: &InlineZone) -> Result<Vec<PeerNs>> {
                     for g in &glue.records {
                         match g.rtype {
                             types::T_A if g.rdata.len() == 4 => {
-                                let ip = Ipv4Addr::new(
-                                    g.rdata[0],
-                                    g.rdata[1],
-                                    g.rdata[2],
-                                    g.rdata[3],
-                                );
+                                let ip =
+                                    Ipv4Addr::new(g.rdata[0], g.rdata[1], g.rdata[2], g.rdata[3]);
                                 a.push(ip.to_string());
                             }
                             types::T_AAAA if g.rdata.len() == 16 => {
