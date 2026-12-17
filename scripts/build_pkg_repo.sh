@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build GPG-signed apt + rpm repository indexes for GitHub Pages.
-# Package blobs stay on GitHub Releases; metadata points at Release download URLs.
+# apt: .debs are mirrored under deb/pool/ with relative Filename (apt cannot
+#   use absolute https:// Filenames — it joins URIs+Filename).
+# rpm: repodata stays on Pages; package hrefs point at Release download URLs.
 #
 # Usage:
 #   ./scripts/build_pkg_repo.sh <out-dir>
@@ -75,7 +77,7 @@ write_landing() {
 </head>
 <body>
   <h1>${NAME}</h1>
-  <p>Signed apt / dnf repository indexes. Package files are GitHub Release assets.</p>
+  <p>Signed apt / dnf repository indexes. apt packages are mirrored under <code>deb/pool/</code>; rpm packages download from GitHub Releases.</p>
   <p><a href="gpg.key">GPG public key</a></p>
   <h2>Debian 13 (trixie)</h2>
   <pre>curl -fsSL ${PAGES_BASE}/gpg.key | sudo tee /etc/apt/keyrings/dwg-dnssec-signer.asc &gt;/dev/null
@@ -113,7 +115,17 @@ for tag in "${TAGS[@]}"; do
     --pattern '*.deb' --pattern '*.rpm' --clobber 2>/dev/null || true
 done
 
-# --- APT: absolute Filename URLs ------------------------------------------
+# --- APT: relative Filename under pool/ ------------------------------------
+# apt always does URIs + Filename (no absolute https:// support). Absolute
+# release URLs become …/deb/https://… and 404. Mirror .debs onto Pages;
+# GitHub Release assets remain the canonical upload. RPM still uses absolute
+# hrefs (dnf supports them).
+POOL_DIR="$OUT/deb/pool/main/dwg-dnssec-signer"
+mkdir -p "$POOL_DIR"
+while IFS= read -r -d '' deb; do
+  cp -f "$deb" "$POOL_DIR/$(basename "$deb")"
+done < <(find "$WORKDIR/dl" -type f -name '*.deb' -print0)
+
 for suite in trixie sid; do
   for arch in amd64 arm64; do
     pkgdir="$WORKDIR/apt/${suite}/main/binary-${arch}"
@@ -124,19 +136,18 @@ for suite in trixie sid; do
       base="$(basename "$deb")"
       [[ "$base" == *"_${arch}.deb" ]] || continue
       [[ "$base" == *"${suite}"* ]] || continue
-      tag="$(basename "$(dirname "$deb")")"
-      url="${RELEASE_BASE}/${tag}/${base}"
+      rel="pool/main/dwg-dnssec-signer/${base}"
       tmp="$WORKDIR/apt-scan"
       rm -rf "$tmp"
       mkdir -p "$tmp"
       ln -sf "$deb" "$tmp/$base"
       block="$(dpkg-scanpackages --multiversion "$tmp" /dev/null 2>/dev/null \
-        | sed "s|^Filename: .*|Filename: ${url}|")"
+        | sed "s|^Filename: .*|Filename: ${rel}|")"
       if [[ -n "$block" ]]; then
         printf '%s\n\n' "$block" >>"$pkgdir/Packages"
         found=1
       fi
-    done < <(find "$WORKDIR/dl" -type f -name '*.deb' -print0)
+    done < <(find "$POOL_DIR" -type f -name '*.deb' -print0)
 
     if [[ "$found" -eq 1 ]]; then
       gzip -9n -c "$pkgdir/Packages" >"$pkgdir/Packages.gz"

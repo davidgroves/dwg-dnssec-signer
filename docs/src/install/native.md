@@ -11,8 +11,9 @@ see [Maturity](../appendix/maturity.md)):
 
 ## apt / dnf (GitHub Pages)
 
-Signed repository **indexes** are published to GitHub Pages after each
-Release. Package files themselves stay on GitHub Release assets.
+Signed repository indexes are published to GitHub Pages after each Release.
+apt mirrors `.deb` files under the Pages pool (relative paths); dnf indexes
+point at GitHub Release `.rpm` assets.
 
 Pages site: <https://davidgroves.github.io/dwg-dnssec-signer/>
 

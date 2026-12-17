@@ -273,7 +273,9 @@ job). Assets attach to the GitHub Release.
 
 [`pages-repo.yml`](.github/workflows/pages-repo.yml) rebuilds **signed** apt/dnf
 indexes and merges them into the mdBook tree for one GitHub Pages artifact
-(docs home + `/gpg.key` + `/deb` + `/rpm`; blobs stay on Releases).
+(docs home + `/gpg.key` + `/deb` + `/rpm`). apt mirrors `.deb` files under
+`deb/pool/` (relative `Filename`; apt does not support absolute https URLs
+there). dnf keeps package blobs on Releases via absolute hrefs.
 `release.yml` calls it via `workflow_call` after `gh release create`
 (`GITHUB_TOKEN` does not fire `release: published` for sibling workflows).
 `docs.yml` rebuilds the same combined site on main so docs deploys do not wipe

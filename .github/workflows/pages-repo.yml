@@ -1,6 +1,6 @@
 # Rebuild signed apt/dnf indexes and publish them alongside the mdBook on
-# GitHub Pages. Package blobs stay on Release assets; Pages hosts indexes +
-# gpg.key + snippets under the same site as the operator docs.
+# GitHub Pages. apt mirrors .debs under deb/pool/; dnf hrefs point at Release
+# .rpms. Pages also hosts gpg.key + snippets under the same site as the docs.
 #
 # Requires repo secret PKG_REPO_GPG_PRIVATE_KEY (armored private key).
 # Optional: PKG_REPO_GPG_PASSPHRASE.
