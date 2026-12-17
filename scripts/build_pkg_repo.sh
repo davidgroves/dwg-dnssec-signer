@@ -14,6 +14,7 @@
 #   PKG_REPO_MAX_TAGS          — how many recent tags to index (default: 20)
 #   PKG_REPO_BASE              — Pages URL (default: https://<owner>.github.io/<repo>)
 set -euo pipefail
+trap 'echo "ERROR line=$LINENO exit=$?" >&2' ERR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:?usage: $0 <out-dir>}"
@@ -109,11 +110,16 @@ if [[ ${#TAGS[@]} -eq 0 ]]; then
   exit 0
 fi
 
+echo "tags=${#TAGS[@]}: ${TAGS[*]}"
 for tag in "${TAGS[@]}"; do
   mkdir -p "$WORKDIR/dl/$tag"
-  gh release download "$tag" --repo "$REPO" --dir "$WORKDIR/dl/$tag" \
-    --pattern '*.deb' --pattern '*.rpm' --clobber 2>/dev/null || true
+  echo "download $tag"
+  if ! gh release download "$tag" --repo "$REPO" --dir "$WORKDIR/dl/$tag" \
+      --pattern '*.deb' --pattern '*.rpm' --clobber; then
+    echo "download $tag: no matching assets or error (continuing)" >&2
+  fi
 done
+echo "downloads done files=$(find "$WORKDIR/dl" -type f | wc -l)"
 
 # --- APT: relative Filename under pool/ ------------------------------------
 # apt always does URIs + Filename (no absolute https:// support). Absolute
@@ -122,9 +128,12 @@ done
 # hrefs (dnf supports them).
 POOL_DIR="$OUT/deb/pool/main/dwg-dnssec-signer"
 mkdir -p "$POOL_DIR"
+echo "copying debs into pool"
 while IFS= read -r -d '' deb; do
+  echo "cp $(basename "$deb")"
   cp -f "$deb" "$POOL_DIR/$(basename "$deb")"
-done < <(find "$WORKDIR/dl" -type f -name '*.deb' -print0)
+done < <(find "$WORKDIR/dl" -type f -name '*.deb' -print0) || true
+echo "pool has $(find "$POOL_DIR" -type f | wc -l) debs"
 
 for suite in trixie sid; do
   for arch in amd64 arm64; do
@@ -142,7 +151,7 @@ for suite in trixie sid; do
       mkdir -p "$tmp"
       ln -sf "$deb" "$tmp/$base"
       block="$(dpkg-scanpackages --multiversion "$tmp" /dev/null 2>/dev/null \
-        | sed "s|^Filename: .*|Filename: ${rel}|")"
+        | sed "s|^Filename: .*|Filename: ${rel}|" || true)"
       if [[ -n "$block" ]]; then
         printf '%s\n\n' "$block" >>"$pkgdir/Packages"
         found=1
