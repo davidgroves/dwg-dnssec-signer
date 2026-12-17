@@ -19,6 +19,7 @@ See [SECURITY.md](SECURITY.md) and the
 | crates.io | `cargo install dwg-dnssec-signer --locked` (Rust 1.100+, C toolchain + Make) |
 | Binary | [GitHub Releases](https://github.com/davidgroves/dwg-dnssec-signer/releases): `linux-x86_64`, `linux-aarch64`, `macos-aarch64` |
 | Container | `docker pull ghcr.io/davidgroves/dwg-dnssec-signer:latest` |
+| Helm (inline) | `charts/dwg-dnssec-signer-inline` — mount your own `inline.toml`; see [Helm](docs/src/deploy/helm.md) |
 
 Installs three **experimental** binaries: offline `dwg-dnssec-signer`,
 `dwg-dnssec-signer-inline`, and `dwg-dnssec-parent-agent`. Release tarballs
@@ -43,7 +44,8 @@ dwg-dnssec-signer --setup-autocomplete
 ```
 
 Details: [Native install](docs/src/install/native.md) ·
-[Containers](docs/src/install/containers.md).
+[Containers](docs/src/install/containers.md) ·
+[Helm (Kubernetes)](docs/src/deploy/helm.md).
 
 ## Quick start (offline)
 

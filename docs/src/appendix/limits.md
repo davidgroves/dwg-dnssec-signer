@@ -14,7 +14,8 @@
 
 ## Not documented as supported (product out of scope)
 
-- Kubernetes operators / Helm charts as a first-class deliverable
+- Kubernetes Operators / CRDs / multi-replica HA for the inline signer (the
+  in-tree Helm chart is single-replica packaging — [Helm](../deploy/helm.md))
 - Rate limiting
 - `dnssec-signzone` flag compatibility
 - Vendoring SoftHSM/Cosmian as product APIs (use external packages/images)

@@ -55,5 +55,6 @@ None of the following is claimed met:
 
 ## Out of scope
 
-Product non-goals (Helm, rate limiting, `dnssec-signzone` flag compatibility,
-in-daemon OIDC, …) stay in [Limits](limits.md).
+Product non-goals (rate limiting, `dnssec-signzone` flag compatibility,
+in-daemon OIDC, …) stay in [Limits](limits.md). Kubernetes packaging for the
+inline daemon is the in-tree Helm chart — see [Helm (Kubernetes)](../deploy/helm.md).
