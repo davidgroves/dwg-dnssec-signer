@@ -505,4 +505,7 @@ pub enum CtlCommand {
 pub enum DenialCli {
     Nsec,
     Nsec3,
+    /// NSEC3 with RFC 5155 opt-out (same as `--denial nsec3 --nsec3-opt-out`).
+    #[value(name = "nsec3optout", aliases = ["nsec3-optout", "nsec3-opt-out"])]
+    Nsec3OptOut,
 }

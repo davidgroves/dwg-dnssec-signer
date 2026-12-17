@@ -1393,10 +1393,18 @@ fn make_cfg(
 ) -> Result<InlineConfig> {
     let denial = match denial {
         DenialCli::Nsec => DenialMode::Nsec,
-        DenialCli::Nsec3 => DenialMode::Nsec3,
+        DenialCli::Nsec3 => {
+            if opt_out {
+                DenialMode::Nsec3OptOut
+            } else {
+                DenialMode::Nsec3
+            }
+        }
+        DenialCli::Nsec3OptOut => DenialMode::Nsec3OptOut,
     };
+    let opt_out = denial.opt_out();
     let apex = InlineZone::normalize_owner(zone_name);
-    let nsec3 = if denial == DenialMode::Nsec3 {
+    let nsec3 = if denial.is_nsec3() {
         let salt = if salt_hex.is_empty() || salt_hex == "-" {
             Vec::new()
         } else {
