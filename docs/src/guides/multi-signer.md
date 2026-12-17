@@ -65,8 +65,10 @@ acks evidence when required:
 
 `ns_merge` turns on when you set `ns_merge = true`, configure structured
 `local_ns` / `peer_ns`, or start `ms-join`. Legacy `peer_nameservers` alone
-stays forward-compat metadata. Lab walkthrough:
-`demo/scripts/34-multi-signer-join-leave.sh`.
+stays forward-compat metadata. While merge is on, client **UPDATE** of apex NS
+(and managed in-bailiwick A/AAAA glue) is ignored, and upstream **AXFR/IXFR**
+cannot permanently clobber the ownership union (strip + re-sync). Lab
+walkthrough: `demo/scripts/34-multi-signer-join-leave.sh`.
 
 Offline: `--extra-dnskey` / `--dnskey keep` for Model 2-shaped zonefiles.
 

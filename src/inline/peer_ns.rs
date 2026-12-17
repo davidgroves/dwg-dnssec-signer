@@ -462,6 +462,78 @@ pub fn sync_apex_ns(zone: &mut InlineZone, entries: &[PeerNs]) -> Result<SignedD
     Ok(diff)
 }
 
+/// True when an UPDATE / upstream delta targets daemon-owned apex NS or
+/// in-bailiwick glue for a managed NS name (`ns_merge`).
+pub fn update_targets_owned(zone: &InlineZone, owner: &str, rtype: u16) -> bool {
+    if !zone.ns_merge {
+        return false;
+    }
+    let owner = InlineZone::normalize_owner(owner);
+    let apex = InlineZone::normalize_owner(&zone.cfg.apex);
+    if owner == apex {
+        // Apex NS RRset, or delete-name / delete-rrset ANY that would wipe it.
+        return rtype == types::T_NS || rtype == types::T_ANY;
+    }
+    let managed_glue = zone.peer_ns.iter().any(|n| {
+        InlineZone::normalize_owner(&n.name) == owner && in_bailiwick(&n.name, &apex)
+    });
+    if !managed_glue {
+        return false;
+    }
+    matches!(rtype, types::T_A | types::T_AAAA | types::T_ANY)
+}
+
+/// Drop apex NS (and orphan in-bailiwick glue for upstream NS not in the
+/// ownership set) after AXFR/bootstrap load. Caller must run
+/// [`sync_apex_ns`] / [`crate::inline::keys::sync_apex_dnssec`] afterwards.
+pub fn strip_upstream_apex_ns(zone: &mut InlineZone) -> Result<()> {
+    if !zone.ns_merge {
+        return Ok(());
+    }
+    let apex = zone.cfg.apex.clone();
+    let apex_key = zone.apex_key()?;
+    let Some(mut entry) = zone.store.get_data(&apex_key)? else {
+        return Ok(());
+    };
+    let desired: BTreeSet<String> = desired_ns_names(&zone.peer_ns).into_iter().collect();
+    let mut upstream_ns: Vec<String> = Vec::new();
+    for r in entry.records.iter().filter(|r| r.rtype == types::T_NS) {
+        if let Ok((name, _)) = from_wire_name(&r.rdata) {
+            upstream_ns.push(InlineZone::normalize_owner(&name));
+        }
+    }
+    let before = entry.records.len();
+    entry.records.retain(|r| r.rtype != types::T_NS);
+    if entry.records.len() != before {
+        zone.store.insert_data(apex_key, entry)?;
+    }
+    for name in upstream_ns {
+        if !in_bailiwick(&name, &apex) || desired.contains(&name) {
+            continue;
+        }
+        let key = zone.owner_key(&name)?;
+        let Some(mut glue) = zone.store.get_data(&key)? else {
+            continue;
+        };
+        let had = glue
+            .records
+            .iter()
+            .any(|r| r.rtype == types::T_A || r.rtype == types::T_AAAA);
+        if !had {
+            continue;
+        }
+        glue
+            .records
+            .retain(|r| r.rtype != types::T_A && r.rtype != types::T_AAAA);
+        if glue.records.is_empty() {
+            zone.store.remove_data(&key)?;
+        } else {
+            zone.store.insert_data(key, glue)?;
+        }
+    }
+    Ok(())
+}
+
 /// If `ns_merge` is on and no `provider=local` entries exist, adopt the current
 /// apex NS (+ in-bailiwick glue) as local. Returns true when entries were added.
 pub fn ensure_local_seeded(zone: &mut InlineZone) -> Result<bool> {
@@ -589,5 +661,56 @@ mod tests {
     fn bailiwick_check() {
         assert!(in_bailiwick("ns0.example.com.", "example.com."));
         assert!(!in_bailiwick("ns.other.", "example.com."));
+    }
+
+    #[test]
+    fn update_targets_owned_apex_ns_and_glue() {
+        use crate::crypto::algorithm::Algorithm;
+        use crate::crypto::keyfile::load_keys_from_dir;
+        use crate::crypto::keygen;
+        use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let keys_dir = dir.path().join("keys");
+        std::fs::create_dir_all(&keys_dir).unwrap();
+        keygen::generate_key(
+            "example.com.",
+            Algorithm::Ecdsap256sha256,
+            true,
+            0,
+            &keys_dir,
+        )
+        .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let keys = load_keys_from_dir(&keys_dir, "example.com.").unwrap();
+        let cfg = InlineConfig {
+            apex: "example.com.".into(),
+            denial: DenialMode::Nsec,
+            nsec3: None,
+            nsec_ttl: 3600,
+            inception: (now - 60) as u32,
+            expiration: (now + 3600) as u32,
+            sign_alg: Default::default(),
+        };
+        let mut zone = InlineZone::new(cfg, keys, now).unwrap();
+        assert!(!update_targets_owned(&zone, "example.com.", types::T_NS));
+        zone.ns_merge = true;
+        zone.peer_ns = vec![PeerNs {
+            name: "ns0.example.com.".into(),
+            provider: LOCAL_PROVIDER.into(),
+            a: vec!["192.0.2.1".into()],
+            aaaa: vec![],
+            ttl: 3600,
+            origin: PeerNsOrigin::Api,
+        }];
+        assert!(update_targets_owned(&zone, "example.com.", types::T_NS));
+        assert!(update_targets_owned(&zone, "example.com.", types::T_ANY));
+        assert!(update_targets_owned(&zone, "ns0.example.com.", types::T_A));
+        assert!(!update_targets_owned(&zone, "www.example.com.", types::T_A));
+        assert!(!update_targets_owned(&zone, "example.com.", types::T_TXT));
     }
 }

@@ -3204,13 +3204,15 @@ fn handle_update(
 
     let mut deltas = Vec::new();
     for rr in &parsed.authority {
-        // Daemon owns apex DNSKEY/CDS/CDNSKEY/ZONEMD and configured apex TXT.
+        // Daemon owns apex DNSKEY/CDS/CDNSKEY/ZONEMD, ns_merge NS/glue, and
+        // configured apex TXT / backend-version.
         if types::is_dnssec_meta(rr.rtype)
             || rr.rtype == types::T_SOA
             || matches!(
                 rr.rtype,
                 types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY | types::T_ZONEMD
             )
+            || crate::inline::peer_ns::update_targets_owned(&rt.zone, &rr.owner, rr.rtype)
             || crate::inline::apex_txt::update_targets_owned(
                 rt.apex(),
                 &rr.owner,
