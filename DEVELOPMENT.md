@@ -37,6 +37,23 @@ cargo test --test inline_parent_roll -- --test-threads=1
 cargo bench --locked --bench sort_bench
 ```
 
+### Pre-commit hooks
+
+Optional local gates (same as CI fmt/clippy) via
+[pre-commit](https://pre-commit.com/). One-time per clone:
+
+```bash
+# pipx install pre-commit   # or your distro package
+pre-commit install
+```
+
+On commits that touch `*.rs` / `Cargo.toml` / `Cargo.lock`, hooks run
+`cargo fmt --all -- --check` then
+`cargo clippy --all-targets --locked -- -D warnings`.
+Bypass with `git commit --no-verify` or
+`SKIP=cargo-fmt,cargo-clippy git commit ...`.
+Run manually with `pre-commit run --all-files`.
+
 Inline XFR/NOTIFY validation uses the ISC BIND image when a container
 runtime is present (skipped cleanly otherwise):
 
