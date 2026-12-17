@@ -43,7 +43,9 @@ metrics_listen = "127.0.0.1:9100"
 <summary>`[daemon.proxy_auth]` / `[daemon.authz]` / `[daemon.control_store]`</summary>
 
 **`[daemon.proxy_auth]`** — trust reverse-proxy identity headers (enable only
-behind a header-rewriting proxy):
+behind a header-rewriting proxy). Wiring:
+[IdP recipe](../../examples/idp-proxy.md),
+[reverse proxy](../../deploy/reverse-proxy.md).
 
 | Key | Default | Description |
 |-----|---------|-------------|

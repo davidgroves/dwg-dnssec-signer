@@ -11,6 +11,8 @@
 	header_up X-Auth-Request-Email {http.auth.user.id}@lab.local
 	header_up X-Auth-Request-User {http.auth.user.id}
 	header_up X-Auth-Request-Preferred-Username {http.auth.user.id}
+	# dns-write group UUID (same fixture as OIDC profile) → operator via [daemon.authz]
+	header_up X-Auth-Request-Groups b726521b-2b23-487b-b1b1-9a9a8770c8fd
 }
 
 :80 {

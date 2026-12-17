@@ -19,6 +19,7 @@ these pages are the “how do I wire X” recipes. Flag and key detail lives in
 | [XFR-over-TLS](xfr-tls.md) | XoT listen + upstream pull |
 | [ACME for XoT certs](acme-tls.md) | Let's Encrypt HTTP-01 issue/renew |
 | [Control UI behind a proxy](control-proxy.md) | Loopback control + header auth |
+| [IdP in front of the control plane](idp-proxy.md) | oauth2-proxy / Authelia → `proxy_auth` |
 
 Working TOML in-tree: `examples/inline-multizone.toml`. Interactive compose lab:
 [Demo lab walkthrough](../tutorials/demo-lab.md).

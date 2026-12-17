@@ -1,0 +1,52 @@
+# Lab Web UI front: oauth2-proxy ForwardAuth → X-Auth-Request-* headers.
+# Enabled by demo/docker-compose.auth.yml (compose profile `auth`).
+# IdP: entra-emulator on auth-gateway :18444 (host :18444).
+#
+# Paths:
+#   /          → main signer control UI
+#   /dual0/    → dual-signer0 (Model 2 peer A)
+#   /dual1/    → dual-signer1 (Model 2 peer B)
+# Direct :19101 / :19104 / :19105 remain break-glass Bearer (control.token).
+#
+# One `route` so ForwardAuth always runs before path routing (separate `handle`
+# blocks would let handle_path /dual0/* win and skip auth).
+
+:80 {
+	redir /dual0 /dual0/ 308
+	redir /dual1 /dual1/ 308
+
+	@apikey header X-API-Key *
+	@needsauth not header X-API-Key *
+
+	route {
+		handle /oauth2/* {
+			reverse_proxy auth-gateway:4180 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-Uri {uri}
+			}
+		}
+
+		request_header -X-Auth-Request-*
+		forward_auth @needsauth auth-gateway:4180 {
+			uri /oauth2/auth
+			header_up X-Real-IP {remote_host}
+			copy_headers X-Auth-Request-User X-Auth-Request-Email X-Auth-Request-Preferred-Username X-Auth-Request-Groups
+
+			@error status 401
+			handle_response @error {
+				# hostport keeps the published lab port (19180); {host} alone drops it.
+				redir * /oauth2/sign_in?rd={scheme}://{http.request.hostport}{http.request.uri}
+			}
+		}
+
+		handle_path /dual0/* {
+			reverse_proxy dual-signer0:9101
+		}
+
+		handle_path /dual1/* {
+			reverse_proxy dual-signer1:9101
+		}
+
+		reverse_proxy signer:9101
+	}
+}

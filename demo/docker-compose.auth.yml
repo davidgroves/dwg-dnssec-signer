@@ -1,0 +1,123 @@
+# Optional OIDC front door for the control UI.
+# Pattern from dns-zone-manager-go: entra-emulator + oauth2-proxy ForwardAuth.
+#
+#   ./scripts/40-oidc-up.sh
+#   # or:
+#   docker compose -f docker-compose.yml -f docker-compose.auth.yml --profile auth up -d
+#
+# Then open http://127.0.0.1:19180/ → oauth2-proxy → Entra emulator (:18444).
+# Users: demo/config/entra/README.md (e.g. writer@… / pass-writer).
+#
+# ENTRA_PORT is both the container listen port and the host publish port (shared
+# netns requires they match so oauth2-proxy can reach PUBLIC_ORIGIN on loopback).
+# OIDC redirects in config/entra/directory.json assume SIGNER_UI_PORT=19180.
+
+services:
+  # Shared network namespace so issuer http://127.0.0.1:18444 works for both
+  # the host browser (published port) and oauth2-proxy (same netns).
+  auth-gateway:
+    profiles: ["auth"]
+    image: ${AUTH_GATEWAY_IMAGE:-alpine:3.20}
+    hostname: auth-gateway
+    command: ["sleep", "infinity"]
+    networks:
+      lab:
+        ipv4_address: 10.66.0.74
+    ports:
+      - "${ENTRA_PORT:-18444}:${ENTRA_PORT:-18444}"
+    restart: unless-stopped
+
+  entra:
+    profiles: ["auth"]
+    image: ${ENTRA_IMAGE:-ghcr.io/calvinchengx/entra-emulator@sha256:19418a503b6459d1f9db4e0d7657f78bf01655269ce7abef968fd5d1eb80da86}
+    network_mode: "service:auth-gateway"
+    environment:
+      TZ: UTC
+      TLS_ENABLED: "false"
+      PORT: ${ENTRA_PORT:-18444}
+      HOST: "0.0.0.0"
+      ORIGIN_MODE: compat
+      PUBLIC_ORIGIN: http://127.0.0.1:${ENTRA_PORT:-18444}
+      REQUIRE_PASSWORD: "true"
+      ENTRA_DATA_DIR: ""
+      TOKEN_LIFETIME_ACCESS_SECONDS: "3600"
+      DEVICE_CODE_INTERVAL_SECONDS: "5"
+    restart: unless-stopped
+
+  oauth2-proxy:
+    profiles: ["auth"]
+    image: ${OAUTH2_PROXY_IMAGE:-quay.io/oauth2-proxy/oauth2-proxy:v7.9.0}
+    network_mode: "service:auth-gateway"
+    env_file:
+      - ./config/entra/dev.env
+    environment:
+      TZ: UTC
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: http://127.0.0.1:${ENTRA_PORT:-18444}/6f89cf12-978b-4d23-ac18-9ef0c127cf87/v2.0
+      OAUTH2_PROXY_CLIENT_ID: c9c2fd4f-4c1e-44a3-9cd5-a1a1191fe9a3
+      OAUTH2_PROXY_CLIENT_SECRET: eZYgMLyK3PnDubc1UXOs8TTh8K1hLE6DMejZFjJfFvc
+      OAUTH2_PROXY_REDIRECT_URL: http://127.0.0.1:${SIGNER_UI_PORT:-19180}/oauth2/callback
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_UPSTREAMS: static://202
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_COOKIE_SECURE: "false"
+      OAUTH2_PROXY_COOKIE_HTTPONLY: "true"
+      OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "false"
+      OAUTH2_PROXY_PROVIDER_DISPLAY_NAME: Entra ID
+      OAUTH2_PROXY_OIDC_EMAIL_CLAIM: preferred_username
+      OAUTH2_PROXY_OIDC_GROUPS_CLAIM: groups
+      OAUTH2_PROXY_USER_ID_CLAIM: oid
+      OAUTH2_PROXY_SCOPE: openid profile email offline_access
+      OAUTH2_PROXY_WHITELIST_DOMAINS: 127.0.0.1:${SIGNER_UI_PORT:-19180}
+      OAUTH2_PROXY_BACKEND_LOGOUT_URL: http://127.0.0.1:${ENTRA_PORT:-18444}/6f89cf12-978b-4d23-ac18-9ef0c127cf87/oauth2/v2.0/logout?post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A${SIGNER_UI_PORT:-19180}%2F
+      OAUTH2_PROXY_PASS_ACCESS_TOKEN: "false"
+      OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER: "false"
+      OAUTH2_PROXY_SKIP_AUTH_STRIP_HEADERS: "true"
+    depends_on:
+      - auth-gateway
+      - entra
+    restart: unless-stopped
+
+  # One-shot directory import (empty ENTRA_DATA_DIR = in-memory).
+  auth-seed:
+    profiles: ["auth"]
+    image: ${CURL_IMAGE:-curlimages/curl:8.11.1}
+    network_mode: "service:auth-gateway"
+    environment:
+      ENTRA_PORT: ${ENTRA_PORT:-18444}
+    volumes:
+      - ./config/entra/directory.json:/directory.json:ro
+    depends_on:
+      - entra
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "auth-seed: waiting for entra on :$$ENTRA_PORT…"
+        i=0
+        until curl -sf "http://127.0.0.1:$$ENTRA_PORT/6f89cf12-978b-4d23-ac18-9ef0c127cf87/v2.0/.well-known/openid-configuration" >/dev/null; do
+          i=$$((i+1))
+          if [ "$$i" -gt 60 ]; then
+            echo "auth-seed: entra did not become ready" >&2
+            exit 1
+          fi
+          sleep 1
+        done
+        curl -sf -X POST "http://127.0.0.1:$$ENTRA_PORT/admin/api/import" \
+          -H "Content-Type: application/json" \
+          --data-binary @/directory.json >/dev/null
+        echo "auth-seed: directory imported"
+
+  # Swap basic-auth Caddyfile for ForwardAuth → oauth2-proxy.
+  ui-proxy:
+    volumes:
+      - ./config/ui-auth/Caddyfile.oidc:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - auth-gateway
+      - oauth2-proxy
+      - signer
+      - dual-signer0
+      - dual-signer1

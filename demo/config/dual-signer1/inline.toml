@@ -21,10 +21,24 @@ user_header = "X-Auth-Request-Email"
 name_header = "X-Auth-Request-Preferred-Username"
 groups_header = "X-Auth-Request-Groups"
 
+# Same IdP groups as main signer (demo/config/entra/README.md).
 [daemon.authz]
-operator_groups = []
-read_groups = []
-admin_groups = []
+read_groups = [
+  "6f0aa0cc-d4eb-4055-9e41-d87b2392f9fa",
+  "dns-read",
+  "462c1cc6-ab07-4fe2-9b36-8b9be62d8eb9",
+  "dns-auditor",
+]
+operator_groups = [
+  "b726521b-2b23-487b-b1b1-9a9a8770c8fd",
+  "dns-write",
+  "05b7a6be-65fd-4199-8bae-6b0994329b30",
+  "dns-zonemanager",
+]
+admin_groups = [
+  "310be172-9ebf-47be-8ecc-19e6ee8c2bb1",
+  "dns-globaladmin",
+]
 
 [daemon.otlp]
 endpoint = "http://lgtm:4318"

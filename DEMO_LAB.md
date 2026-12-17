@@ -128,7 +128,8 @@ flowchart TB
 | `algcycle-driver` | Sidecar: continuous algorithm rolls via control API |
 | `changer` | Continuous zone + catalog mutation load |
 | `lgtm` | Grafana + Prometheus + Loki + OTLP (anon Admin) |
-| `ui-proxy` | Caddy basic-auth front: `/` (main), `/dual0/`, `/dual1/` |
+| `ui-proxy` | Caddy front: `/` (main), `/dual0/`, `/dual1/` (basic auth; optional OIDC via `40-oidc-up.sh`) |
+| `auth-gateway` / `entra` / `oauth2-proxy` | Optional Entra emulator + oauth2-proxy (`docker-compose.auth.yml`) |
 | `tools` | BIND 9.21 CLI container |
 | `kms` | Cosmian KMIP for `kmip` zone keys (mTLS) |
 | SoftHSM | Host-side PKCS#11 token for `pkcs11` zone |
@@ -146,7 +147,7 @@ flowchart TB
 | parent-agent → fake-root | DNS UPDATE | TSIG |
 | signer → lgtm | Prometheus scrape + OTLP/HTTP logs | lab network |
 | signer ↔ kms | KMIP over TLS | mTLS client certs |
-| host → ui-proxy → control | HTTP | basic-auth → `X-Auth-Request-*` |
+| host → ui-proxy → control | HTTP | basic-auth or oauth2-proxy → `X-Auth-Request-*` |
 | dual-signer0 ↔ dual-signer1 | — | **none** (Model 2: owner helper imports public keys; see `31-dual-fastroll-watch.sh`) |
 
 ### Model 2 key rolls (`dual.`)
@@ -156,7 +157,7 @@ Each peer has its own KSK+ZSK. Validators need every peer’s ZSK in every apex 
 - **ZSK/KSK** — continuous `lab_fast` on dual-signer0; peer sync imports public keys into dual-signer1.
 - **Algorithm** — `dual-driver` starts the same next algorithm on **both** peers when idle (common-algorithm rule for peer imports).
 - **CSYNC** — `./demo/scripts/30-multi-signer-csync.sh`.
-- UI: http://127.0.0.1:19180/dual0/ and `/dual1/` (demo/demo).
+- UI: http://127.0.0.1:19180/dual0/ and `/dual1/` (demo/demo; or OIDC via `./demo/scripts/40-oidc-up.sh`).
 - Book: [Multi-signer (Model 2)](docs/src/guides/multi-signer.md). Resilience “break a peer”: `./demo/scripts/32-dual-resilience.sh` ([`demo/docs/RESILIENCE_BREAK_PLAN.md`](demo/docs/RESILIENCE_BREAK_PLAN.md)).
 
 Signer inbound encrypted listen (shared cert material under `[daemon.tls]` /

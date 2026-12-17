@@ -26,7 +26,7 @@ key_file = "/tls/server.key"
 [daemon.quic]
 listen = "0.0.0.0:853"
 
-# Lab: accept X-Auth-Request-* from compose `ui-proxy` (Caddy basic auth).
+# Lab: accept X-Auth-Request-* from compose `ui-proxy` (basic auth or OIDC).
 # Do not expose control_listen beyond a trusted proxy in production.
 [daemon.proxy_auth]
 enabled = true
@@ -34,11 +34,25 @@ user_header = "X-Auth-Request-Email"
 name_header = "X-Auth-Request-Preferred-Username"
 groups_header = "X-Auth-Request-Groups"
 
-# Empty maps → authenticated proxy users get read+operator (htpasswd has no groups).
+# Group object IDs from demo/config/entra/directory.json (also accepted by name).
+# Basic-auth Caddy injects the dns-write UUID so demo/demo stays operator.
 [daemon.authz]
-operator_groups = []
-read_groups = []
-admin_groups = []
+read_groups = [
+  "6f0aa0cc-d4eb-4055-9e41-d87b2392f9fa", # dns-read
+  "dns-read",
+  "462c1cc6-ab07-4fe2-9b36-8b9be62d8eb9", # dns-auditor
+  "dns-auditor",
+]
+operator_groups = [
+  "b726521b-2b23-487b-b1b1-9a9a8770c8fd", # dns-write
+  "dns-write",
+  "05b7a6be-65fd-4199-8bae-6b0994329b30", # dns-zonemanager
+  "dns-zonemanager",
+]
+admin_groups = [
+  "310be172-9ebf-47be-8ecc-19e6ee8c2bb1", # dns-globaladmin
+  "dns-globaladmin",
+]
 
 [daemon.otlp]
 endpoint = "http://lgtm:4318"
