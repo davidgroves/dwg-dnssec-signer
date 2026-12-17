@@ -14,10 +14,11 @@
 #   PKG_REPO_MAX_TAGS          — how many recent tags to index (default: 20)
 #   PKG_REPO_BASE              — Pages URL (default: https://<owner>.github.io/<repo>)
 set -euo pipefail
-trap 'echo "ERROR line=$LINENO exit=$?" >&2' ERR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${1:?usage: $0 <out-dir>}"
+OUT_ARG="${1:?usage: $0 <out-dir>}"
+mkdir -p "$OUT_ARG"
+OUT="$(cd "$OUT_ARG" && pwd)"
 REPO="${GITHUB_REPOSITORY:-davidgroves/dwg-dnssec-signer}"
 MAX_TAGS="${PKG_REPO_MAX_TAGS:-20}"
 OWNER="${REPO%%/*}"
@@ -146,12 +147,14 @@ for suite in trixie sid; do
       tmp="$WORKDIR/apt-scan"
       rm -rf "$tmp"
       mkdir -p "$tmp"
-      ln -sf "$deb" "$tmp/$base"
+      # Use absolute targets: $tmp lives under /tmp, relative site/ paths break.
+      ln -sfn "$deb" "$tmp/$base"
       # dpkg-scanpackages may exit non-zero on override warnings; keep going.
       block="$(
+        set +e
+        set +o pipefail
         dpkg-scanpackages --multiversion "$tmp" /dev/null 2>/dev/null \
           | sed "s|^Filename: .*|Filename: ${rel}|"
-        true
       )"
       if [[ -n "$block" ]]; then
         printf '%s\n\n' "$block" >>"$pkgdir/Packages"
