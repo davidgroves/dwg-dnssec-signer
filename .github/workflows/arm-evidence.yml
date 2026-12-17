@@ -1,0 +1,52 @@
+# Optional native aarch64 evidence (not Track A).
+# Public repo → ubuntu-24.04-arm is free. Manual / pre-tag only — do not run on every PR.
+name: ARM evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_benches:
+        description: "Also run Criterion parse/sha1 benches (slow)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  DWG_SKIP_BIND_CONTAINER: "1"
+
+jobs:
+  arm-evidence:
+    name: Native aarch64 checklist
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential python3
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run ARM evidence checklist
+        env:
+          RUN_BENCHES: ${{ inputs.run_benches && '1' || '0' }}
+          OUT_DIR: ${{ github.workspace }}/tmp/arm-evidence/ci
+        run: ./scripts/arm_evidence.sh
+
+      - name: Upload evidence artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm-evidence
+          path: tmp/arm-evidence/ci/
+          if-no-files-found: error
+          retention-days: 30

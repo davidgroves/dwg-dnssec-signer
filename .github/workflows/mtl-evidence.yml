@@ -1,0 +1,76 @@
+# Optional alg-19 MTL interop evidence (not Track A).
+# Needs a Verisign pqc_ldns image (see RELEASE.md § MTL). Soft-skips when absent
+# unless require_image is true.
+name: MTL evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Docker image for pqc_ldns (override DWG_PQC_LDNS_IMAGE)"
+        type: string
+        default: "ghcr.io/davidgroves/pqc_ldns:latest"
+      require_image:
+        description: "Fail when the image cannot be pulled"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  CARGO_TERM_COLOR: always
+  DWG_SKIP_BIND_CONTAINER: "1"
+
+jobs:
+  mtl-evidence:
+    name: mtl_interop (pqc_ldns)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pull pqc_ldns image
+        id: image
+        env:
+          IMAGE: ${{ inputs.image }}
+          REQUIRE: ${{ inputs.require_image && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          if docker pull "$IMAGE"; then
+            echo "present=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=0" >> "$GITHUB_OUTPUT"
+            if [[ "$REQUIRE" == "1" ]]; then
+              echo "::error::require_image set but docker pull failed for $IMAGE"
+              exit 1
+            fi
+            echo "Image $IMAGE not available — mtl_interop will soft-skip."
+          fi
+
+      - name: cargo test --test mtl_interop
+        if: steps.image.outputs.present == '1'
+        env:
+          DWG_PQC_LDNS_IMAGE: ${{ steps.image.outputs.image }}
+          DWG_REQUIRE_PQC_LDNS: "1"
+        run: cargo test --locked --test mtl_interop -- --nocapture
+
+      - name: Soft-skip notice
+        if: steps.image.outputs.present != '1'
+        run: |
+          echo "Skipped mtl_interop (image ${{ inputs.image }} missing)."
+          echo "Publish a pinned image to GHCR or run on Track B with DWG_REQUIRE_PQC_LDNS=1."

@@ -8,6 +8,8 @@
 # 5. Optional perf matrix (RUN_PERF_MATRIX=1): offline 1M alg×denial + daemon paced rate
 # 6. Optional IXFR E2E (RUN_IXFR=1) — requires demo compose already up with
 #    ixfrstress. loaded (see RELEASE.md / demo/scripts/ixfr-stress-*)
+# 7. Optional MTL interop (RUN_MTL=1): alg-19 + pqc_ldns (DWG_REQUIRE_PQC_LDNS=1;
+#    image DWG_PQC_LDNS_IMAGE, default ghcr.io/davidgroves/pqc_ldns:latest)
 #
 # Skip the cargo suite with SKIP_INTEGRATION=1 (offline-only re-runs).
 # Skip system tests with SKIP_SYSTEM_TESTS=1 (verdict INCOMPLETE for tagging).
@@ -30,6 +32,7 @@ IXFR_STATUS=skipped
 UI_E2E_STATUS=skipped
 OFFLINE_MATRIX_STATUS=skipped
 DAEMON_MATRIX_STATUS=skipped
+MTL_STATUS=skipped
 IXFR_RAN=false
 COM_ZONE=""
 OVERALL=false
@@ -48,7 +51,7 @@ write_gates_json() {
   mkdir -p "$REPORT_DIR"
   python3 - "$REPORT_DIR/gates.json" \
     "$INTEGRATION_STATUS" "$SYSTEM_TESTS_STATUS" "$STRESS_STATUS" "$COM_STATUS" \
-    "$IXFR_STATUS" "$UI_E2E_STATUS" \
+    "$IXFR_STATUS" "$UI_E2E_STATUS" "$MTL_STATUS" \
     "$IXFR_RAN" "$OVERALL" "${STRESS_LOG:-}" "${COM_RUN:-}" "${COM_ZONE:-}" "${IXFR_REPORT:-}" <<'PY'
 import json, sys
 (
@@ -59,13 +62,14 @@ import json, sys
     com,
     ixfr,
     ui,
+    mtl,
     ixr,
     overall,
     slog,
     com_run,
     com_zone,
     ixfr_report,
-) = sys.argv[1:14]
+) = sys.argv[1:15]
 json.dump(
     {
         "integration_status": integ,
@@ -74,6 +78,7 @@ json.dump(
         "com_status": com,
         "ixfr_status": ixfr,
         "ui_e2e_status": ui,
+        "mtl_status": mtl,
         # Legacy booleans (true only when actually passed; skipped ≠ passed)
         "integration_passed": integ == "passed",
         "system_tests_passed": systest == "passed",
@@ -81,6 +86,7 @@ json.dump(
         "com_passed": com == "passed",
         "ixfr_passed": ixfr == "passed",
         "ui_e2e_passed": ui == "passed",
+        "mtl_passed": mtl == "passed",
         "ixfr_ran": ixr.lower() == "true",
         "passed": overall.lower() == "true",
         "stress_log": slog or None,
@@ -347,6 +353,40 @@ else
   manifest --set-stage ui_e2e skipped
 fi
 
+# Optional alg-19 MTL interop (Verisign pqc_ldns). Soft-skip only when RUN_MTL
+# is unset; when set, require the image and pass --test mtl_interop.
+if [[ "${RUN_MTL:-}" == "1" ]]; then
+  echo "==> mtl_interop (RUN_MTL=1; pqc_ldns)"
+  export DWG_REQUIRE_PQC_LDNS=1
+  export DWG_PQC_LDNS_IMAGE="${DWG_PQC_LDNS_IMAGE:-ghcr.io/davidgroves/pqc_ldns:latest}"
+  if [[ -n "$REPORT_DIR" ]]; then
+    set +e
+    cargo test --release --locked --test mtl_interop -- --nocapture \
+      2>&1 | tee "$REPORT_DIR/mtl_interop.log"
+    mtl_rc=${PIPESTATUS[0]}
+    set -e
+  else
+    set +e
+    cargo test --release --locked --test mtl_interop -- --nocapture
+    mtl_rc=$?
+    set -e
+  fi
+  if [[ "$mtl_rc" -eq 0 ]]; then
+    MTL_STATUS=passed
+    manifest --set-stage mtl_interop passed \
+      --stage-detail "{\"image\": $(python3 -c "import json,os; print(json.dumps(os.environ.get('DWG_PQC_LDNS_IMAGE','')))")}"
+  else
+    MTL_STATUS=failed
+    manifest --set-stage mtl_interop failed || true
+    echo "FAIL: mtl_interop (exit=$mtl_rc); image=${DWG_PQC_LDNS_IMAGE}" >&2
+    echo "      build/push pqc_ldns or unset RUN_MTL=1 (see RELEASE.md § MTL)" >&2
+    exit "$mtl_rc"
+  fi
+else
+  echo "==> skipping MTL interop (set RUN_MTL=1 with pqc_ldns image) — stage=skipped"
+  manifest --set-stage mtl_interop skipped
+fi
+
 # Script exit 0 when stress+com pass and integration/system_tests did not fail
 # (passed or intentionally skipped for offline re-runs). Manifest verdict stays
 # INCOMPLETE when a required stage is skipped — tagging needs report PASS.
@@ -355,6 +395,7 @@ if [[ "$STRESS_STATUS" == "passed" && "$COM_STATUS" == "passed" \
   && ( "$SYSTEM_TESTS_STATUS" == "passed" || "$SYSTEM_TESTS_STATUS" == "skipped" ) \
   && "$IXFR_STATUS" != "failed" \
   && "$UI_E2E_STATUS" != "failed" \
+  && "$MTL_STATUS" != "failed" \
   && "$OFFLINE_MATRIX_STATUS" != "failed" \
   && "$DAEMON_MATRIX_STATUS" != "failed" ]]; then
   OVERALL=true
@@ -370,7 +411,7 @@ if [[ "$SYSTEM_TESTS_STATUS" == "skipped" ]]; then
   echo "NOTE: system_tests skipped — manifest verdict INCOMPLETE for tagging" >&2
 fi
 if [[ "$OVERALL" == "true" ]]; then
-  echo "PASS: release gates (integration + system_tests + stress_rss + bench_com; optional ixfr/ui as configured)"
+  echo "PASS: release gates (integration + system_tests + stress_rss + bench_com; optional ixfr/ui/mtl as configured)"
 else
   echo "FAIL: release gates (see manifest/gates.json stage statuses)" >&2
   exit 1

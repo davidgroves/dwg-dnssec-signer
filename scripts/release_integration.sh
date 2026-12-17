@@ -15,8 +15,9 @@
 #
 # Optional: REPORT_DIR=… writes integration.json for the performance report.
 #
-# Intentionally out of this script (document in RELEASE.md):
-#   mtl_interop — alg 19; env-gated pqc_ldns image (DWG_REQUIRE_PQC_LDNS=1)
+# Intentionally out of this script (see RELEASE.md § Optional evidence):
+#   mtl_interop — alg 19; RUN_MTL=1 on release_gates.sh, or workflow_dispatch
+#   mtl-evidence.yml / Track B with DWG_REQUIRE_PQC_LDNS=1 + DWG_PQC_LDNS_IMAGE
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

@@ -185,6 +185,7 @@ def empty_manifest() -> dict:
             "daemon_matrix": {"status": "skipped"},
             "ixfr_e2e": {"status": "skipped"},
             "ui_e2e": {"status": "skipped"},
+            "mtl_interop": {"status": "skipped"},
         },
         "suites": [],
         "soft_skips": 0,
