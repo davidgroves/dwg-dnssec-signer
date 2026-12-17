@@ -1,0 +1,42 @@
+# `verify`
+
+Verify a signed zone for local consistency.
+
+## Synopsis
+
+```text
+dwg-dnssec-signer verify [OPTIONS] --zone <ZONE> --input <INPUT>
+```
+
+## Description
+
+Checks signatures, coverage, denial of existence, and ZONEMD. This is **local
+consistency only** — no recursive trust path to a root TA unless you supply
+`--trust-anchor`.
+
+Input must be expanded text: one RR per line, absolute owners, numeric TTLs.
+
+`--publication` and `--multi-alg-rules` conflict. When neither is set, coverage
+checks follow the zone’s published algorithms in a permissive local mode;
+prefer an explicit policy for automation.
+
+## Options
+
+{{#include ../generated/cli/offline-verify.md}}
+
+## Examples
+
+```bash
+dwg-dnssec-signer verify \
+  --zone example. \
+  --input zones/example.signed \
+  --publication
+```
+
+```bash
+dwg-dnssec-signer verify \
+  --zone example. \
+  --input zones/example.signed \
+  --multi-alg-rules \
+  --trust-anchor parent-ds.txt
+```

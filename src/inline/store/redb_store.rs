@@ -130,6 +130,7 @@ impl SharedRedb {
         Ok(())
     }
 
+    #[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
     pub fn for_each_published_rrsig(
         &self,
         f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
@@ -211,6 +212,7 @@ impl SharedRedb {
         Ok(())
     }
 
+    #[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
     pub fn for_each_working_rrsig(
         &self,
         f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
@@ -1349,7 +1351,7 @@ impl RedbStore {
                     out.remove(&(k.clone(), *t));
                 }
             }
-            for ((k, t), _) in &st.mem.rrsigs {
+            for (k, t) in st.mem.rrsigs.keys() {
                 if k == key {
                     out.insert((k.clone(), *t));
                 }
@@ -1556,6 +1558,7 @@ impl RedbStore {
     }
 
     /// Walk RRSIG index from `after` without materializing the full map when clean.
+    #[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
     fn rrsig_walk_from(
         &self,
         after: Option<&(SortKey, RrType)>,
@@ -1715,10 +1718,7 @@ impl RedbStore {
     pub fn load_merkle3_blob(&self) -> Result<Option<Vec<u8>>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_META)?;
-        Ok(match table.get(META_ZONEMD_M3)? {
-            Some(v) => Some(v.value().to_vec()),
-            None => None,
-        })
+        Ok(table.get(META_ZONEMD_M3)?.map(|v| v.value().to_vec()))
     }
 
     pub fn for_each_published_data(
@@ -1742,6 +1742,7 @@ impl RedbStore {
         self.share().for_each_published_nsec3(f)
     }
 
+    #[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
     pub fn for_each_published_rrsig(
         &self,
         f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,

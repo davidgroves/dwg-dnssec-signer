@@ -39,4 +39,4 @@ an in-RAM zone clone.
 Optional signer-owned apex TXT (`[[zones.apex_txt]]`) rewrites on unsigned
 ingest using the persisted upstream SOA serial. ZONEVERSION (RFC 9660) and
 optional draft BACKEND-SERIAL are documented in the introduction-era README
-material now split across tutorials; see also `STANDARDS.md` in the appendix.
+material now split across tutorials; see also [Standards](standards.md).

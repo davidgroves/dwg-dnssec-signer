@@ -131,6 +131,6 @@ mod tests {
         assert!(validate_label_lengths(b"example.com."));
         assert!(validate_label_lengths(b"."));
         assert!(!validate_label_lengths(b"a..com."));
-        assert!(!validate_label_lengths(&vec![b'a'; 64]));
+        assert!(!validate_label_lengths(&[b'a'; 64]));
     }
 }

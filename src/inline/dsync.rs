@@ -476,7 +476,7 @@ fn notify_one(
 ) {
     let mut ev = crate::inline::observe::WideEvent::new("dsync.notify.out");
     ev.set_str("zone", apex);
-    ev.set_str("qtype", &types::rr_type_to_str(qtype));
+    ev.set_str("qtype", types::rr_type_to_str(qtype));
     match discover(apex, qtype, cfg) {
         Ok(endpoints) if endpoints.is_empty() => {
             ev.set_str("outcome", "no_endpoint");
@@ -489,7 +489,7 @@ fn notify_one(
                     Err(e) => {
                         let mut e2 = crate::inline::observe::WideEvent::new("dsync.notify.out");
                         e2.set_str("zone", apex);
-                        e2.set_str("qtype", &types::rr_type_to_str(qtype));
+                        e2.set_str("qtype", types::rr_type_to_str(qtype));
                         e2.error(format!("{e:#}"));
                     }
                 }

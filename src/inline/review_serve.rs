@@ -57,7 +57,7 @@ pub fn serve_review_tcp(
                 handle_review_accept(stream, peer, &allow, tls.as_ref(), &tls_names, &state)
             {
                 let mut ev = WideEvent::new("review.axfr_error");
-                ev.set_str("peer", &peer.to_string());
+                ev.set_str("peer", peer.to_string());
                 ev.error(format!("{e:#}"));
             }
         });

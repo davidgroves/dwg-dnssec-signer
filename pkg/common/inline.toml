@@ -1,0 +1,24 @@
+# Packaged example config for dwg-dnssec-signer-inline.
+# Units are installed disabled — edit this file, set a control token, then:
+#   systemctl enable --now dwg-dnssec-signer-inline.service
+#
+# Paths assume StateDirectory=dwg-dnssec-signer (/var/lib/dwg-dnssec-signer).
+
+version = 1
+
+[daemon]
+listen = "127.0.0.1:5353"
+listen_udp = true
+resign_interval_secs = 60
+log_level = "info"
+log_format = "json"
+metrics_listen = "127.0.0.1:9100"
+# control_listen = "127.0.0.1:9101"
+# control_token_file = "/etc/dwg-dnssec-signer/control.token"
+
+[paths]
+data_root = "/var/lib/dwg-dnssec-signer/data"
+keys_root = "/var/lib/dwg-dnssec-signer/keys"
+zones_root = "/var/lib/dwg-dnssec-signer/zones"
+
+# Add zones / catalogs below. See examples/inline-multizone.toml and the docs book.

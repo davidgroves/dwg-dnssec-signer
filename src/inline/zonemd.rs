@@ -15,8 +15,7 @@ use crate::inline::store::ZoneStore;
 use crate::name::key::encode_sort_key;
 use crate::name::SortKey;
 use crate::output::merkle3::{
-    hash_owner_batch_parallel, hash_rrset_owned, owner_rrset_digest_map, Merkle3Acc,
-    OwnerGroupOwned,
+    hash_owner_batch_parallel, owner_rrset_digest_map, Merkle3Acc, OwnerGroupOwned,
 };
 use crate::output::ZonemdHasher;
 use crate::rr::types;
@@ -176,6 +175,7 @@ pub fn feed_canonical_signed_rrs(
     })
 }
 
+#[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
 fn walk_signed_owners(
     store: &dyn ZoneStore,
     apex: &str,
@@ -193,7 +193,7 @@ fn walk_signed_owners(
                 after = Some(dk);
             }
         }
-        DenialMode::Nsec3 => {
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
             let p = nsec3.context("NSEC3 params required for ZONEMD")?;
             let mut data_after: Option<SortKey> = None;
             let mut nsec3_after: Option<[u8; 20]> = None;
@@ -220,7 +220,7 @@ fn walk_signed_owners(
                         data_after = Some(dk);
                     }
                     (None, Some((hash, _))) => {
-                        let mut group = collect_nsec3_owner(store, &hash, p)?;
+                        let group = collect_nsec3_owner(store, &hash, p)?;
                         let owner = group[0].3.clone();
                         let mut rows: Vec<(u16, u32, Vec<u8>)> = group
                             .into_iter()
@@ -237,7 +237,7 @@ fn walk_signed_owners(
                             f(&owner, &mut group)?;
                             data_after = Some(dk);
                         } else {
-                            let mut group = collect_nsec3_owner(store, &hash, p)?;
+                            let group = collect_nsec3_owner(store, &hash, p)?;
                             let owner = group[0].3.clone();
                             let mut rows: Vec<(u16, u32, Vec<u8>)> = group
                                 .into_iter()
@@ -297,6 +297,7 @@ fn collect_data_owner(
     Ok(group)
 }
 
+#[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
 fn collect_nsec3_owner(
     store: &dyn ZoneStore,
     hash: &[u8; 20],
@@ -436,11 +437,11 @@ fn refresh_merkle3_owners(
         }
 
         // NSEC3-only owner: direct hash lookup from base32hex label.
-        if matches!(zone.cfg.denial, DenialMode::Nsec3) {
+        if zone.cfg.denial.is_nsec3() {
             if let Some(params) = zone.cfg.nsec3.as_ref() {
                 if let Some(h) = nsec3_hash_from_owner_label(owner, apex) {
                     if zone.store.contains_nsec3(&h)? && !zone.store.contains_data(&key)? {
-                        let mut group = collect_nsec3_owner(zone.store.as_ref(), &h, params)?;
+                        let group = collect_nsec3_owner(zone.store.as_ref(), &h, params)?;
                         let mut rows: Vec<(u16, u32, Vec<u8>)> = group
                             .into_iter()
                             .map(|(t, ttl, rd, _)| (t, ttl, rd))
@@ -618,7 +619,9 @@ fn ensure_apex_zonemd_placeholder(
     let apex_name = zone.cfg.apex.clone();
     match zone.cfg.denial {
         DenialMode::Nsec => nsec_incr::nsec_ensure(zone, diff, &apex_name)?,
-        DenialMode::Nsec3 => nsec3_incr::nsec3_ensure(zone, diff, &apex_name)?,
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
+            nsec3_incr::nsec3_ensure(zone, diff, &apex_name)?
+        }
     }
     Ok(())
 }
@@ -668,6 +671,7 @@ pub fn compute_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::merkle3::hash_rrset_owned;
 
     #[test]
     fn strip_removes_zonemd_only() {

@@ -425,7 +425,7 @@ pub fn load_axfr_into_zone(
         )
     });
 
-    if zone.cfg.denial == DenialMode::Nsec3 {
+    if zone.cfg.denial.is_nsec3() {
         let p = zone.cfg.nsec3.as_ref().context("NSEC3 params")?.clone();
         entry.records.retain(|r| r.rtype != types::T_NSEC3PARAM);
         entry.upsert_rr(types::T_NSEC3PARAM, zone.cfg.nsec_ttl, p.nsec3param_rdata());
@@ -447,7 +447,7 @@ pub fn load_axfr_into_zone(
         DenialMode::Nsec => {
             let _ = nsec_incr::nsec_rebuild_all(zone)?;
         }
-        DenialMode::Nsec3 => {
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
             let _ = nsec3_incr::nsec3_rebuild_all(zone)?;
         }
     }

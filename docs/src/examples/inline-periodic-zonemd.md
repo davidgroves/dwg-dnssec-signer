@@ -1,0 +1,35 @@
+# Example: periodic publish + ZONEMD
+
+ZONEMD is computed only at **periodic** publish. Streaming publish + ZONEMD
+refuses to start.
+
+```toml
+[[zones]]
+apex = "example."
+key_dir = "keys/example."
+input = "zones/example.zone"
+
+[zones.denial]
+mode = "nsec3optout"
+
+[zones.signing]
+publish_mode = "periodic"
+publish_interval = "30s"
+zonemd = "sha384"              # or "sha512"
+# zonemd_scheme = "simple"     # default; "merkle3" is experimental
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+serial_policy = "unixtime"     # keep | increment | unixtime | yyyymmdd
+```
+
+Force a publish tick:
+
+```bash
+dwg-dnssec-signer-inline ctl publish example.
+dig @127.0.0.1 -p 5353 example. ZONEMD +norecurse
+```
+
+Pair with [Review hold](review-hold.md) when humans must approve each signed
+cutover. Concepts: [Publish modes and stores](../appendix/publish-stores.md).

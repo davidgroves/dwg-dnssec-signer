@@ -27,8 +27,13 @@ secure.example.com. 3600 IN DS 12345 13 2 AABBCCDDEEFF00112233445566778899AABBCC
 }
 
 fn make_zone(denial: DenialMode) -> (TempDir, InlineZone) {
-    // NSEC3 default: opt-out (flags=1), matching the headline configuration.
-    make_zone_flags(denial, 1)
+    // Headline default for NSEC3 tests: opt-out.
+    let denial = if denial == DenialMode::Nsec3 {
+        DenialMode::Nsec3OptOut
+    } else {
+        denial
+    };
+    make_zone_flags(denial, if denial.opt_out() { 1 } else { 0 })
 }
 
 fn make_zone_flags(denial: DenialMode, nsec3_flags: u8) -> (TempDir, InlineZone) {
@@ -38,7 +43,7 @@ fn make_zone_flags(denial: DenialMode, nsec3_flags: u8) -> (TempDir, InlineZone)
     generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys).unwrap();
     let keys_loaded = crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let nsec3 = if denial == DenialMode::Nsec3 {
+    let nsec3 = if denial.is_nsec3() {
         Some(crate::denial::nsec3::Nsec3Params {
             hash_alg: 1,
             flags: nsec3_flags,
@@ -138,7 +143,7 @@ fn apply_checked(zone: &mut InlineZone, deltas: &[UnsignedDelta]) {
 fn all_modes() -> [(DenialMode, u8); 3] {
     [
         (DenialMode::Nsec, 0),
-        (DenialMode::Nsec3, 1),
+        (DenialMode::Nsec3OptOut, 1),
         (DenialMode::Nsec3, 0),
     ]
 }

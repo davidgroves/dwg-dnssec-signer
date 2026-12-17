@@ -187,7 +187,7 @@ impl Cfg {
     }
     fn nsec3(opt_out: bool) -> Self {
         Self {
-            denial: "nsec3",
+            denial: if opt_out { "nsec3optout" } else { "nsec3" },
             opt_out,
             ..Self::nsec()
         }
@@ -350,10 +350,7 @@ fn sign_with_stderr(
         cfg.threads,
         "--quiet",
     ]);
-    if cfg.denial == "nsec3" {
-        if cfg.opt_out {
-            cmd.arg("--nsec3-opt-out");
-        }
+    if cfg.denial == "nsec3" || cfg.denial == "nsec3optout" {
         if !cfg.salt.is_empty() {
             cmd.args(["--nsec3-salt", cfg.salt]);
         }
@@ -517,7 +514,8 @@ fn check_kitchen(dir: &Path, cfg: &Cfg, extra: &[&str]) -> PathBuf {
     {
         assert_canonical_owners(&signed);
     }
-    let (rtype, want) = if cfg.denial == "nsec3" {
+    let nsec3 = cfg.denial == "nsec3" || cfg.denial == "nsec3optout";
+    let (rtype, want) = if nsec3 {
         ("NSEC3", expected_nsec3(cfg))
     } else {
         ("NSEC", expected_nsec(cfg))
@@ -528,7 +526,7 @@ fn check_kitchen(dir: &Path, cfg: &Cfg, extra: &[&str]) -> PathBuf {
         d.is_empty(),
         "[{what}] {rtype} set differs from hand-written table:\n{d}"
     );
-    if cfg.denial == "nsec3" {
+    if nsec3 {
         assert!(
             !signed
                 .lines()

@@ -16,6 +16,7 @@ pub mod catalog;
 pub mod classify;
 pub mod client;
 pub mod config;
+pub mod config_dump;
 pub mod control;
 pub mod csync;
 pub mod diff;

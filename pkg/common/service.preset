@@ -1,0 +1,2 @@
+disable dwg-dnssec-signer-inline.service
+disable dwg-dnssec-parent-agent.service

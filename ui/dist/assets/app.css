@@ -133,6 +133,11 @@ tr.click:hover { background: #1e2833; }
   max-width: 1100px;
 }
 .secret { background: #243041; padding: .75rem; border-radius: 6px; word-break: break-all; }
+pre.config-dump {
+  margin-top: .75rem; max-height: 28rem; overflow: auto;
+  background: #121820; border: 1px solid var(--border); border-radius: 6px;
+  padding: .75rem; font-size: .8rem; white-space: pre-wrap; word-break: break-word;
+}
 [x-cloak] { display: none !important; }
 
 .roll-teaser {

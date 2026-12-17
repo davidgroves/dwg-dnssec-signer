@@ -1,0 +1,56 @@
+# `keygen`
+
+Generate a DNSSEC key pair.
+
+## Synopsis
+
+```text
+dwg-dnssec-signer keygen [OPTIONS] --zone <ZONE> --algorithm <NAME|NUM>
+```
+
+## Description
+
+Writes BIND-style `K<zone>.+<alg>+<tag>.key` / `.private` (or PKCS#8 sidecar /
+HSM engine stubs). On success, prints the key base path on stdout.
+
+`--key-format pkcs8` is incompatible with `--engine`. `--hsm-server` /
+`--hsm-config` without `--engine` is an error. HSM engines need a build with
+`--features hsm-pkcs11` or `--features hsm-kmip`.
+
+Algorithm names: see [Offline CLI](../offline-cli.md#algorithms).
+
+## Options
+
+{{#include ../generated/cli/offline-keygen.md}}
+
+## Examples
+
+```bash
+dwg-dnssec-signer keygen \
+  --zone example. \
+  --algorithm 13 \
+  --role zsk \
+  --out-dir keys/
+```
+
+```bash
+dwg-dnssec-signer keygen \
+  --zone example. \
+  --algorithm mldsa44 \
+  --role ksk \
+  --out-dir keys/
+```
+
+<details>
+<summary>PKCS#8 sidecar</summary>
+
+```bash
+dwg-dnssec-signer keygen \
+  --zone example. \
+  --algorithm ed25519 \
+  --role csk \
+  --key-format pkcs8 \
+  --out-dir keys/
+```
+
+</details>

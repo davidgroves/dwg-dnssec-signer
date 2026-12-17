@@ -16,11 +16,7 @@ fn params(zone: &InlineZone) -> Result<&Nsec3Params> {
 }
 
 fn opt_out(zone: &InlineZone) -> bool {
-    zone.cfg
-        .nsec3
-        .as_ref()
-        .map(|p| p.flags & 1 != 0)
-        .unwrap_or(false)
+    zone.cfg.denial.opt_out()
 }
 
 fn hashed_owner(params: &Nsec3Params, hash: &[u8; 20]) -> String {
@@ -381,7 +377,7 @@ pub fn nsec3_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
         }
     }
 
-    hashes.sort_by(|a, b| a.0.cmp(&b.0));
+    hashes.sort_by_key(|a| a.0);
     hashes.dedup_by(|a, b| a.0 == b.0);
     if hashes.is_empty() {
         bail!("no NSEC3 owners");

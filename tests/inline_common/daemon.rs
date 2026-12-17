@@ -62,10 +62,10 @@ pub fn wait_ready(addr: &str, child: &mut Child) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait().unwrap() {
-            let err = child.stderr.take().and_then(|mut s| {
+            let err = child.stderr.take().map(|mut s| {
                 let mut buf = String::new();
                 let _ = s.read_to_string(&mut buf);
-                Some(buf)
+                buf
             });
             panic!(
                 "inline serve exited early: {status}; stderr={}",
@@ -91,8 +91,7 @@ impl DenialModeCli {
     fn as_args(&self) -> Vec<&'static str> {
         match self {
             Self::Nsec => vec!["--denial", "nsec"],
-            // CLI defaults nsec3_opt_out=true.
-            Self::Nsec3OptOut => vec!["--denial", "nsec3"],
+            Self::Nsec3OptOut => vec!["--denial", "nsec3optout"],
         }
     }
 }
@@ -232,8 +231,8 @@ impl DaemonBuilder {
             .clone()
             .expect("no_input secondary requires upstream");
         let denial = match self.denial.as_ref().unwrap_or(&DenialModeCli::Nsec) {
-            DenialModeCli::Nsec => ("nsec", false),
-            DenialModeCli::Nsec3OptOut => ("nsec3", true),
+            DenialModeCli::Nsec => "nsec",
+            DenialModeCli::Nsec3OptOut => "nsec3optout",
         };
         let journal = self.journal.unwrap_or(16);
         let refresh = self.refresh_secs.unwrap_or(3600);
@@ -259,10 +258,8 @@ impl DaemonBuilder {
             write_tsig_secret(&secret);
             tsig_block = tsig_toml_snippet("secrets/xfer.b64");
             if self.tsig || self.tsig_required {
-                listen_tsig = format!(
-                    "[zones.listen]\ntsig = [\"{TSIG_NAME}\"]\ntsig_required = {}\n",
-                    if self.tsig_required { "true" } else { "true" }
-                );
+                listen_tsig =
+                    format!("[zones.listen]\ntsig = [\"{TSIG_NAME}\"]\ntsig_required = true\n");
             }
             if self.upstream_tsig || self.tsig {
                 ingress_tsig = format!("upstream_tsig = \"{TSIG_NAME}\"\n");
@@ -275,7 +272,6 @@ impl DaemonBuilder {
             }
         }
 
-        let opt_out = if denial.1 { "opt_out = true\n" } else { "" };
         let cfg_path = dir.join("secondary.toml");
         // Relative key_dir from config file directory.
         let key_rel = if key_dir.starts_with(dir) {
@@ -306,7 +302,7 @@ name = "{zone}"
 key_dir = "{key_rel}"
 [zones.denial]
 mode = "{mode}"
-{opt_out}[zones.signing]
+[zones.signing]
 journal = {journal}
 [zones.ingress]
 upstream = "{upstream}"
@@ -315,8 +311,7 @@ refresh_secs = {refresh}
 "#,
                 zone = zone,
                 key_rel = key_rel,
-                mode = denial.0,
-                opt_out = opt_out,
+                mode = denial,
                 journal = journal,
                 upstream = upstream,
                 refresh = refresh,

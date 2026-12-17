@@ -169,8 +169,10 @@ mod tests {
 
     #[test]
     fn sign_toml_shape() {
-        let mut s = SignStats::default();
-        s.records_parsed = 10;
+        let mut s = SignStats {
+            records_parsed: 10,
+            ..Default::default()
+        };
         s.phases.push(PhaseMetric {
             name: "parse",
             wall_secs: 2.0,

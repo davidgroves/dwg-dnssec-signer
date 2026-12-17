@@ -7,7 +7,7 @@
 | Store | Spill/sort scratch under `--tmpdir` | MemoryStore or redb (`data_dir`) |
 | ZONEMD | At sign time | Periodic publish (SIMPLE) or MERKLE3 |
 | Control plane | CLI only | REST + `ctl` + Web UI |
-| Status | Supported path | Experimental |
+| Status | Experimental | Experimental |
 
 Inline does **not** replace offline for bulk TLD resigns. Offline does not
 speak AXFR/IXFR or host a control UI.

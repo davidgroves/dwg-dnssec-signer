@@ -1,14 +1,30 @@
-//! Install bash or zsh completions for the current shell.
+//! Install bash or zsh completions for all shipped programs.
+//!
+//! `dwg-dnssec-signer --setup-autocomplete` writes clap completions for:
+//! - `dwg-dnssec-signer` (offline)
+//! - `dwg-dnssec-signer-inline`
+//! - `dwg-dnssec-parent-agent`
+//!
+//! Detects bash vs zsh from `$SHELL`, installs scripts under
+//! `~/.local/share/…`, and ensures `~/.bashrc` / `~/.zshrc` loads them.
 
-use crate::cli::Cli;
+use crate::cli::inline::Cli as InlineCli;
+use crate::cli::parent_agent::Cli as ParentAgentCli;
+use crate::cli::Cli as OfflineCli;
 use anyhow::{bail, Context, Result};
 use clap::CommandFactory;
 use clap_complete::{generate, Shell};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const BIN: &str = "dwg-dnssec-signer";
 const MARKER: &str = "# dwg-dnssec-signer autocomplete";
+
+/// Programs that receive completion scripts (same set as release install).
+const PROGRAMS: &[&str] = &[
+    "dwg-dnssec-signer",
+    "dwg-dnssec-signer-inline",
+    "dwg-dnssec-parent-agent",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -19,12 +35,16 @@ enum Kind {
 pub fn setup() -> Result<()> {
     let kind = detect_shell()?;
     let home = home_dir()?;
-    let script = completion_script(kind);
-    let dest = completion_path(kind, &home);
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let mut installed = Vec::new();
+    for name in PROGRAMS {
+        let script = completion_script(kind, name);
+        let dest = completion_path(kind, &home, name);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        fs::write(&dest, &script).with_context(|| format!("writing {}", dest.display()))?;
+        installed.push(dest);
     }
-    fs::write(&dest, &script).with_context(|| format!("writing {}", dest.display()))?;
 
     let rc = rc_path(kind, &home);
     let snippet = rc_snippet(kind, &home);
@@ -33,7 +53,10 @@ pub fn setup() -> Result<()> {
         Kind::Bash => "bash",
         Kind::Zsh => "zsh",
     };
-    println!("Installed {shell} completions: {}", dest.display());
+    println!("Installed {shell} completions for {}:", PROGRAMS.join(", "));
+    for dest in &installed {
+        println!("  {}", dest.display());
+    }
     if updated {
         println!("Updated {}", rc.display());
     } else {
@@ -60,35 +83,44 @@ fn home_dir() -> Result<PathBuf> {
         .context("HOME is not set")
 }
 
-fn completion_script(kind: Kind) -> String {
-    let mut cmd = Cli::command();
+fn command_for(name: &str) -> clap::Command {
+    match name {
+        "dwg-dnssec-signer" => OfflineCli::command(),
+        "dwg-dnssec-signer-inline" => InlineCli::command(),
+        "dwg-dnssec-parent-agent" => ParentAgentCli::command(),
+        other => panic!("unknown completion program: {other}"),
+    }
+}
+
+fn completion_script(kind: Kind, name: &str) -> String {
+    let mut cmd = command_for(name);
     let mut buf = Vec::new();
     let shell = match kind {
         Kind::Bash => Shell::Bash,
         Kind::Zsh => Shell::Zsh,
     };
-    generate(shell, &mut cmd, BIN, &mut buf);
+    generate(shell, &mut cmd, name, &mut buf);
     let mut script = String::from_utf8(buf).expect("clap completion is UTF-8");
     if kind == Kind::Bash {
         // clap_complete turns every '-' in the bin name into a subcommand
         // separator in the option cases, so `sign` never matches and bash
         // falls through to filenames (`-o default`). The state machine uses
         // '__' for those hyphens; make the cases agree.
-        let broken = BIN.replace('-', "__subcmd__");
-        let fixed = BIN.replace('-', "__");
+        let broken = name.replace('-', "__subcmd__");
+        let fixed = name.replace('-', "__");
         script = script.replace(&broken, &fixed);
     }
     script
 }
 
-fn completion_path(kind: Kind, home: &Path) -> PathBuf {
+fn completion_path(kind: Kind, home: &Path, name: &str) -> PathBuf {
     match kind {
         Kind::Bash => home
             .join(".local/share/bash-completion/completions")
-            .join(BIN),
+            .join(name),
         Kind::Zsh => home
             .join(".local/share/zsh/site-functions")
-            .join(format!("_{BIN}")),
+            .join(format!("_{name}")),
     }
 }
 
@@ -102,11 +134,17 @@ fn rc_path(kind: Kind, home: &Path) -> PathBuf {
 fn rc_snippet(kind: Kind, home: &Path) -> String {
     match kind {
         Kind::Bash => {
-            let path = completion_path(kind, home);
-            format!("{MARKER}\nsource \"{}\"\n", path.display())
+            let mut lines = vec![MARKER.to_string()];
+            for name in PROGRAMS {
+                let path = completion_path(kind, home, name);
+                lines.push(format!("source \"{}\"", path.display()));
+            }
+            lines.push(String::new());
+            lines.join("\n")
         }
         Kind::Zsh => {
-            let dir = completion_path(kind, home)
+            // All zsh functions share one site-functions dir.
+            let dir = completion_path(kind, home, PROGRAMS[0])
                 .parent()
                 .expect("zsh completion path has a parent")
                 .display()
@@ -120,6 +158,9 @@ fn rc_snippet(kind: Kind, home: &Path) -> String {
 ///
 /// For zsh, place the snippet before an existing `compinit` so the new
 /// `fpath` entry is visible. Skip a second `compinit` when one is already there.
+///
+/// When the marker is already present (older single-binary install), refresh
+/// the bash `source` lines so new programs are loaded.
 fn ensure_rc(path: &Path, snippet: &str) -> Result<bool> {
     let existing = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -127,6 +168,9 @@ fn ensure_rc(path: &Path, snippet: &str) -> Result<bool> {
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
     if existing.contains(MARKER) {
+        if refresh_marked_block(&existing, path, snippet)? {
+            return Ok(true);
+        }
         return Ok(false);
     }
     let snippet = zsh_snippet_for(&existing, snippet);
@@ -138,6 +182,42 @@ fn ensure_rc(path: &Path, snippet: &str) -> Result<bool> {
         next.insert_str(at, &snippet);
     } else {
         next.push_str(&snippet);
+    }
+    fs::write(path, next).with_context(|| format!("updating {}", path.display()))?;
+    Ok(true)
+}
+
+/// Replace a legacy bash marked block that does not yet source every program.
+///
+/// Zsh uses one `fpath` directory for all `_*` functions, so an older install
+/// already covers new binaries once their completion files are written.
+fn refresh_marked_block(existing: &str, path: &Path, snippet: &str) -> Result<bool> {
+    if !snippet.contains("source ") {
+        return Ok(false);
+    }
+    let missing = PROGRAMS.iter().any(|name| {
+        !existing.contains(&format!("bash-completion/completions/{name}"))
+            && !existing.contains(&format!("completions/{name}\""))
+    });
+    if !missing {
+        return Ok(false);
+    }
+    let Some(start) = existing.find(MARKER) else {
+        return Ok(false);
+    };
+    let rest = &existing[start..];
+    let end_rel = rest.find("\n\n").map(|i| i + 1).unwrap_or(rest.len());
+    let snippet = if snippet.ends_with('\n') {
+        snippet.to_string()
+    } else {
+        format!("{snippet}\n")
+    };
+    let after = existing[start + end_rel..]
+        .strip_prefix('\n')
+        .unwrap_or(&existing[start + end_rel..]);
+    let next = format!("{}{}{}", &existing[..start], snippet, after);
+    if next == existing {
+        return Ok(false);
     }
     fs::write(path, next).with_context(|| format!("updating {}", path.display()))?;
     Ok(true)
@@ -166,25 +246,87 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bash_script_registers_the_command() {
-        let script = completion_script(Kind::Bash);
-        assert!(script.contains(BIN), "{script}");
-        assert!(script.contains("complete"), "{script}");
-        assert!(
-            script.contains("dwg__dnssec__signer__subcmd__sign)"),
-            "sign options must use the same command id as the state machine"
-        );
-        assert!(
-            !script.contains("dwg__subcmd__dnssec"),
-            "hyphens in the bin name must not become subcommands:\n{script}"
+    fn programs_list_matches_shipped_bins() {
+        assert_eq!(
+            PROGRAMS,
+            &[
+                "dwg-dnssec-signer",
+                "dwg-dnssec-signer-inline",
+                "dwg-dnssec-parent-agent",
+            ]
         );
     }
 
     #[test]
-    fn zsh_script_is_a_compdef() {
-        let script = completion_script(Kind::Zsh);
-        assert!(script.contains("#compdef"), "{script}");
-        assert!(script.contains(BIN), "{script}");
+    fn bash_scripts_register_every_command() {
+        for name in PROGRAMS {
+            let script = completion_script(Kind::Bash, name);
+            assert!(script.contains(name), "{name}: {script}");
+            assert!(script.contains("complete"), "{name}: {script}");
+            let broken = name.replace('-', "__subcmd__");
+            assert!(
+                !script.contains(&broken),
+                "hyphens in {name} must not become subcommands:\n{script}"
+            );
+            let fixed_prefix = name.replace('-', "__");
+            // Offline binary has a `sign` subcommand; others still need fixed ids.
+            if *name == "dwg-dnssec-signer" {
+                assert!(
+                    script.contains(&format!("{fixed_prefix}__subcmd__sign)")),
+                    "sign options must use the same command id as the state machine"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zsh_scripts_are_compdefs() {
+        for name in PROGRAMS {
+            let script = completion_script(Kind::Zsh, name);
+            assert!(script.contains("#compdef"), "{name}: {script}");
+            assert!(script.contains(name), "{name}: {script}");
+        }
+    }
+
+    #[test]
+    fn bash_rc_sources_all_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let snippet = rc_snippet(Kind::Bash, home);
+        for name in PROGRAMS {
+            assert!(
+                snippet.contains(name),
+                "rc snippet must source {name}:\n{snippet}"
+            );
+        }
+        let rc = rc_path(Kind::Bash, home);
+        assert!(ensure_rc(&rc, &snippet).unwrap());
+        assert!(!ensure_rc(&rc, &snippet).unwrap());
+        let text = fs::read_to_string(&rc).unwrap();
+        for name in PROGRAMS {
+            assert!(text.contains(name), "{text}");
+        }
+    }
+
+    #[test]
+    fn bash_rc_upgrades_legacy_single_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let rc = rc_path(Kind::Bash, home);
+        let legacy = format!(
+            "{MARKER}\nsource \"{}/.local/share/bash-completion/completions/dwg-dnssec-signer\"\n",
+            home.display()
+        );
+        fs::write(&rc, &legacy).unwrap();
+        let snippet = rc_snippet(Kind::Bash, home);
+        assert!(ensure_rc(&rc, &snippet).unwrap());
+        let text = fs::read_to_string(&rc).unwrap();
+        for name in PROGRAMS {
+            assert!(
+                text.contains(&format!("completions/{name}")),
+                "upgraded rc must source {name}:\n{text}"
+            );
+        }
     }
 
     #[test]

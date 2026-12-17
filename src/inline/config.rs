@@ -9,7 +9,7 @@ use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
 use crate::inline::tsig::{TsigAlgorithm, TsigKey, TsigKeyStore};
 use crate::review::ReviewConfig;
 use anyhow::{bail, ensure, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -125,7 +125,7 @@ fn notify_opts_from_egress(
     })
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct FileConfig {
     pub version: u32,
     #[serde(default)]
@@ -153,7 +153,7 @@ pub struct FileConfig {
 }
 
 /// Per-zone signer-side parent DS observation (`[zones.parent_ds]`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct ParentDsSection {
     /// Parent authoritative addresses (`host:port`). Non-empty skips NS discovery.
     #[serde(default)]
@@ -188,7 +188,7 @@ fn default_parent_ds_timeout_ms() -> u64 {
 }
 
 /// Per-zone RFC 9859 child-side generalized NOTIFY (`[zones.dsync]`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct DsyncSection {
     /// Send NOTIFY(CDS)/NOTIFY(CSYNC) after apex CDS/CDNSKEY/CSYNC changes.
     #[serde(default)]
@@ -229,7 +229,7 @@ impl DsyncSection {
 }
 
 /// Per-zone DNSKEY live observation (`[zones.dnskey_evidence]`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DnskeyEvidenceSection {
     /// Authoritative addresses (`host:port`). Non-empty skips NS discovery.
     #[serde(default)]
@@ -315,7 +315,7 @@ impl ParentDsSection {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct DaemonSection {
     #[serde(default = "default_listen")]
     pub listen: String,
@@ -381,7 +381,7 @@ pub struct DaemonSection {
 }
 
 /// `[daemon.quic]` — inbound DoQ listen (UDP). Certificate material comes from `[daemon.tls]`.
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct DaemonQuicSection {
     /// Empty = DoQ listener disabled.
     #[serde(default)]
@@ -389,7 +389,7 @@ pub struct DaemonQuicSection {
 }
 
 /// `[daemon.tls]` — inbound XoT listen and certificate material.
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct DaemonTlsSection {
     /// Empty = TLS listener disabled.
     #[serde(default)]
@@ -408,7 +408,7 @@ pub struct DaemonTlsSection {
 }
 
 /// Optional `[daemon.tls.acme]` Let's Encrypt HTTP-01.
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct DaemonTlsAcmeSection {
     #[serde(default)]
     pub enabled: bool,
@@ -470,7 +470,7 @@ impl Default for DaemonSection {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct ProxyAuthSection {
     #[serde(default)]
     pub enabled: bool,
@@ -492,7 +492,7 @@ fn default_groups_header() -> String {
     "X-Auth-Request-Groups".into()
 }
 
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct AuthzSection {
     #[serde(default)]
     pub read_groups: Vec<String>,
@@ -502,7 +502,7 @@ pub struct AuthzSection {
     pub admin_groups: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct ControlStoreSection {
     /// Directory for `state.redb` (live state + API keys).
     /// Empty = `{paths.data_root}` when set (legacy: also migrates from
@@ -511,7 +511,7 @@ pub struct ControlStoreSection {
     pub data_dir: Option<PathBuf>,
 }
 
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct OtlpSection {
     pub endpoint: Option<String>,
     #[serde(default = "default_otlp_protocol")]
@@ -543,20 +543,20 @@ fn default_log_level() -> String {
     "info".into()
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct PathsSection {
     pub data_root: Option<PathBuf>,
     pub keys_root: Option<PathBuf>,
     pub zones_root: Option<PathBuf>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct TsigSection {
     #[serde(default)]
     pub keys: Vec<TsigKeySection>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct TsigKeySection {
     pub name: String,
     #[serde(default = "default_hmac_sha256")]
@@ -569,7 +569,7 @@ fn default_hmac_sha256() -> String {
     "hmac-sha256".into()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ZoneSection {
     pub name: String,
     #[serde(default = "default_true")]
@@ -631,7 +631,7 @@ pub struct ZoneSection {
 }
 
 /// Per-zone offline KSK ceremony (`[zones.offline_ksk]`). Strict opt-in.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct OfflineKskSection {
     /// Must be true to enable SKR-based DNSKEY signatures. Default false.
     #[serde(default)]
@@ -648,7 +648,7 @@ pub struct OfflineKskSection {
 }
 
 /// Per-zone multi-signer peer import (`[zones.multi_signer]`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct MultiSignerSection {
     /// When true (or when peer_dnskeys is non-empty), multi-signer UI/features activate.
     #[serde(default)]
@@ -664,7 +664,7 @@ pub struct MultiSignerSection {
 }
 
 /// One peer public ZSK (`[[zones.multi_signer.peer_dnskeys]]`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PeerDnskeySection {
     /// Path to a BIND `.key` file (public DNSKEY only).
     pub path: Option<PathBuf>,
@@ -676,7 +676,7 @@ pub struct PeerDnskeySection {
 }
 
 /// One signer-owned apex TXT rule (`[[zones.apex_txt]]` / `[[templates.apex_txt]]`).
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ApexTxtSection {
     /// Regex matched against the full decoded TXT text to identify owned RRs.
     #[serde(rename = "match")]
@@ -689,7 +689,7 @@ pub struct ApexTxtSection {
 }
 
 /// Per-zone peer ACLs (`[zones.acl]` / `[templates.acl]`).
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct ZoneAclSection {
     /// CIDRs / `any` / `none`. Default when omitted: loopback only.
     #[serde(default)]
@@ -703,12 +703,10 @@ pub struct ZoneAclSection {
     pub allow_transfer: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct DenialSection {
     #[serde(default = "default_denial_mode")]
     pub mode: String,
-    #[serde(default = "default_true")]
-    pub opt_out: bool,
     #[serde(default)]
     pub iterations: u16,
     #[serde(default)]
@@ -722,7 +720,6 @@ impl Default for DenialSection {
     fn default() -> Self {
         Self {
             mode: default_denial_mode(),
-            opt_out: true,
             iterations: 0,
             salt: String::new(),
             ttl: default_nsec_ttl(),
@@ -735,7 +732,7 @@ fn default_nsec_ttl() -> u32 {
 }
 
 fn default_denial_mode() -> String {
-    "nsec3".into()
+    "nsec3optout".into()
 }
 
 /// How zone changes become visible to secondaries / egress.
@@ -748,7 +745,7 @@ pub enum PublishMode {
     Periodic,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct SigningSection {
     #[serde(default = "default_journal")]
     pub journal: usize,
@@ -854,7 +851,7 @@ fn default_resign_limit() -> usize {
     50
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct ZoneListenSection {
     #[serde(default)]
     pub tsig: Vec<String>,
@@ -868,7 +865,7 @@ pub struct ZoneListenSection {
     pub transfer_tls_names: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct IngressSection {
     pub upstream: Option<String>,
     pub upstream_tsig: Option<String>,
@@ -890,7 +887,7 @@ pub struct IngressSection {
     pub upstream_tls_key: Option<PathBuf>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct EgressSection {
     #[serde(default)]
     pub notify: Vec<String>,
@@ -916,7 +913,7 @@ pub struct EgressSection {
 }
 
 /// Per-zone / template rollover strategy (`[zones.rollover]` / `[templates.rollover]`).
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct RolloverSection {
     /// Named preset: `manual` | `supervised` | `automatic` | `lab_fast`.
     #[serde(default)]
@@ -956,7 +953,7 @@ pub struct RolloverSection {
     pub checks: Option<Vec<String>>,
 }
 
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct RolloverTimingSection {
     pub ttl_dnskey: Option<u32>,
     pub ttl_ds: Option<u32>,
@@ -969,7 +966,7 @@ pub struct RolloverTimingSection {
     pub parent_registration_delay: Option<u32>,
 }
 
-#[derive(Debug, Default, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct RolloverGatesSection {
     pub start: Option<String>,
     pub propagation: Option<String>,
@@ -983,7 +980,7 @@ pub struct RolloverGatesSection {
 }
 
 /// Named settings block applied to catalog member zones (and reusable later).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct TemplateSection {
     pub name: String,
     #[serde(default)]
@@ -1015,7 +1012,7 @@ pub struct TemplateSection {
 }
 
 /// Per-catalog draft-axu XFR property options (`[catalogs.xfr_properties]`).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct CatalogXfrPropertiesSection {
     /// Consume `primaries` / `notify` / `allow-transfer` / `allow-query` / apex `groups`.
     #[serde(default)]
@@ -1037,7 +1034,7 @@ impl Default for CatalogXfrPropertiesSection {
 }
 
 /// Catalog zone consumer: pulls `$CATZ`, expands members via a template.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct CatalogSection {
     pub name: String,
     #[serde(default = "default_true")]
@@ -1088,7 +1085,6 @@ pub struct ResolvedZone {
     pub bootstrap: Option<PathBuf>,
     pub rebootstrap: bool,
     pub denial: DenialMode,
-    pub nsec3_opt_out: bool,
     pub nsec3_iterations: u16,
     pub nsec3_salt: String,
     /// TTL for NSEC/NSEC3/NSEC3PARAM RRsets.
@@ -1201,7 +1197,6 @@ impl ResolvedZone {
 pub struct ResolvedTemplate {
     pub name: String,
     pub denial: DenialMode,
-    pub nsec3_opt_out: bool,
     pub nsec3_iterations: u16,
     pub nsec3_salt: String,
     pub nsec_ttl: u32,
@@ -1338,11 +1333,17 @@ pub struct ResolvedConfig {
 }
 
 pub fn load_file(path: &Path) -> Result<ResolvedConfig> {
+    Ok(load_file_with_raw(path)?.1)
+}
+
+/// Parse TOML and resolve, retaining the typed raw form for config dump / crystallization.
+pub fn load_file_with_raw(path: &Path) -> Result<(FileConfig, ResolvedConfig)> {
     let text =
         fs::read_to_string(path).with_context(|| format!("reading config {}", path.display()))?;
     let raw: FileConfig =
         toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))?;
-    resolve(raw, path.parent().unwrap_or_else(|| Path::new(".")))
+    let resolved = resolve(raw.clone(), path.parent().unwrap_or_else(|| Path::new(".")))?;
+    Ok((raw, resolved))
 }
 
 fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
@@ -1843,7 +1844,6 @@ fn resolve_zone(
         bootstrap,
         rebootstrap: z.rebootstrap,
         denial,
-        nsec3_opt_out: z.denial.opt_out,
         nsec3_iterations: z.denial.iterations,
         nsec3_salt: z.denial.salt.clone(),
         nsec_ttl: if z.denial.ttl == 0 {
@@ -2338,7 +2338,6 @@ fn resolve_template(
     Ok(ResolvedTemplate {
         name: name.to_string(),
         denial,
-        nsec3_opt_out: t.denial.opt_out,
         nsec3_iterations: t.denial.iterations,
         nsec3_salt: t.denial.salt.clone(),
         nsec_ttl: if t.denial.ttl == 0 {
@@ -2402,7 +2401,6 @@ fn resolve_catalog(
         rebootstrap: c.rebootstrap,
         denial: DenialSection {
             mode: c.denial.mode.clone(),
-            opt_out: c.denial.opt_out,
             iterations: c.denial.iterations,
             salt: c.denial.salt.clone(),
             ttl: c.denial.ttl,
@@ -2494,6 +2492,7 @@ fn parse_denial(mode: &str, ctx: &str) -> Result<DenialMode> {
     match mode.to_ascii_lowercase().as_str() {
         "nsec" => Ok(DenialMode::Nsec),
         "nsec3" => Ok(DenialMode::Nsec3),
+        "nsec3optout" | "nsec3-optout" | "nsec3-opt-out" => Ok(DenialMode::Nsec3OptOut),
         other => bail!("{ctx}: unknown denial mode {other}"),
     }
 }
@@ -2590,16 +2589,15 @@ fn resolve_daemon_tls(
 
     // When ACME is enabled and certs are not yet present, skip readability check
     // (ACME will issue before/at start). Otherwise require loadable material.
-    if acme.is_none() {
-        crate::inline::tls::build_server_config(&material, &server_opts)
-            .context("daemon.tls: failed to load certificate material")?;
-    } else if matches!(
-        &material,
-        crate::inline::tls::TlsMaterial::Separate {
-            cert_file,
-            key_file
-        } if cert_file.is_file() && key_file.is_file()
-    ) {
+    if acme.is_none()
+        || matches!(
+            &material,
+            crate::inline::tls::TlsMaterial::Separate {
+                cert_file,
+                key_file
+            } if cert_file.is_file() && key_file.is_file()
+        )
+    {
         crate::inline::tls::build_server_config(&material, &server_opts)
             .context("daemon.tls: failed to load certificate material")?;
     }
@@ -2735,7 +2733,7 @@ fn split_duration(s: &str) -> Result<(i64, &str)> {
 impl ResolvedZone {
     pub fn inline_config(&self, now: i64) -> Result<InlineConfig> {
         let apex = self.name.clone();
-        let nsec3 = if self.denial == DenialMode::Nsec3 {
+        let nsec3 = if self.denial.is_nsec3() {
             let salt = if self.nsec3_salt.is_empty() || self.nsec3_salt == "-" {
                 Vec::new()
             } else {
@@ -2743,7 +2741,7 @@ impl ResolvedZone {
             };
             Some(crate::denial::nsec3::Nsec3Params {
                 hash_alg: 1,
-                flags: if self.nsec3_opt_out { 1 } else { 0 },
+                flags: if self.denial.opt_out() { 1 } else { 0 },
                 iterations: self.nsec3_iterations,
                 salt,
                 apex: apex.clone(),
@@ -2780,8 +2778,7 @@ mod tests {
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
             &cfg_path,
-            format!(
-                r#"
+            r#"
 version = 1
 [daemon]
 listen = "127.0.0.1:5353"
@@ -2799,8 +2796,7 @@ upstream = "192.0.2.53:53"
 upstream_tsig = "xfer.example.com."
 [zones.egress]
 notify = ["192.0.2.54:53"]
-"#
-            ),
+"#,
         )
         .unwrap();
         let r = load_file(&cfg_path).unwrap();
@@ -2825,8 +2821,7 @@ notify = ["192.0.2.54:53"]
         let cfg_path = dir.path().join("cfg.toml");
         fs::write(
             &cfg_path,
-            format!(
-                r#"
+            r#"
 version = 1
 [daemon]
 listen = "127.0.0.1:5353"
@@ -2846,8 +2841,7 @@ serial_policy = "unixtime"
 [zones.ingress]
 upstream = "192.0.2.53:53"
 upstream_tsig = "xfer.example.com."
-"#
-            ),
+"#,
         )
         .unwrap();
         let r = load_file(&cfg_path).unwrap();

@@ -27,5 +27,6 @@ TLSA under a labeled `primaries` name selects XoT (and XoQ when
 `[daemon.quic]` is set). On `allow-transfer`, plain TXT = TSIG key names;
 `tls:`-prefixed TXT = mTLS client identities.
 
-See `examples/inline-multizone.toml` and lab script
+Copy-paste sketch: [Catalog members example](../examples/inline-catalog.md).
+Working TOML: `examples/inline-multizone.toml`. Lab script:
 `demo/scripts/05-catalog-add-member.sh`.

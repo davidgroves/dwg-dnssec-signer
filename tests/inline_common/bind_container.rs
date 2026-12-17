@@ -41,19 +41,18 @@ fn image_name() -> String {
 }
 
 fn find_runtime() -> Option<&'static str> {
-    for bin in ["docker", "podman"] {
-        if Command::new(bin)
-            .arg("version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        {
-            return Some(bin);
-        }
-    }
-    None
+    ["docker", "podman"]
+        .into_iter()
+        .find(|&bin| {
+            Command::new(bin)
+                .arg("version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        })
+        .map(|v| v as _)
 }
 
 fn parse_bind_version(s: &str) -> Option<(u32, u32, u32)> {

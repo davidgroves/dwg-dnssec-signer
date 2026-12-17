@@ -213,7 +213,7 @@ impl BlockingBiStream {
             self.recv
                 .read_chunk(16 * 1024, true)
                 .await
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
+                .map_err(|e| io::Error::other(e.to_string()))
         })?;
         match chunk {
             Some(c) => {
@@ -247,7 +247,7 @@ impl Write for BlockingBiStream {
             self.send
                 .write_all(buf)
                 .await
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
+                .map_err(|e| io::Error::other(e.to_string()))
         })?;
         Ok(buf.len())
     }

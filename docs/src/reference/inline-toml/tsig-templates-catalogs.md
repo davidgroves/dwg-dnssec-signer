@@ -1,0 +1,115 @@
+# TSIG, templates, and catalogs
+
+## `[[tsig.keys]]`
+
+Named TSIG keys for listen, upstream, and egress. One of `secret_file` or
+`secret_base64` is required.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `name` | string | required | Key name (normalized to FQDN) |
+| `algorithm` | string | `hmac-sha256` | `hmac-sha256` / `384` / `512` |
+| `secret_file` | path | — | Raw base64, `name:alg:b64` one-liner, or `secret "…"` |
+| `secret_base64` | string | — | Inline base64 secret |
+
+```toml
+[[tsig.keys]]
+name = "xfer.example."
+algorithm = "hmac-sha256"
+secret_file = "secrets/xfer.tsig"
+```
+
+## `[[templates]]`
+
+Named settings applied to catalog members. Templates do **not** carry
+`hooks`, `review`, `parent_ds`, `dnskey_evidence`, `dsync`, `multi_signer`,
+`offline_ksk`, `key_dir`, or `data_dir`.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `name` | string | required | Unique template name |
+| `denial` | table | | Same shape as `[zones.denial]` |
+| `signing` | table | | Same shape as `[zones.signing]` |
+| `listen` | table | | Same shape as `[zones.listen]` |
+| `ingress` | table | | Same shape as `[zones.ingress]` |
+| `egress` | table | | Same shape as `[zones.egress]` |
+| `acl` | table | | Same shape as `[zones.acl]` |
+| `apex_txt` | array | `[]` | Same shape as `[[zones.apex_txt]]` |
+| `provide_zoneversion` | bool | `true` | Honour EDNS ZONEVERSION (RFC 9660) |
+| `provide_backend_version` | bool | `false` | Opt-in BACKEND-SERIAL |
+| `backend_version_rr` | bool | `true` | With the above, publish `_backend-version` TXT |
+| `rollover` | table | | `[templates.rollover]` — same shape as `[zones.rollover]` |
+
+```toml
+[[templates]]
+name = "signed-secondary"
+
+[templates.denial]
+mode = "nsec3optout"
+
+[templates.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+publish_mode = "stream"   # or "periodic" + publish_interval = "1s"
+
+[templates.listen]
+tsig = ["xfer.example."]
+
+[templates.ingress]
+upstream = "192.0.2.53:53"
+upstream_tsig = "xfer.example."
+refresh_secs = 60
+```
+
+Zone field details: [zones](zones.md). Rollover: [Rollover and key linkage](rollover-and-keys.md).
+Catalogs guide: [Catalogs and templates](../../guides/catalogs.md).
+
+## `[[catalogs]]`
+
+RFC 9432 catalog zones. Expand members via a named template; optional
+`groups` map selects alternate templates.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `name` | string | required | Catalog zone apex |
+| `enabled` | bool | `true` | Skip if false |
+| `template` | string | required | Default template name (must exist) |
+| `groups` | map | `{}` | RFC 9432 `group` TXT value → template name |
+| `data_dir` / `key_dir` / `bootstrap` | path | derived from `[paths]` | As for zones |
+| `rebootstrap` | bool | `false` | Force re-bootstrap from file |
+| `denial` / `signing` / `listen` / `ingress` / `egress` / `acl` | tables | | Same as zones |
+| `hooks` / `review` / `parent_ds` / `dnskey_evidence` / `dsync` | | | Same as zones |
+| `xfr_properties` | table | off | draft-axu XFR properties |
+
+Catalogs do **not** accept `rollover`, `multi_signer`, `offline_ksk`,
+`apex_txt`, or `provide_*` / `backend_version_rr` at the catalog level.
+Synthesized members get `provide_zoneversion = true`,
+`provide_backend_version = false`, `backend_version_rr = true`, default
+rollover / multi_signer / offline_ksk, and empty `apex_txt`.
+
+### `[catalogs.xfr_properties]`
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `false` | Consume catalog `primaries` / `notify` / `allow-transfer` / `allow-query` / `groups` |
+| `allow_override` | `true` | Catalog RRs override template defaults |
+
+A missing section means draft XFR property RRs are ignored.
+
+```toml
+[[catalogs]]
+name = "catalog-east.example."
+template = "signed-secondary"
+bootstrap = "zones/catalog-east.example.zone"
+
+[catalogs.xfr_properties]
+enabled = true
+allow_override = true
+
+[catalogs.groups]
+"unsigned" = "unsigned-secondary"
+```

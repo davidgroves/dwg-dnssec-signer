@@ -15,6 +15,9 @@ DNSKEY set.
 Network HSMs reachable from the online host are **not** this model — the
 online process must never be able to invoke the KSK.
 
+Ceremony recipe with directory layout:
+[Air-gapped KSK example](../examples/offline-ksk.md).
+
 ## Opt-in checklist
 
 1. Generate the KSK on the **air gap** (`keygen --role ksk`).

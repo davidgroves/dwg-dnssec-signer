@@ -3,6 +3,8 @@
 Signed-publish gates require `signing.publish_mode = "periodic"` (same family
 as SIMPLE ZONEMD). Incompatible with streaming publish.
 
+Hold / script recipes: [Review hold example](../examples/review-hold.md).
+
 ## Modes
 
 ```toml

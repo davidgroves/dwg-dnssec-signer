@@ -20,7 +20,7 @@ set -euo pipefail
 source "$(dirname "$0")/live-lib.sh"
 
 ZONE="alg18live."
-DENIAL="${ALG18_DENIAL:-nsec3-optout}"
+DENIAL="${ALG18_DENIAL:-nsec3optout}"
 MIN_BIND="${ALG18_MIN_BIND:-9.21.28}"
 
 live_init alg18
@@ -39,11 +39,10 @@ ls "$LIVE_DIR/keys/${ZONE%.}"
 
 live_write_zone "$ZONE"
 case "$DENIAL" in
-  nsec3-optout)
+  nsec3optout)
     live_write_config "$ZONE" <<'EOF'
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 journal = 32
 inception = "now-1h"
@@ -60,7 +59,7 @@ inception = "now-1h"
 expiration = "now+14d"
 EOF
     ;;
-  *) fail "unknown ALG18_DENIAL=$DENIAL (nsec3-optout|nsec)" ;;
+  *) fail "unknown ALG18_DENIAL=$DENIAL (nsec3optout|nsec)" ;;
 esac
 
 header "Start live daemon ($LIVE_NAME) and sign $ZONE"

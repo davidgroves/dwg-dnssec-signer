@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -59,11 +59,8 @@ impl DsyncNudgeBus {
 /// Drain pending nudges; returns true if at least one was waiting.
 pub fn take_nudge(rx: &Receiver<()>) -> bool {
     let mut any = false;
-    loop {
-        match rx.try_recv() {
-            Ok(()) => any = true,
-            Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
-        }
+    while let Ok(()) = rx.try_recv() {
+        any = true;
     }
     any
 }

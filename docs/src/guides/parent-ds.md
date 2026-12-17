@@ -20,9 +20,10 @@ dwg-dnssec-signer-inline ctl rollover-ack \
 ## `dwg-dnssec-parent-agent`
 
 Companion binary that can UPDATE the parent, confirm via DS query, then ack
-the inline daemon. The demo lab runs one or more agents
-(`demo/scripts/08-parent-ksk-roll.sh`). Ship it from the same release tarball /
-GHCR image (`--entrypoint dwg-dnssec-parent-agent`).
+the inline daemon. Hook + agent recipe:
+[Parent DS agent example](../examples/parent-agent.md). The demo lab runs one
+or more agents (`demo/scripts/08-parent-ksk-roll.sh`). Ship it from the same
+release tarball / GHCR image (`--entrypoint dwg-dnssec-parent-agent`).
 
 ## Evidence gating
 

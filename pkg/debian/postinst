@@ -1,0 +1,24 @@
+#!/bin/sh -e
+
+USER_ID="dnssec"
+
+create_user() {
+    if id "${USER_ID}" > /dev/null 2>&1; then
+        return
+    fi
+    adduser --system --group "${USER_ID}" --home /nonexistent --no-create-home
+}
+
+case "$1" in
+configure)
+    create_user
+    mkdir -p /etc/dwg-dnssec-signer
+    mkdir -p /var/lib/dwg-dnssec-signer
+    chown "${USER_ID}:${USER_ID}" /var/lib/dwg-dnssec-signer
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
+
+#DEBHELPER#

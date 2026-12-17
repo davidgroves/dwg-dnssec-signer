@@ -216,6 +216,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn config_dump_unavailable_without_reload_ctx() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/config")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/config/effective")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
     async fn status_requires_bearer() {
         let app = routes::router(test_state("secret"));
         let res = app

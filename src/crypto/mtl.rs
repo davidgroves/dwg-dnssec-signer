@@ -451,7 +451,7 @@ pub fn verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<()> {
 }
 
 thread_local! {
-    static LAST_LADDER: Mutex<Option<(Vec<u8>, Vec<u8>)>> = Mutex::new(None);
+    static LAST_LADDER: Mutex<Option<(Vec<u8>, Vec<u8>)>> = const { Mutex::new(None) };
 }
 
 fn ladder_already_verified(pk: &[u8], ladder: &[u8]) -> bool {

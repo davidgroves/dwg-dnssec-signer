@@ -1,6 +1,6 @@
 [package]
 name = "dwg-dnssec-signer"
-version = "0.5.3"
+version = "0.5.4"
 edition = "2021"
 rust-version = "1.89"
 description = "Memory-bounded DNSSEC zone signer for very large zones"
@@ -120,9 +120,84 @@ libc = "0.2"
 
 [dev-dependencies]
 assert_cmd = "2"
+clap_mangen = "0.2"
 criterion = { version = "0.5", features = ["html_reports"] }
 proptest = "1"
 sha1 = "0.10"
+
+# --- OS packaging (cargo-deb / cargo-generate-rpm). Assets under
+# target/pkg-assets/ are produced by `cargo run --example generate_pkg_assets`
+# before packaging. See scripts/build_packages.sh and pkg/.
+
+[package.metadata.deb]
+name = "dwg-dnssec-signer"
+maintainer = "dwg <https://github.com/davidgroves/dwg-dnssec-signer>"
+section = "net"
+priority = "optional"
+depends = "$auto, adduser"
+extended-description = """\
+Memory-bounded DNSSEC zone signer for very large zones. Ships the offline
+signer, experimental inline daemon, and experimental parent DS agent.
+Systemd units are installed disabled by default."""
+license-file = ["LICENSE-MIT", "0"]
+copyright = "Copyright (c) dwg. MIT OR Apache-2.0."
+conf-files = ["/etc/dwg-dnssec-signer/inline.toml"]
+maintainer-scripts = "pkg/debian"
+changelog = "target/debian/changelog"
+assets = [
+  ["target/pkg-staging/dwg-dnssec-signer", "usr/bin/", "755"],
+  ["target/pkg-staging/dwg-dnssec-signer-inline", "usr/bin/", "755"],
+  ["target/pkg-staging/dwg-dnssec-parent-agent", "usr/bin/", "755"],
+  ["target/pkg-assets/man/dwg-dnssec-signer.1", "usr/share/man/man1/", "644"],
+  ["target/pkg-assets/man/dwg-dnssec-signer-inline.1", "usr/share/man/man1/", "644"],
+  ["target/pkg-assets/man/dwg-dnssec-parent-agent.1", "usr/share/man/man1/", "644"],
+  ["pkg/common/dwg-dnssec-signer-inline.service", "usr/lib/systemd/system/", "644"],
+  ["pkg/common/dwg-dnssec-parent-agent.service", "usr/lib/systemd/system/", "644"],
+  ["pkg/common/service.preset", "usr/lib/systemd/system-preset/50-dwg-dnssec-signer.preset", "644"],
+  ["pkg/common/inline.toml", "etc/dwg-dnssec-signer/inline.toml", "644"],
+  ["pkg/common/parent-agent.env.example", "usr/share/doc/dwg-dnssec-signer/", "644"],
+  ["target/pkg-assets/bash-completion/dwg-dnssec-signer", "usr/share/bash-completion/completions/", "644"],
+  ["target/pkg-assets/bash-completion/dwg-dnssec-signer-inline", "usr/share/bash-completion/completions/", "644"],
+  ["target/pkg-assets/bash-completion/dwg-dnssec-parent-agent", "usr/share/bash-completion/completions/", "644"],
+  ["target/pkg-assets/zsh-completion/_dwg-dnssec-signer", "usr/share/zsh/site-functions/", "644"],
+  ["target/pkg-assets/zsh-completion/_dwg-dnssec-signer-inline", "usr/share/zsh/site-functions/", "644"],
+  ["target/pkg-assets/zsh-completion/_dwg-dnssec-parent-agent", "usr/share/zsh/site-functions/", "644"],
+  ["README.md", "usr/share/doc/dwg-dnssec-signer/", "644"],
+  ["LICENSE-MIT", "usr/share/doc/dwg-dnssec-signer/", "644"],
+  ["LICENSE-APACHE", "usr/share/doc/dwg-dnssec-signer/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "dwg-dnssec-signer"
+# Capitalized short summary for rpmlint.
+summary = "Memory-bounded DNSSEC zone signer"
+license = "MIT OR Apache-2.0"
+assets = [
+  { source = "target/pkg-staging/dwg-dnssec-signer", dest = "/usr/bin/dwg-dnssec-signer", mode = "755" },
+  { source = "target/pkg-staging/dwg-dnssec-signer-inline", dest = "/usr/bin/dwg-dnssec-signer-inline", mode = "755" },
+  { source = "target/pkg-staging/dwg-dnssec-parent-agent", dest = "/usr/bin/dwg-dnssec-parent-agent", mode = "755" },
+  { source = "target/pkg-assets/man/dwg-dnssec-signer.1", dest = "/usr/share/man/man1/dwg-dnssec-signer.1", mode = "644", doc = true },
+  { source = "target/pkg-assets/man/dwg-dnssec-signer-inline.1", dest = "/usr/share/man/man1/dwg-dnssec-signer-inline.1", mode = "644", doc = true },
+  { source = "target/pkg-assets/man/dwg-dnssec-parent-agent.1", dest = "/usr/share/man/man1/dwg-dnssec-parent-agent.1", mode = "644", doc = true },
+  { source = "pkg/common/dwg-dnssec-signer-inline.service", dest = "/usr/lib/systemd/system/dwg-dnssec-signer-inline.service", mode = "644" },
+  { source = "pkg/common/dwg-dnssec-parent-agent.service", dest = "/usr/lib/systemd/system/dwg-dnssec-parent-agent.service", mode = "644" },
+  { source = "pkg/common/service.preset", dest = "/usr/lib/systemd/system-preset/50-dwg-dnssec-signer.preset", mode = "644" },
+  { source = "pkg/common/inline.toml", dest = "/etc/dwg-dnssec-signer/inline.toml", mode = "644", config = true },
+  { source = "pkg/common/parent-agent.env.example", dest = "/usr/share/doc/dwg-dnssec-signer/parent-agent.env.example", mode = "644", doc = true },
+  { source = "target/pkg-assets/bash-completion/dwg-dnssec-signer", dest = "/usr/share/bash-completion/completions/dwg-dnssec-signer", mode = "644" },
+  { source = "target/pkg-assets/bash-completion/dwg-dnssec-signer-inline", dest = "/usr/share/bash-completion/completions/dwg-dnssec-signer-inline", mode = "644" },
+  { source = "target/pkg-assets/bash-completion/dwg-dnssec-parent-agent", dest = "/usr/share/bash-completion/completions/dwg-dnssec-parent-agent", mode = "644" },
+  { source = "target/pkg-assets/zsh-completion/_dwg-dnssec-signer", dest = "/usr/share/zsh/site-functions/_dwg-dnssec-signer", mode = "644" },
+  { source = "target/pkg-assets/zsh-completion/_dwg-dnssec-signer-inline", dest = "/usr/share/zsh/site-functions/_dwg-dnssec-signer-inline", mode = "644" },
+  { source = "target/pkg-assets/zsh-completion/_dwg-dnssec-parent-agent", dest = "/usr/share/zsh/site-functions/_dwg-dnssec-parent-agent", mode = "644" },
+  { source = "README.md", dest = "/usr/share/doc/dwg-dnssec-signer/README.md", mode = "644", doc = true },
+  { source = "LICENSE-MIT", dest = "/usr/share/doc/dwg-dnssec-signer/LICENSE-MIT", mode = "644", doc = true },
+  { source = "LICENSE-APACHE", dest = "/usr/share/doc/dwg-dnssec-signer/LICENSE-APACHE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+shadow-utils = "*"
+
 
 [profile.release]
 lto = "thin"

@@ -169,7 +169,7 @@ mod direct {
             Ok(_) | Err(Errno::NOSYS) => (ALIGN, fs_info.f_bsize as usize),
             Err(err) => return Err(direct_error(err)),
         };
-        if mem == 0 || offset == 0 || ALIGN % mem != 0 || ALIGN % offset != 0 {
+        if mem == 0 || offset == 0 || !ALIGN.is_multiple_of(mem) || !ALIGN.is_multiple_of(offset) {
             return Err(unsupported(format!(
                 "incompatible DIO alignment {mem}/{offset}"
             )));

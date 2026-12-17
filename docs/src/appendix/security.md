@@ -1,7 +1,7 @@
 # Security
 
 This software is **not expected for production use** at present. That covers
-the offline signer, the experimental inline daemon, and `dwg-dnssec-parent-agent`.
+the experimental offline signer, inline daemon, and `dwg-dnssec-parent-agent`.
 
 Full reporting process, scope, and supported versions:
 [`SECURITY.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/SECURITY.md).

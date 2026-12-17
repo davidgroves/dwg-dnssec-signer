@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 pub fn verify_denial_chain(zone: &InlineZone) -> Result<()> {
     match zone.cfg.denial {
         DenialMode::Nsec => verify_nsec(zone),
-        DenialMode::Nsec3 => verify_nsec3(zone),
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => verify_nsec3(zone),
     }
 }
 
@@ -81,12 +81,7 @@ fn verify_nsec(zone: &InlineZone) -> Result<()> {
 
 fn verify_nsec3(zone: &InlineZone) -> Result<()> {
     ensure!(!zone.store.nsec3s_is_empty()?, "NSEC3 chain is empty");
-    let opt_out = zone
-        .cfg
-        .nsec3
-        .as_ref()
-        .map(|p| p.flags & 1 != 0)
-        .unwrap_or(false);
+    let opt_out = zone.cfg.denial.opt_out();
     let mut required = BTreeSet::new();
     for (_k, data) in zone.store.iter_data()? {
         let class = classify_owner(zone, &data);
@@ -138,6 +133,7 @@ fn verify_nsec3(zone: &InlineZone) -> Result<()> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DenialSnapshot {
     pub nsec: Vec<(String, String, Vec<u8>)>,
+    #[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
     pub nsec3: Vec<([u8; 20], [u8; 20], Vec<u8>, bool)>,
 }
 
@@ -165,7 +161,7 @@ pub fn assert_matches_rebuild(zone: &mut InlineZone) -> Result<()> {
         DenialMode::Nsec => {
             let _ = crate::inline::nsec_incr::nsec_rebuild_all(zone)?;
         }
-        DenialMode::Nsec3 => {
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
             let _ = crate::inline::nsec3_incr::nsec3_rebuild_all(zone)?;
         }
     }

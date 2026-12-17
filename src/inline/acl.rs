@@ -201,20 +201,15 @@ pub fn normalize_dns_name(s: &str) -> String {
 }
 
 /// Peer IP ACL for UPDATE / NOTIFY (CIDR list, `any`, or `none`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum PeerAcl {
     /// Allow every peer address.
+    #[default]
     Any,
     /// Deny every peer address.
     None,
     /// Allow when the peer matches any listed prefix (exact IP ⇒ /32 or /128).
     Cidrs(Vec<Cidr>),
-}
-
-impl Default for PeerAcl {
-    fn default() -> Self {
-        Self::Any
-    }
 }
 
 /// One IPv4 or IPv6 network prefix.
@@ -340,7 +335,7 @@ fn parse_cidr(s: &str) -> Result<Cidr> {
 pub fn apl_rrset_to_prefixes(rrdatas: &[&[u8]]) -> Result<Vec<AplItem>> {
     ensure!(!rrdatas.is_empty(), "empty APL RRset");
     if rrdatas.len() > 1 {
-        return Ok(decode_apl(&deny_all_apl_wire())?);
+        return decode_apl(&deny_all_apl_wire());
     }
     decode_apl(rrdatas[0])
 }

@@ -147,10 +147,7 @@ fn modes() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         ("nsec", vec!["--denial", "nsec"]),
         ("nsec3", vec!["--denial", "nsec3"]),
-        (
-            "nsec3 opt-out",
-            vec!["--denial", "nsec3", "--nsec3-opt-out"],
-        ),
+        ("nsec3 opt-out", vec!["--denial", "nsec3optout"]),
         (
             "nsec3 segmented",
             vec![

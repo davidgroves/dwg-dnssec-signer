@@ -21,15 +21,12 @@ runs:
         source "$SCRIPTS/common.sh"
         require_systest_tools
 
-        for denial_opt in "nsec:" "nsec3:" "nsec3:optout"; do
-          denial="${denial_opt%%:*}"
-          optout="${denial_opt#*:}"
-          tag="${denial}${optout:+-$optout}"
+        for denial in nsec nsec3 nsec3optout; do
+          tag="$denial"
           dir="$DWG_WORKDIR/$tag"
           mkdir -p "$dir/keys"
           "$SCRIPTS/make_zone_keys.sh" denial.test. 13 "$dir/keys"
           args=(--zone denial.test. --key-dir "$dir/keys" --denial "$denial")
-          [[ -n "$optout" ]] && args+=(--nsec3-opt-out)
           "$SCRIPTS/sign_offline.sh" "${args[@]}" \
             --input "$ROOT/fixtures/zones/denial-input1.zone" \
             --output "$dir/signed1.zone"

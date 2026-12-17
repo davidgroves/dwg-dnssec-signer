@@ -15,7 +15,7 @@ dwg-dnssec-signer keygen \
 
 dwg-dnssec-signer sign \
   --zone example.com. --input example.com.zone --output example.com.signed \
-  --key-dir keys/ --denial nsec3 --nsec3-opt-out \
+  --key-dir keys/ --denial nsec3optout \
   --memory-limit 8G --tmpdir /var/tmp/signer --stats
 
 dwg-dnssec-signer verify \
@@ -39,5 +39,10 @@ Destination must be a writable regular file or absent (not a symlink).
 - Emit CDS/CDNSKEY: add `--cds` / `--cdnskey` on `sign`, or use `ds`.
 - Publication checks: `--verify-after` and/or `--trust-anchor FILE`.
 - External gates: `--review-unsigned` / `--review-signed` (see `examples/review/`).
-- Flag reference: [Offline CLI](../reference/offline-cli.md).
+- Recipes: [KSK+ZSK+CDS](../examples/offline-split-keys.md),
+  [large zone / spill](../examples/offline-large-zone.md),
+  [air-gapped KSK](../examples/offline-ksk.md),
+  [Model 2 offline](../examples/multi-signer.md#offline-model-2-no-daemon).
+- Flag reference: [Offline CLI](../reference/offline-cli.md) /
+  [`sign`](../reference/offline/sign.md).
 - Algorithm change: [Key and algorithm rollover](../guides/rollover.md).

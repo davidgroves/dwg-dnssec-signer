@@ -90,8 +90,10 @@ pub struct CatalogXfrBundle {
 /// Parse draft XFR properties from a catalog zone (version already validated).
 pub fn parse_xfr_bundle(zone: &InlineZone) -> Result<CatalogXfrBundle> {
     let apex = InlineZone::normalize_owner(&zone.cfg.apex);
-    let mut bundle = CatalogXfrBundle::default();
-    bundle.apex = parse_locus_props(zone, &apex, &apex)?;
+    let mut bundle = CatalogXfrBundle {
+        apex: parse_locus_props(zone, &apex, &apex)?,
+        ..Default::default()
+    };
 
     // Apex groups property: `<unique>.groups.$CATZ TXT "groupname"`
     let groups_owner = format!("{PROP_GROUPS}.{apex}");
@@ -413,7 +415,7 @@ fn load_owner_data(
         return Ok(None);
     };
     let key = zone.owner_key(&final_owner)?;
-    Ok(zone.store.get_data(&key)?)
+    zone.store.get_data(&key)
 }
 
 /// Follow in-catalog CNAME/DNAME; out-of-zone or loops → `None` (ignore).
@@ -492,10 +494,11 @@ fn subtree_has_type(zone: &InlineZone, apex: &str, owner: &str, rtype: u16) -> R
     let owner = InlineZone::normalize_owner(owner);
     for (_key, data) in zone.store.iter_data()? {
         let o = InlineZone::normalize_owner(&data.owner);
-        if o == owner || depth_below_apex(&o, &owner).is_some() {
-            if name_in_zone(&o, apex) && data.has_type(rtype) {
-                return Ok(true);
-            }
+        if (o == owner || depth_below_apex(&o, &owner).is_some())
+            && name_in_zone(&o, apex)
+            && data.has_type(rtype)
+        {
+            return Ok(true);
         }
     }
     Ok(false)

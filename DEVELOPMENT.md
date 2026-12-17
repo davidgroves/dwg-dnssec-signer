@@ -1,8 +1,14 @@
 # Development
 
-Operator docs live in [README.md](README.md). Conventions for AI agents are in
-[AGENTS.md](AGENTS.md). Commit vs tagged-release checks are in
+Operator docs: [README.md](README.md) (install / quick starts / doc map) and
+the [docs book](docs/src/SUMMARY.md) (full runbooks). Conventions for AI
+agents are in [AGENTS.md](AGENTS.md). Commit vs tagged-release checks are in
 [RELEASE.md](RELEASE.md).
+
+Clap inventories for the book (short `--help` text + optional longer
+fragments) are regenerated with `./scripts/docs_generate_reference.sh`; CI
+runs `--check` on docs/CLI changes. See
+[docs/src/reference/generated/README.md](docs/src/reference/generated/README.md).
 
 ## Build
 
@@ -189,13 +195,42 @@ metrics. Never commit `tmp/release-reports/` (gitignored evidence only).
 git add Cargo.toml Cargo.lock release-baselines/vX.Y.Z.json
 git commit -m "Release vX.Y.Z"
 
-# 4) Pre-tag guard, then tag (release.yml publishes crates / tarballs / GHCR)
+# 4) Pre-tag guard, then tag (release.yml publishes crates / tarballs / GHCR /
+#    .deb/.rpm; pages-repo.yml refreshes apt/dnf indexes on GitHub Pages)
 REPORT_DIR=tmp/release-reports/<stamp> ./scripts/release_check.sh vX.Y.Z
 # git tag / push tag as usual
 
 # 5) After the GitHub Release exists: upload the zip asset (baseline already in git)
 ./scripts/attach_release_report.sh vX.Y.Z tmp/release-reports/<stamp>
 ```
+
+#### OS packages + Pages repo
+
+Tag builds produce `.deb` (Debian trixie/sid) and `.rpm` (Alma/RHEL 9/10) for
+amd64/arm64 via [`scripts/build_packages.sh`](scripts/build_packages.sh) inside
+distro containers ([`release.yml`](.github/workflows/release.yml) `packages`
+job). Assets attach to the GitHub Release.
+
+[`pages-repo.yml`](.github/workflows/pages-repo.yml) rebuilds **signed** apt/dnf
+indexes on GitHub Pages (blobs stay on Releases). One-time setup (or rotation):
+
+```bash
+./scripts/setup_pkg_repo_gpg.sh          # create key + gh secret + enable Pages
+./scripts/setup_pkg_repo_gpg.sh --force  # rotate key / overwrite secret
+gh workflow run pages-repo.yml           # optional: publish indexes now
+```
+
+That script sets `PKG_REPO_GPG_PRIVATE_KEY`, writes
+`pkg/common/pkg-repo-public.asc`, and switches Pages to **GitHub Actions**.
+After the first successful `pages-repo` run:
+`https://<owner>.github.io/dwg-dnssec-signer/`.
+
+Local asset dry-run (no package build):
+
+```bash
+cargo run --locked --example generate_pkg_assets -- target/pkg-assets
+```
+
 
 `--baseline previous` compares against the highest-semver file already under
 [`release-baselines/`](release-baselines/). Schema **2** baselines also store
@@ -313,7 +348,8 @@ they are not RSS certification tests.
 ## Inline daemon
 
 Experimental second binary for incremental signing. Operator surface:
-[README.md](README.md) § Inline signer. Example config:
+Operator docs: [docs book](docs/src/SUMMARY.md) (inline tutorials / deploy /
+operate) and [README.md](README.md). Example config:
 `examples/inline-multizone.toml`.
 
 ```
@@ -379,8 +415,9 @@ family so IPv6 peers work. See README § Addressing.
 
 | Path | Role |
 |------|------|
-| `src/cli/` | clap subcommands (`sign`, `verify`, `keygen`, `ds`) |
-| `src/bin/dwg-dnssec-signer-inline.rs` | Incremental / inline daemon CLI |
+| `src/cli/` | Offline clap (`sign`, `verify`, …); `complete` (`--setup-autocomplete`); shared `inline` / `parent_agent` clap surfaces |
+| `src/bin/dwg-dnssec-signer-inline.rs` | Incremental / inline daemon binary (clap in `src/cli/inline.rs`) |
+| `src/bin/dwg-dnssec-parent-agent.rs` | Parent DS agent binary (clap in `src/cli/parent_agent.rs`) |
 | `src/inline/` | Inline store, serve, catalogs, resign, observe |
 | `src/zonefile/` | Structural scan, fast path, general `$INCLUDE`/`$GENERATE` path |
 | `src/name/` | Canonical sort-key codec and wire names |

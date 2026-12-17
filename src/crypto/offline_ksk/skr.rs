@@ -728,7 +728,7 @@ mod tests {
             &[zsk_from_key(&zsk).unwrap()],
         )
         .unwrap();
-        let skr = sign_ksr(&ksr, &[ksk.clone()], now, true, true, "skr-1").unwrap();
+        let skr = sign_ksr(&ksr, std::slice::from_ref(&ksk), now, true, true, "skr-1").unwrap();
         let txt = skr.to_text().unwrap();
         let parsed = parse_skr(&txt).unwrap();
         verify_skr_against_keys(&parsed, &[ksk]).unwrap();

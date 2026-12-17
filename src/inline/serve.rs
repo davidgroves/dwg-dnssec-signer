@@ -1137,17 +1137,13 @@ impl ServeState {
             if name == "." || name.is_empty() {
                 return None;
             }
-            match name.find('.') {
-                Some(i) => {
-                    let rest = &name[i + 1..];
-                    name = if rest.is_empty() {
-                        ".".to_string()
-                    } else {
-                        rest.to_string()
-                    };
-                }
-                None => return None,
-            }
+            let i = name.find('.')?;
+            let rest = &name[i + 1..];
+            name = if rest.is_empty() {
+                ".".to_string()
+            } else {
+                rest.to_string()
+            };
         }
     }
 
@@ -1840,10 +1836,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
             bump,
             serial_policy,
         );
-        let (diff, stats) = match shard {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
+        let (diff, stats) = shard?;
         rt_mut.resign_last_tick = Some(Instant::now());
         ev.set_u64("examined", stats.examined as u64);
         ev.set_u64("resigned", stats.resigned as u64);
@@ -2277,7 +2270,7 @@ fn stream_axfr_if_requested(
     buf: &[u8],
     state: &Arc<Mutex<ServeState>>,
     ctx: &ConnCtx,
-    stream: &mut (impl Write),
+    stream: &mut impl Write,
 ) -> Result<bool> {
     let opcode_peek = if buf.len() >= 3 {
         (buf[2] >> 3) & 0x0f
@@ -3452,7 +3445,7 @@ ns.example.com. 3600 IN A 192.0.2.1
     fn tcp_soa_zoneversion_soa_and_backend_serial() {
         let (_dir, state) = setup();
         {
-            let mut st = state.lock().unwrap();
+            let st = state.lock().unwrap();
             let arc = st.get("example.com.").unwrap();
             let mut rt = lock_zone(&arc);
             rt.provide_zoneversion = true;
@@ -3838,11 +3831,8 @@ ns.example.com. 3600 IN A 192.0.2.1
             let _ = send.finish();
 
             let mut out = Vec::new();
-            loop {
-                match recv.read_chunk(64 * 1024, true).await.unwrap() {
-                    Some(c) => out.extend_from_slice(&c.bytes),
-                    None => break,
-                }
+            while let Some(c) = recv.read_chunk(64 * 1024, true).await.unwrap() {
+                out.extend_from_slice(&c.bytes);
             }
             let mut pos = 0;
             let mut answers = Vec::new();
@@ -3964,7 +3954,7 @@ ns.example.com. 3600 IN A 192.0.2.1
         use crate::inline::client::{axfr_pull_opts, ConnectOpts};
         use crate::inline::config::TransferAcl;
         use crate::inline::tls::{
-            build_server_config, ClientAuthMode, ClientTlsOpts, ServerTlsOpts, TlsMaterial,
+            build_server_config, ClientAuthMode, ClientTlsOpts, ServerTlsOpts,
         };
         use crate::inline::tsig::{TsigAlgorithm, TsigKey};
         use std::sync::Arc as StdArc;
@@ -4190,7 +4180,7 @@ ns.example.com. 3600 IN A 192.0.2.1
     }
 
     fn enable_periodic(state: &Arc<Mutex<ServeState>>, interval_secs: u64) {
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         let view = PublishedView::from_memory(rt.zone.store.as_ref(), 16).unwrap();
@@ -4212,7 +4202,7 @@ ns.example.com. 3600 IN A 192.0.2.1
         perms.set_mode(0o755);
         std::fs::set_permissions(&reject, perms).unwrap();
 
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         rt.review = Some(ReviewConfig {
@@ -4314,7 +4304,7 @@ ns.example.com. 3600 IN A 192.0.2.1
         perms.set_mode(0o755);
         std::fs::set_permissions(&ok, perms).unwrap();
 
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         rt.review = Some(ReviewConfig {
@@ -4349,7 +4339,7 @@ ns.example.com. 3600 IN A 192.0.2.1
     fn block_and_freeze_suppress_auto_egress() {
         let (_dir, state) = setup();
         {
-            let mut st = state.lock().unwrap();
+            let st = state.lock().unwrap();
             let arc = st.get("example.com.").unwrap();
             let mut rt = lock_zone(&arc);
             rt.notify_peers.push(RuntimeNotifyPeer {
@@ -4385,7 +4375,7 @@ ns.example.com. 3600 IN A 192.0.2.1
         }
 
         enable_periodic(&state, 60);
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         rt.frozen = true;
@@ -4398,7 +4388,7 @@ ns.example.com. 3600 IN A 192.0.2.1
     fn periodic_coalesces_updates_until_publish_now() {
         let (_dir, state) = setup();
         enable_periodic(&state, 60);
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         let published0 = rt.published_serial();
@@ -4468,7 +4458,7 @@ ns.example.com. 3600 IN A 192.0.2.1
     fn periodic_ingress_replace_clears_journal_on_publish() {
         let (_dir, state) = setup();
         enable_periodic(&state, 60);
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         let published0 = rt.published_serial();
@@ -4502,7 +4492,7 @@ ns.example.com. 3600 IN A 192.0.2.1
     #[test]
     fn stream_ingress_ixfr_appends_journal() {
         let (_dir, state) = setup();
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         assert_eq!(rt.serve_journal().len(), 0);
@@ -4533,7 +4523,7 @@ ns.example.com. 3600 IN A 192.0.2.1
 
     fn enable_periodic_zonemd(state: &Arc<Mutex<ServeState>>, interval_secs: u64) {
         enable_periodic(state, interval_secs);
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
@@ -4543,7 +4533,7 @@ ns.example.com. 3600 IN A 192.0.2.1
 
     fn enable_periodic_zonemd_merkle3(state: &Arc<Mutex<ServeState>>, interval_secs: u64) {
         enable_periodic(state, interval_secs);
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
@@ -4600,7 +4590,7 @@ ns.example.com. 3600 IN A 192.0.2.1
     fn periodic_zonemd_merkle3_nsec_verifies() {
         let (_dir, state) = setup();
         enable_periodic_zonemd_merkle3(&state, 60);
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
 
@@ -4649,7 +4639,7 @@ ns.example.com. 3600 IN A 192.0.2.1
     fn periodic_zonemd_nsec_verifies_and_ixfr_carries_digest() {
         let (_dir, state) = setup();
         enable_periodic_zonemd(&state, 60);
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         let published0 = rt.published_serial();
@@ -4769,7 +4759,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
         bootstrap_from_zonefile(&mut zone, &zpath, now, 3600).unwrap();
         let state = Arc::new(Mutex::new(ServeState::new(zone, 16)));
         enable_periodic_zonemd(&state, 60);
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         let d = apply_rr_delta_with(
@@ -4796,7 +4786,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
     fn update_strips_client_zonemd() {
         use crate::rr::types::T_ZONEMD;
         let (_dir, state) = setup();
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         let before = rt.zone.soa_serial();
@@ -4852,7 +4842,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
         };
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).unwrap();
-        let store = crate::inline::store::RedbStore::open(&data_dir.join("zone.redb")).unwrap();
+        let store = crate::inline::store::RedbStore::open(data_dir.join("zone.redb")).unwrap();
         let mut zone = InlineZone::with_store(cfg, keys_loaded, now, Box::new(store)).unwrap();
         let zpath = dir.path().join("zone");
         fs::write(
@@ -4867,7 +4857,7 @@ ns.example.com. 3600 IN A 192.0.2.1
         bootstrap_from_zonefile(&mut zone, &zpath, now, 3600).unwrap();
         let state = Arc::new(Mutex::new(ServeState::new(zone, 16)));
         {
-            let mut st = state.lock().unwrap();
+            let st = state.lock().unwrap();
             let arc = st.get("example.com.").unwrap();
             let mut rt = lock_zone(&arc);
             crate::inline::publish::ensure_durable_seed(rt.zone.store.as_mut()).unwrap();
@@ -4876,7 +4866,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             rt.pending = PendingPublish::default();
             rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
         }
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         let arc = st.get("example.com.").unwrap();
         let mut rt = lock_zone(&arc);
         let d = apply_rr_delta_with(

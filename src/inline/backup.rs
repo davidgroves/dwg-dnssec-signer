@@ -4,7 +4,7 @@
 //! from unsigned primaries after restore.
 
 use crate::crypto::rollover::load_roll_state;
-use crate::inline::live_state_store::{LiveStateExport, LiveStateStore, ZoneGates};
+use crate::inline::live_state_store::LiveStateExport;
 use crate::inline::serve::{lock_state, lock_zone, ServeState};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -163,7 +163,7 @@ pub fn restore_dump(
 
     let st = lock_state(state);
     if !opts.force {
-        for (_apex, arc) in &st.zones {
+        for arc in st.zones.values() {
             let rt = lock_zone(arc);
             if rt.key_dir.as_os_str().is_empty() {
                 continue;
@@ -361,13 +361,46 @@ fn base64_encode(bytes: &[u8]) -> String {
     String::from_utf8(out).expect("ascii")
 }
 
+fn base64_decode(s: &str) -> Result<Vec<u8>> {
+    fn val(c: u8) -> Result<u8> {
+        Ok(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => bail!("invalid base64"),
+        })
+    }
+    let bytes = s.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        bail!("invalid base64 length");
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let pad = chunk.iter().filter(|&&c| c == b'=').count();
+        let n = ((val(chunk[0])? as u32) << 18)
+            | ((val(if chunk[1] == b'=' { b'A' } else { chunk[1] })? as u32) << 12)
+            | ((val(if chunk[2] == b'=' { b'A' } else { chunk[2] })? as u32) << 6)
+            | (val(if chunk[3] == b'=' { b'A' } else { chunk[3] })? as u32);
+        out.push(((n >> 16) & 0xff) as u8);
+        if pad < 2 {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if pad < 1 {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::crypto::rollover::{
         RolloverMethod, RolloverPhase, RolloverStrategy, StrategyOverride, TimingPolicy,
     };
-    use crate::inline::live_state_store::ZoneGates;
+    use crate::inline::live_state_store::{LiveStateStore, ZoneGates};
     use crate::inline::publish::{PendingPublish, PublishPolicy};
     use crate::inline::resign::ResignPolicy;
     use crate::inline::serve::{ServeState, ZoneRole, ZoneRuntime};
@@ -676,37 +709,4 @@ mod tests {
         )
         .unwrap();
     }
-}
-
-fn base64_decode(s: &str) -> Result<Vec<u8>> {
-    fn val(c: u8) -> Result<u8> {
-        Ok(match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => bail!("invalid base64"),
-        })
-    }
-    let bytes = s.as_bytes();
-    if bytes.len() % 4 != 0 {
-        bail!("invalid base64 length");
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.chunks(4) {
-        let pad = chunk.iter().filter(|&&c| c == b'=').count();
-        let n = ((val(chunk[0])? as u32) << 18)
-            | ((val(if chunk[1] == b'=' { b'A' } else { chunk[1] })? as u32) << 12)
-            | ((val(if chunk[2] == b'=' { b'A' } else { chunk[2] })? as u32) << 6)
-            | (val(if chunk[3] == b'=' { b'A' } else { chunk[3] })? as u32);
-        out.push(((n >> 16) & 0xff) as u8);
-        if pad < 2 {
-            out.push(((n >> 8) & 0xff) as u8);
-        }
-        if pad < 1 {
-            out.push((n & 0xff) as u8);
-        }
-    }
-    Ok(out)
 }

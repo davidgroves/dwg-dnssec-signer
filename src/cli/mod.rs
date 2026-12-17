@@ -3,8 +3,10 @@
 pub mod complete;
 pub mod ds;
 pub mod genzone;
+pub mod inline;
 pub mod keygen;
 pub mod ksk;
+pub mod parent_agent;
 pub mod rollover;
 pub mod settime;
 pub mod sign;
@@ -70,7 +72,7 @@ pub const VERSION: &str = env!("DWG_DNSSEC_SIGNER_VERSION");
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// Install bash or zsh completions for the current shell
+    /// Install bash/zsh completions for all shipped programs
     #[arg(long)]
     pub setup_autocomplete: bool,
 
@@ -79,6 +81,7 @@ pub struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)] // CLI parse-once enum; boxing adds churn
 pub enum Commands {
     /// Sign a zone file
     Sign(SignArgs),
@@ -351,13 +354,9 @@ pub struct SignArgs {
     #[arg(long = "hsm-config")]
     pub hsm_config: Option<PathBuf>,
 
-    /// Denial of existence: nsec or nsec3
+    /// Denial of existence: nsec, nsec3, or nsec3optout
     #[arg(long, value_enum, default_value_t = DenialMode::Nsec3)]
     pub denial: DenialMode,
-
-    /// Enable NSEC3 opt-out
-    #[arg(long, default_value_t = false)]
-    pub nsec3_opt_out: bool,
 
     /// NSEC3 salt as hex (empty for no salt)
     #[arg(long, default_value = "")]
@@ -688,6 +687,21 @@ pub struct DsArgs {
 pub enum DenialMode {
     Nsec,
     Nsec3,
+    /// NSEC3 with RFC 5155 opt-out (skip insecure delegations / ENTs leading only to them).
+    #[value(name = "nsec3optout", aliases = ["nsec3-optout", "nsec3-opt-out"])]
+    Nsec3OptOut,
+}
+
+impl DenialMode {
+    /// True for NSEC3 and NSEC3 opt-out (hashed chain path).
+    pub fn is_nsec3(self) -> bool {
+        matches!(self, Self::Nsec3 | Self::Nsec3OptOut)
+    }
+
+    /// True only for NSEC3 opt-out.
+    pub fn opt_out(self) -> bool {
+        matches!(self, Self::Nsec3OptOut)
+    }
 }
 
 /// Offline/inline RRSIG algorithm coverage policy.

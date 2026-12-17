@@ -42,7 +42,7 @@ fn take_bytes<'a>(buf: &'a [u8], i: &mut usize) -> Result<&'a [u8]> {
 }
 fn take_str(buf: &[u8], i: &mut usize) -> Result<String> {
     let b = take_bytes(buf, i)?;
-    Ok(String::from_utf8(b.to_vec()).context("utf8")?)
+    String::from_utf8(b.to_vec()).context("utf8")
 }
 
 pub fn encode_sort_key(key: &SortKey) -> &[u8] {

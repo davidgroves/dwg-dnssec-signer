@@ -82,7 +82,7 @@ pub fn export_public_stub(source_base: &Path, out_dir: &Path) -> Result<PathBuf>
     }
 
     let key_txt = std::fs::read_to_string(with_suffix(source_base, ".key"))
-        .with_context(|| format!("reading source .key"))?;
+        .with_context(|| "reading source .key")?;
     std::fs::write(&key_path, key_txt)
         .with_context(|| format!("writing {}", key_path.display()))?;
 
@@ -148,6 +148,7 @@ pub fn coverage_remaining(skr: &Skr, now: i64) -> i64 {
 }
 
 /// Convenience: load offline stubs from a key dir (public keys only semantics).
+#[allow(dead_code)] // public API helper
 pub fn offline_keys_in_ring(keys: &[DnssecKey]) -> Vec<&DnssecKey> {
     keys.iter().filter(|k| k.signer.is_offline()).collect()
 }

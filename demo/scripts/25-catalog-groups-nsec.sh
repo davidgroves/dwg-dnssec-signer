@@ -163,11 +163,11 @@ verify_hard() {
 }
 
 nsec3_case() {
-  # nsec3_case <tag> <opt_out true|false> <expected NSEC3 owners> <expected flags>
-  local tag="$1" optout="$2" want="$3" wflags="$4" zone counts algs
+  # nsec3_case <tag> <mode nsec3|nsec3optout> <expected NSEC3 owners> <expected flags>
+  local tag="$1" mode="$2" want="$3" wflags="$4" zone counts algs
   zone="${tag}.nsec3.example."
   live_init "$tag"
-  header "B. ${tag}: nsec3 opt_out=${optout} on ${zone}"
+  header "B. ${tag}: denial=${mode} on ${zone}"
   live_keygen "$zone" 13 csk
   cat >"$LIVE_DIR/zone.zone" <<EOF
 ${zone} 3600 IN SOA ns.${zone} admin.${zone} 1 7200 3600 1209600 3600
@@ -180,8 +180,7 @@ ns.del.${zone} 3600 IN A 192.0.2.99
 EOF
   live_write_config "$zone" <<EOF
 [zones.denial]
-mode = "nsec3"
-opt_out = ${optout}
+mode = "${mode}"
 [zones.signing]
 journal = 32
 inception = "now-1h"
@@ -210,8 +209,8 @@ part_b() {
   local c
   for c in ${NSEC_CASES:-full optout}; do
     case "$c" in
-      full) nsec3_case full false 8 0 ;;
-      optout) nsec3_case optout true 7 1 ;;
+      full) nsec3_case full nsec3 8 0 ;;
+      optout) nsec3_case optout nsec3optout 7 1 ;;
       *) fail "unknown NSEC_CASES entry '$c' (full|optout)" ;;
     esac
   done

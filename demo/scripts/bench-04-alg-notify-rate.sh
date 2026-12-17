@@ -105,8 +105,7 @@ for alg in $ALGS; do
   LIVE_DAEMON_EXTRA='metrics_listen = "0.0.0.0:9100"'
   live_write_config "$ZONE" <<'EOF'
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 journal = 256
 inception = "now-1h"
@@ -220,7 +219,7 @@ report = {
         "profiles": [p.strip() for p in profiles_csv.split(",") if p.strip()],
         "soft_p99_ms": float(soft_p99),
         "rate_min_frac": float(rate_min),
-        "denial": "nsec3-optout",
+        "denial": "nsec3optout",
     },
     "rows": rows,
     "passed": passed,

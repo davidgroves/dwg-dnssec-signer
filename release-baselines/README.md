@@ -19,7 +19,7 @@ history table next to the current run.
   fingerprint. `install_release_baseline.sh` accepts schema 1 or 2.
 
 Headline regression (in addition to `.com` + stress): offline alg 13 /
-nsec3-optout wall+RSS; daemon alg 13 / `release` profile p99. Other matrix
+nsec3optout wall+RSS; daemon alg 13 / `release` profile p99. Other matrix
 cells are recorded only.
 
 ## Required: commit the baseline *before* the tag

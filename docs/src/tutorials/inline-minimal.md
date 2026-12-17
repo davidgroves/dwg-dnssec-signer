@@ -39,9 +39,7 @@ key_dir = "keys/example.com"
 input = "zones/example.com.zone"
 
 [zones.denial]
-mode = "nsec3"
-opt_out = true
-
+mode = "nsec3optout"
 [zones.signing]
 publish_mode = "stream"
 ```
@@ -79,7 +77,16 @@ Empty redb stores bootstrap from zonefile and/or upstream AXFR.
 
 ## Next steps
 
+- Recipes: [Examples](../examples/index.md) — especially
+  [inline secondary](../examples/inline-secondary.md),
+  [periodic + ZONEMD](../examples/inline-periodic-zonemd.md),
+  [multi-signer](../examples/multi-signer.md),
+  [catalogs](../examples/inline-catalog.md),
+  [control proxy](../examples/control-proxy.md)
 - Front the UI with a proxy: [Control plane and reverse proxy](../deploy/reverse-proxy.md)
 - GitOps + reload: [GitOps TOML](../configure/toml-gitops.md)
+- Config reference: [Inline TOML](../reference/inline-toml.md) /
+  [ctl](../reference/ctl.md) /
+  [Inline daemon CLI](../reference/inline-daemon-cli.md)
 - Full multi-zone example: `examples/inline-multizone.toml`
 - Interactive lab: [Demo lab walkthrough](demo-lab.md)

@@ -1,0 +1,136 @@
+# daemon and paths
+
+Top-level `[daemon]` and `[paths]` tables. At most one of each per file.
+
+## `[daemon]`
+
+Controls global listeners, observability, control plane, and resource caps.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `listen` | string | `127.0.0.1:5353` | Plaintext DNS TCP(+UDP) listen. Dual-stack: `[::]:5353` |
+| `listen_udp` | bool | `true` | UDP listener on/off |
+| `log_level` | string | `info` | Wide-event level (`error` \| `warn` \| `info` \| `debug`) |
+| `log_format` | string | `json` | `json` or `text` (stdout) |
+| `metrics_listen` | string | `127.0.0.1:9100` | Prometheus scrape; `""` disables |
+| `control_listen` | string | `""` (off) | Control REST listen (recommend `127.0.0.1:9101`). Requires a token |
+| `control_token` | string | `""` | Bearer token. Prefer `control_token_file` or env `DWG_CONTROL_TOKEN` |
+| `control_token_file` | path | — | File containing token (trimmed) |
+| `resign_interval_secs` | u64 | `60` | Default seconds between signature-refresh ticks |
+| `memory_limit` | string | `""` (uncapped) | Peak RSS (`auto`, `8G`, …). Requires redb `data_dir` for all zones; catalogs need `paths.data_root` |
+| `max_connections` | usize | `256` | Concurrent TCP DNS connections; `0` = unlimited |
+| `tcp_idle_secs` | u64 | `60` | TCP idle timeout (clamped ≥ 1) |
+| `review_listen` | string | `""` | TCP listener for roll-candidate AXFR |
+| `review_allow_transfer` | [string] | `[]` → loopback | CIDR ACL for candidate AXFR |
+| `review_tls` | bool | `false` | Wrap review listener in TLS (needs `[daemon.tls]`) |
+| `review_tls_names` | [string] | `[]` | mTLS SAN/CN allowlist for review listener |
+
+Related CLI overrides: see [Inline daemon CLI](../inline-daemon-cli.md) (`serve`).
+
+```toml
+[daemon]
+listen = "127.0.0.1:5353"
+listen_udp = true
+resign_interval_secs = 60
+log_format = "json"
+metrics_listen = "127.0.0.1:9100"
+# memory_limit = "8G"
+# control_listen = "127.0.0.1:9101"
+# control_token_file = "secrets/control.token"
+```
+
+<details>
+<summary>`[daemon.proxy_auth]` / `[daemon.authz]` / `[daemon.control_store]`</summary>
+
+**`[daemon.proxy_auth]`** — trust reverse-proxy identity headers (enable only
+behind a header-rewriting proxy):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `false` | Master switch |
+| `user_header` | `X-Auth-Request-Email` | User id header |
+| `name_header` | `X-Auth-Request-Preferred-Username` | Display name |
+| `groups_header` | `X-Auth-Request-Groups` | Groups header |
+
+**`[daemon.authz]`** — IdP group → privilege (each a string list, default `[]`):
+
+| Key | Description |
+|-----|-------------|
+| `read_groups` | Read privilege |
+| `operator_groups` | Operator privilege |
+| `admin_groups` | Admin privilege |
+
+**`[daemon.control_store]`**:
+
+| Key | Description |
+|-----|-------------|
+| `data_dir` | Durable store for API keys. Empty → `{paths.data_root}` (`state.redb`) |
+
+</details>
+
+<details>
+<summary>`[daemon.otlp]`</summary>
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `endpoint` | env `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP logs URL |
+| `protocol` | `http` | Transport |
+| `service_name` | env `OTEL_SERVICE_NAME` | Service name (e.g. `dwg-dnssec-signer-inline`) |
+
+```toml
+[daemon.otlp]
+endpoint = "http://collector:4318"
+service_name = "dwg-dnssec-signer-inline"
+```
+
+</details>
+
+<details>
+<summary>`[daemon.tls]` / `[daemon.tls.acme]` / `[daemon.quic]`</summary>
+
+**`[daemon.tls]`** — XFR-over-TLS (RFC 9103):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `listen` | `""` (off) | TLS listen address |
+| `cert_file` / `key_file` | — | Separate PEM cert and key |
+| `pem_file` | — | Combined PEM (mutually exclusive with cert/key pair) |
+| `client_ca_file` | — | Required when `client_auth` ≠ `none` |
+| `client_auth` | `none` | `none` \| `optional` \| `required` (aliases: `request`, `require`, `mandatory`) |
+
+**`[daemon.tls.acme]`** — HTTP-01 ACME (needs separate `cert_file` + `key_file`, not `pem_file`):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `false` | Master switch |
+| `domain` | required when enabled | Certificate name |
+| `email` | — | ACME contact |
+| `directory` | Let's Encrypt production URL | ACME directory |
+| `listen` | `0.0.0.0:80` | HTTP-01 listener |
+| `storage_dir` | `{data_root}/tls/acme` or `./tls/acme` | Persistence |
+
+**`[daemon.quic]`**:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `listen` | `""` (off) | DoQ / XoQ listen; requires `[daemon.tls]` material |
+
+See also [XFR-over-TLS and mTLS](../../deploy/xfr-tls.md) and the
+[ACME for XoT certs](../../examples/acme-tls.md) recipe.
+
+</details>
+
+## `[paths]`
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `data_root` | path | — | Base for per-zone `data_dir` (`{data_root}/<zone>`), state, redb |
+| `keys_root` | path | — | Base for `key_dir` (`{keys_root}/<zone without trailing dot>`) |
+| `zones_root` | path | — | Base for bootstrap (`{zones_root}/<zone>.zone`) |
+
+```toml
+[paths]
+data_root = "data"
+keys_root = "keys"
+zones_root = "zones"
+```

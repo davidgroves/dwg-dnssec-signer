@@ -1,14 +1,15 @@
 # Notes
 
 Design rationale for the two signers in this package. Operator docs:
-[README.md](README.md). Build, layout, and tests: [DEVELOPMENT.md](DEVELOPMENT.md).
+[README.md](README.md) and the [docs book](docs/src/SUMMARY.md). Build,
+layout, and tests: [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Purpose
 
 The package ships two related but independent components:
 
-1. **Offline signer** (`dwg-dnssec-signer`) — batch from-scratch signing of
-   text master files under an explicit peak-RSS limit. A practical
+1. **Offline signer** (`dwg-dnssec-signer`, experimental) — batch from-scratch
+   signing of text master files under an explicit peak-RSS limit. A practical
    replacement for BIND’s `dnssec-signzone` when the zone is enormous and
    the machine is not.
 2. **Inline signer** (`dwg-dnssec-signer-inline`, experimental) — a

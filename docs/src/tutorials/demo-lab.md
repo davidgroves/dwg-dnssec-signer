@@ -38,6 +38,7 @@ content from `primary` and publish a union DNSKEY/CDS set. Continuous demos:
 - **CSYNC** — `./demo/scripts/30-multi-signer-csync.sh`
 
 Operator guide: [Multi-signer (Model 2)](../guides/multi-signer.md).
+Loopback recipe (no compose): [Multi-signer example](../examples/multi-signer.md).
 
 ## How this relates to the book
 

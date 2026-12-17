@@ -68,7 +68,14 @@ pub fn send_notify(
     tsig: Option<&TsigKey>,
     opts: &NotifySendOpts,
 ) -> Result<()> {
-    send_generalized_notify(zone, QTYPE_SOA, &[soa.clone()], peers, tsig, opts)
+    send_generalized_notify(
+        zone,
+        QTYPE_SOA,
+        std::slice::from_ref(soa),
+        peers,
+        tsig,
+        opts,
+    )
 }
 
 /// Send a generalized NOTIFY (RFC 9859) with the given `qtype` and optional answer RRs.

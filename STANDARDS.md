@@ -1,8 +1,8 @@
 # Standards
 
 Protocols, RFCs, and Internet-Drafts implemented or followed by
-`dwg-dnssec-signer` (offline) and, where noted, the experimental
-`dwg-dnssec-signer-inline` / `dwg-dnssec-parent-agent` binaries.
+the experimental `dwg-dnssec-signer` (offline),
+`dwg-dnssec-signer-inline`, and `dwg-dnssec-parent-agent` binaries.
 
 Draft revisions below match the versions the tree currently tracks; drafts
 change — see the linked documents for the latest.

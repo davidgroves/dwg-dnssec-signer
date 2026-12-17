@@ -1,0 +1,34 @@
+[Unit]
+Description=dwg-dnssec-signer-inline (experimental incremental DNSSEC daemon)
+Documentation=man:dwg-dnssec-signer-inline(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=dnssec
+Group=dnssec
+Environment=DWG_CONTROL_TOKEN_FILE=/etc/dwg-dnssec-signer/control.token
+ExecStart=/usr/bin/dwg-dnssec-signer-inline serve --config /etc/dwg-dnssec-signer/inline.toml
+Restart=on-failure
+LimitNOFILE=65536
+StateDirectory=dwg-dnssec-signer
+ConfigurationDirectory=dwg-dnssec-signer
+LockPersonality=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

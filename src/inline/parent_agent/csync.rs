@@ -281,7 +281,7 @@ fn poll_once(agent: &ParentAgent, cfg: &CsyncPollConfig, child: &str) -> Result<
     loop {
         let (got_ns, got_glue) = query_parent_ns_glue(agent, child)?;
         let ns_ok = parent_ns_set(&got_ns) == parent_ns_set(&plan.ns);
-        let glue_ok = &got_glue == &plan.glue;
+        let glue_ok = got_glue == plan.glue;
         if ns_ok && glue_ok {
             eprintln!("[parent-agent] csync-poll {child}: parent NS/glue updated");
             return Ok(());
@@ -293,6 +293,7 @@ fn poll_once(agent: &ParentAgent, cfg: &CsyncPollConfig, child: &str) -> Result<
     }
 }
 
+#[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
 fn query_parent_ns_glue(
     agent: &ParentAgent,
     child: &str,

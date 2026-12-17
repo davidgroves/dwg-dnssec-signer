@@ -29,22 +29,21 @@ pub fn wait_for_ds(
 ) -> Result<Vec<ObservedDs>> {
     let deadline = Instant::now() + timeout;
     loop {
-        let last: String;
-        match query_parent_ds(parent, child, tsig) {
+        let last: String = match query_parent_ds(parent, child, tsig) {
             Ok(obs) => {
                 if ds_expectation_met(&obs, present, absent) {
                     return Ok(obs);
                 }
-                last = format!(
+                format!(
                     "parent DS set = [{}]",
                     obs.iter()
                         .map(|o| format!("{} {} {}", o.key_tag, o.algorithm, o.digest_type))
                         .collect::<Vec<_>>()
                         .join(", ")
-                );
+                )
             }
-            Err(e) => last = format!("{e:#}"),
-        }
+            Err(e) => format!("{e:#}"),
+        };
         if Instant::now() >= deadline {
             bail!("timed out waiting for parent DS at {child}: {last}");
         }

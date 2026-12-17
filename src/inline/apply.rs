@@ -245,7 +245,7 @@ fn apply_rr_delta_inner(
         );
         let rebuild = match zone.cfg.denial {
             DenialMode::Nsec => nsec_incr::nsec_rebuild_all(zone)?,
-            DenialMode::Nsec3 => nsec3_incr::nsec3_rebuild_all(zone)?,
+            DenialMode::Nsec3 | DenialMode::Nsec3OptOut => nsec3_incr::nsec3_rebuild_all(zone)?,
         };
         for ch in rebuild.changes {
             diff.changes.push(ch);
@@ -273,7 +273,7 @@ fn apply_rr_delta_inner(
                     nsec_incr::nsec_remove(zone, &mut diff, owner)?;
                     nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
                 }
-                DenialMode::Nsec3 => {
+                DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
                     nsec3_incr::nsec3_remove_owner(zone, &mut diff, owner)?;
                     nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
                 }
@@ -285,7 +285,7 @@ fn apply_rr_delta_inner(
                     nsec_incr::nsec_ensure(zone, &mut diff, owner)?;
                     nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
                 }
-                DenialMode::Nsec3 => {
+                DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
                     nsec3_incr::nsec3_ensure(zone, &mut diff, owner)?;
                     nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
                 }

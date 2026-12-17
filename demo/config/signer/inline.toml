@@ -96,8 +96,7 @@ events = [
 [[templates]]
 name = "signed-secondary"
 [templates.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [templates.signing]
 journal = 64
 inception = "now-1h"
@@ -178,8 +177,7 @@ notify_tsig = "xfer.lab."
 name = "demo."
 # Empty store → AXFR from primary (no local bootstrap required).
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 journal = 64
 inception = "now-1h"
@@ -227,8 +225,7 @@ require_dnskey_evidence = true
 [[zones]]
 name = "child.fastroll."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 ttl = 10
 [zones.signing]
 journal = 32
@@ -305,8 +302,7 @@ require_dnskey_evidence = true
 [[zones]]
 name = "child.veryfastroll."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 ttl = 2
 [zones.signing]
 journal = 32
@@ -379,8 +375,7 @@ require_dnskey_evidence = true
 [[zones]]
 name = "child.algcycle."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 ttl = 2
 [zones.signing]
 journal = 32
@@ -454,8 +449,7 @@ require_dnskey_evidence = true
 [[zones]]
 name = "manual-zsk-roll."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 ttl = 10
 [zones.signing]
 journal = 32
@@ -499,8 +493,7 @@ require_dnskey_evidence = true
 [[zones]]
 name = "manual-ksk-roll."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 ttl = 10
 [zones.signing]
 journal = 32
@@ -566,8 +559,7 @@ require_dnskey_evidence = true
 [[zones]]
 name = "manual-csk-roll."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 ttl = 10
 [zones.signing]
 journal = 32
@@ -634,8 +626,7 @@ require_dnskey_evidence = true
 [[zones]]
 name = "pkcs11."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 journal = 64
 inception = "now-1h"
@@ -668,8 +659,7 @@ require_dnskey_evidence = true
 [[zones]]
 name = "kmip."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 journal = 64
 inception = "now-1h"
@@ -702,8 +692,7 @@ require_dnskey_evidence = true
 [[zones]]
 name = "bench."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 journal = 64
 inception = "now-1h"
@@ -732,8 +721,7 @@ template = "#Unsigned_Serial: {serial}"
 [[zones]]
 name = "ixfrstress."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 # Deep journal so rapid overlapping IXFRs are not immediately truncated;
 # overflow (distribution forced to AXFR) is still a measured break signal.

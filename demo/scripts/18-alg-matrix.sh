@@ -12,7 +12,7 @@
 #
 #   ./demo/scripts/18-alg-matrix.sh
 #   ALG_MATRIX_ALGS="13 15" ./demo/scripts/18-alg-matrix.sh
-#   ALG_MATRIX_DENIAL="nsec3-optout nsec3 nsec" ./demo/scripts/18-alg-matrix.sh
+#   ALG_MATRIX_DENIAL="nsec3optout nsec3 nsec" ./demo/scripts/18-alg-matrix.sh
 #   ALG_MATRIX_RSA_BITS=3072 ./demo/scripts/18-alg-matrix.sh
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -21,7 +21,7 @@ source "$(dirname "$0")/lib.sh"
 ROOT="$(cd "$DEMO_ROOT/.." && pwd)"
 WORKDIR="$DEMO_ROOT/tmp/alg-matrix"
 ALGS="${ALG_MATRIX_ALGS:-8 13 14 15 16}"
-DENIALS="${ALG_MATRIX_DENIAL:-nsec3-optout nsec}"
+DENIALS="${ALG_MATRIX_DENIAL:-nsec3optout nsec}"
 RSA_BITS="${ALG_MATRIX_RSA_BITS:-2048}"
 
 if [[ "$RSA_BITS" -lt 2048 ]]; then
@@ -130,7 +130,7 @@ for alg in $ALGS; do
     sign_args=(--zone "$zone" --inception -1h --memory-limit 64M
       --input "$in" --output "$out" --key-dir "$kdir" --tmpdir "$WORKDIR/tmp-${tag}")
     case "$denial" in
-      nsec3-optout) sign_args+=(--denial nsec3 --nsec3-opt-out) ;;
+      nsec3optout) sign_args+=(--denial nsec3optout) ;;
       nsec3) sign_args+=(--denial nsec3) ;;
       nsec) sign_args+=(--denial nsec) ;;
       *) echo "unknown denial mode: $denial" >&2; exit 1 ;;

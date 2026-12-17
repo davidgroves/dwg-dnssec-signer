@@ -1,0 +1,33 @@
+[Unit]
+Description=dwg-dnssec-parent-agent (experimental parent DS agent)
+Documentation=man:dwg-dnssec-parent-agent(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=dnssec
+Group=dnssec
+# Copy parent-agent.env.example → parent-agent.env and fill in before enabling.
+EnvironmentFile=-/etc/dwg-dnssec-signer/parent-agent.env
+ExecStart=/usr/bin/dwg-dnssec-parent-agent --parent ${PARENT_ADDR} --parent-zone ${PARENT_ZONE} --signer-url ${SIGNER_URL} --signer-token ${SIGNER_TOKEN}
+Restart=on-failure
+ConfigurationDirectory=dwg-dnssec-signer
+LockPersonality=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

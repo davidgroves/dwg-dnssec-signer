@@ -943,6 +943,28 @@
             </div>
           </div>
 
+          <div class="settings-section" data-testid="view-config-dump" x-show="canOps" x-cloak>
+            <h2>Configuration</h2>
+            <p class="muted">Dump the loaded TOML (redacted) or an effective TOML with CLI/boot overrides crystallised.</p>
+            <div class="actions">
+              <button type="button"
+                :disabled="!!busyKey"
+                :class="btnClass('config:loaded')"
+                @click="loadConfigDump('loaded')"
+                x-text="isBusy('config:loaded') ? 'Working…' : 'Show loaded (TOML)'"></button>
+              <button type="button"
+                :disabled="!!busyKey"
+                :class="btnClass('config:effective')"
+                @click="loadConfigDump('effective')"
+                x-text="isBusy('config:effective') ? 'Working…' : 'Show effective (TOML)'"></button>
+              <button type="button" x-show="cfgDump"
+                @click="copyText(cfgDump)">Copy</button>
+              <button type="button" x-show="cfgDump"
+                @click="downloadConfigDump()">Download</button>
+            </div>
+            <pre class="config-dump" data-testid="config-dump" x-show="cfgDump" x-text="cfgDump"></pre>
+          </div>
+
           <div class="settings-section" data-testid="view-apikeys" x-show="features.api_keys" x-cloak>
             <h2>API keys</h2>
             <form @submit.prevent="mintKey()" x-show="canOps || privileges.includes('read')">

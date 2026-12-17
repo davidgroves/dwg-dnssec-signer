@@ -2,7 +2,8 @@
 
 Optional TLS for zone transfers (RFC 9103 XoT) and DNS-over-QUIC / XoQ
 (RFC 9250). Certificate material is under `[daemon.tls]`; plaintext DNS listen
-stays available unless you firewall it.
+stays available unless you firewall it. Copy-paste sketch:
+[XFR-over-TLS example](../examples/xfr-tls.md).
 
 ## Server listen
 
@@ -30,6 +31,8 @@ key_file = "/etc/ssl/xfr/privkey.pem"
 
 ACME is HTTP-01 only: public A/AAAA and bind on `:80` (or a redirect path to
 that listener). Prefer operator-managed certs when ACME is awkward.
+Full recipe (staging → production, renew loop, proxy): [ACME for XoT
+certs](../examples/acme-tls.md).
 
 ## Per-zone transfer auth
 

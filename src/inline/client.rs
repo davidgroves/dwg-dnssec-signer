@@ -21,6 +21,7 @@ pub struct ConnectOpts {
     pub tls_opts: ClientTlsOpts,
 }
 
+#[allow(clippy::large_enum_variant)] // one short-lived stream per connection
 enum DnsStream {
     Plain(TcpStream),
     Tls(rustls::StreamOwned<ClientConnection, TcpStream>),

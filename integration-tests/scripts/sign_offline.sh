@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline sign a small zone with independent verify.
 # Usage: sign_offline.sh --zone APEX --input IN --output OUT --key-dir DIR
-#                        [--denial nsec|nsec3] [--nsec3-opt-out] [--no-verify]
+#                        [--denial nsec|nsec3|nsec3optout] [--no-verify]
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=common.sh
@@ -14,7 +14,6 @@ INPUT=""
 OUTPUT=""
 KEY_DIR=""
 DENIAL="nsec3"
-OPT_OUT=0
 VERIFY=1
 
 while [[ $# -gt 0 ]]; do
@@ -24,7 +23,6 @@ while [[ $# -gt 0 ]]; do
     --output) OUTPUT="$2"; shift 2 ;;
     --key-dir) KEY_DIR="$2"; shift 2 ;;
     --denial) DENIAL="$2"; shift 2 ;;
-    --nsec3-opt-out) OPT_OUT=1; shift ;;
     --no-verify) VERIFY=0; shift ;;
     *) die "unknown arg: $1" ;;
   esac
@@ -42,9 +40,6 @@ ARGS=(
   --denial "$DENIAL"
   --memory-limit 256M
 )
-if [[ "$OPT_OUT" -eq 1 ]]; then
-  ARGS+=(--nsec3-opt-out)
-fi
 
 dwg-dnssec-signer "${ARGS[@]}"
 log "signed $OUTPUT"

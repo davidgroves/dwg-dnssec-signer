@@ -2,7 +2,8 @@
 
 This document separates **commit / PR checks** from **tagged-release smoke**.
 Day-to-day build, Native ARM validation, and the full test-suite table live in
-[DEVELOPMENT.md](DEVELOPMENT.md). Operator behaviour is in [README.md](README.md).
+[DEVELOPMENT.md](DEVELOPMENT.md). Operator docs: [README.md](README.md) and
+the [docs book](docs/src/SUMMARY.md).
 
 ## Two tracks
 
@@ -233,7 +234,7 @@ docker pull "$DWG_BIND_IMAGE"
    | **Total to green report + baseline** | **~1.5–2.5 h** |
 
    Matrix defaults: offline `--owners 1000000 --secure-frac 0.10`, algs
-   8/13/14/15/16/18/19 × nsec / nsec3 / nsec3-optout; daemon NSEC3 opt-out,
+   8/13/14/15/16/18/19 × nsec / nsec3 / nsec3optout; daemon NSEC3 opt-out,
    **X=10 deltas/s**, **Y=32 RR/delta**, 60 s (`DAEMON_MATRIX_PROFILES` may add
    burst/bulk). Smoke: `MATRIX_OWNERS=10000`. Daemon needs the demo lab up
    (soft-skips if down).
@@ -278,10 +279,11 @@ docker pull "$DWG_BIND_IMAGE"
 
 ### Approaching v1.0 (still experimental)
 
-Inline (`dwg-dnssec-signer-inline`) and the parent agent remain **experimental**
-through the next few tags. Use Track B + attach on each pre-1.0 release to
-accumulate baselines and confidence; do **not** treat a green attach as a
-v1.0.0 cut by itself. Cut `v1.0.0` only when product readiness is explicit.
+Offline (`dwg-dnssec-signer`), inline (`dwg-dnssec-signer-inline`), and the
+parent agent remain **experimental** through the next few tags. Use Track B +
+attach on each pre-1.0 release to accumulate baselines and confidence; do
+**not** treat a green attach as a v1.0.0 cut by itself. Cut `v1.0.0` only when
+product readiness is explicit.
 
 ### What the tagged-release tests are for
 

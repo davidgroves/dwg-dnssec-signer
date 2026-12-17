@@ -197,9 +197,7 @@ pub fn zone_keyset_sweep(
         bump_serial,
         serial_policy,
     )?;
-    let percent = if out.1.examined == 0 {
-        100
-    } else if out.1.mismatched == 0 && out.1.resigned == 0 {
+    let percent = if out.1.examined == 0 || (out.1.mismatched == 0 && out.1.resigned == 0) {
         100
     } else {
         let done = out.1.resigned as u32;
@@ -439,7 +437,7 @@ pub fn zone_strategy_tick(
                     Err(e) => {
                         let mut ev = WideEvent::new("rollover.auto_advance_failed");
                         ev.set_str("zone", zone.cfg.apex.as_str());
-                        ev.set_str("detail", &e.to_string());
+                        ev.set_str("detail", e.to_string());
                         ev.finish();
                     }
                 }
@@ -505,7 +503,7 @@ pub fn zone_strategy_tick(
             Err(e) => {
                 let mut ev = WideEvent::new("rollover.scheduled_start_failed");
                 ev.set_str("zone", zone.cfg.apex.as_str());
-                ev.set_str("detail", &e.to_string());
+                ev.set_str("detail", e.to_string());
                 ev.finish();
             }
         }

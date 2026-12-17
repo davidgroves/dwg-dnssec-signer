@@ -84,7 +84,9 @@ pub fn sync_backend_version_replacing(
     if had_any != has_any {
         match zone.cfg.denial {
             DenialMode::Nsec => nsec_incr::nsec_ensure(zone, diff, &owner)?,
-            DenialMode::Nsec3 => nsec3_incr::nsec3_ensure(zone, diff, &owner)?,
+            DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
+                nsec3_incr::nsec3_ensure(zone, diff, &owner)?
+            }
         }
     }
     resign_txt(zone, diff, &key)?;
@@ -135,7 +137,7 @@ fn remove_owner(
     zone.store.remove_data(key)?;
     match zone.cfg.denial {
         DenialMode::Nsec => nsec_incr::nsec_ensure(zone, diff, owner)?,
-        DenialMode::Nsec3 => nsec3_incr::nsec3_ensure(zone, diff, owner)?,
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => nsec3_incr::nsec3_ensure(zone, diff, owner)?,
     }
     note_rewrite(zone.cfg.apex.as_str(), serial, reason);
     Ok(true)

@@ -8,6 +8,23 @@
 - [Run the inline daemon](tutorials/inline-minimal.md)
 - [Demo lab walkthrough](tutorials/demo-lab.md)
 
+# Examples
+
+- [Overview](examples/index.md)
+- [Offline KSK + ZSK + CDS](examples/offline-split-keys.md)
+- [Offline large zone / spill](examples/offline-large-zone.md)
+- [Inline secondary](examples/inline-secondary.md)
+- [Periodic publish + ZONEMD](examples/inline-periodic-zonemd.md)
+- [Catalog members](examples/inline-catalog.md)
+- [Multi-signer (Model 2)](examples/multi-signer.md)
+- [Air-gapped KSK ceremony](examples/offline-ksk.md)
+- [Parent DS agent](examples/parent-agent.md)
+- [SoftHSM keys](examples/hsm-softhsm.md)
+- [Review hold](examples/review-hold.md)
+- [XFR-over-TLS](examples/xfr-tls.md)
+- [ACME for XoT certs](examples/acme-tls.md)
+- [Control UI behind a proxy](examples/control-proxy.md)
+
 # Install
 
 - [Native install](install/native.md)
@@ -33,11 +50,28 @@
 
 # Reference
 
+- [Conventions](reference/conventions.md)
 - [Offline CLI](reference/offline-cli.md)
+  - [sign](reference/offline/sign.md)
+  - [verify](reference/offline/verify.md)
+  - [keygen](reference/offline/keygen.md)
+  - [ds](reference/offline/ds.md)
+  - [settime](reference/offline/settime.md)
+  - [rollover](reference/offline/rollover.md)
+  - [ksk](reference/offline/ksk.md)
+  - [genzone](reference/offline/genzone.md)
+- [Inline daemon CLI](reference/inline-daemon-cli.md)
 - [Inline TOML](reference/inline-toml.md)
-- [ctl and REST](reference/ctl-rest.md)
+  - [daemon and paths](reference/inline-toml/daemon.md)
+  - [TSIG, templates, catalogs](reference/inline-toml/tsig-templates-catalogs.md)
+  - [zones](reference/inline-toml/zones.md)
+  - [Rollover and key linkage](reference/inline-toml/rollover-and-keys.md)
+  - [hooks, review, HSM](reference/inline-toml/hooks-review-hsm.md)
+- [ctl](reference/ctl.md)
 - [Metrics and wide events](reference/metrics-events.md)
 - [Generated help](reference/generated/README.md)
+  - [Clap inventories](reference/generated/cli/README.md)
+  - [Option fragments](reference/fragments/README.md)
 
 # Guides
 

@@ -28,7 +28,6 @@ pub struct SignConfig {
     pub output: PathBuf,
     pub keys: Vec<DnssecKey>,
     pub denial: DenialMode,
-    pub nsec3_opt_out: bool,
     pub nsec3_salt: Vec<u8>,
     pub nsec3_iterations: u16,
     /// TTL sources for generated apex/denial records.
@@ -380,7 +379,6 @@ impl SignConfig {
             output: args.output.clone(),
             keys,
             denial: args.denial,
-            nsec3_opt_out: args.nsec3_opt_out,
             nsec3_salt: salt,
             nsec3_iterations: args.nsec3_iterations,
             nsec_ttl: TtlSpec::parse(&args.nsec_ttl).context("--nsec-ttl")?,
@@ -564,7 +562,7 @@ pub struct SignStats {
     pub owners: u64,
     pub rrsets_signed: u64,
     pub nsec3_records: u64,
-    /// `nsec`, `nsec3`, or `nsec3-opt-out`.
+    /// `nsec`, `nsec3`, or `nsec3optout`.
     pub denial_label: &'static str,
     pub phases: Vec<PhaseMetric>,
     pub window_wait_secs: f64,
@@ -809,11 +807,13 @@ impl SignPipeline {
     /// before tearing down the TUI and printing `--stats`.
     pub fn run(&mut self) -> Result<(SignStats, Progress)> {
         self.apex_ttls.take();
-        let mut stats = SignStats::default();
-        stats.denial_label = match self.cfg.denial {
-            DenialMode::Nsec => "nsec",
-            DenialMode::Nsec3 if self.cfg.nsec3_opt_out => "nsec3-opt-out",
-            DenialMode::Nsec3 => "nsec3",
+        let mut stats = SignStats {
+            denial_label: match self.cfg.denial {
+                DenialMode::Nsec => "nsec",
+                DenialMode::Nsec3 => "nsec3",
+                DenialMode::Nsec3OptOut => "nsec3optout",
+            },
+            ..Default::default()
         };
         stats.input = absolute_path(&self.cfg.input);
         stats.input_bytes = std::fs::metadata(&self.cfg.input)
@@ -834,8 +834,8 @@ impl SignPipeline {
         // Stages shown in the progress UI depend on denial mode and ZONEMD.
         // NSEC signs denial records during the scan. NSEC3 (and opt-out) add a
         // hash-chain stage and a later sign stage.
-        let nsec3_mode = matches!(self.cfg.denial, DenialMode::Nsec3);
-        let opt_out = nsec3_mode && self.cfg.nsec3_opt_out;
+        let nsec3_mode = self.cfg.denial.is_nsec3();
+        let opt_out = self.cfg.denial.opt_out();
         let scan_phase: &'static str = if nsec3_mode { "scan+sign" } else { "nsec sign" };
         let chain_phase: &'static str = if opt_out {
             "nsec3 opt-out chain"
@@ -1033,19 +1033,19 @@ impl SignPipeline {
             apex_key: apex_key.clone(),
             serial_policy: self.cfg.serial,
             now_unix: self.cfg.now,
-            nsec3_opt_out: self.cfg.nsec3_opt_out,
-            denial_nsec3: matches!(self.cfg.denial, DenialMode::Nsec3),
+            nsec3_opt_out: self.cfg.denial.opt_out(),
+            denial_nsec3: self.cfg.denial.is_nsec3(),
             has_zonemd: self.cfg.zonemd.is_some(),
         };
         let mut scan =
             ZoneScan::with_spill(scan_cfg.clone(), &self.cfg.tmp_dir, self.cfg.direct_io);
         let nsec3_mem = if nsec3_mode { available / 4 } else { 0 };
         let _tuples = self.cfg.budget.reserve(nsec3_mem)?;
-        let mut nsec3 = if matches!(self.cfg.denial, DenialMode::Nsec3) {
+        let mut nsec3 = if self.cfg.denial.is_nsec3() {
             Some(Nsec3ChainBuilder::with_io(
                 Nsec3Params {
                     hash_alg: 1,
-                    flags: if self.cfg.nsec3_opt_out { 1 } else { 0 },
+                    flags: if self.cfg.denial.opt_out() { 1 } else { 0 },
                     iterations: self.cfg.nsec3_iterations,
                     salt: self.cfg.nsec3_salt.clone(),
                     apex: self.cfg.zone.clone(),
@@ -1150,7 +1150,6 @@ impl SignPipeline {
                 }
             }
             if let Some(bv) = self.take_remaining_backend_version() {
-                owners_seen += 1;
                 ensure!(
                     block_est_bytes(&bv, &self.cfg.keys) <= segment_bytes / 2,
                     "owner {} exceeds scan budget",
@@ -1426,29 +1425,26 @@ impl SignPipeline {
             phase_start = std::time::Instant::now();
             phase_cpu = crate::mem::cpu_time_seconds();
 
-            match nsec3_records {
-                Some(records) => {
-                    progress.phase(nsec3_sign_phase);
-                    let mut final_writer = EmitWriter::spawn(final_out, None)?;
-                    self.sign_nsec3_chain(
-                        records,
-                        &mut final_writer,
-                        &mut window,
-                        &mut stats,
-                        &mut progress,
-                    )?;
-                    let (signed, bytes) = final_writer.finish()?;
-                    stats.rrsets_signed += signed;
-                    expected_bytes += bytes;
-                    let signed_msg = if opt_out {
-                        format!("{} nsec3 opt-out records signed", stats.nsec3_records)
-                    } else {
-                        format!("{} nsec3 records signed", stats.nsec3_records)
-                    };
-                    progress.done_phase(&signed_msg);
-                    push_phase(&mut stats, nsec3_sign_phase, phase_start, phase_cpu);
-                }
-                None => {}
+            if let Some(records) = nsec3_records {
+                progress.phase(nsec3_sign_phase);
+                let mut final_writer = EmitWriter::spawn(final_out, None)?;
+                self.sign_nsec3_chain(
+                    records,
+                    &mut final_writer,
+                    &mut window,
+                    &mut stats,
+                    &mut progress,
+                )?;
+                let (signed, bytes) = final_writer.finish()?;
+                stats.rrsets_signed += signed;
+                expected_bytes += bytes;
+                let signed_msg = if opt_out {
+                    format!("{} nsec3 opt-out records signed", stats.nsec3_records)
+                } else {
+                    format!("{} nsec3 records signed", stats.nsec3_records)
+                };
+                progress.done_phase(&signed_msg);
+                push_phase(&mut stats, nsec3_sign_phase, phase_start, phase_cpu);
             }
 
             // WorkDir owns all scratch cleanup, including --skip-clean.
@@ -1509,7 +1505,7 @@ impl SignPipeline {
             let job = self.prepare_nsec3_job(&rec?, window.next_seq());
             emitted += 1;
             self.enqueue_batched(job, &mut batch, &mut batch_units, window, writer, stats)?;
-            let unit = if self.cfg.nsec3_opt_out {
+            let unit = if self.cfg.denial.opt_out() {
                 "nsec3 opt-out"
             } else {
                 "nsec3"
@@ -1584,7 +1580,7 @@ impl SignPipeline {
                             ck,
                             &self.cfg.zone,
                             apex_key,
-                            self.cfg.nsec3_opt_out,
+                            self.cfg.denial.opt_out(),
                             *cclass == OwnerClass::InsecureDelegation,
                         ) {
                             nsec3.add_name(&o, TypeBitmap::from_types(&[]))?;
@@ -1844,9 +1840,6 @@ impl SignPipeline {
                 if segment.is_empty() {
                     segment_cut = current_cut.clone();
                 }
-                if child_changed {
-                    seg_child = Some(child.to_string());
-                }
                 seg_bytes += charge;
                 segment.push(bv);
             }
@@ -2036,9 +2029,7 @@ impl SignPipeline {
         let mut jobs = Vec::new();
         let mut nsec_rec: Option<NsecRecord> = None;
         let include_chain = !matches!(class, OwnerClass::Glue | OwnerClass::Occluded)
-            && !(matches!(self.cfg.denial, DenialMode::Nsec3)
-                && self.cfg.nsec3_opt_out
-                && class == OwnerClass::InsecureDelegation);
+            && !(self.cfg.denial.opt_out() && class == OwnerClass::InsecureDelegation);
 
         if include_chain {
             match self.cfg.denial {
@@ -2051,7 +2042,7 @@ impl SignPipeline {
                         bitmap: bitmap.clone(),
                     });
                 }
-                DenialMode::Nsec3 => {
+                DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
                     // At a zone cut only NS and DS are authoritative; other
                     // types at the owner (e.g. in-bailiwick glue A/AAAA when
                     // the NS target is the delegation name itself) are glue

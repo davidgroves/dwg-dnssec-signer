@@ -3,7 +3,7 @@
 #
 # Defaults (tagged-release profile):
 #   1_000_000 owners, --secure-frac 0.10, CSK, 16 threads, 2G RSS
-#   algs 8 13 14 15 16 18 19 × nsec / nsec3 / nsec3-optout  → 21 cells
+#   algs 8 13 14 15 16 18 19 × nsec / nsec3 / nsec3optout  → 21 cells
 #
 # Writes REPORT_DIR/offline_matrix.json (or OUT_DIR/offline_matrix.json).
 # Smoke: MATRIX_OWNERS=10000 ./scripts/bench_offline_matrix.sh
@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 ALGS="${MATRIX_ALGS:-8 13 14 15 16 18 19}"
-DENIALS="${MATRIX_DENIALS:-nsec nsec3 nsec3-optout}"
+DENIALS="${MATRIX_DENIALS:-nsec nsec3 nsec3optout}"
 OWNERS="${MATRIX_OWNERS:-1000000}"
 SECURE_FRAC="${MATRIX_SECURE_FRAC:-0.10}"
 MEM="${MATRIX_MEM:-2G}"
@@ -128,8 +128,8 @@ for alg in $ALGS; do
     case "$denial" in
       nsec) denial_args=(--denial nsec) ;;
       nsec3) denial_args=(--denial nsec3) ;;
-      nsec3-optout)
-        denial_args=(--denial nsec3 --nsec3-opt-out)
+      nsec3optout)
+        denial_args=(--denial nsec3optout)
         opt_out=true
         ;;
       *)

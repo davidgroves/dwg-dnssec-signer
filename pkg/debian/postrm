@@ -1,0 +1,16 @@
+#!/bin/sh -e
+
+CONFIG_FILE="/etc/dwg-dnssec-signer/inline.toml"
+
+case "$1" in
+purge)
+    if [ -e "${CONFIG_FILE}" ]; then
+        rm -f "${CONFIG_FILE}"
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
+
+#DEBHELPER#

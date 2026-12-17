@@ -1,8 +1,9 @@
 # Agent notes
 
-Read [README.md](README.md) for operator behaviour and [DEVELOPMENT.md](DEVELOPMENT.md)
-for build, test, and layout. This file is project constraints for agents working
-in this repo. Prefer it over rediscovering design from chat history.
+Read [README.md](README.md) and the [docs book](docs/src/SUMMARY.md) for
+operator behaviour, and [DEVELOPMENT.md](DEVELOPMENT.md) for build, test, and
+layout. This file is project constraints for agents working in this repo.
+Prefer it over rediscovering design from chat history.
 
 ## Defaults
 
@@ -66,8 +67,8 @@ Order of operations (capable host; Track A CI green on the same SHA first):
    ./scripts/attach_release_report.sh vX.Y.Z tmp/release-reports/<stamp>
    ```
 
-Inline / parent-agent stay **experimental** through pre-1.0 tags; do not cut
-`v1.0.0` unless the user explicitly asks.
+Offline, inline, and parent-agent stay **experimental** through pre-1.0 tags;
+do not cut `v1.0.0` unless the user explicitly asks.
 
 ## What this project is
 
@@ -211,12 +212,13 @@ Settled product decisions (do not reopen without the user asking):
 ## Inline daemon (experimental)
 
 `dwg-dnssec-signer-inline` (and `dwg-dnssec-parent-agent`) ship in release
-tarballs, GHCR, and `cargo install`, still labeled experimental. Default GHCR
-entrypoint remains the offline signer.
+tarballs, GHCR, and `cargo install`. Offline and inline are both labeled
+experimental. Default GHCR entrypoint remains the offline signer.
 AXFR out and upstream XFR fetch must not hold `ServeState` across socket
 I/O (`AxfrSnapshot` / `fetch_from_upstreams` + `apply_fetched_xfr`).
-Operator docs: [README.md](README.md) § Inline signer. Layout and test notes:
-[DEVELOPMENT.md](DEVELOPMENT.md) § Inline daemon.
+Operator docs: [docs book](docs/src/SUMMARY.md) (inline path) and
+[README.md](README.md). Layout and test notes: [DEVELOPMENT.md](DEVELOPMENT.md)
+§ Inline daemon.
 
 ZONEMD is computed only at periodic publish (`signing.zonemd`; stream+zonemd
 refuses to start). Zone indexes use [`ZoneStore`](src/inline/store/):

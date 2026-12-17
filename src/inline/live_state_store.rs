@@ -322,7 +322,7 @@ impl LiveStateStore {
             let (_, v) = item?;
             out.push(serde_json::from_slice(v.value()).context("decode api key")?);
         }
-        out.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        out.sort_by_key(|a| a.created_at);
         Ok(out)
     }
 
@@ -340,10 +340,7 @@ impl LiveStateStore {
         let mut changed = false;
         {
             let mut keys = txn.open_table(T_API_KEYS)?;
-            let existing = match keys.get(id)? {
-                Some(v) => Some(v.value().to_vec()),
-                None => None,
-            };
+            let existing = keys.get(id)?.map(|v| v.value().to_vec());
             let Some(bytes) = existing else {
                 return Ok(false);
             };
@@ -369,7 +366,7 @@ impl LiveStateStore {
                 let (_, v) = item?;
                 out.push(serde_json::from_slice(v.value())?);
             }
-            out.sort_by(|a: &ApiKeyRecord, b| a.created_at.cmp(&b.created_at));
+            out.sort_by_key(|a: &ApiKeyRecord| a.created_at);
             out
         };
         Ok(LiveStateExport {

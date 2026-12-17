@@ -230,10 +230,103 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: false
 
+  packages:
+    name: Package (${{ matrix.distro }} ${{ matrix.arch_label }})
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.runner }}
+    # Sid moves quickly; do not block the release if a sid cell fails.
+    continue-on-error: ${{ matrix.distro == 'sid' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            image: debian:trixie
+            kind: deb
+            distro: trixie
+            arch_label: amd64
+          - runner: ubuntu-24.04-arm
+            image: debian:trixie
+            kind: deb
+            distro: trixie
+            arch_label: arm64
+          - runner: ubuntu-latest
+            image: debian:sid
+            kind: deb
+            distro: sid
+            arch_label: amd64
+          - runner: ubuntu-24.04-arm
+            image: debian:sid
+            kind: deb
+            distro: sid
+            arch_label: arm64
+          - runner: ubuntu-latest
+            image: almalinux:9
+            kind: rpm
+            distro: el9
+            arch_label: x86_64
+          - runner: ubuntu-24.04-arm
+            image: almalinux:9
+            kind: rpm
+            distro: el9
+            arch_label: aarch64
+          - runner: ubuntu-latest
+            image: almalinux:10
+            kind: rpm
+            distro: el10
+            arch_label: x86_64
+          - runner: ubuntu-24.04-arm
+            image: almalinux:10
+            kind: rpm
+            distro: el10
+            arch_label: aarch64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build package in distro container
+        env:
+          DWG_DNSSEC_SIGNER_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build_packages.sh
+          docker run --rm \
+            -e DWG_DNSSEC_SIGNER_VERSION \
+            -e CARGO_HOME=/cache/cargo \
+            -e RUSTUP_HOME=/cache/rustup \
+            -e CARGO_TARGET_DIR=/cache/cargo-target \
+            -v "$PWD":/src \
+            -v "cargo-${{ matrix.distro }}-${{ matrix.arch_label }}:/cache" \
+            -w /src \
+            "${{ matrix.image }}" \
+            bash -lc './scripts/build_packages.sh "${{ matrix.kind }}" "${{ matrix.distro }}"'
+
+      - name: Smoke-install package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/smoke_package_install.sh
+          pkg="$(find dist -type f \( -name '*.deb' -o -name '*.rpm' \) | head -n1)"
+          test -n "$pkg"
+          ./scripts/smoke_package_install.sh \
+            "${{ matrix.kind }}" \
+            "${{ matrix.image }}" \
+            "$pkg" \
+            "$TAG"
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.distro }}-${{ matrix.arch_label }}
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
   github-release:
     name: GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [binaries, container, crates]
+    needs: [binaries, container, crates, packages]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -245,6 +338,14 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: Download OS packages
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          merge-multiple: true
+          path: dist
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -253,25 +354,36 @@ jobs:
           set -euo pipefail
           img="${IMAGE,,}"
           ver="${TAG#v}"
+          owner="${GITHUB_REPOSITORY%%/*}"
+          name="${GITHUB_REPOSITORY##*/}"
+          pages="https://${owner}.github.io/${name}"
           notes="$(cat <<EOF
           Release ${TAG}
 
-          Offline \`sign\` remains the supported flagship. Each tarball and the
-          GHCR image also ship **experimental** \`dwg-dnssec-signer-inline\` and
-          \`dwg-dnssec-parent-agent\`.
+          Offline \`sign\` remains the supported flagship. Each tarball, OS
+          package, and the GHCR image also ship **experimental**
+          \`dwg-dnssec-signer-inline\` and \`dwg-dnssec-parent-agent\`.
 
           ### Install
+          Prefer the signed apt/dnf repo on GitHub Pages (indexes refresh after
+          this release publishes): ${pages}
+
           \`\`\`bash
           cargo install dwg-dnssec-signer --locked
           # installs: dwg-dnssec-signer, dwg-dnssec-signer-inline, dwg-dnssec-parent-agent
           \`\`\`
-          Or download a binary tarball below / pull \`${img}:${ver}\`.
+          Or download a binary tarball / \`.deb\` / \`.rpm\` below, or pull \`${img}:${ver}\`.
 
           ### Binaries (per archive)
           - \`dwg-dnssec-signer\` — offline memory-bounded signer
           - \`dwg-dnssec-signer-inline\` — experimental incremental daemon
           - \`dwg-dnssec-parent-agent\` — experimental parent-DS hook agent
           - Platforms: Linux x86_64 / aarch64, macOS aarch64 (Apple Silicon)
+
+          ### OS packages
+          - Debian 13 (trixie) and Sid — \`.deb\` (amd64, arm64)
+          - RHEL / Alma / Rocky 9 and 10 — \`.rpm\` (x86_64, aarch64)
+          - Systemd units install **disabled** (preset)
 
           ### Container
           \`${img}:${ver}\` — distroless/cc-debian13, linux/amd64 + linux/arm64  
@@ -288,7 +400,10 @@ jobs:
           )"
           # Strip leading indentation from the heredoc above.
           notes="$(sed 's/^          //' <<<"$notes")"
+          shopt -s nullglob
+          assets=(dist/*.tar.gz dist/*.deb dist/*.rpm)
+          [[ ${#assets[@]} -gt 0 ]] || { echo "no release assets in dist/" >&2; exit 1; }
           gh release create "$TAG" \
             --title "$TAG" \
             --notes "$notes" \
-            dist/*.tar.gz
+            "${assets[@]}"

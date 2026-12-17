@@ -326,19 +326,19 @@ def compare_baseline(ev: Evidence, baseline: dict) -> list[Check]:
         )
         checks.append(Check(f"{label} wall", st, f"≤ +{WALL_REGRESS_FAIL:.0%}", note))
 
-    # Headline offline matrix cell: alg 13 × nsec3-optout (any owners in both).
+    # Headline offline matrix cell: alg 13 × nsec3optout (any owners in both).
     def _off_key(r: dict) -> tuple:
         return (r.get("alg"), r.get("denial"), bool(r.get("opt_out")))
 
     base_off = {_off_key(r): r for r in (baseline.get("offline_matrix") or [])}
     for row in cur.get("offline_matrix") or []:
-        if row.get("alg") != 13 or row.get("denial") != "nsec3-optout":
+        if row.get("alg") != 13 or row.get("denial") != "nsec3optout":
             continue
         b = base_off.get(_off_key(row))
         if not b:
             checks.append(
                 Check(
-                    "Offline matrix alg13/nsec3-optout vs baseline",
+                    "Offline matrix alg13/nsec3optout vs baseline",
                     "info",
                     "headline cell present in prior baseline",
                     "no baseline value (first schema-2 seed)",
@@ -353,7 +353,7 @@ def compare_baseline(ev: Evidence, baseline: dict) -> list[Check]:
         )
         checks.append(
             Check(
-                "Offline matrix alg13/nsec3-optout RSS vs baseline",
+                "Offline matrix alg13/nsec3optout RSS vs baseline",
                 st,
                 f"≤ +{RSS_REGRESS_FAIL:.0%}",
                 note,
@@ -367,7 +367,7 @@ def compare_baseline(ev: Evidence, baseline: dict) -> list[Check]:
         )
         checks.append(
             Check(
-                "Offline matrix alg13/nsec3-optout wall vs baseline",
+                "Offline matrix alg13/nsec3optout wall vs baseline",
                 st,
                 f"≤ +{WALL_REGRESS_FAIL:.0%}",
                 note,

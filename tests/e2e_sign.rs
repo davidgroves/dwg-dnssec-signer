@@ -51,8 +51,7 @@ fn sign_and_verify_ecdsa_p256() {
             "--zone",
             "example.com.",
             "--denial",
-            "nsec3",
-            "--nsec3-opt-out",
+            "nsec3optout",
             "--memory-limit",
             "64M",
             "--stats",
@@ -238,8 +237,7 @@ fn assert_signed_parity(dir: &Path, zone: &Path, extra: &[&str]) {
                 "--zone",
                 "example.com.",
                 "--denial",
-                "nsec3",
-                "--nsec3-opt-out",
+                "nsec3optout",
                 "--memory-limit",
                 "512M",
                 "--threads",
@@ -603,15 +601,12 @@ insecure.example.com. 172800 IN NS insecure.example.com.
             "--zone",
             "example.com.",
             "--denial",
-            "nsec3",
+            if opt_out { "nsec3optout" } else { "nsec3" },
             "--memory-limit",
             "64M",
             "--threads",
             threads,
         ]);
-        if opt_out {
-            cmd.arg("--nsec3-opt-out");
-        }
         cmd.arg("--input")
             .arg(&zone)
             .arg("--output")
@@ -665,8 +660,7 @@ fn sign_and_verify_mtl_mldsa44_nsec3() {
             "--zone",
             "example.com.",
             "--denial",
-            "nsec3",
-            "--nsec3-opt-out",
+            "nsec3optout",
             "--sign-batch-tasks",
             "4",
             "--memory-limit",

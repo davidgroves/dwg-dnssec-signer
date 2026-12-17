@@ -18,6 +18,20 @@ use std::path::Path;
 pub enum DenialMode {
     Nsec,
     Nsec3,
+    /// NSEC3 with RFC 5155 opt-out.
+    Nsec3OptOut,
+}
+
+impl DenialMode {
+    /// True for NSEC3 and NSEC3 opt-out (hashed chain path).
+    pub fn is_nsec3(self) -> bool {
+        matches!(self, Self::Nsec3 | Self::Nsec3OptOut)
+    }
+
+    /// True only for NSEC3 opt-out.
+    pub fn opt_out(self) -> bool {
+        matches!(self, Self::Nsec3OptOut)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -140,7 +154,7 @@ impl InlineZone {
         now: i64,
         store: Box<dyn ZoneStore>,
     ) -> Result<Self> {
-        if cfg.denial == DenialMode::Nsec3 && cfg.nsec3.is_none() {
+        if cfg.denial.is_nsec3() && cfg.nsec3.is_none() {
             bail!("NSEC3 denial requires Nsec3Params");
         }
         let plan = SigningPlan::with_opts(

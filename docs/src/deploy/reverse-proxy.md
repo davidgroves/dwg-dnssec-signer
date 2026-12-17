@@ -2,7 +2,8 @@
 
 The inline control API and embedded Web UI listen on **plain HTTP**
 (`control_listen`). There is no TLS termination inside the daemon for that
-socket. Treat exposure as:
+socket. Recipe: [Control UI behind a proxy](../examples/control-proxy.md).
+Treat exposure as:
 
 1. Bind `control_listen` to loopback only, **or**
 2. Put a reverse proxy in front that terminates TLS, authenticates users, and

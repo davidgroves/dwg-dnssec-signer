@@ -93,7 +93,7 @@ pub fn bootstrap_from_zonefile_full(
         crate::inline::state::DenialMode::Nsec => {
             let _ = nsec_incr::nsec_rebuild_all(zone)?;
         }
-        crate::inline::state::DenialMode::Nsec3 => {
+        crate::inline::state::DenialMode::Nsec3 | crate::inline::state::DenialMode::Nsec3OptOut => {
             ensure_nsec3param(zone)?;
             let _ = nsec3_incr::nsec3_rebuild_all(zone)?;
         }
@@ -182,7 +182,7 @@ pub fn bootstrap_from_owners(zone: &mut InlineZone, owners: Vec<OwnerData>) -> R
         crate::inline::state::DenialMode::Nsec => {
             let _ = nsec_incr::nsec_rebuild_all(zone)?;
         }
-        crate::inline::state::DenialMode::Nsec3 => {
+        crate::inline::state::DenialMode::Nsec3 | crate::inline::state::DenialMode::Nsec3OptOut => {
             ensure_nsec3param(zone)?;
             let _ = nsec3_incr::nsec3_rebuild_all(zone)?;
         }

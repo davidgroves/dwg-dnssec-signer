@@ -53,7 +53,7 @@ fn key_base(key: &DnssecKey) -> PathBuf {
     key.key_file.with_extension("")
 }
 
-fn active_keys<'a>(keys: &'a [DnssecKey], now: i64, sep: Option<bool>) -> Vec<&'a DnssecKey> {
+fn active_keys(keys: &[DnssecKey], now: i64, sep: Option<bool>) -> Vec<&DnssecKey> {
     keys.iter()
         .filter(|k| k.is_active(now))
         .filter(|k| match sep {
@@ -1155,11 +1155,8 @@ pub fn propose_advance_rollover(
             state.blocker.as_ref().unwrap().as_label()
         );
     }
-    if state.blocker.is_some() && jfdi.is_none() {
-        bail!(
-            "cannot propose advance: {}",
-            state.blocker.as_ref().unwrap().as_label()
-        );
+    if let Some(b) = state.blocker.as_ref().filter(|_| jfdi.is_none()) {
+        bail!("cannot propose advance: {}", b.as_label());
     }
 
     if let Some(reason) = jfdi {

@@ -232,7 +232,6 @@ pub fn member_to_resolved_zone_with_props(
         bootstrap,
         rebootstrap: false,
         denial: tpl.denial,
-        nsec3_opt_out: tpl.nsec3_opt_out,
         nsec3_iterations: tpl.nsec3_iterations,
         nsec3_salt: tpl.nsec3_salt.clone(),
         nsec_ttl: tpl.nsec_ttl,

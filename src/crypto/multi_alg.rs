@@ -35,7 +35,7 @@
 //!
 //! [draft]: https://datatracker.ietf.org/doc/html/draft-ietf-dnsop-multi-alg-rules-00
 
-use anyhow::{bail, ensure, Result};
+use anyhow::{ensure, Result};
 use std::collections::BTreeSet;
 
 /// IANA-facing validation-support class from the multi-alg-rules draft.

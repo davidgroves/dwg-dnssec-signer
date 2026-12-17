@@ -1,6 +1,6 @@
 [book]
 title = "dwg-dnssec-signer"
-description = "Operator documentation for the offline DNSSEC signer and experimental inline daemon"
+description = "Operator documentation for the experimental offline DNSSEC signer and inline daemon"
 authors = ["dwg"]
 language = "en"
 src = "docs/src"

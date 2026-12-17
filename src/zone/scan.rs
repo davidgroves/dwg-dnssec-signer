@@ -75,6 +75,7 @@ pub struct ZoneScan {
 impl ZoneScan {
     /// `(first included owner, last included owner)` for segment stitching.
     /// Both are `None` for a segment of only opted-out or below-cut owners.
+    #[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
     pub fn segment_boundary(
         &self,
     ) -> (

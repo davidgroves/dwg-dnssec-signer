@@ -490,7 +490,7 @@ fn denial_needs_rebuild(zone: &InlineZone) -> Result<bool> {
     let nsec3_empty = zone.store.nsec3s_is_empty()?;
     match zone.cfg.denial {
         DenialMode::Nsec => Ok(!nsec3_empty || nsec_empty),
-        DenialMode::Nsec3 => {
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
             if !nsec_empty || nsec3_empty {
                 return Ok(true);
             }
@@ -529,7 +529,7 @@ fn rebuild_denial_for_config(zone: &mut InlineZone) -> Result<()> {
                 })?;
                 let _ = nsec_incr::nsec_rebuild_all(zone)?;
             }
-            DenialMode::Nsec3 => {
+            DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
                 zone.store.clear_nsecs()?;
                 zone.store
                     .retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC)?;
@@ -677,6 +677,7 @@ pub fn load_zone_runtime(
                         serde_json::json!(match zone.cfg.denial {
                             DenialMode::Nsec => "nsec",
                             DenialMode::Nsec3 => "nsec3",
+                            DenialMode::Nsec3OptOut => "nsec3optout",
                         }),
                     ),
                 ],

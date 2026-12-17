@@ -165,8 +165,7 @@ pub fn run(args: KskArgs) -> Result<()> {
             );
             verify_skr_against_keys(&parsed, &offline)?;
             let prev_hash = load_skr_store(&key_dir)?
-                .map(|s| s.skr().ok().and_then(|p| p.body_hash().ok()))
-                .flatten()
+                .and_then(|s| s.skr().ok().and_then(|p| p.body_hash().ok()))
                 .unwrap_or_default();
             let store = SkrStore::from_skr(&parsed, &prev_hash)?;
             save_skr_store(&key_dir, &store)?;

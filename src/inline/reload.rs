@@ -5,7 +5,7 @@
 //! the running state untouched.
 
 use crate::inline::config::{
-    load_file, PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedZone,
+    load_file_with_raw, FileConfig, PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedZone,
 };
 use crate::inline::diff::SignedDiff;
 use crate::inline::loader::{load_zone_runtime, sync_catalog_members};
@@ -58,18 +58,30 @@ pub struct ReloadContext {
     pub config_path: PathBuf,
     pub overrides: CliOverrides,
     pub boot: BootDaemonSnapshot,
+    /// Last successfully loaded raw TOML (updated on soft reload).
+    pub loaded: Mutex<FileConfig>,
     /// Serializes concurrent reload attempts (API vs SIGHUP).
     lock: Mutex<()>,
 }
 
 impl ReloadContext {
-    pub fn new(config_path: PathBuf, overrides: CliOverrides, boot: BootDaemonSnapshot) -> Self {
+    pub fn new(
+        config_path: PathBuf,
+        overrides: CliOverrides,
+        boot: BootDaemonSnapshot,
+        loaded: FileConfig,
+    ) -> Self {
         Self {
             config_path,
             overrides,
             boot,
+            loaded: Mutex::new(loaded),
             lock: Mutex::new(()),
         }
+    }
+
+    pub fn loaded_snapshot(&self) -> FileConfig {
+        self.loaded.lock().expect("loaded config poison").clone()
     }
 }
 
@@ -160,10 +172,12 @@ pub fn reload_from_context(
     serve: &Arc<Mutex<ServeState>>,
 ) -> Result<ReloadReport> {
     let _guard = ctx.lock.lock().expect("reload lock poison");
-    let mut cfg = load_file(&ctx.config_path)
+    let (raw, mut cfg) = load_file_with_raw(&ctx.config_path)
         .with_context(|| format!("reload_invalid: reading {}", ctx.config_path.display()))?;
     apply_cli_overrides(&mut cfg, &ctx.overrides).context("reload_invalid")?;
-    apply_resolved(cfg, &ctx.boot, serve)
+    let report = apply_resolved(cfg, &ctx.boot, serve)?;
+    *ctx.loaded.lock().expect("loaded config poison") = raw;
+    Ok(report)
 }
 
 fn apply_resolved(
@@ -335,14 +349,15 @@ fn apply_resolved(
             if let Some(arc) = st.zone_arc(apex) {
                 let mut rt = lock_zone(&arc);
                 let rt = &mut *rt;
-                if matches!(rt.role, ZoneRole::Catalog) && !zone_has_disruptive(rt, &cat.zone) {
-                    if apply_soft_zone(rt, &cat.zone, &cfg.tsig_keys) {
-                        if !report.updated.iter().any(|u| u == apex) {
-                            report.updated.push(apex.clone());
-                        }
-                        if rt.has_upstream() && rt.refresh_tx.is_none() {
-                            arm_after.push(apex.clone());
-                        }
+                if matches!(rt.role, ZoneRole::Catalog)
+                    && !zone_has_disruptive(rt, &cat.zone)
+                    && apply_soft_zone(rt, &cat.zone, &cfg.tsig_keys)
+                {
+                    if !report.updated.iter().any(|u| u == apex) {
+                        report.updated.push(apex.clone());
+                    }
+                    if rt.has_upstream() && rt.refresh_tx.is_none() {
+                        arm_after.push(apex.clone());
                     }
                 }
             }
@@ -551,13 +566,13 @@ fn denial_nsec3_differs(
     live_nsec3: Option<&crate::denial::nsec3::Nsec3Params>,
     z: &ResolvedZone,
 ) -> bool {
-    if *live_mode != DenialMode::Nsec3 || z.denial != DenialMode::Nsec3 {
+    if !live_mode.is_nsec3() || !z.denial.is_nsec3() {
         return false;
     }
     let Some(p) = live_nsec3 else {
         return true;
     };
-    let want_opt_out = z.nsec3_opt_out;
+    let want_opt_out = z.denial.opt_out();
     let live_opt_out = p.flags & 1 != 0;
     if live_opt_out != want_opt_out || p.iterations != z.nsec3_iterations {
         return true;
@@ -915,12 +930,12 @@ fn resolve_upstreams(z: &ResolvedZone, keys: &TsigKeyStore) -> Vec<RuntimeUpstre
         .and_then(|n| keys.get(n).cloned());
     z.upstreams
         .iter()
-        .filter_map(|u| {
+        .map(|u| {
             let tsig = match &u.tsig {
                 Some(n) => keys.get(n).cloned(),
                 None => default_listen_tsig.clone(),
             };
-            Some(RuntimeUpstream {
+            RuntimeUpstream {
                 addr: u.addr.clone(),
                 tsig,
                 tls: u.tls,
@@ -929,7 +944,7 @@ fn resolve_upstreams(z: &ResolvedZone, keys: &TsigKeyStore) -> Vec<RuntimeUpstre
                 tls_insecure: u.tls_insecure,
                 tls_client_cert: u.tls_client_cert.clone(),
                 tls_client_key: u.tls_client_key.clone(),
-            })
+            }
         })
         .collect()
 }
@@ -1222,8 +1237,7 @@ mod tests {
             key_dir: keys_dir,
             bootstrap: None,
             rebootstrap: false,
-            denial: DenialMode::Nsec3,
-            nsec3_opt_out: true,
+            denial: DenialMode::Nsec3OptOut,
             nsec3_iterations: 0,
             nsec3_salt: String::new(),
             nsec_ttl: 3600,
@@ -1290,7 +1304,24 @@ mod tests {
         let bad = dir.path().join("bad.toml");
         std::fs::write(&bad, "not = valid toml [[[").unwrap();
         let serve = Arc::new(Mutex::new(ServeState::empty(TsigKeyStore::new())));
-        let ctx = ReloadContext::new(bad, CliOverrides::default(), empty_boot("127.0.0.1:5353"));
+        let empty_raw = crate::inline::config::FileConfig {
+            version: 1,
+            daemon: Default::default(),
+            paths: Default::default(),
+            tsig: Default::default(),
+            templates: vec![],
+            catalogs: vec![],
+            zones: vec![],
+            hooks: None,
+            review: None,
+            hsm: Default::default(),
+        };
+        let ctx = ReloadContext::new(
+            bad,
+            CliOverrides::default(),
+            empty_boot("127.0.0.1:5353"),
+            empty_raw,
+        );
         let err = reload_from_context(&ctx, &serve).unwrap_err();
         assert!(
             format!("{err:#}").contains("reload_invalid")
@@ -1399,7 +1430,6 @@ mod tests {
             bootstrap: None,
             rebootstrap: false,
             denial: DenialMode::Nsec,
-            nsec3_opt_out: true,
             nsec3_iterations: 0,
             nsec3_salt: String::new(),
             nsec_ttl: 3600,

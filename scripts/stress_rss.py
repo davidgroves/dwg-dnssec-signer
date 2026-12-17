@@ -131,11 +131,11 @@ def quick_case(work, binary, zone, anchor, denial, threads, budget):
     signed = work / "output.signed"
     common = ["--zone", "example.", "--now", "1700000000", "--threads", str(threads),
               "--memory-limit", budget]
-    sign = ["--input", zone, "--output", signed, "--denial", denial,
+    # Quick RSS cases use opt-out NSEC3 (headline path) when denial is nsec3.
+    denial_cli = "nsec3optout" if denial == "nsec3" else denial
+    sign = ["--input", zone, "--output", signed, "--denial", denial_cli,
             "--key", anchor.with_suffix(""), "--jitter", "0", "--quiet",
             "--zonemd", "sha384"]
-    if denial == "nsec3":
-        sign.append("--nsec3-opt-out")
     forced = budget == "8M"
     if forced:
         sign.append("--skip-clean")

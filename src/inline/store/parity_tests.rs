@@ -62,7 +62,7 @@ fn memory_and_redb_same_chain_after_updates() {
     for i in 0..3 {
         let owner = format!("u{i}.example.com.");
         let delta = UnsignedDelta::add(owner, T_A, 300, vec![10, 0, 0, i as u8]);
-        apply_rr_delta(&mut mem, &[delta.clone()]).unwrap();
+        apply_rr_delta(&mut mem, std::slice::from_ref(&delta)).unwrap();
         apply_rr_delta(&mut disk, &[delta]).unwrap();
     }
 

@@ -8,6 +8,9 @@ an automation helper) imports public keys and drives parent DS.
 
 This product surface is **experimental**.
 
+**Hands-on setup** (two loopback providers, peer import, CSYNC, parent DS,
+offline `--extra-dnskey`): [Multi-signer example](../examples/multi-signer.md).
+
 ## Inline configuration
 
 ```toml

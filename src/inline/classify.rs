@@ -24,10 +24,10 @@ fn enclosing_cut(zone: &InlineZone, owner: &str, key: &SortKey) -> Option<OwnerD
     while cur != zone.cfg.apex {
         if let Ok(pk) = zone.owner_key(&cur) {
             if let Ok(Some(data)) = zone.store.get_data(&pk) {
-                if data.has_type(types::T_NS) || data.has_type(types::T_DNAME) {
-                    if pk.is_ancestor_of(key) {
-                        return Some(data);
-                    }
+                if (data.has_type(types::T_NS) || data.has_type(types::T_DNAME))
+                    && pk.is_ancestor_of(key)
+                {
+                    return Some(data);
                 }
             }
         }

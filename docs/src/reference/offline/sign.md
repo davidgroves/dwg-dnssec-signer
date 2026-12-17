@@ -1,0 +1,79 @@
+# `sign`
+
+Sign a zone file from scratch under an explicit peak-RSS limit.
+
+## Synopsis
+
+```text
+dwg-dnssec-signer sign [OPTIONS] --zone <ZONE> --input <INPUT> --output <OUTPUT>
+```
+
+## Description
+
+Needs one apex SOA, apex NS, and usable keys for the chosen algorithms. The
+signer strips existing RRSIG / NSEC / NSEC3 / NSEC3PARAM and re-signs. Output is
+written beside the destination and renamed into place on success. The
+destination must be a writable regular file or absent (not a symlink).
+
+Require `inception <= now < expiration`. `--jitter` adds a deterministic
+nonnegative offset to expiration; the total interval including jitter must be
+under 2³¹ seconds.
+
+See also [Standards](../../appendix/standards.md) for multi-algorithm coverage
+rules.
+
+Option tables below are generated from clap short help. Longer notes for
+selected flags appear in collapsible “Extended” blocks (see
+[fragments](../fragments/README.md)).
+
+## Options
+
+{{#include ../generated/cli/offline-sign.md}}
+
+## Examples
+
+```bash
+dwg-dnssec-signer sign \
+  --zone example. \
+  --input zones/example.zone \
+  --output zones/example.signed \
+  --key-dir keys/ \
+  --denial nsec3optout \
+  --memory-limit 8G \
+  --serial unixtime \
+  --cds --cdnskey
+```
+
+<details>
+<summary>ZONEMD + verify-after + trust anchor</summary>
+
+```bash
+dwg-dnssec-signer sign \
+  --zone example. \
+  --input zones/example.zone \
+  --output zones/example.signed \
+  --key-dir keys/ \
+  --zonemd sha384 \
+  --trust-anchor keys/Kexample.+013+12345.key \
+  --stats
+```
+
+</details>
+
+<details>
+<summary>Forced spill / debug scratch</summary>
+
+```bash
+dwg-dnssec-signer sign \
+  --zone example. \
+  --input zones/example.zone \
+  --output zones/example.signed \
+  --key-dir keys/ \
+  --memory-limit 64M \
+  --tmpdir /var/tmp/dwg-spill \
+  --start-clean \
+  --skip-clean \
+  --direct-io
+```
+
+</details>

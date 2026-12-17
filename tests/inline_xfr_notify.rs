@@ -480,8 +480,7 @@ fn multizone_config_qname_demux() {
     let cfg = dir.path().join("inline.toml");
     fs::write(
         &cfg,
-        format!(
-            r#"
+        r#"
 version = 1
 [daemon]
 listen = "127.0.0.1:0"
@@ -499,9 +498,8 @@ mode = "nsec"
 [[zones]]
 name = "b.example."
 [zones.denial]
-mode = "nsec3"
-"#
-        ),
+mode = "nsec3optout"
+"#,
     )
     .unwrap();
 
@@ -621,8 +619,7 @@ zones_root = "zones"
 [[zones]]
 name = "example.com."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 inception = "now-1h"
 expiration = "now+20s"
@@ -685,8 +682,7 @@ zones_root = "zones"
 [[templates]]
 name = "sec"
 [templates.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [[catalogs]]
 name = "catalog.example."
 template = "sec"
@@ -753,8 +749,7 @@ zones_root = "zones"
 [[templates]]
 name = "nsec3-sec"
 [templates.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [[templates]]
 name = "nsec-sec"
 [templates.denial]

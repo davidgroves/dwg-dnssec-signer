@@ -38,12 +38,22 @@ Commands:
   rollover-strategy-set    Set a sidecar operator strategy override (reason required)
   rollover-strategy-clear  Clear the sidecar strategy override (fall back to configured strategy)
   keys-mint                Mint a new key into the zone's key_dir (disk or HSM) and reload keys
+  peer-dnskey-list         List multi-signer peer DNSKEYs (RFC 8901 Model 2)
+  peer-dnskey-add          Add a peer public ZSK (path to .key or --presentation)
+  peer-dnskey-remove       Remove an API-managed peer DNSKEY by key tag
+  csync-get                Show signer-owned apex CSYNC (RFC 7477)
+  csync-set                Publish apex CSYNC (default: immediate NS sync)
+  csync-clear              Clear signer-owned apex CSYNC
+  skr-show                 Show offline-KSK SKR status (coverage / id)
+  skr-import               Import an SKR into the zone key_dir (requires [zones.offline_ksk] enabled)
   reviews                  List signed publishes held for operator review (review.mode = hold)
   review-approve           Approve a held publish (re-runs publish with the review gate bypassed once)
   review-reject            Reject a held publish (discard the candidate; changes stay dirty)
   backup                   Download a signer backup dump (live state + keys; optional TOML)
   restore                  Restore a signer backup dump
-  config-effective         Show effective resolved config summary
+  config                   Dump loaded config as redacted TOML
+  config-effective         Dump effective TOML (CLI/boot overrides crystallised; secrets redacted)
+  config-summary           Show shallow runtime config summary (zones / paths)
   live-config              Show per-zone live config (gates / strategy / roll)
   help                     Print this message or the help of the given subcommand(s)
 

@@ -6,13 +6,16 @@
 //! and TSIG (HMAC-SHA256/384/512). Multi-zone via `--config` TOML (catalog-ready).
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::Parser;
+use dwg_dnssec_signer::cli::inline::{
+    Cli, Commands, CtlArgs, CtlCommand, DenialCli, LoadArgs, ServeArgs, SmokeArgs,
+};
 use dwg_dnssec_signer::crypto::algorithm::Algorithm;
 use dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir;
 use dwg_dnssec_signer::crypto::keygen::generate_key;
 use dwg_dnssec_signer::inline::apply::{apply_rr_delta, UnsignedDelta};
 use dwg_dnssec_signer::inline::bootstrap::bootstrap_from_zonefile;
-use dwg_dnssec_signer::inline::config::load_file;
+use dwg_dnssec_signer::inline::config::load_file_with_raw;
 use dwg_dnssec_signer::inline::control::{
     serve_control, AuthzConfig, ControlAuthSettings, ControlHandle, ControlStore, ProxyAuthConfig,
     ServeControlOpts,
@@ -44,497 +47,6 @@ use std::sync::{Arc, Mutex};
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "dwg-dnssec-signer-inline",
-    about = "Incremental DNSSEC inline signer (experimental)",
-    version = dwg_dnssec_signer::cli::VERSION
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Commands,
-}
-
-#[derive(Debug, Subcommand)]
-enum Commands {
-    /// Self-check against a synthetic tiny zone
-    Smoke(SmokeArgs),
-    /// Load an unsigned zonefile, apply N synthetic A updates, verify chain
-    Load(LoadArgs),
-    /// Load zonefile(s) and serve AXFR/IXFR / UPDATE / NOTIFY (optional TSIG)
-    Serve(ServeArgs),
-    /// Talk to a running daemon's control REST API
-    Ctl(CtlArgs),
-}
-
-#[derive(Debug, Parser)]
-struct SmokeArgs {
-    #[arg(long, default_value = "example.")]
-    zone: String,
-
-    #[arg(long, value_enum, default_value_t = DenialCli::Nsec)]
-    denial: DenialCli,
-
-    #[arg(long, default_value_t = 10)]
-    updates: usize,
-}
-
-#[derive(Debug, Parser)]
-struct LoadArgs {
-    #[arg(long)]
-    zone: String,
-
-    #[arg(long)]
-    input: PathBuf,
-
-    #[arg(long)]
-    key_dir: PathBuf,
-
-    #[arg(long, value_enum, default_value_t = DenialCli::Nsec)]
-    denial: DenialCli,
-
-    #[arg(long, default_value_t = 0)]
-    nsec3_iterations: u16,
-
-    #[arg(long, default_value = "")]
-    nsec3_salt: String,
-
-    /// Opt-out when denial=nsec3 (default on)
-    #[arg(long, default_value_t = true)]
-    nsec3_opt_out: bool,
-
-    #[arg(long, default_value_t = 5)]
-    updates: usize,
-}
-
-#[derive(Debug, Parser)]
-struct ServeArgs {
-    /// TOML config (multi-zone). When set, per-zone CLI flags below are ignored
-    /// except `--listen` / `--no-udp` overrides for the daemon socket.
-    #[arg(long)]
-    config: Option<PathBuf>,
-
-    #[arg(long)]
-    zone: Option<String>,
-
-    #[arg(long)]
-    input: Option<PathBuf>,
-
-    #[arg(long)]
-    key_dir: Option<PathBuf>,
-
-    /// Listen address (overrides [daemon].listen when used with --config)
-    #[arg(long)]
-    listen: Option<String>,
-
-    /// Optional upstream host:port or [ipv6]:port for IXFR/AXFR ingress
-    #[arg(long)]
-    upstream: Option<String>,
-
-    /// SOA poll interval when --upstream is set (0 = NOTIFY only)
-    #[arg(long, default_value_t = 0)]
-    refresh_secs: u64,
-
-    /// Disable UDP on --listen (NOTIFY still accepted over TCP)
-    #[arg(long)]
-    no_udp: bool,
-
-    /// Peers to NOTIFY after a successful sign/refresh (`host:port` or `[ipv6]:port`, repeatable)
-    #[arg(long = "notify")]
-    notify_peers: Vec<String>,
-
-    /// Peers to push signed UPDATE after local UPDATE (`host:port` or `[ipv6]:port`, repeatable)
-    #[arg(long = "ddns-peer")]
-    ddns_peers: Vec<String>,
-
-    #[arg(long, value_enum, default_value_t = DenialCli::Nsec)]
-    denial: DenialCli,
-
-    #[arg(long, default_value_t = 0)]
-    nsec3_iterations: u16,
-
-    #[arg(long, default_value = "")]
-    nsec3_salt: String,
-
-    #[arg(long, default_value_t = true)]
-    nsec3_opt_out: bool,
-
-    #[arg(long, default_value_t = 64)]
-    journal: usize,
-
-    /// TSIG key for the listen socket: `name:hmac-sha256:base64secret`
-    #[arg(long)]
-    tsig_key: Option<String>,
-
-    /// BIND-style key file for listen-socket TSIG
-    #[arg(long)]
-    tsig_file: Option<PathBuf>,
-
-    /// TSIG key for upstream XFR (defaults to --tsig-key)
-    #[arg(long)]
-    upstream_tsig_key: Option<String>,
-
-    /// TSIG for outbound NOTIFY/DDNS (defaults to upstream or listen key)
-    #[arg(long)]
-    egress_tsig_key: Option<String>,
-
-    /// Require TSIG on listen (default: on when any listen TSIG key is configured)
-    #[arg(long, default_value_t = false)]
-    tsig_required: bool,
-
-    /// Durable redb zone store directory (omit = in-memory)
-    #[arg(long)]
-    data_dir: Option<PathBuf>,
-
-    /// Force zonefile bootstrap even when --data-dir already has data
-    #[arg(long, default_value_t = false)]
-    rebootstrap: bool,
-
-    /// Log level: error|warn|info|debug (default info; env DWG_LOG_LEVEL / RUST_LOG)
-    #[arg(long)]
-    log_level: Option<String>,
-
-    /// Log format: json (default) or text
-    #[arg(long)]
-    log_format: Option<String>,
-
-    /// Prometheus scrape listen (empty disables). Overrides [daemon].metrics_listen
-    #[arg(long)]
-    metrics_listen: Option<String>,
-
-    /// OTLP/HTTP logs endpoint (e.g. http://collector:4318). Overrides config/env
-    #[arg(long)]
-    otlp_endpoint: Option<String>,
-
-    /// Peak RSS cap (`auto` / `8G` / …). Requires --data-dir (or config data_dir). Overrides [daemon].memory_limit
-    #[arg(long)]
-    memory_limit: Option<String>,
-
-    /// Control REST API listen (empty disables). Overrides [daemon].control_listen
-    #[arg(long)]
-    control_listen: Option<String>,
-
-    /// Bearer token for the control API (or DWG_CONTROL_TOKEN / --control-token-file)
-    #[arg(long)]
-    control_token: Option<String>,
-
-    /// File containing the control Bearer token
-    #[arg(long)]
-    control_token_file: Option<PathBuf>,
-
-    /// Serve control Web UI from this directory instead of the embedded build
-    #[arg(long, env = "DWG_UI_DIR")]
-    ui_dir: Option<PathBuf>,
-}
-
-#[derive(Debug, Parser)]
-struct CtlArgs {
-    /// Control API base URL
-    #[arg(long, default_value = "http://127.0.0.1:9101")]
-    url: String,
-
-    /// Bearer token (env DWG_CONTROL_TOKEN)
-    #[arg(long, env = "DWG_CONTROL_TOKEN")]
-    token: Option<String>,
-
-    /// File containing the Bearer token
-    #[arg(long)]
-    token_file: Option<PathBuf>,
-
-    /// Suppress JSON body on success
-    #[arg(long, default_value_t = false)]
-    quiet: bool,
-
-    #[command(subcommand)]
-    command: CtlCommand,
-}
-
-#[derive(Debug, Subcommand)]
-enum CtlCommand {
-    /// Daemon status
-    Status,
-    /// List zones
-    Zones,
-    /// Zone detail
-    Zone { apex: String },
-    /// Queue upstream refresh / transfer
-    Refresh {
-        apex: String,
-        #[arg(long, default_value_t = false)]
-        force: bool,
-        #[arg(long, default_value_t = false)]
-        axfr: bool,
-    },
-    /// Send outbound NOTIFY
-    Notify { apex: String },
-    /// Flush periodic publish
-    Publish { apex: String },
-    /// Block zone (no NOTIFY/DDNS; XFR REFUSED with EDE 18)
-    Block { apex: String },
-    /// Unblock zone (may publish if due + NOTIFY)
-    Unblock { apex: String },
-    /// Freeze published serial (dirty may accumulate; XFR still served)
-    Freeze { apex: String },
-    /// Unfreeze zone (timer / manual publish decides next release)
-    Unfreeze { apex: String },
-    /// Get or set log level
-    LogLevel {
-        #[arg(value_name = "LEVEL")]
-        level: Option<String>,
-    },
-    /// List manual events
-    Events,
-    /// Trigger a manual event (e.g. key-rollover)
-    Event { apex: String, name: String },
-    /// Soft-reload TOML config (keep running state on parse failure)
-    Reload,
-    /// Clean shutdown: stop accept, drain TCP, flush periodic publish
-    Shutdown {
-        /// Block until drain completes (or timeout)
-        #[arg(long, default_value_t = false)]
-        wait: bool,
-        /// Seconds to wait when --wait is set (default 60)
-        #[arg(long, default_value_t = 60)]
-        timeout_secs: u64,
-    },
-    /// Reload zone keys from key_dir and sync apex DNSKEY
-    KeysReload { apex: String },
-    /// Show key + rollover status
-    RolloverStatus { apex: String },
-    /// Stream rollover progress (SSE) until Ctrl-C
-    RolloverWatch {
-        /// Zone apex; omit to watch the active-rolls index
-        #[arg(long)]
-        zone: Option<String>,
-        /// Poll interval forwarded as `?interval_ms=` (100–5000)
-        #[arg(long, default_value_t = 250)]
-        interval_ms: u64,
-    },
-    /// Start a key rollover (explicit method; compressed timing via flags)
-    RolloverStart {
-        apex: String,
-        /// zsk_pre_publication | zsk_double_signature | ksk_double_ds | ksk_double_ksk | csk | algorithm | …
-        #[arg(long)]
-        method: String,
-        /// Target algorithm (required for `algorithm` rolls; number or mnemonic)
-        #[arg(long)]
-        algorithm: Option<String>,
-        /// Existing successor key base (without .key/.private)
-        #[arg(long)]
-        successor: Option<String>,
-        /// RSA modulus bits when minting a successor (alg 8; default 2048)
-        #[arg(long)]
-        bits: Option<u32>,
-        /// Algorithm roll: mint a single CSK even if the zone has ZSKs
-        #[arg(long, default_value_t = false)]
-        algorithm_csk: bool,
-        #[arg(long)]
-        timing_ttl_dnskey: Option<u32>,
-        #[arg(long)]
-        timing_ttl_ds: Option<u32>,
-        #[arg(long)]
-        timing_ttl_data: Option<u32>,
-        #[arg(long)]
-        timing_propagation_delay: Option<u32>,
-        #[arg(long)]
-        timing_publish_safety: Option<u32>,
-        #[arg(long)]
-        timing_signature_validity: Option<u32>,
-        #[arg(long)]
-        timing_retire_safety: Option<u32>,
-        #[arg(long)]
-        timing_parent_registration_delay: Option<u32>,
-    },
-    /// Advance one rollover phase
-    RolloverAdvance {
-        apex: String,
-        #[arg(long, default_value_t = 100)]
-        resign_percent: u8,
-        /// Force past safety gates; non-empty reason is sent as `X-DWG-JFDI` and logged.
-        #[arg(long, value_name = "REASON")]
-        jfdi: Option<String>,
-    },
-    /// Propose next roll step into an AXFR-able candidate (no key-file writes)
-    RolloverPropose {
-        apex: String,
-        #[arg(long, default_value_t = 100)]
-        resign_percent: u8,
-        #[arg(long, value_name = "REASON")]
-        jfdi: Option<String>,
-    },
-    /// Show the parked roll candidate
-    RolloverCandidate { apex: String },
-    /// Commit the parked candidate (write timings + promote exact zone bytes)
-    RolloverCommit { apex: String },
-    /// Discard the parked candidate without mutating key files
-    RolloverDiscard { apex: String },
-    /// Acknowledge a parent DS / trust-anchor step of a rollover
-    RolloverAck {
-        #[arg(long)]
-        zone: String,
-        /// parent_ds_seen | parent_ds_remove_seen | trust_anchor_seen
-        #[arg(long)]
-        kind: String,
-    },
-    /// Abort the in-progress rollover
-    RolloverAbort {
-        #[arg(long)]
-        zone: String,
-    },
-    /// Show DS / CDS candidates to publish at the parent
-    RolloverDs {
-        #[arg(long)]
-        zone: String,
-    },
-    /// Reconcile roll state (drop terminal roll / clear diverge marker) and reload keys
-    RolloverReconcile {
-        #[arg(long)]
-        zone: String,
-    },
-    /// Show configured + effective rollover strategy (and override metadata)
-    RolloverStrategy {
-        #[arg(long)]
-        zone: String,
-    },
-    /// Set a sidecar operator strategy override (reason required)
-    RolloverStrategySet {
-        #[arg(long)]
-        zone: String,
-        /// manual | supervised | automatic | lab_fast
-        #[arg(long)]
-        preset: Option<String>,
-        #[arg(long)]
-        auto_advance: Option<bool>,
-        /// Scheduled ZSK roll interval in seconds (0 disables)
-        #[arg(long)]
-        zsk_interval_secs: Option<u64>,
-        /// Scheduled KSK/CSK roll interval in seconds (0 disables)
-        #[arg(long)]
-        ksk_interval_secs: Option<u64>,
-        #[arg(long)]
-        reason: String,
-    },
-    /// Clear the sidecar strategy override (fall back to configured strategy)
-    RolloverStrategyClear {
-        #[arg(long)]
-        zone: String,
-    },
-    /// Mint a new key into the zone's key_dir (disk or HSM) and reload keys
-    KeysMint {
-        apex: String,
-        /// Algorithm number or mnemonic (e.g. 13)
-        #[arg(long)]
-        algorithm: String,
-        /// zsk | ksk | csk
-        #[arg(long)]
-        role: String,
-        /// disk | pkcs11 | kmip (default disk)
-        #[arg(long)]
-        engine: Option<String>,
-        /// HSM server id (required for pkcs11 / kmip)
-        #[arg(long)]
-        hsm_server: Option<String>,
-        /// RSA modulus bits
-        #[arg(long)]
-        size: Option<u32>,
-        /// Write Spare: yes (for-later pool; not published until claimed)
-        #[arg(long, default_value_t = false)]
-        spare: bool,
-    },
-    /// List multi-signer peer DNSKEYs (RFC 8901 Model 2)
-    PeerDnskeyList { apex: String },
-    /// Add a peer public ZSK (path to .key or --presentation)
-    PeerDnskeyAdd {
-        apex: String,
-        /// Path to a BIND `.key` file
-        #[arg(long)]
-        key: Option<PathBuf>,
-        /// `flags protocol algorithm base64…`
-        #[arg(long)]
-        presentation: Option<String>,
-        /// Optional provider label
-        #[arg(long)]
-        provider: Option<String>,
-    },
-    /// Remove an API-managed peer DNSKEY by key tag
-    PeerDnskeyRemove {
-        apex: String,
-        #[arg(long)]
-        key_tag: u16,
-    },
-    /// Show signer-owned apex CSYNC (RFC 7477)
-    CsyncGet { apex: String },
-    /// Publish apex CSYNC (default: immediate NS sync)
-    CsyncSet {
-        apex: String,
-        /// RFC 7477 flags (overrides --immediate / --soaminimum)
-        #[arg(long)]
-        flags: Option<u16>,
-        /// Comma-separated types (default NS)
-        #[arg(long, value_delimiter = ',')]
-        types: Option<Vec<String>>,
-        #[arg(long)]
-        ttl: Option<u32>,
-        #[arg(long, default_value_t = true)]
-        immediate: bool,
-        #[arg(long, default_value_t = false)]
-        soaminimum: bool,
-    },
-    /// Clear signer-owned apex CSYNC
-    CsyncClear { apex: String },
-    /// Show offline-KSK SKR status (coverage / id)
-    SkrShow { apex: String },
-    /// Import an SKR into the zone key_dir (requires [zones.offline_ksk] enabled)
-    SkrImport {
-        apex: String,
-        /// Path to SKR presentation file (daemon-local)
-        #[arg(long)]
-        path: Option<PathBuf>,
-        /// Or raw SKR presentation text
-        #[arg(long)]
-        text: Option<String>,
-    },
-    /// List signed publishes held for operator review (review.mode = hold)
-    Reviews,
-    /// Approve a held publish (re-runs publish with the review gate bypassed once)
-    ReviewApprove { id: String },
-    /// Reject a held publish (discard the candidate; changes stay dirty)
-    ReviewReject { id: String },
-    /// Download a signer backup dump (live state + keys; optional TOML)
-    Backup {
-        /// Output file (default: stdout)
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-        /// Omit TOML from the dump
-        #[arg(long, default_value_t = false)]
-        no_toml: bool,
-        /// Omit private key material (.private / .pem)
-        #[arg(long, default_value_t = false)]
-        redact_secrets: bool,
-    },
-    /// Restore a signer backup dump
-    Restore {
-        /// Dump file path
-        file: PathBuf,
-        /// Write embedded TOML back to the daemon config path
-        #[arg(long, default_value_t = false)]
-        apply_toml: bool,
-        /// Allow restore while a rollover is active
-        #[arg(long, default_value_t = false)]
-        force: bool,
-    },
-    /// Show effective resolved config summary
-    ConfigEffective,
-    /// Show per-zone live config (gates / strategy / roll)
-    LiveConfig { apex: String },
-}
-
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum DenialCli {
-    Nsec,
-    Nsec3,
-}
-
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -550,7 +62,7 @@ fn run_smoke(args: SmokeArgs) -> Result<()> {
     generate_key(&args.zone, Algorithm::Ed25519, true, 0, dir.path())?;
     let keys = load_keys_from_dir(dir.path(), &args.zone)?;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let mut zone = make_empty_zone(&args.zone, args.denial, keys, now, true, 0, "")?;
+    let mut zone = make_empty_zone(&args.zone, args.denial, keys, now, false, 0, "")?;
 
     let apex = zone.cfg.apex.clone();
     let apex_key = zone.owner_key(&apex)?;
@@ -582,7 +94,9 @@ fn run_smoke(args: SmokeArgs) -> Result<()> {
 
     let boot = match zone.cfg.denial {
         DenialMode::Nsec => nsec_incr::nsec_rebuild_all(&mut zone)?,
-        DenialMode::Nsec3 => dwg_dnssec_signer::inline::nsec3_incr::nsec3_rebuild_all(&mut zone)?,
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
+            dwg_dnssec_signer::inline::nsec3_incr::nsec3_rebuild_all(&mut zone)?
+        }
     };
     verify_denial_chain(&zone)?;
     println!(
@@ -709,7 +223,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         review_tls,
         review_tls_names,
     ) = if let Some(cfg_path) = &args.config {
-        let mut cfg = load_file(cfg_path)?;
+        let (raw_cfg, mut cfg) = load_file_with_raw(cfg_path)?;
         let overrides = CliOverrides {
             listen: args.listen.clone(),
             no_udp: args.no_udp,
@@ -776,6 +290,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             cfg_path.clone(),
             overrides,
             boot,
+            raw_cfg,
         )));
         (
             state,
@@ -1185,6 +700,18 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
     {
         return run_ctl_restore(&base, &token, file, *apply_toml, *force, args.quiet);
     }
+    if let CtlCommand::Config { output } = &args.command {
+        return run_ctl_config_toml(&base, &token, "/v1/config", output.as_deref(), args.quiet);
+    }
+    if let CtlCommand::ConfigEffective { output } = &args.command {
+        return run_ctl_config_toml(
+            &base,
+            &token,
+            "/v1/config/effective",
+            output.as_deref(),
+            args.quiet,
+        );
+    }
     let mut jfdi_header: Option<String> = None;
     let (method, path, body) = match &args.command {
         CtlCommand::Status => ("GET", "/v1/status".to_string(), None),
@@ -1535,7 +1062,10 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         CtlCommand::Backup { .. } | CtlCommand::Restore { .. } => {
             unreachable!("handled above")
         }
-        CtlCommand::ConfigEffective => ("GET", "/v1/config/effective".to_string(), None),
+        CtlCommand::Config { .. } | CtlCommand::ConfigEffective { .. } => {
+            unreachable!("handled above")
+        }
+        CtlCommand::ConfigSummary => ("GET", "/v1/config/summary".to_string(), None),
         CtlCommand::LiveConfig { apex } => (
             "GET",
             format!("/v1/zones/{}/live-config", enc_apex(apex)),
@@ -1590,6 +1120,39 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             Err(e.into())
         }
     }
+}
+
+fn run_ctl_config_toml(
+    base: &str,
+    token: &str,
+    path: &str,
+    output: Option<&std::path::Path>,
+    quiet: bool,
+) -> Result<()> {
+    let url = format!("{base}{path}");
+    let auth = format!("Bearer {token}");
+    let mut resp = ureq::get(&url)
+        .header("Authorization", &auth)
+        .call()
+        .with_context(|| format!("GET {path}"))?;
+    let status = resp.status();
+    let text = resp
+        .body_mut()
+        .read_to_string()
+        .unwrap_or_else(|_| String::new());
+    if status.as_u16() >= 400 {
+        eprintln!("{text}");
+        bail!("config dump failed: HTTP {}", status.as_u16());
+    }
+    if let Some(out) = output {
+        std::fs::write(out, &text).with_context(|| format!("write {}", out.display()))?;
+        if !quiet {
+            eprintln!("wrote {}", out.display());
+        }
+    } else if !quiet {
+        print!("{text}");
+    }
+    Ok(())
 }
 
 fn run_ctl_backup(

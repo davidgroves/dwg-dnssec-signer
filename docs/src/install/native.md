@@ -2,9 +2,73 @@
 
 Three binaries land on `PATH` with every method below:
 
-- `dwg-dnssec-signer` — offline signer (supported)
+- `dwg-dnssec-signer` — experimental offline signer
 - `dwg-dnssec-signer-inline` — experimental incremental daemon
 - `dwg-dnssec-parent-agent` — experimental parent DS agent
+
+## apt / dnf (GitHub Pages)
+
+Signed repository **indexes** are published to GitHub Pages after each
+Release. Package files themselves stay on GitHub Release assets.
+
+Pages site: <https://davidgroves.github.io/dwg-dnssec-signer/>
+
+### Debian 13 (trixie)
+
+```bash
+curl -fsSL https://davidgroves.github.io/dwg-dnssec-signer/gpg.key \
+  | sudo tee /etc/apt/keyrings/dwg-dnssec-signer.asc >/dev/null
+sudo curl -fsSL -o /etc/apt/sources.list.d/dwg-dnssec-signer.sources \
+  https://davidgroves.github.io/dwg-dnssec-signer/dwg-dnssec-signer-trixie.sources
+sudo apt update && sudo apt install dwg-dnssec-signer
+```
+
+### Debian Sid
+
+Same as above, but use `dwg-dnssec-signer-sid.sources`.
+
+### RHEL / Alma / Rocky 9
+
+```bash
+sudo curl -fsSL -o /etc/yum.repos.d/dwg-dnssec-signer.repo \
+  https://davidgroves.github.io/dwg-dnssec-signer/dwg-dnssec-signer-el9.repo
+sudo dnf install dwg-dnssec-signer
+```
+
+### RHEL / Alma / Rocky 10
+
+Use `dwg-dnssec-signer-el10.repo` instead.
+
+Packages ship **systemd units disabled** (preset). Edit
+`/etc/dwg-dnssec-signer/inline.toml`, create a control token if needed, then
+`systemctl enable --now dwg-dnssec-signer-inline`. Parent-agent needs
+`/etc/dwg-dnssec-signer/parent-agent.env` (see the packaged example under
+`/usr/share/doc/dwg-dnssec-signer/`).
+
+Layout:
+
+| Path | Role |
+|------|------|
+| `/usr/bin/dwg-dnssec-signer*` | Binaries |
+| `/etc/dwg-dnssec-signer/` | Config (`inline.toml`, tokens, parent-agent env) |
+| `/var/lib/dwg-dnssec-signer/` | State (`StateDirectory`; keys + redb) |
+| `/usr/lib/systemd/system/*.service` | Units (disabled by preset) |
+
+System user/group: `dnssec`.
+
+## One-shot `.deb` / `.rpm` from a Release
+
+Without adding a repo:
+
+```bash
+# example — pick the asset for your distro/arch from the Release page
+sudo dnf install \
+  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.5.3/dwg-dnssec-signer-0.5.3-1.el9.x86_64.rpm
+
+curl -fsSL -O \
+  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.5.3/dwg-dnssec-signer_0.5.3-1~trixie_amd64.deb
+sudo apt install ./dwg-dnssec-signer_0.5.3-1~trixie_amd64.deb
+```
 
 ## crates.io
 
@@ -45,38 +109,30 @@ image is Linux-only; see [Containers](containers.md).
 dwg-dnssec-signer --setup-autocomplete
 ```
 
-Installs bash or zsh completions for the current shell (`$SHELL`). Open a new
-shell afterwards. (This targets the offline binary’s clap completions.)
+Installs **bash or zsh** completions (from `$SHELL`) for all three shipped
+programs. OS packages also drop system completions under
+`/usr/share/bash-completion/completions/` and `/usr/share/zsh/site-functions/`.
 
-## systemd sketch (inline)
+| Program | Completions cover |
+|---------|-------------------|
+| `dwg-dnssec-signer` | Offline subcommands (`sign`, `verify`, `keygen`, …) |
+| `dwg-dnssec-signer-inline` | `smoke` / `load` / `serve` / `ctl` (and `ctl` subcommands) |
+| `dwg-dnssec-parent-agent` | Parent-agent flags |
+
+The user-local installer writes under `~/.local/share/…` and appends a marked
+block to `~/.bashrc` or `~/.zshrc`. Open a new shell afterwards.
+
+## systemd (packaged units)
 
 Control and metrics are plain HTTP. Bind them to loopback or put a reverse
 proxy in front — see [Control plane and reverse proxy](../deploy/reverse-proxy.md).
 
-```ini
-# /etc/systemd/system/dwg-dnssec-signer-inline.service
-[Unit]
-Description=dwg-dnssec-signer-inline (experimental)
-After=network-online.target
-Wants=network-online.target
+Packaged units (disabled until enabled):
 
-[Service]
-Type=simple
-User=dnssec
-Group=dnssec
-Environment=DWG_CONTROL_TOKEN_FILE=/etc/dwg-dnssec-signer/control.token
-ExecStart=/usr/local/bin/dwg-dnssec-signer-inline serve \
-  --config /etc/dwg-dnssec-signer/inline.toml
-Restart=on-failure
-LimitNOFILE=65536
+- `dwg-dnssec-signer-inline.service` — `serve --config /etc/dwg-dnssec-signer/inline.toml`
+- `dwg-dnssec-parent-agent.service` — reads `/etc/dwg-dnssec-signer/parent-agent.env`
 
-[Install]
-WantedBy=multi-user.target
-```
-
-Use a dedicated user, keep `key_dir` / `paths.data_root` on durable disk, and
-prefer redb (`paths.data_root`) over MemoryStore for anything you cannot
-rebuild. Send `SIGTERM` for clean shutdown (or `ctl shutdown --wait`).
+Send `SIGTERM` for clean shutdown (or `ctl shutdown --wait`).
 
 ## Next steps
 

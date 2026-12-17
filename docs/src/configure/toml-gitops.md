@@ -24,7 +24,9 @@ Full lab config: `demo/config/signer/inline.toml`.
 2. Deploy the file to the host/container mount.
 3. `ctl reload` or SIGHUP (or wait for your CD hook to call reload).
 4. Inspect `skipped[]` in the reload response for restart-required settings.
-5. `ctl config-effective` / `GET /v1/config/effective` to confirm.
+5. `ctl config-effective` / `GET /v1/config/effective` (redacted TOML with
+   CLI/boot overrides crystallised) or `ctl config` / `GET /v1/config`
+   (loaded redacted TOML) to confirm.
 
 With `--config`, single-zone CLI flags (`--zone`, `--input`, `--upstream`, …)
 are ignored. CLI overrides that **do** win and re-apply on every soft reload:

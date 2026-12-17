@@ -60,8 +60,7 @@ events = [
 [[zones]]
 name = "dual."
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 ttl = 10
 [zones.signing]
 journal = 64

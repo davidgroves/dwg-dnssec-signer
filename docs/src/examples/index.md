@@ -1,0 +1,24 @@
+# Examples
+
+Copy-paste setups for common operator jobs. Tutorials stay minimal first runs;
+these pages are the “how do I wire X” recipes. Flag and key detail lives in
+[Reference](../reference/conventions.md); deeper policy lives in [Guides](../guides/multi-signer.md).
+
+| Recipe | What you get |
+|--------|----------------|
+| [Offline KSK + ZSK + CDS](offline-split-keys.md) | Split keys, CDS/CDNSKEY, ZONEMD, verify-after |
+| [Offline large zone / spill](offline-large-zone.md) | `genzone`, hard RSS, forced spill |
+| [Inline secondary](inline-secondary.md) | Upstream XFR, TSIG, NOTIFY, durable store |
+| [Periodic publish + ZONEMD](inline-periodic-zonemd.md) | Periodic mode, ZONEMD, review-ready |
+| [Catalog members](inline-catalog.md) | RFC 9432 catalog + template |
+| [Multi-signer (Model 2)](multi-signer.md) | Two providers, peer DNSKEY, CSYNC, parent DS |
+| [Air-gapped KSK ceremony](offline-ksk.md) | Online/air-gap KSR→SKR loop |
+| [Parent DS agent](parent-agent.md) | Hooks + `dwg-dnssec-parent-agent` |
+| [SoftHSM keys](hsm-softhsm.md) | PKCS#11 mint and sign |
+| [Review hold](review-hold.md) | Human approve before publish |
+| [XFR-over-TLS](xfr-tls.md) | XoT listen + upstream pull |
+| [ACME for XoT certs](acme-tls.md) | Let's Encrypt HTTP-01 issue/renew |
+| [Control UI behind a proxy](control-proxy.md) | Loopback control + header auth |
+
+Working TOML in-tree: `examples/inline-multizone.toml`. Interactive compose lab:
+[Demo lab walkthrough](../tutorials/demo-lab.md).

@@ -37,8 +37,7 @@ LIVE_DAEMON_EXTRA="review_listen = \"0.0.0.0:${REVIEW_PORT}\"
 review_allow_transfer = [\"10.66.0.0/24\", \"127.0.0.1\", \"::1\"]"
 live_write_config "$ZONE" <<'EOF'
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 journal = 32
 inception = "now-1h"

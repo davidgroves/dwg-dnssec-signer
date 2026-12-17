@@ -81,7 +81,7 @@ pub fn for_each_signed_rr(
                 })
             })?;
         }
-        DenialMode::Nsec3 => {
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
             let p = nsec3.context("NSEC3 params")?;
             store.for_each_nsec3(&mut |_hash, node| {
                 let rec = Nsec3Record {
@@ -169,7 +169,7 @@ pub fn for_each_published_signed_rr_shared(
                 })
             })?;
         }
-        DenialMode::Nsec3 => {
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
             let p = nsec3.context("NSEC3 params")?;
             redb.for_each_published_nsec3(&mut |_hash, node| {
                 let rec = Nsec3Record {
@@ -247,7 +247,7 @@ pub fn for_each_working_signed_rr_shared(
                 })
             })?;
         }
-        DenialMode::Nsec3 => {
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
             let p = nsec3.context("NSEC3 params")?;
             redb.for_each_working_nsec3(&mut |_hash, node| {
                 let rec = Nsec3Record {

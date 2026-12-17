@@ -1911,8 +1911,25 @@ pub fn live_config_put(
     crate::inline::backup::put_live_config(state, apex, body)
 }
 
-pub fn config_effective(state: &Arc<Mutex<ServeState>>) -> serde_json::Value {
+pub fn config_summary(state: &Arc<Mutex<ServeState>>) -> serde_json::Value {
     crate::inline::backup::effective_config_summary(state)
+}
+
+pub fn config_loaded(reload: &Option<Arc<ReloadContext>>) -> Result<String, &'static str> {
+    let Some(ctx) = reload.as_ref() else {
+        return Err("config_unavailable");
+    };
+    let raw = ctx.loaded_snapshot();
+    crate::inline::config_dump::loaded_config_toml(&raw).map_err(|_| "config_serialize_failed")
+}
+
+pub fn config_effective_toml(reload: &Option<Arc<ReloadContext>>) -> Result<String, &'static str> {
+    let Some(ctx) = reload.as_ref() else {
+        return Err("config_unavailable");
+    };
+    let raw = ctx.loaded_snapshot();
+    crate::inline::config_dump::effective_config_toml(&raw, &ctx.overrides, &ctx.boot)
+        .map_err(|_| "config_serialize_failed")
 }
 
 fn peer_summary(p: &crate::crypto::peer_dnskey::PeerDnskey) -> PeerDnskeySummary {

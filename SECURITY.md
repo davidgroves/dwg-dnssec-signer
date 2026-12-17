@@ -3,7 +3,7 @@
 ## Status
 
 This software is **not expected for production use** at present. That covers
-the offline signer (`dwg-dnssec-signer`), the experimental inline daemon
+the experimental offline signer (`dwg-dnssec-signer`), inline daemon
 (`dwg-dnssec-signer-inline`), and `dwg-dnssec-parent-agent`.
 
 Treat keys, zone data, the control API, and any network listeners as lab or

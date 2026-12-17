@@ -1,6 +1,7 @@
 # HSM keys
 
 Optional. Build with `--features hsm` (or `hsm-pkcs11` / `hsm-kmip`).
+SoftHSM walkthrough: [SoftHSM keys example](../examples/hsm-softhsm.md).
 
 Private BIND files may set `Engine: pkcs11` or `Engine: kmip` instead of
 software key material; the public `.key` (and timing fields) stay on disk.

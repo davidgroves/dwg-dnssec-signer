@@ -175,25 +175,23 @@ pub fn sync_apex_dnssec(
             {
                 extra.push((types::T_DNSKEY, policy.dnskey_ttl, rd));
             }
-        } else if peer.is_sep() {
-            if matches!(policy.cds_mode, CdsMode::SepKeys { .. }) {
-                if policy.emit_cdnskey
-                    && !extra
-                        .iter()
-                        .any(|(t, _, r)| *t == types::T_CDNSKEY && r == &rd)
-                {
-                    extra.push((types::T_CDNSKEY, policy.dnskey_ttl, rd.clone()));
-                }
-                let ds = crate::crypto::ds::cds_rdata_from_dnskey(
-                    &zone.cfg.apex,
-                    peer.key_tag,
-                    peer.algorithm,
-                    &rd,
-                    crate::crypto::ds::DigestType::Sha256,
-                )?;
-                if !extra.iter().any(|(t, _, r)| *t == types::T_CDS && r == &ds) {
-                    extra.push((types::T_CDS, policy.dnskey_ttl, ds));
-                }
+        } else if peer.is_sep() && matches!(policy.cds_mode, CdsMode::SepKeys { .. }) {
+            if policy.emit_cdnskey
+                && !extra
+                    .iter()
+                    .any(|(t, _, r)| *t == types::T_CDNSKEY && r == &rd)
+            {
+                extra.push((types::T_CDNSKEY, policy.dnskey_ttl, rd.clone()));
+            }
+            let ds = crate::crypto::ds::cds_rdata_from_dnskey(
+                &zone.cfg.apex,
+                peer.key_tag,
+                peer.algorithm,
+                &rd,
+                crate::crypto::ds::DigestType::Sha256,
+            )?;
+            if !extra.iter().any(|(t, _, r)| *t == types::T_CDS && r == &ds) {
+                extra.push((types::T_CDS, policy.dnskey_ttl, ds));
             }
         }
     }
@@ -244,7 +242,8 @@ pub fn sync_apex_dnssec(
             crate::inline::state::DenialMode::Nsec => {
                 nsec_incr::nsec_ensure(zone, &mut diff, &apex_owner)?;
             }
-            crate::inline::state::DenialMode::Nsec3 => {
+            crate::inline::state::DenialMode::Nsec3
+            | crate::inline::state::DenialMode::Nsec3OptOut => {
                 nsec3_incr::nsec3_ensure(zone, &mut diff, &apex_owner)?;
             }
         }
@@ -429,7 +428,7 @@ pub fn clear_apex_csync(zone: &mut InlineZone) -> Result<SignedDiff> {
         crate::inline::state::DenialMode::Nsec => {
             nsec_incr::nsec_ensure(zone, &mut diff, &apex_owner)?;
         }
-        crate::inline::state::DenialMode::Nsec3 => {
+        crate::inline::state::DenialMode::Nsec3 | crate::inline::state::DenialMode::Nsec3OptOut => {
             nsec3_incr::nsec3_ensure(zone, &mut diff, &apex_owner)?;
         }
     }

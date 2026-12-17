@@ -326,6 +326,7 @@ pub fn purge_key_files(base: &Path) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::type_complexity)] // private one-off tuple
 fn parse_key_file(txt: &str) -> Result<(String, Option<u32>, u16, u8, u8, Vec<u8>)> {
     for line in txt.lines() {
         let line = line.trim();
@@ -419,10 +420,8 @@ pub fn parse_private_file(txt: &str) -> Result<BTreeMap<String, String>> {
 
 /// Parse `Spare:` private-file values (`yes` / `true` / `1`).
 pub fn parse_spare_flag(raw: Option<&str>) -> bool {
-    match raw.map(|s| s.trim().to_ascii_lowercase()) {
-        Some(s) if matches!(s.as_str(), "yes" | "true" | "1") => true,
-        _ => false,
-    }
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|s| matches!(s.as_str(), "yes" | "true" | "1"))
 }
 
 /// Count spare keys by SEP role (ZSK = non-SEP, KSK/CSK = SEP).

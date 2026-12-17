@@ -1,0 +1,353 @@
+# ctl
+
+Client for a running daemon’s control plane.
+
+## Synopsis
+
+```text
+dwg-dnssec-signer-inline ctl [OPTIONS] <COMMAND> [ARGS]
+```
+
+## Description
+
+Talks to the control REST API. **Request and response JSON shapes are
+documented by the daemon** (`/docs`, `/redoc`, `/openapi.json`) — this page
+documents the `ctl` client only.
+
+Auth order for the daemon itself: [Control plane and reverse proxy](../deploy/reverse-proxy.md).
+
+Token resolution for `ctl`: `--token-file`, then `--token` / env
+`DWG_CONTROL_TOKEN`, then `~/.config/dwg-dnssec-signer/ctl.toml`
+(`token = "…"`). Missing token → error.
+
+HTTP status ≥ 400 exits `1`. `--quiet` suppresses the JSON body on success
+(backup still writes its file).
+
+## Global options
+
+{{#include generated/cli/inline-ctl.md}}
+
+```bash
+dwg-dnssec-signer-inline ctl \
+  --url http://127.0.0.1:9101 \
+  --token-file /run/secrets/control.token \
+  status
+```
+
+Raw top-level help: [Generated help](generated/README.md) (`inline-ctl-help.txt`).
+Per-command clap inventory: [below](#clap-option-inventory) or
+`dwg-dnssec-signer-inline ctl <cmd> --help`.
+
+---
+
+## Inspect and observe
+
+### `status`
+
+```text
+dwg-dnssec-signer-inline ctl status
+```
+
+Daemon status.
+
+### `zones`
+
+```text
+dwg-dnssec-signer-inline ctl zones
+```
+
+List zones.
+
+### `zone`
+
+```text
+dwg-dnssec-signer-inline ctl zone <APEX>
+```
+
+Zone detail.
+
+### `log-level`
+
+```text
+dwg-dnssec-signer-inline ctl log-level [LEVEL]
+```
+
+Get (no argument) or set (`error` \| `warn` \| `info` \| `debug`) log level.
+
+### `events` / `event`
+
+```text
+dwg-dnssec-signer-inline ctl events
+dwg-dnssec-signer-inline ctl event <APEX> <NAME>
+```
+
+List manual events, or trigger one (e.g. `key-rollover`).
+
+### `config` / `config-effective` / `config-summary` / `live-config`
+
+```text
+dwg-dnssec-signer-inline ctl config [-o FILE]
+dwg-dnssec-signer-inline ctl config-effective [-o FILE]
+dwg-dnssec-signer-inline ctl config-summary
+dwg-dnssec-signer-inline ctl live-config <APEX>
+```
+
+`config` dumps the last loaded config as redacted TOML. `config-effective`
+crystallises CLI/boot overrides into a redacted TOML that would recreate the
+running daemon (operator privilege; requires `serve --config`).
+`config-summary` is a shallow zone/path listing. `live-config` is per-zone
+gates / strategy / roll.
+
+---
+
+## Ingest, egress, publish
+
+### `refresh`
+
+```text
+dwg-dnssec-signer-inline ctl refresh <APEX> [--force] [--axfr]
+```
+
+Queue upstream refresh / transfer (`--force`, `--axfr`).
+
+### `notify`
+
+```text
+dwg-dnssec-signer-inline ctl notify <APEX>
+```
+
+Send outbound NOTIFY.
+
+### `publish`
+
+```text
+dwg-dnssec-signer-inline ctl publish <APEX>
+```
+
+Flush periodic publish.
+
+---
+
+## Publish gates
+
+| Command | Synopsis | Description |
+|---------|----------|-------------|
+| `block` | `ctl block <APEX>` | No NOTIFY/DDNS; XFR REFUSED with EDE 18 |
+| `unblock` | `ctl unblock <APEX>` | Clear block (may publish if due + NOTIFY) |
+| `freeze` | `ctl freeze <APEX>` | Freeze published serial (dirty may accumulate; XFR still served) |
+| `unfreeze` | `ctl unfreeze <APEX>` | Unfreeze (timer / manual publish decides next release) |
+
+---
+
+## Lifecycle
+
+### `reload`
+
+```text
+dwg-dnssec-signer-inline ctl reload
+```
+
+Soft-reload TOML (keep running state on parse failure). See
+[Soft reload](../configure/soft-reload.md).
+
+### `shutdown`
+
+```text
+dwg-dnssec-signer-inline ctl shutdown [--wait] [--timeout-secs <N>]
+```
+
+Clean shutdown: stop accept, drain TCP, flush periodic publish. Optional
+`--wait` / `--timeout-secs` block until drain completes.
+
+---
+
+## Keys
+
+### `keys-reload`
+
+```text
+dwg-dnssec-signer-inline ctl keys-reload <APEX>
+```
+
+Reload zone keys from `key_dir` and sync apex DNSKEY.
+
+### `keys-mint`
+
+```text
+dwg-dnssec-signer-inline ctl keys-mint <APEX> --algorithm <ALG> --role <ROLE> [OPTIONS]
+```
+
+Mint a key into the zone’s `key_dir` (disk or HSM) and reload keys. See the
+[clap inventory](#clap-option-inventory) for `--engine` / `--hsm-server` /
+`--size` / `--spare`.
+
+```bash
+dwg-dnssec-signer-inline ctl keys-mint example. \
+  --algorithm 13 --role zsk
+```
+
+---
+
+## Rollover
+
+### `rollover-status`
+
+```text
+dwg-dnssec-signer-inline ctl rollover-status <APEX>
+```
+
+### `rollover-watch`
+
+```text
+dwg-dnssec-signer-inline ctl rollover-watch [--zone <APEX>] [--interval-ms <N>]
+```
+
+Stream rollover progress (SSE) until Ctrl-C. Omit `--zone` to watch the
+active-rolls index (`--interval-ms` 100–5000).
+
+### `rollover-start`
+
+```text
+dwg-dnssec-signer-inline ctl rollover-start <APEX> --method <METHOD> [OPTIONS]
+```
+
+Start a roll (`--method` required). Timing and successor flags are listed in
+the [clap inventory](#clap-option-inventory).
+
+### `rollover-advance` / `rollover-propose`
+
+```text
+dwg-dnssec-signer-inline ctl rollover-advance <APEX> [--resign-percent <N>] [--jfdi <REASON>]
+dwg-dnssec-signer-inline ctl rollover-propose <APEX> [--resign-percent <N>] [--jfdi <REASON>]
+```
+
+`propose` parks an AXFR-able candidate without writing key files. `--jfdi`
+forces past safety gates (non-empty reason; logged).
+
+### Candidate review
+
+| Command | Synopsis | Description |
+|---------|----------|-------------|
+| `rollover-candidate` | `ctl rollover-candidate <APEX>` | Show parked candidate |
+| `rollover-commit` | `ctl rollover-commit <APEX>` | Commit candidate (timings + promote zone bytes) |
+| `rollover-discard` | `ctl rollover-discard <APEX>` | Discard candidate |
+
+### Parent / cleanup
+
+| Command | Synopsis | Description |
+|---------|----------|-------------|
+| `rollover-ack` | `ctl rollover-ack --zone <APEX> --kind <KIND>` | Ack parent DS / TA. Kind: `parent_ds_seen` \| `parent_ds_remove_seen` \| `trust_anchor_seen` |
+| `rollover-abort` | `ctl rollover-abort --zone <APEX>` | Abort in-progress rollover |
+| `rollover-ds` | `ctl rollover-ds --zone <APEX>` | Show DS / CDS candidates for the parent |
+| `rollover-reconcile` | `ctl rollover-reconcile --zone <APEX>` | Drop terminal roll / clear diverge marker; reload keys |
+
+### Strategy overrides
+
+#### `rollover-strategy`
+
+```text
+dwg-dnssec-signer-inline ctl rollover-strategy --zone <APEX>
+```
+
+Show configured + effective strategy (and override metadata).
+
+#### `rollover-strategy-set`
+
+```text
+dwg-dnssec-signer-inline ctl rollover-strategy-set --zone <APEX> --reason <REASON> [OPTIONS]
+```
+
+`--reason` is required. Preset / interval flags: [clap inventory](#clap-option-inventory).
+
+#### `rollover-strategy-clear`
+
+```text
+dwg-dnssec-signer-inline ctl rollover-strategy-clear --zone <APEX>
+```
+
+---
+
+## Multi-signer
+
+| Command | Synopsis | Description |
+|---------|----------|-------------|
+| `peer-dnskey-list` | `ctl peer-dnskey-list <APEX>` | List peer DNSKEYs (RFC 8901 Model 2) |
+| `peer-dnskey-add` | `ctl peer-dnskey-add <APEX> [--key PATH] [--presentation TEXT] [--provider LABEL]` | Add peer public ZSK (path **or** presentation) |
+| `peer-dnskey-remove` | `ctl peer-dnskey-remove <APEX> --key-tag <N>` | Remove API-managed peer by key tag |
+| `csync-get` | `ctl csync-get <APEX>` | Show signer-owned apex CSYNC |
+| `csync-set` | `ctl csync-set <APEX> [OPTIONS]` | Publish apex CSYNC |
+| `csync-clear` | `ctl csync-clear <APEX>` | Clear signer-owned apex CSYNC |
+
+`csync-set` flags: [clap inventory](#clap-option-inventory).
+
+```bash
+dwg-dnssec-signer-inline ctl peer-dnskey-add example. \
+  --key peers/other.key --provider peer-a
+dwg-dnssec-signer-inline ctl csync-set example. --types NS
+```
+
+---
+
+## Offline KSK
+
+| Command | Synopsis | Description |
+|---------|----------|-------------|
+| `skr-show` | `ctl skr-show <APEX>` | SKR coverage / id |
+| `skr-import` | `ctl skr-import <APEX> [--path FILE] [--text TEXT]` | Import SKR (requires `[zones.offline_ksk]` enabled) |
+
+---
+
+## Review hold
+
+| Command | Synopsis | Description |
+|---------|----------|-------------|
+| `reviews` | `ctl reviews` | List held signed publishes (`review.mode = hold`) |
+| `review-approve` | `ctl review-approve <ID>` | Approve (re-runs publish with gate bypassed once) |
+| `review-reject` | `ctl review-reject <ID>` | Reject (discard candidate; changes stay dirty) |
+
+---
+
+## Backup and restore
+
+Client-side: [Backup and restore](../operate/backup-restore.md).
+
+### `backup`
+
+```text
+dwg-dnssec-signer-inline ctl backup [-o FILE] [--no-toml] [--redact-secrets]
+```
+
+### `restore`
+
+```text
+dwg-dnssec-signer-inline ctl restore <FILE> [--apply-toml] [--force]
+```
+
+---
+
+## Clap option inventory
+
+Generated from clap short help (one subsection per `ctl` subcommand). Extended
+operator notes can live in
+[fragments](fragments/README.md) under `inline-ctl-<cmd>/`.
+
+{{#include generated/cli/inline-ctl-subcommands.md}}
+
+---
+
+## Web UI
+
+Embedded Alpine app at `/` on the control address (`ui/dist`; override with
+`--ui-dir` / `DWG_UI_DIR`). Zones, key roll (SSE), reviews, API key minting.
+
+## REST shapes
+
+OpenAPI on a running daemon:
+
+| URL | Purpose |
+|-----|---------|
+| `/docs` | Swagger UI |
+| `/redoc` | ReDoc |
+| `/openapi.json` | OpenAPI 3 document |
+
+Optional frozen snapshot: [Generated help](generated/README.md).

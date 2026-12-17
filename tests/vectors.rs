@@ -127,7 +127,7 @@ fn mldsa44_mtl_keyfile_roundtrip_sign() {
     let flags = 257u16;
     let base = dir.path().join("Kexample.com.+019+00000");
     let b64pk = base64::engine::general_purpose::STANDARD.encode(&public_key);
-    let b64seed = base64::engine::general_purpose::STANDARD.encode(&seed);
+    let b64seed = base64::engine::general_purpose::STANDARD.encode(seed);
     std::fs::write(
         format!("{}.key", base.display()),
         format!("example.com. IN DNSKEY {flags} 3 19 {b64pk}\n"),

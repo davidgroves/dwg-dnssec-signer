@@ -4,7 +4,8 @@ DNSSEC zone signer for large text master files. Signs from scratch under an
 explicit peak-RSS limit (`--memory-limit`). Strips existing RRSIG / NSEC /
 NSEC3 / NSEC3PARAM before resigning.
 
-**Operator documentation:** [GitHub Pages book](https://davidgroves.github.io/dwg-dnssec-signer/)
+**Operator documentation:** this README (install / quick starts) plus the
+[GitHub Pages book](https://davidgroves.github.io/dwg-dnssec-signer/)
 (source under [`docs/`](docs/src/SUMMARY.md); build with `mdbook build`).
 
 Not expected for production use at present — see [SECURITY.md](SECURITY.md).
@@ -17,10 +18,10 @@ Not expected for production use at present — see [SECURITY.md](SECURITY.md).
 | Binary | [GitHub Releases](https://github.com/davidgroves/dwg-dnssec-signer/releases): `linux-x86_64`, `linux-aarch64`, `macos-aarch64` |
 | Container | `docker pull ghcr.io/davidgroves/dwg-dnssec-signer:latest` |
 
-Installs three binaries: offline `dwg-dnssec-signer` (supported), plus
-**experimental** `dwg-dnssec-signer-inline` and `dwg-dnssec-parent-agent`.
-Release tarballs and the GHCR image include all three (image default entrypoint
-is the offline signer).
+Installs three **experimental** binaries: offline `dwg-dnssec-signer`,
+`dwg-dnssec-signer-inline`, and `dwg-dnssec-parent-agent`. Release tarballs
+and the GHCR image include all three (image default entrypoint is the offline
+signer).
 
 ```bash
 cargo install dwg-dnssec-signer --locked
@@ -33,6 +34,7 @@ docker run --rm ghcr.io/davidgroves/dwg-dnssec-signer:latest --version
 docker run --rm --entrypoint dwg-dnssec-signer-inline \
   ghcr.io/davidgroves/dwg-dnssec-signer:latest --help
 
+# bash/zsh completions for offline, inline, and parent-agent
 dwg-dnssec-signer --setup-autocomplete
 ```
 
@@ -47,7 +49,7 @@ dwg-dnssec-signer keygen \
 
 dwg-dnssec-signer sign \
   --zone example.com. --input example.com.zone --output example.com.signed \
-  --key-dir keys/ --denial nsec3 --nsec3-opt-out \
+  --key-dir keys/ --denial nsec3optout \
   --memory-limit 8G --tmpdir /var/tmp/signer --stats
 
 dwg-dnssec-signer verify \
@@ -59,7 +61,7 @@ Full tutorial: [Sign a zone offline](docs/src/tutorials/offline-sign.md).
 ## What it supports
 
 - Algorithms: 8, 13/14, 15, 16, 18 (ML-DSA-44), 19 (MTL-ML-DSA-44)
-- NSEC and NSEC3 (opt-out, salt, iterations); text masters with `$GENERATE`
+- Denial modes: NSEC, NSEC3, NSEC3 opt-out (`nsec3optout`); salt / iterations; text masters with `$GENERATE`
 - BIND `K*.key` / `K*.private`; optional PKCS#8; optional HSM (`--features hsm`)
 - Subcommands: `sign`, `verify`, `keygen`, `ds`, `settime`, `rollover`, `ksk`, `genzone`
 - Optional air-gapped KSK ceremony (`ksk` / `sign --skr`; see [offline-ksk guide](docs/src/guides/offline-ksk.md))
@@ -92,7 +94,7 @@ dwg-dnssec-signer-inline serve --config examples/inline-multizone.toml
 ## Limits (v1)
 
 - No BIND raw/compressed I/O; no `dnssec-signzone` flag compatibility
-- Inline daemon is experimental; RSA below 2048 bits rejected; no 32-bit ARM
+- Offline and inline paths are experimental; RSA below 2048 bits rejected; no 32-bit ARM
 - Keep key directories private and separate from scratch/output
 
 ## Security

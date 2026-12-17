@@ -1,0 +1,42 @@
+# Merged into package.metadata.generate-rpm via
+# `cargo generate-rpm --metadata-overwrite pkg/rpm/scriptlets.toml`.
+# Plain systemctl (not Ploutos #RPM_SYSTEMD_MACROS#).
+
+post_install_script = '''
+#!/bin/bash -e
+if [ "$EUID" -ne 0 ]; then
+    echo >&2 "ERROR: dwg-dnssec-signer postinst must run as root"
+    exit 1
+fi
+if [ "$1" -eq 1 ]; then
+    USER_ID=dnssec
+    if ! id "${USER_ID}" >/dev/null 2>&1; then
+        useradd --system --user-group "${USER_ID}" -M
+    fi
+    mkdir -p /etc/dwg-dnssec-signer
+    mkdir -p /var/lib/dwg-dnssec-signer
+    chown "${USER_ID}:${USER_ID}" /var/lib/dwg-dnssec-signer
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+fi
+'''
+
+pre_uninstall_script = '''
+#!/bin/bash -e
+if [ "$1" -eq 0 ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl stop dwg-dnssec-signer-inline.service >/dev/null 2>&1 || true
+        systemctl stop dwg-dnssec-parent-agent.service >/dev/null 2>&1 || true
+        systemctl disable dwg-dnssec-signer-inline.service >/dev/null 2>&1 || true
+        systemctl disable dwg-dnssec-parent-agent.service >/dev/null 2>&1 || true
+    fi
+fi
+'''
+
+post_uninstall_script = '''
+#!/bin/bash -e
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+'''

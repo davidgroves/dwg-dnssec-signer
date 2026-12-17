@@ -120,8 +120,7 @@ secret_file = "secrets/xfer.b64"
 [[templates]]
 name = "signed-secondary"
 [templates.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [templates.signing]
 journal = 64
 inception = "now-1h"
@@ -217,8 +216,7 @@ refresh_secs = 30
 name = "demo.example."
 bootstrap = "zones/demo.example.zone"
 [zones.denial]
-mode = "nsec3"
-opt_out = true
+mode = "nsec3optout"
 [zones.signing]
 journal = 64
 inception = "now-1h"

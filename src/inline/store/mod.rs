@@ -150,7 +150,9 @@ pub trait ZoneStore: Send + Sync {
     fn insert_rrsigs(&mut self, key: SortKey, rtype: RrType, sigs: Vec<StoredRrsig>) -> Result<()>;
     fn remove_rrsigs(&mut self, key: &SortKey, rtype: RrType) -> Result<Option<Vec<StoredRrsig>>>;
     fn clear_rrsigs(&mut self) -> Result<()>;
+    #[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
     fn iter_rrsigs(&self) -> Result<Vec<((SortKey, RrType), Vec<StoredRrsig>)>>;
+    #[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
     fn for_each_rrsig(
         &self,
         f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
@@ -164,6 +166,7 @@ pub trait ZoneStore: Send + Sync {
     }
     /// Walk RRSIG index in key order starting after `after` (or from the start).
     /// Callback returns `false` to stop early. Used by sharded signature refresh.
+    #[allow(clippy::type_complexity)] // callback / tuple shape is local to this API
     fn for_each_rrsig_from(
         &self,
         after: Option<&(SortKey, RrType)>,

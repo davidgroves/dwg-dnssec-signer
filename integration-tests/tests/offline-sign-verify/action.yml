@@ -23,22 +23,19 @@ runs:
         require_systest_tools
 
         run_one() {
-          local alg="$1" denial="$2" optout="$3"
-          local dir="$DWG_WORKDIR/${alg}-${denial}${optout:+-optout}"
+          local alg="$1" denial="$2"
+          local dir="$DWG_WORKDIR/${alg}-${denial}"
           mkdir -p "$dir/keys"
           "$SCRIPTS/make_zone_keys.sh" example.test. "$alg" "$dir/keys"
           local args=(--zone example.test. --input "$FIX" --output "$dir/signed.zone" --key-dir "$dir/keys" --denial "$denial")
-          if [[ -n "$optout" ]]; then
-            args+=(--nsec3-opt-out)
-          fi
           "$SCRIPTS/sign_offline.sh" "${args[@]}"
         }
 
         # Headline algs × denial modes (small zone only).
         for alg in 8 13 14 15; do
-          run_one "$alg" nsec ""
-          run_one "$alg" nsec3 ""
-          run_one "$alg" nsec3 optout
+          run_one "$alg" nsec
+          run_one "$alg" nsec3
+          run_one "$alg" nsec3optout
         done
         echo "PASS: offline-sign-verify"
     - name: Print log files on failure

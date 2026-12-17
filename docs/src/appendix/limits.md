@@ -3,9 +3,10 @@
 ## Limits (v1)
 
 - No BIND raw/compressed I/O
-- Inline daemon: experimental; SIMPLE ZONEMD needs periodic publish (MERKLE3
-  may use stream); use `--data-dir` and optional `--memory-limit` for large
-  zones; not an OpenTelemetry SDK integration
+- Offline and inline paths are experimental
+- Inline: SIMPLE ZONEMD needs periodic publish (MERKLE3 may use stream); use
+  `--data-dir` and optional `--memory-limit` for large zones; not an
+  OpenTelemetry SDK integration
 - RSA below 2048 bits rejected
 - No 32-bit ARM
 - `keygen` creates owner-only private files on Unix and will not overwrite a

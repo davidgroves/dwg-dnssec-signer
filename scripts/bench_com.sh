@@ -69,8 +69,7 @@ SIGN_ARGS=(
   --input "$ZONE_FILE"
   --output "$RUN/com.signed"
   --key-dir "$RUN/keys"
-  --denial nsec3
-  --nsec3-opt-out
+  --denial nsec3optout
   --memory-limit 8G
   --tmpdir "$RUN/spill"
   --threads 16

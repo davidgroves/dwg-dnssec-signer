@@ -4,8 +4,10 @@
 //! File-backed BIND keys remain the default; HSM keys are selected by an
 //! `Engine:` field in the BIND `.private` file.
 
-use anyhow::{bail, ensure, Context, Result};
-use serde::Deserialize;
+#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
+use anyhow::ensure;
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -63,9 +65,14 @@ impl Default for HsmRegistry {
 
 impl HsmRegistry {
     pub fn from_config(cfg: &HsmConfigFile) -> Result<Self> {
+        // `mut` only needed when hsm-* features populate the maps below.
+        #[allow(unused_mut)]
         let mut reg = Self {
             destroy_on_remove: cfg.destroy_on_remove,
-            ..Self::default()
+            #[cfg(feature = "hsm-pkcs11")]
+            pkcs11: HashMap::new(),
+            #[cfg(feature = "hsm-kmip")]
+            kmip: HashMap::new(),
         };
         #[cfg(feature = "hsm-pkcs11")]
         for s in &cfg.pkcs11 {
@@ -101,6 +108,7 @@ impl HsmRegistry {
     }
 }
 
+#[allow(dead_code)] // kept for backends that register ids
 fn ensure_unique<T>(map: &mut HashMap<String, T>, id: &str, val: T) -> Result<()> {
     if map.insert(id.to_owned(), val).is_some() {
         bail!("duplicate HSM id {id}");
@@ -113,7 +121,7 @@ fn default_destroy_on_remove() -> bool {
 }
 
 /// Standalone / inline HSM TOML (`[[hsm.pkcs11]]` / `[[hsm.kmip]]`).
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct HsmConfigFile {
     #[serde(default = "default_destroy_on_remove")]
     pub destroy_on_remove: bool,
@@ -133,7 +141,7 @@ impl Default for HsmConfigFile {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Pkcs11ServerConfig {
     pub id: String,
     pub module: PathBuf,
@@ -147,7 +155,7 @@ pub struct Pkcs11ServerConfig {
     pub pin_file: Option<PathBuf>,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct KmipServerConfig {
     pub id: String,
     /// `host:port` (default port 5696).
@@ -175,7 +183,7 @@ pub struct KmipServerConfig {
 }
 
 /// Wrapper used when HSM tables live under `[hsm]` in inline config.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct HsmSection {
     #[serde(default = "default_destroy_on_remove")]
     pub destroy_on_remove: bool,
@@ -228,7 +236,7 @@ pub fn load_hsm_config_file(path: &Path) -> Result<HsmConfigFile> {
     toml::from_str(&text).with_context(|| format!("parsing HSM config {}", path.display()))
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 struct HsmFileRoot {
     #[serde(default)]
     hsm: Option<HsmSection>,
@@ -329,6 +337,8 @@ pub fn generate_hsm_successor(
 ) -> Result<PathBuf> {
     let old = EngineFields::read_from_base(old_base)?
         .context("old key is not HSM-backed (missing Engine:)")?;
+    // Consumed in cfg(hsm-pkcs11|hsm-kmip) arms; unused when those features are off.
+    #[allow(unused_variables)]
     let flags: u16 = if sep { 257 } else { 256 };
     let label = successor_label(zone, alg, sep);
     match old.engine.as_str() {
@@ -501,6 +511,7 @@ pub fn generate_hsm_key_spare(
     server: &str,
     spare: bool,
 ) -> Result<PathBuf> {
+    #[allow(unused_variables)] // consumed in cfg(hsm-*) arms
     let flags: u16 = if sep { 257 } else { 256 };
     let label = successor_label(zone, alg, sep);
     let engine = engine.to_ascii_lowercase();

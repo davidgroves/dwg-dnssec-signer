@@ -535,7 +535,7 @@ fn parent_roll_e2e(kind: Kind) {
     assert_eq!(status["roll"]["jfdi_used"], false);
 
     let rrs = lab.axfr();
-    assert_eq!(rrsig_tags(&rrs, ZONE, T_DNSKEY).contains(&new_tag), true);
+    assert!(rrsig_tags(&rrs, ZONE, T_DNSKEY).contains(&new_tag));
     assert!(
         !rrsig_tags(&rrs, ZONE, T_DNSKEY).contains(&old.key_tag),
         "old key must not sign DNSKEY after removal"

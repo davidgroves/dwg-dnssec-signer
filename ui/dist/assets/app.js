@@ -67,6 +67,8 @@ function app() {
     user: null,
     proxyAuthEnabled: false,
     mintedSecret: '',
+    cfgDump: '',
+    cfgKind: '',
     newKeyName: '',
     newKeyRead: true,
     newKeyOps: false,
@@ -1364,6 +1366,41 @@ function app() {
           await this.refreshDash();
         }, 'Config reloaded'),
       });
+    },
+    async loadConfigDump(kind) {
+      const key = kind === 'effective' ? 'config:effective' : 'config:loaded';
+      const path = kind === 'effective' ? '/v1/config/effective' : '/v1/config';
+      await this.withBusy(key, async () => {
+        const r = await fetch(this.url(path), {
+          credentials: 'include',
+          headers: this.headers(),
+        });
+        const text = await r.text();
+        if (r.status === 401) {
+          this.needLogin = true;
+          throw new Error('unauthorized');
+        }
+        if (!r.ok) {
+          let detail = text;
+          try {
+            const j = JSON.parse(text);
+            detail = j.detail || j.error || text;
+          } catch (_) {}
+          throw new Error(detail || ('HTTP ' + r.status));
+        }
+        this.cfgDump = text;
+        this.cfgKind = kind;
+      });
+    },
+    downloadConfigDump() {
+      if (!this.cfgDump) return;
+      const name = this.cfgKind === 'effective' ? 'effective.toml' : 'loaded.toml';
+      const blob = new Blob([this.cfgDump], { type: 'text/plain' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(a.href);
     },
     currentLogLevel() {
       if (this.status && this.status.log_level) {

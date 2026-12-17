@@ -1,7 +1,8 @@
 # Metrics and wide events
 
 Prometheus registry namespace: `inline_`. Scrape `GET /metrics` on
-`metrics_listen`.
+`metrics_listen`. See [Conventions](conventions.md) for how this book relates
+to the control OpenAPI docs.
 
 ## Prometheus series
 

@@ -6,7 +6,7 @@ mod rollover_common;
 use inline_common::{assert_zone_valid, axfr_pull, wait_until, DaemonBuilder, DenialModeCli};
 use rollover_common::*;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -78,7 +78,7 @@ fn control_get(url: &str, token: &str, path: &str) -> serde_json::Value {
 fn write_inline_config(
     dir: &TempDir,
     zone: &str,
-    key_dir: &PathBuf,
+    key_dir: &Path,
     listen_placeholder: &str,
 ) -> PathBuf {
     let zone = zone.trim_end_matches('.');

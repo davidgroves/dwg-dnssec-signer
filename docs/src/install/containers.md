@@ -36,7 +36,7 @@ docker run --rm \
   ghcr.io/davidgroves/dwg-dnssec-signer:latest \
   sign --zone example.com. \
     --input /zones/example.com.zone --output /out/example.com.signed \
-    --key-dir /keys --denial nsec3 --nsec3-opt-out \
+    --key-dir /keys --denial nsec3optout \
     --memory-limit 8G --tmpdir /tmp/signer --stats
 ```
 

@@ -500,7 +500,7 @@ impl Drop for Progress {
                 std::thread::sleep(Duration::from_millis(25));
             }
             drop(tui);
-            let _ = ratatui::restore();
+            ratatui::restore();
         }
     }
 }
@@ -514,7 +514,7 @@ fn render_tui(inner: &mut TuiInner) {
     let per_core = can_toggle && CPU_PER_CORE.load(Ordering::Relaxed);
     let cpu_panel_h = if per_core {
         // Each core is "nnn " (4 cols); wrap ~16 per row.
-        let rows = (cpu_cores.max(1) + 15) / 16;
+        let rows = cpu_cores.max(1).div_ceil(16);
         (3 + rows as u16).min(16)
     } else {
         3
@@ -737,7 +737,7 @@ fn start_tui_driver(inner: Arc<Mutex<TuiInner>>) {
                                     && ctrl);
                             if quit {
                                 TUI_ALIVE.store(false, Ordering::Relaxed);
-                                let _ = ratatui::restore();
+                                ratatui::restore();
                                 let _ = writeln!(io::stderr(), "interrupted");
                                 std::process::exit(130);
                             }

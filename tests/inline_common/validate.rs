@@ -103,7 +103,7 @@ fn nsec3_to_presentation(owner: &str, ttl: u32, rdata: &[u8]) -> anyhow::Result<
     let flags = rdata[1];
     let iterations = u16::from_be_bytes([rdata[2], rdata[3]]);
     let salt_len = rdata[4] as usize;
-    anyhow::ensure!(rdata.len() >= 5 + salt_len + 1, "short NSEC3 salt");
+    anyhow::ensure!(rdata.len() > 5 + salt_len, "short NSEC3 salt");
     let salt = &rdata[5..5 + salt_len];
     let i = 5 + salt_len;
     let next_len = rdata[i] as usize;

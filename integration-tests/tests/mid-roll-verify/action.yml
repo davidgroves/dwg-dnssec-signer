@@ -35,7 +35,7 @@ runs:
           local out="$DWG_WORKDIR/signed-$tag.zone"
           "$SCRIPTS/sign_offline.sh" \
             --zone "$ZONE" --input "$IN" --output "$out" --key-dir "$KEYS" \
-            --denial nsec3 --nsec3-opt-out
+            --denial nsec3optout
           log "phase $tag verified"
         }
 

@@ -4,7 +4,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use utoipa::OpenApi;
@@ -54,7 +54,9 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/shutdown", post(shutdown))
         .route("/v1/backup", get(backup_get))
         .route("/v1/restore", post(restore_post))
+        .route("/v1/config", get(config_loaded))
         .route("/v1/config/effective", get(config_effective))
+        .route("/v1/config/summary", get(config_summary))
         .route(
             "/v1/zones/{apex}/live-config",
             get(live_config_get).put(live_config_put),
@@ -2245,7 +2247,132 @@ pub async fn restore_post(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/config",
+    tag = "daemon",
+    security(("bearer_auth" = [])),
+    responses(
+        (
+            status = 200,
+            description = "Loaded TOML with secrets redacted",
+            content_type = "text/plain"
+        ),
+        (status = 401, description = "Missing or invalid Bearer token", body = ErrorBody),
+        (status = 403, description = "Insufficient privilege", body = ErrorBody),
+        (status = 503, description = "No --config snapshot (CLI-only mode)", body = ErrorBody)
+    )
+)]
+pub async fn config_loaded(State(state): State<ControlState>, auth: AuthUserExtractor) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let reload = state.reload.clone();
+    match tokio::task::spawn_blocking(move || ops::config_loaded(&reload)).await {
+        Ok(Ok(toml)) => (
+            StatusCode::OK,
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            )],
+            toml,
+        )
+            .into_response(),
+        Ok(Err("config_unavailable")) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorBody {
+                error: "config_unavailable".into(),
+                event: None,
+                detail: Some(
+                    "config dump requires serve --config (CLI-only mode has no TOML snapshot)"
+                        .into(),
+                ),
+            }),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: e.into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(e) => internal(&e.to_string()),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/config/effective",
+    tag = "daemon",
+    security(("bearer_auth" = [])),
+    responses(
+        (
+            status = 200,
+            description = "Effective TOML with CLI/boot overrides crystallised; secrets redacted",
+            content_type = "text/plain"
+        ),
+        (status = 401, description = "Missing or invalid Bearer token", body = ErrorBody),
+        (status = 403, description = "Insufficient privilege", body = ErrorBody),
+        (status = 503, description = "No --config snapshot (CLI-only mode)", body = ErrorBody)
+    )
+)]
 pub async fn config_effective(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let reload = state.reload.clone();
+    match tokio::task::spawn_blocking(move || ops::config_effective_toml(&reload)).await {
+        Ok(Ok(toml)) => (
+            StatusCode::OK,
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            )],
+            toml,
+        )
+            .into_response(),
+        Ok(Err("config_unavailable")) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorBody {
+                error: "config_unavailable".into(),
+                event: None,
+                detail: Some(
+                    "effective config requires serve --config (CLI-only mode has no TOML snapshot)"
+                        .into(),
+                ),
+            }),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: e.into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(e) => internal(&e.to_string()),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/config/summary",
+    tag = "daemon",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Shallow runtime summary (zones / paths / templates)"),
+        (status = 401, description = "Missing or invalid Bearer token", body = ErrorBody)
+    )
+)]
+pub async fn config_summary(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
 ) -> Response {
@@ -2253,7 +2380,7 @@ pub async fn config_effective(
         return e.into_response();
     }
     let serve = state.serve.clone();
-    match tokio::task::spawn_blocking(move || ops::config_effective(&serve)).await {
+    match tokio::task::spawn_blocking(move || ops::config_summary(&serve)).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => internal(&e.to_string()),
     }

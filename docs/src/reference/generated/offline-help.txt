@@ -12,6 +12,7 @@ Commands:
   ds        Print DS / CDS / CDNSKEY for a key
   settime   Set BIND Publish/Activate/Inactive/Delete times on a key
   rollover  DNSSEC key rollover orchestration (status / start / advance / ack)
+  ksk       Opt-in air-gapped KSK ceremony (KSR / SKR)
   genzone   Generate a synthetic com-like unsigned zone (SIMD emit)
   help      Print this message or the help of the given subcommand(s)
 

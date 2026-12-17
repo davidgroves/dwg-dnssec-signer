@@ -63,7 +63,7 @@ pub fn sync_apex_txt_replacing(
         if !owned {
             return true;
         }
-        if desired_rdata.iter().any(|d| *d == r.rdata.as_slice()) {
+        if desired_rdata.contains(&r.rdata.as_slice()) {
             return true;
         }
         removed.push(r.clone());
@@ -100,7 +100,9 @@ pub fn sync_apex_txt_replacing(
     if had_txt != has_txt {
         match zone.cfg.denial {
             DenialMode::Nsec => nsec_incr::nsec_ensure(zone, diff, &apex_name)?,
-            DenialMode::Nsec3 => nsec3_incr::nsec3_ensure(zone, diff, &apex_name)?,
+            DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
+                nsec3_incr::nsec3_ensure(zone, diff, &apex_name)?
+            }
         }
     }
 

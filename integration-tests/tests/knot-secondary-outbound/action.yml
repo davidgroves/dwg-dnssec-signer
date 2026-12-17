@@ -36,7 +36,7 @@ runs:
           --zone example.test. \
           --input "$ROOT/fixtures/zones/example.zone" \
           --key-dir "$DWG_WORKDIR/keys" \
-          --denial nsec3 --nsec3-opt-out \
+          --denial nsec3optout \
           --listen "$LISTEN" \
           --data-dir "$DWG_WORKDIR/data" \
           --pidfile "$DWG_WORKDIR/inline.pid" \

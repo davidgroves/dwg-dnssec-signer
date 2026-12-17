@@ -41,15 +41,11 @@ pub fn sha1_hash_scalar(data: &[u8]) -> Sha1Digest {
     buf[filled] = 0x80;
     filled += 1;
     if filled > 56 {
-        for i in filled..64 {
-            buf[i] = 0;
-        }
+        buf[filled..64].fill(0);
         sha1_compress(&mut state, &buf);
         filled = 0;
     }
-    for i in filled..56 {
-        buf[i] = 0;
-    }
+    buf[filled..56].fill(0);
     let bits = total * 8;
     buf[56..64].copy_from_slice(&bits.to_be_bytes());
     sha1_compress(&mut state, &buf);
@@ -129,7 +125,7 @@ fn sha1_compress(state: &mut [u32; 5], block: &[u8; 64]) {
     let mut d = state[3];
     let mut e = state[4];
 
-    for i in 0..80 {
+    for (i, &wi) in w.iter().enumerate() {
         let (f, k) = match i {
             0..=19 => ((b & c) | ((!b) & d), 0x5a827999),
             20..=39 => (b ^ c ^ d, 0x6ed9eba1),
@@ -141,7 +137,7 @@ fn sha1_compress(state: &mut [u32; 5], block: &[u8; 64]) {
             .wrapping_add(f)
             .wrapping_add(e)
             .wrapping_add(k)
-            .wrapping_add(w[i]);
+            .wrapping_add(wi);
         e = d;
         d = c;
         c = b.rotate_left(30);

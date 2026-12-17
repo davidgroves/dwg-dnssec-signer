@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Start dwg-dnssec-signer-inline serve in the background; write pid + listen addr.
-# Usage: start_inline.sh --zone APEX --input ZONE --key-dir DIR [--denial nsec|nsec3]
-#                         [--nsec3-opt-out] [--listen HOST:PORT] [--data-dir DIR]
+# Usage: start_inline.sh --zone APEX --input ZONE --key-dir DIR
+#                         [--denial nsec|nsec3|nsec3optout]
+#                         [--listen HOST:PORT] [--data-dir DIR]
 #                         [--control HOST:PORT] [--control-token TOKEN]
 #                         [--pidfile PATH] [--logfile PATH]
 set -euo pipefail
@@ -16,7 +17,6 @@ ZONE=""
 INPUT=""
 KEY_DIR=""
 DENIAL="nsec3"
-OPT_OUT=0
 LISTEN="127.0.0.1:${DWG_INLINE_PORT}"
 DATA_DIR=""
 CONTROL=""
@@ -31,7 +31,6 @@ while [[ $# -gt 0 ]]; do
     --input) INPUT="$2"; shift 2 ;;
     --key-dir) KEY_DIR="$2"; shift 2 ;;
     --denial) DENIAL="$2"; shift 2 ;;
-    --nsec3-opt-out) OPT_OUT=1; shift ;;
     --listen) LISTEN="$2"; shift 2 ;;
     --data-dir) DATA_DIR="$2"; shift 2 ;;
     --control) CONTROL="$2"; shift 2 ;;
@@ -56,9 +55,6 @@ ARGS=(
   --log-format text
   --metrics-listen ""
 )
-if [[ "$OPT_OUT" -eq 1 ]]; then
-  ARGS+=(--nsec3-opt-out)
-fi
 if [[ -n "$DATA_DIR" ]]; then
   mkdir -p "$DATA_DIR"
   ARGS+=(--data-dir "$DATA_DIR")

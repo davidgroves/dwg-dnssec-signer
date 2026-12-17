@@ -175,6 +175,9 @@ fn control_openapi_docs_public() {
     let body = read_json(&mut spec);
     assert!(body["openapi"].as_str().unwrap().starts_with('3'));
     assert!(body["paths"]["/v1/status"].is_object());
+    assert!(body["paths"]["/v1/config"].is_object());
+    assert!(body["paths"]["/v1/config/effective"].is_object());
+    assert!(body["paths"]["/v1/config/summary"].is_object());
     assert!(body["components"]["securitySchemes"]["bearer_auth"].is_object());
 
     let docs = agent.get(&format!("{url}/docs/")).call().unwrap();
@@ -798,4 +801,128 @@ fn control_shutdown_drains_and_exits() {
             .is_err(),
         "listener still accepting after shutdown"
     );
+}
+
+#[test]
+fn control_config_dump_cli_only_unavailable() {
+    let d = DaemonBuilder::new()
+        .zone("example.com.")
+        .control("127.0.0.1:0", "test-token")
+        .start();
+    let url = d.control_url.as_ref().unwrap();
+    let token = d.control_token.as_ref().unwrap();
+    let auth = format!("Bearer {token}");
+    let agent = agent();
+
+    let loaded = agent
+        .get(&format!("{url}/v1/config"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(loaded.status().as_u16(), 503);
+
+    let effective = agent
+        .get(&format!("{url}/v1/config/effective"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(effective.status().as_u16(), 503);
+
+    let mut summary = agent
+        .get(&format!("{url}/v1/config/summary"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(summary.status().as_u16(), 200);
+    let body = read_json(&mut summary);
+    assert!(body["zone_count"].as_u64().unwrap() >= 1);
+}
+
+#[test]
+fn control_config_dump_with_toml() {
+    use inline_common::keygen_under_root;
+
+    let dir = TempDir::new().unwrap();
+    let keys_root = dir.path().join("keys");
+    let zones_root = dir.path().join("zones");
+    fs::create_dir_all(&zones_root).unwrap();
+    keygen_under_root(&keys_root, "example.com.");
+    inline_common::write_zone_file(&zones_root.join("example.com.zone"), "example.com.", 1);
+    let secret = dir.path().join("secrets/xfer.b64");
+    inline_common::write_tsig_secret(&secret);
+
+    let cfg = dir.path().join("inline.toml");
+    fs::write(
+        &cfg,
+        r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = false
+log_level = "info"
+log_format = "text"
+metrics_listen = ""
+control_token = "file-token-should-not-leak"
+[paths]
+keys_root = "keys"
+zones_root = "zones"
+[[tsig.keys]]
+name = "xfer."
+algorithm = "hmac-sha256"
+secret_base64 = "dGVzdHNlY3JldHRlc3RzZWNyZXQ="
+[[zones]]
+name = "example.com."
+[zones.denial]
+mode = "nsec"
+"#,
+    )
+    .unwrap();
+
+    let d = DaemonBuilder::new()
+        .config(cfg)
+        .work_dir(dir)
+        .control("127.0.0.1:0", "test-token")
+        .start();
+    let url = d.control_url.as_ref().unwrap();
+    let token = d.control_token.as_ref().unwrap();
+    let auth = format!("Bearer {token}");
+    let agent = agent();
+
+    let mut loaded = agent
+        .get(&format!("{url}/v1/config"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(loaded.status().as_u16(), 200);
+    let loaded_toml = loaded.body_mut().read_to_string().unwrap();
+    assert!(
+        !loaded_toml.contains("file-token-should-not-leak"),
+        "{loaded_toml}"
+    );
+    assert!(
+        !loaded_toml.contains("dGVzdHNlY3JldHRlc3RzZWNyZXQ="),
+        "{loaded_toml}"
+    );
+    assert!(
+        loaded_toml.contains("control_token = \"<redacted>\""),
+        "{loaded_toml}"
+    );
+    assert!(
+        loaded_toml.contains("secret_base64 = \"<redacted>\""),
+        "{loaded_toml}"
+    );
+
+    let mut effective = agent
+        .get(&format!("{url}/v1/config/effective"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(effective.status().as_u16(), 200);
+    let toml = effective.body_mut().read_to_string().unwrap();
+    assert!(toml.contains("listen ="), "{toml}");
+    assert!(toml.contains("<redacted>"), "{toml}");
+    assert!(!toml.contains("file-token-should-not-leak"), "{toml}");
+    assert!(!toml.contains("dGVzdHNlY3JldHRlc3RzZWNyZXQ="), "{toml}");
+    // CLI --listen override crystallised into effective TOML.
+    assert!(toml.contains(&format!("listen = \"{}\"", d.addr)), "{toml}");
 }

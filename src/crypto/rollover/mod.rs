@@ -55,6 +55,5 @@ pub use strategy::{
 };
 pub(crate) use strategy::{
     clear_strategy_override_sidecar, load_schedule_state_sidecar, load_strategy_override_sidecar,
-    save_schedule_state_sidecar, save_strategy_override_sidecar,
 };
 pub use timing::{ComputedIntervals, TimingPolicy};

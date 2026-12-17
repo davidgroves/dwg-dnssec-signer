@@ -33,10 +33,10 @@ fn make_zone(denial: DenialMode) -> (TempDir, InlineZone) {
     generate_key("example.com.", Algorithm::Mtlmldsa44, true, 0, &keys).unwrap();
     let keys_loaded = crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let nsec3 = if denial == DenialMode::Nsec3 {
+    let nsec3 = if denial.is_nsec3() {
         Some(crate::denial::nsec3::Nsec3Params {
             hash_alg: 1,
-            flags: 1,
+            flags: if denial.opt_out() { 1 } else { 0 },
             iterations: 0,
             salt: Vec::new(),
             apex: "example.com.".into(),
@@ -104,7 +104,7 @@ fn mtl_nsec_bootstrap_verifies_and_shares_sids() {
 
 #[test]
 fn mtl_nsec3_bootstrap_verifies() {
-    let (_dir, mut zone) = make_zone(DenialMode::Nsec3);
+    let (_dir, mut zone) = make_zone(DenialMode::Nsec3OptOut);
     verify_denial_chain(&zone).unwrap();
     assert_matches_rebuild(&mut zone).unwrap();
     assert!(!all_rrsig_sids(&zone).is_empty());

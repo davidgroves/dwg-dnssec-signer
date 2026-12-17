@@ -6,7 +6,7 @@
 use crate::cli::{ZonemdHash, ZonemdScheme};
 use crate::name::wire::to_wire_name;
 use crate::output::merkle3::{self, SCHEME_MERKLE3};
-use crate::rr::types::{self, RrType};
+use crate::rr::types::RrType;
 use aws_lc_rs::digest::{Context, SHA384, SHA512};
 
 pub struct ZonemdHasher {
@@ -154,6 +154,7 @@ pub fn scheme_from_number(n: u8) -> Option<ZonemdScheme> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rr::types;
 
     #[test]
     fn excludes_zonemd_and_its_rrsig() -> anyhow::Result<()> {
