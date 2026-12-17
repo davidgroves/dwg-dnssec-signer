@@ -1119,7 +1119,7 @@ dependencies = [
  "assert_cmd",
  "aws-lc-rs",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "base64-simd",
  "clap",
  "clap_complete",
