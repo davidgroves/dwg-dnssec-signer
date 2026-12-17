@@ -8,7 +8,9 @@ NSEC3 / NSEC3PARAM before resigning.
 [GitHub Pages book](https://davidgroves.github.io/dwg-dnssec-signer/)
 (source under [`docs/`](docs/src/SUMMARY.md); build with `mdbook build`).
 
-Not expected for production use at present — see [SECURITY.md](SECURITY.md).
+**Experimental** and likely to change rapidly — not for production use.
+See [SECURITY.md](SECURITY.md) and the
+[maturity contract](docs/src/appendix/maturity.md).
 
 ## Install
 
@@ -21,7 +23,9 @@ Not expected for production use at present — see [SECURITY.md](SECURITY.md).
 Installs three **experimental** binaries: offline `dwg-dnssec-signer`,
 `dwg-dnssec-signer-inline`, and `dwg-dnssec-parent-agent`. Release tarballs
 and the GHCR image include all three (image default entrypoint is the offline
-signer).
+signer). Offline one-shot signing is the most stable surface (still needs
+stronger correctness assurance); the inline daemon and parent-agent are
+rapidly evolving.
 
 ```bash
 cargo install dwg-dnssec-signer --locked
@@ -87,6 +91,7 @@ Full tutorial: [Sign a zone offline](docs/src/tutorials/offline-sign.md).
 | Standards | [STANDARDS.md](STANDARDS.md) |
 | Build / test (contributors) | [DEVELOPMENT.md](DEVELOPMENT.md) |
 | Release gates | [RELEASE.md](RELEASE.md) |
+| Maturity | [docs/src/appendix/maturity.md](docs/src/appendix/maturity.md) |
 | Design notes | [NOTES.md](NOTES.md) |
 
 Annotated inline config: [`examples/inline-multizone.toml`](examples/inline-multizone.toml).
@@ -98,7 +103,7 @@ dwg-dnssec-signer-inline serve --config examples/inline-multizone.toml
 ## Limits (v1)
 
 - No BIND raw/compressed I/O; no `dnssec-signzone` flag compatibility
-- Offline and inline paths are experimental; RSA below 2048 bits rejected; no 32-bit ARM
+- Entire project is experimental and rapidly changing (see [maturity](docs/src/appendix/maturity.md)); RSA below 2048 bits rejected; no 32-bit ARM
 - Keep key directories private and separate from scratch/output
 
 ## Security

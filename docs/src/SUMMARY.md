@@ -86,6 +86,7 @@
 
 # Appendix
 
+- [Maturity](appendix/maturity.md)
 - [Offline vs inline](appendix/offline-vs-inline.md)
 - [Publish modes and stores](appendix/publish-stores.md)
 - [Standards](appendix/standards.md)

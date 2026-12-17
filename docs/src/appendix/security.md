@@ -1,7 +1,9 @@
 # Security
 
-This software is **not expected for production use** at present. That covers
-the experimental offline signer, inline daemon, and `dwg-dnssec-parent-agent`.
+This software is **not expected for production use** at present. The entire
+project is Experimental and likely to change rapidly (offline, inline, and
+`dwg-dnssec-parent-agent`). Component stance and relative stability:
+[Maturity](maturity.md).
 
 Full reporting process, scope, and supported versions:
 [`SECURITY.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/SECURITY.md).
