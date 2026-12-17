@@ -476,3 +476,152 @@ fn raw_mutation_parity_remove_retain_and_redb_abort() {
     assert!(!descendants(&disk, "a.example.com.").contains(&"z.a.example.com.".to_string()));
     assert!(disk.rrsig_keys_for_owner(&new_key).unwrap().is_empty());
 }
+
+#[test]
+fn durable_publish_diff_apply_matches_full_copy() {
+    use crate::inline::diff::RrChange;
+
+    let (_mem, mut disk, _dir) = populated_pair();
+    disk.set_soa_serial(1).unwrap();
+    disk.commit_write().unwrap();
+    disk.copy_working_to_published().unwrap();
+    assert_eq!(disk.published_soa_serial().unwrap(), Some(1));
+
+    // Mutate working: add an owner + NSEC + RRSIG; delete another owner.
+    let added = "new.example.com.";
+    let removed = "ab.example.com.";
+    let add_key = sk(added);
+    let rem_key = sk(removed);
+
+    disk.begin_write().unwrap();
+    disk.insert_data(add_key.clone(), owner_data(added))
+        .unwrap();
+    disk.insert_nsec(
+        add_key.clone(),
+        NsecNode {
+            next: "example.com.".into(),
+            bitmap: TypeBitmap::from_types(&[T_A, T_RRSIG, T_NSEC]),
+            ttl: 3600,
+        },
+    )
+    .unwrap();
+    disk.insert_rrsigs(add_key.clone(), T_A, vec![sig(added, T_A, 42)])
+        .unwrap();
+    let old = disk.remove_data(&rem_key).unwrap().expect("removed owner");
+    let old_nsec = disk.remove_nsec(&rem_key).unwrap();
+    let old_a_sig = disk.remove_rrsigs(&rem_key, T_A).unwrap();
+    let old_nsec_sig = disk.remove_rrsigs(&rem_key, T_NSEC).unwrap();
+    disk.set_soa_serial(2).unwrap();
+    disk.commit_write().unwrap();
+
+    let mut changes = Vec::new();
+    changes.push(RrChange {
+        owner: added.into(),
+        rtype: T_A,
+        ttl: 300,
+        rdata: vec![192, 0, 2, 1],
+        add: true,
+    });
+    changes.push(RrChange {
+        owner: added.into(),
+        rtype: T_NSEC,
+        ttl: 3600,
+        rdata: vec![0], // touch only — apply syncs from working row
+        add: true,
+    });
+    // RRSIG type_covered = T_A in first two bytes.
+    let mut rrsig_rdata = T_A.to_be_bytes().to_vec();
+    rrsig_rdata.extend_from_slice(&[42; 2]);
+    changes.push(RrChange {
+        owner: added.into(),
+        rtype: T_RRSIG,
+        ttl: 300,
+        rdata: rrsig_rdata,
+        add: true,
+    });
+    for r in &old.records {
+        changes.push(RrChange {
+            owner: removed.into(),
+            rtype: r.rtype,
+            ttl: r.ttl,
+            rdata: r.rdata.clone(),
+            add: false,
+        });
+    }
+    if old_nsec.is_some() {
+        changes.push(RrChange {
+            owner: removed.into(),
+            rtype: T_NSEC,
+            ttl: 3600,
+            rdata: vec![0],
+            add: false,
+        });
+    }
+    if old_a_sig.is_some() {
+        let mut rdata = T_A.to_be_bytes().to_vec();
+        rdata.extend_from_slice(&[0; 2]);
+        changes.push(RrChange {
+            owner: removed.into(),
+            rtype: T_RRSIG,
+            ttl: 300,
+            rdata,
+            add: false,
+        });
+    }
+    if old_nsec_sig.is_some() {
+        let mut rdata = T_NSEC.to_be_bytes().to_vec();
+        rdata.extend_from_slice(&[0; 2]);
+        changes.push(RrChange {
+            owner: removed.into(),
+            rtype: T_RRSIG,
+            ttl: 300,
+            rdata,
+            add: false,
+        });
+    }
+    // SOA bump at apex (data touch).
+    changes.push(RrChange {
+        owner: APEX.into(),
+        rtype: crate::rr::types::T_SOA,
+        ttl: 3600,
+        rdata: vec![0],
+        add: true,
+    });
+
+    disk.apply_changes_to_published(APEX, &changes, false)
+        .unwrap();
+    assert_eq!(disk.published_soa_serial().unwrap(), Some(2));
+
+    // Diff-apply published view must match working.
+    let mut working_owners = Vec::new();
+    disk.for_each_data(&mut |_, v| {
+        working_owners.push(v.owner.clone());
+        Ok(true)
+    })
+    .unwrap();
+    working_owners.sort();
+    let mut published_owners = Vec::new();
+    disk.for_each_published_data(&mut |_, v| {
+        published_owners.push(v.owner.clone());
+        Ok(true)
+    })
+    .unwrap();
+    published_owners.sort();
+    assert_eq!(
+        published_owners, working_owners,
+        "published owners after diff-apply"
+    );
+    assert!(published_owners.iter().any(|o| o == added));
+    assert!(!published_owners.iter().any(|o| o == removed));
+
+    // Empty changes (restart recovery) falls back to full copy.
+    disk.apply_changes_to_published(APEX, &[], false).unwrap();
+    let mut after_full = Vec::new();
+    disk.for_each_published_data(&mut |_, v| {
+        after_full.push(v.owner.clone());
+        Ok(true)
+    })
+    .unwrap();
+    after_full.sort();
+    assert_eq!(after_full, working_owners);
+}

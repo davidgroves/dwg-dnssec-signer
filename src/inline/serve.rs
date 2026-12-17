@@ -23,8 +23,8 @@ use crate::inline::observe::{
     EVENT_ZONE_PUBLISH, EVENT_ZONE_REFRESH, EVENT_ZONE_RESIGN, EVENT_ZONE_REVIEW_REJECTED,
 };
 use crate::inline::publish::{
-    published_serial, refresh_published_store, MutationKind, PendingPublish, PublishPolicy,
-    PublishedKind, PublishedView,
+    published_serial, refresh_published_store_with_diff, MutationKind, PendingPublish,
+    PublishPolicy, PublishedKind, PublishedView,
 };
 use crate::inline::resign::{self, ResignPolicy};
 use crate::inline::state::InlineZone;
@@ -716,8 +716,18 @@ impl ZoneRuntime {
         }
 
         {
+            // Durable redb: project pending RrChanges into published tables.
+            // Full copy on journal_reset (ingress replace), empty recovery diffs,
+            // or first publish (handled inside apply). Memory published still snapshots.
+            let apex = self.apex().to_owned();
             let published = self.published.as_mut().unwrap();
-            if let Err(e) = refresh_published_store(published, self.zone.store.as_mut()) {
+            if let Err(e) = refresh_published_store_with_diff(
+                published,
+                self.zone.store.as_mut(),
+                &apex,
+                &changes,
+                journal_reset,
+            ) {
                 if let Some(rb) = rollback.as_ref() {
                     let _ = restore_store_from_memory(self.zone.store.as_mut(), rb);
                 }

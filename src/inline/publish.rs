@@ -156,10 +156,30 @@ impl PendingPublish {
     }
 }
 
-/// Refresh published content from the working store.
+/// Refresh published content from the working store (full snapshot / copy).
+///
+/// Prefer [`refresh_published_store_with_diff`] on the periodic durable path so
+/// cutover stays O(changes). Full copy remains correct for Memory published
+/// views, candidate promote, and first-seed.
 pub fn refresh_published_store(
     published: &mut PublishedView,
     working: &mut dyn ZoneStore,
+) -> Result<()> {
+    refresh_published_store_with_diff(published, working, "", &[], true)
+}
+
+/// Refresh published content, applying `changes` into durable published tables
+/// when possible.
+///
+/// `force_full` selects a full working→published copy (ingress AXFR replace /
+/// journal reset / first publish / empty recovery diff). Memory published views
+/// always snapshot.
+pub fn refresh_published_store_with_diff(
+    published: &mut PublishedView,
+    working: &mut dyn ZoneStore,
+    apex: &str,
+    changes: &[crate::inline::diff::RrChange],
+    force_full: bool,
 ) -> Result<()> {
     match published.kind {
         PublishedKind::Memory => {
@@ -170,7 +190,7 @@ pub fn refresh_published_store(
             let redb = working
                 .as_redb_mut()
                 .ok_or_else(|| anyhow::anyhow!("durable publish requires RedbStore"))?;
-            redb.copy_working_to_published()
+            redb.apply_changes_to_published(apex, changes, force_full)
         }
     }
 }
