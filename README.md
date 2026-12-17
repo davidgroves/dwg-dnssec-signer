@@ -14,7 +14,7 @@ Not expected for production use at present — see [SECURITY.md](SECURITY.md).
 
 | Method | Command / artifact |
 |--------|--------------------|
-| crates.io | `cargo install dwg-dnssec-signer --locked` (Rust 1.89+, C toolchain + Make) |
+| crates.io | `cargo install dwg-dnssec-signer --locked` (Rust 1.100+, C toolchain + Make) |
 | Binary | [GitHub Releases](https://github.com/davidgroves/dwg-dnssec-signer/releases): `linux-x86_64`, `linux-aarch64`, `macos-aarch64` |
 | Container | `docker pull ghcr.io/davidgroves/dwg-dnssec-signer:latest` |
 

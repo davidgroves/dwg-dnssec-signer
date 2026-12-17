@@ -1,7 +1,5 @@
 //! Incremental apply must leave denial chains identical to a full rebuild.
 
-#![cfg(test)]
-
 use crate::crypto::algorithm::Algorithm;
 use crate::crypto::keygen::generate_key;
 use crate::inline::apply::{apply_rr_delta, UnsignedDelta};

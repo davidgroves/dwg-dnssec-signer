@@ -487,7 +487,7 @@ mod tests {
                 fs::write(path, bytes)?;
             }
             let mut tuples = store.into_sorted_iter()?;
-            assert!(tuples.find(Result::is_err).is_some(), "{case}");
+            assert!(tuples.any(|r| r.is_err()), "{case}");
             assert!(tuples.next().is_none(), "{case}");
         }
         Ok(())

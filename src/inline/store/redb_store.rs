@@ -13,7 +13,7 @@ use crate::inline::state::{Nsec3Node, NsecNode, OwnerData, StoredRrsig};
 use crate::name::SortKey;
 use crate::rr::types::RrType;
 use anyhow::{bail, ensure, Context, Result};
-use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -151,10 +151,11 @@ impl SharedRedb {
     pub fn published_get_data(&self, key: &SortKey) -> Result<Option<OwnerData>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_PDATA)?;
-        match table.get(encode_sort_key(key))? {
-            Some(v) => Ok(Some(decode_owner_data(v.value())?)),
-            None => Ok(None),
-        }
+        let out = match table.get(encode_sort_key(key))? {
+            Some(v) => Some(decode_owner_data(v.value())?),
+            None => None,
+        };
+        Ok(out)
     }
 
     /// Committed working `data` table (no staging overlay).
@@ -233,10 +234,11 @@ impl SharedRedb {
     pub fn working_get_data(&self, key: &SortKey) -> Result<Option<OwnerData>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_DATA)?;
-        match table.get(encode_sort_key(key))? {
-            Some(v) => Ok(Some(decode_owner_data(v.value())?)),
-            None => Ok(None),
-        }
+        let out = match table.get(encode_sort_key(key))? {
+            Some(v) => Some(decode_owner_data(v.value())?),
+            None => None,
+        };
+        Ok(out)
     }
 }
 
@@ -254,7 +256,20 @@ impl RedbStore {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create {}", parent.display()))?;
         }
-        let db = Database::create(path).with_context(|| format!("open redb {}", path.display()))?;
+        let db = match Database::create(path) {
+            Ok(db) => db,
+            Err(redb::DatabaseError::UpgradeRequired(ver)) => {
+                bail!(
+                    "open redb {}: file format v{ver} needs a wipe/rebootstrap \
+                     (redb 5 cannot open stores written by redb 2); delete this \
+                     file or its data_dir and restart",
+                    path.display()
+                );
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("open redb {}", path.display()));
+            }
+        };
         // Ensure tables exist.
         {
             let txn = db.begin_write().context("init write")?;
@@ -332,38 +347,42 @@ impl RedbStore {
     fn db_get_data(&self, key: &SortKey) -> Result<Option<OwnerData>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_DATA)?;
-        match table.get(encode_sort_key(key))? {
-            Some(v) => Ok(Some(decode_owner_data(v.value())?)),
-            None => Ok(None),
-        }
+        let out = match table.get(encode_sort_key(key))? {
+            Some(v) => Some(decode_owner_data(v.value())?),
+            None => None,
+        };
+        Ok(out)
     }
 
     fn db_get_nsec(&self, key: &SortKey) -> Result<Option<NsecNode>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_NSECS)?;
-        match table.get(encode_sort_key(key))? {
-            Some(v) => Ok(Some(decode_nsec_node(v.value())?)),
-            None => Ok(None),
-        }
+        let out = match table.get(encode_sort_key(key))? {
+            Some(v) => Some(decode_nsec_node(v.value())?),
+            None => None,
+        };
+        Ok(out)
     }
 
     fn db_get_nsec3(&self, hash: &[u8; 20]) -> Result<Option<Nsec3Node>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_NSEC3S)?;
-        match table.get(hash.as_slice())? {
-            Some(v) => Ok(Some(decode_nsec3_node(v.value())?)),
-            None => Ok(None),
-        }
+        let out = match table.get(hash.as_slice())? {
+            Some(v) => Some(decode_nsec3_node(v.value())?),
+            None => None,
+        };
+        Ok(out)
     }
 
     fn db_get_rrsigs(&self, key: &SortKey, rtype: RrType) -> Result<Option<Vec<StoredRrsig>>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_RRSIGS)?;
         let k = encode_rrsig_key(key, rtype);
-        match table.get(k.as_slice())? {
-            Some(v) => Ok(Some(decode_rrsigs(v.value())?)),
-            None => Ok(None),
-        }
+        let out = match table.get(k.as_slice())? {
+            Some(v) => Some(decode_rrsigs(v.value())?),
+            None => None,
+        };
+        Ok(out)
     }
 
     fn db_soa(&self) -> Result<u32> {
@@ -377,16 +396,17 @@ impl RedbStore {
     fn db_meta_u32(&self, key: &[u8], label: &str) -> Result<u32> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_META)?;
-        match table.get(key)? {
+        let out = match table.get(key)? {
             Some(v) => {
                 let b = v.value();
                 if b.len() != 4 {
                     bail!("bad {label} meta");
                 }
-                Ok(u32::from_be_bytes(b.try_into().unwrap()))
+                u32::from_be_bytes(b.try_into().unwrap())
             }
-            None => Ok(0),
-        }
+            None => 0,
+        };
+        Ok(out)
     }
 
     fn flush_staging(&mut self) -> Result<()> {
@@ -680,7 +700,7 @@ impl ZoneStore for RedbStore {
         let table = txn.open_table(T_NSECS)?;
         let range = match after {
             Some(a) => table.range(encode_sort_key(a)..)?,
-            None => table.range::<&[u8]>(..)?,
+            None => table.range(..)?,
         };
         let mut skip_exact = after.is_some();
         for item in range {
@@ -713,7 +733,7 @@ impl ZoneStore for RedbStore {
         let table = txn.open_table(T_NSEC3S)?;
         let range = match after {
             Some(a) => table.range(a.as_slice()..)?,
-            None => table.range::<&[u8]>(..)?,
+            None => table.range(..)?,
         };
         let mut skip_exact = after.is_some();
         for item in range {
@@ -1375,7 +1395,7 @@ impl RedbStore {
         let table = txn.open_table(T_DATA)?;
         let range = match after {
             Some(a) => table.range(encode_sort_key(a)..)?,
-            None => table.range::<&[u8]>(..)?,
+            None => table.range(..)?,
         };
         let mut skip_exact = after.is_some();
         for item in range {
@@ -1470,7 +1490,7 @@ impl RedbStore {
     fn db_nsec_last_skipping(&self, skip: impl Fn(&SortKey) -> bool) -> Result<Option<SortKey>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_NSECS)?;
-        let mut range = table.range::<&[u8]>(..)?;
+        let mut range = table.range(..)?;
         while let Some(item) = range.next_back() {
             let (k, _) = item?;
             let sk = SortKey(k.value().to_vec());
@@ -1542,7 +1562,7 @@ impl RedbStore {
     fn db_nsec3_last_skipping(&self, skip: impl Fn(&[u8; 20]) -> bool) -> Result<Option<[u8; 20]>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_NSEC3S)?;
-        let mut range = table.range::<&[u8]>(..)?;
+        let mut range = table.range(..)?;
         while let Some(item) = range.next_back() {
             let (k, _) = item?;
             let kb = k.value();
@@ -1590,7 +1610,7 @@ impl RedbStore {
         let after_key = after.map(|(k, t)| encode_rrsig_key(k, *t));
         let range = match &after_key {
             Some(bound) => table.range(bound.as_slice()..)?,
-            None => table.range::<&[u8]>(..)?,
+            None => table.range(..)?,
         };
         let mut skip_exact = after.is_some();
         for item in range {
@@ -1665,25 +1685,27 @@ impl RedbStore {
     pub fn published_soa_serial(&self) -> Result<Option<u32>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_META)?;
-        match table.get(META_PUBLISHED_SOA)? {
+        let out = match table.get(META_PUBLISHED_SOA)? {
             Some(v) => {
                 let b = v.value();
                 if b.len() != 4 {
                     bail!("bad published_soa meta");
                 }
-                Ok(Some(u32::from_be_bytes(b.try_into().unwrap())))
+                Some(u32::from_be_bytes(b.try_into().unwrap()))
             }
-            None => Ok(None),
-        }
+            None => None,
+        };
+        Ok(out)
     }
 
     fn db_meta_flag(&self, key: &[u8]) -> Result<bool> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_META)?;
-        match table.get(key)? {
-            Some(v) => Ok(!v.value().is_empty() && v.value()[0] != 0),
-            None => Ok(false),
-        }
+        let out = match table.get(key)? {
+            Some(v) => !v.value().is_empty() && v.value()[0] != 0,
+            None => false,
+        };
+        Ok(out)
     }
 
     pub fn load_publish_gates(&self) -> Result<(bool, bool)> {
@@ -1718,7 +1740,8 @@ impl RedbStore {
     pub fn load_merkle3_blob(&self) -> Result<Option<Vec<u8>>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_META)?;
-        Ok(table.get(META_ZONEMD_M3)?.map(|v| v.value().to_vec()))
+        let out = table.get(META_ZONEMD_M3)?.map(|v| v.value().to_vec());
+        Ok(out)
     }
 
     pub fn for_each_published_data(

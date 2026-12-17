@@ -11,7 +11,7 @@ use crate::crypto::rollover::{
 };
 use crate::inline::control::Privs;
 use anyhow::{bail, Context, Result};
-use redb::{Database, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -61,8 +61,20 @@ impl LiveStateStore {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("create live state dir {}", dir.display()))?;
         let path = dir.join("state.redb");
-        let db = Database::create(&path)
-            .with_context(|| format!("open live state store {}", path.display()))?;
+        let db = match Database::create(&path) {
+            Ok(db) => db,
+            Err(redb::DatabaseError::UpgradeRequired(ver)) => {
+                bail!(
+                    "open live state store {}: file format v{ver} needs a wipe \
+                     (redb 5 cannot open stores written by redb 2); delete this \
+                     file or its data_dir and restart",
+                    path.display()
+                );
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("open live state store {}", path.display()));
+            }
+        };
         {
             let txn = db.begin_write().context("live state init txn")?;
             {
@@ -177,8 +189,21 @@ impl LiveStateStore {
         if !self.list_api_keys()?.is_empty() {
             return Ok(0);
         }
-        let legacy_db = Database::open(&legacy)
-            .with_context(|| format!("open legacy control store {}", legacy.display()))?;
+        let legacy_db = match Database::open(&legacy) {
+            Ok(db) => db,
+            Err(redb::DatabaseError::UpgradeRequired(ver)) => {
+                bail!(
+                    "open legacy control store {}: file format v{ver} needs a wipe \
+                     (redb 5 cannot open stores written by redb 2); delete this \
+                     file and restart",
+                    legacy.display()
+                );
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("open legacy control store {}", legacy.display()));
+            }
+        };
         let txn = legacy_db.begin_read().context("legacy control read")?;
         let keys = txn.open_table(T_API_KEYS)?;
         let mut n = 0;
@@ -291,10 +316,11 @@ impl LiveStateStore {
         let db = self.db.lock().expect("poison");
         let txn = db.begin_read().context("api key get txn")?;
         let keys = txn.open_table(T_API_KEYS)?;
-        Ok(match keys.get(id)? {
+        let out = match keys.get(id)? {
             Some(v) => Some(serde_json::from_slice(v.value()).context("decode api key")?),
             None => None,
-        })
+        };
+        Ok(out)
     }
 
     pub fn get_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKeyRecord>> {
@@ -307,10 +333,11 @@ impl LiveStateStore {
         let id = id_guard.value().to_string();
         drop(id_guard);
         let keys = txn.open_table(T_API_KEYS)?;
-        Ok(match keys.get(id.as_str())? {
+        let out = match keys.get(id.as_str())? {
             Some(v) => Some(serde_json::from_slice(v.value()).context("decode api key")?),
             None => None,
-        })
+        };
+        Ok(out)
     }
 
     pub fn list_api_keys(&self) -> Result<Vec<ApiKeyRecord>> {
@@ -493,10 +520,11 @@ fn get_json<T: for<'de> Deserialize<'de>>(
     let db = db.lock().expect("poison");
     let txn = db.begin_read()?;
     let t = txn.open_table(table)?;
-    Ok(match t.get(apex.as_str())? {
+    let out = match t.get(apex.as_str())? {
         Some(v) => Some(serde_json::from_slice(v.value())?),
         None => None,
-    })
+    };
+    Ok(out)
 }
 
 fn put_json<T: Serialize>(

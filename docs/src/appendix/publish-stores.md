@@ -5,7 +5,9 @@
 Indexes live behind a `ZoneStore`: in-memory by default, or durable **redb**
 under `--data-dir` / per-zone `data_dir` / `paths.data_root` (`zone.redb`
 holds data, denial, RRSIGs, published generation tables, and the IXFR
-journal).
+journal). Stores written with redb 2 (pre-0.5.x) cannot be opened by redb 5 —
+delete the `data_dir` / `state.redb` and rebootstrap from zonefile or upstream
+AXFR.
 
 Optional `[daemon].memory_limit` caps peak process RSS. When set, every zone
 must use redb; MemoryStore is refused. Prefer redb for anything you cannot
