@@ -122,6 +122,8 @@ run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_observe
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_review -- --test-threads=1
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test zsk_roll_offline
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_zsk_roll
+# Roll candidate propose/discard/stale/commit (periodic publish).
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_candidate -- --test-threads=1
 # Parent-roll E2E is serial-ish (~30–40s); BIND verify hard via REQUIRE flags.
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_parent_roll -- --test-threads=1
 

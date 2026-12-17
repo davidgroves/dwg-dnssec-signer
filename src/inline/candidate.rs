@@ -317,3 +317,150 @@ pub fn fingerprint_matches(
         && cand.fingerprint.base_serial == base_serial
         && cand.fingerprint.working_gen == working_gen
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::rollover::{RolloverMethod, RolloverPhase, TimingPolicy};
+    use crate::inline::state::DenialMode;
+    use crate::inline::store::MemoryStore;
+    use crate::inline::view::WireRr;
+    use crate::rr::types::T_SOA;
+    use std::sync::Arc;
+    use tempfile::tempdir;
+
+    fn dummy_roll(id: &str, phase: RolloverPhase) -> RollState {
+        RollState {
+            id: id.into(),
+            zone: "example.com.".into(),
+            method: RolloverMethod::ZskPrePublication,
+            phase,
+            phase_since: 0,
+            old_key_tags: vec![],
+            new_key_tags: vec![],
+            old_key_bases: vec![],
+            new_key_bases: vec![],
+            timing: TimingPolicy::default(),
+            next_eligible_at: None,
+            blocker: None,
+            parent_ds_acked: false,
+            parent_ds_remove_acked: false,
+            trust_anchor_acked: false,
+            resign_percent: 100,
+            last_error: None,
+            created_at: 0,
+            updated_at: 0,
+            cds_delete_all: false,
+            jfdi_used: false,
+            jfdi_reason: None,
+            jfdi_at: None,
+            hook_last_error: None,
+            purge_deleted_keys: true,
+            undo_stack: vec![],
+            parent_ds_rollback_acked: false,
+            parent_ds_remove_rollback_acked: false,
+            parent_evidence_seen_at: None,
+        }
+    }
+
+    fn fingerprint(
+        roll_id: &str,
+        from_phase: &str,
+        base_serial: u32,
+        working_gen: u64,
+    ) -> CandidateFingerprint {
+        CandidateFingerprint {
+            roll_id: roll_id.into(),
+            from_phase: from_phase.into(),
+            base_serial,
+            working_gen,
+        }
+    }
+
+    fn dummy_candidate(fp: CandidateFingerprint) -> RollCandidate {
+        let roll = dummy_roll(&fp.roll_id, RolloverPhase::Prepublish);
+        RollCandidate {
+            id: "cand-test".into(),
+            proposed: ProposedAdvance {
+                from: RolloverPhase::Prepublish,
+                next: RolloverPhase::ActivateNew,
+                proposed_state: roll,
+                timing_updates: vec![],
+                destroy_old_keys: false,
+                now: 0,
+            },
+            fingerprint: fp,
+            created_at: 0,
+            serial: 2,
+            unsigned_soa_serial: 1,
+            redb_path: None,
+            redb: None,
+            memory: Some(Arc::new(MemoryStore::new())),
+            denial: DenialMode::Nsec,
+            nsec3: None,
+            soa: WireRr {
+                owner: "example.com.".into(),
+                rtype: T_SOA,
+                ttl: 3600,
+                rdata: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn fingerprint_matches_when_all_fields_agree() {
+        let fp = fingerprint("roll-1", "prepublish", 10, 3);
+        let cand = dummy_candidate(fp);
+        let roll = dummy_roll("roll-1", RolloverPhase::Prepublish);
+        assert!(fingerprint_matches(&cand, Some(&roll), 10, 3));
+    }
+
+    #[test]
+    fn fingerprint_rejects_missing_roll() {
+        let cand = dummy_candidate(fingerprint("roll-1", "prepublish", 10, 3));
+        assert!(!fingerprint_matches(&cand, None, 10, 3));
+    }
+
+    #[test]
+    fn fingerprint_rejects_working_gen_drift() {
+        let cand = dummy_candidate(fingerprint("roll-1", "prepublish", 10, 3));
+        let roll = dummy_roll("roll-1", RolloverPhase::Prepublish);
+        assert!(!fingerprint_matches(&cand, Some(&roll), 10, 4));
+    }
+
+    #[test]
+    fn fingerprint_rejects_serial_drift() {
+        let cand = dummy_candidate(fingerprint("roll-1", "prepublish", 10, 3));
+        let roll = dummy_roll("roll-1", RolloverPhase::Prepublish);
+        assert!(!fingerprint_matches(&cand, Some(&roll), 11, 3));
+    }
+
+    #[test]
+    fn fingerprint_rejects_phase_drift() {
+        let cand = dummy_candidate(fingerprint("roll-1", "prepublish", 10, 3));
+        let roll = dummy_roll("roll-1", RolloverPhase::ActivateNew);
+        assert!(!fingerprint_matches(&cand, Some(&roll), 10, 3));
+    }
+
+    #[test]
+    fn fingerprint_rejects_roll_id_drift() {
+        let cand = dummy_candidate(fingerprint("roll-1", "prepublish", 10, 3));
+        let roll = dummy_roll("roll-other", RolloverPhase::Prepublish);
+        assert!(!fingerprint_matches(&cand, Some(&roll), 10, 3));
+    }
+
+    #[test]
+    fn discard_clears_memory_and_sidecar_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("candidate.redb");
+        std::fs::write(&path, b"sidecar").unwrap();
+        let mut cand = dummy_candidate(fingerprint("roll-1", "prepublish", 1, 0));
+        cand.redb_path = Some(path.clone());
+        cand.memory = Some(Arc::new(MemoryStore::new()));
+        discard_candidate(&mut cand);
+        assert!(cand.redb.is_none());
+        assert!(cand.memory.is_none());
+        assert!(cand.redb_path.is_none());
+        assert!(!path.exists(), "sidecar file should be removed");
+    }
+}
