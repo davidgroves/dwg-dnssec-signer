@@ -133,6 +133,7 @@ RSS accounting or performance. Run the commands above on each device.
 | Inline serve (integration) | `tests/inline_serve.rs` | Spawns `dwg-dnssec-signer-inline serve`: SOA/AXFR/UPDATE/IXFR (memory); redb serial across restart |
 | Inline XFR/NOTIFY (integration) | `tests/inline_xfr_notify.rs` (+ `tests/inline_common/`) | Intensive AXFR/IXFR in/out, NOTIFY in/out, HMAC-SHA512 TSIG, NSEC3 wire, resign maintainer, catalogs, multi-zone, dual-daemon smoke; post-change validation via **in-tree** verify **and** independent ISC BIND 9.21 container (`named-checkzone` + `dnssec-verify -z`) when Docker/Podman is available |
 | ZSK roll E2E | `tests/zsk_roll_offline.rs`, `tests/inline_zsk_roll.rs` | Full ZSK pre-publication via offline CLI and inline control (in-tree) |
+| Roll candidate E2E | `tests/inline_candidate.rs` (+ `inline::candidate` unit tests) | Propose → `review_listen` AXFR / GET / discard; UPDATE invalidates; re-propose → commit; wired into `release_integration.sh` |
 | KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs` | Hook → parent-agent UPDATE/confirm/auto-ack; double-DS + double-KSK + CSK; CDS phase asserts; JFDI; in-process parent; soft independent BIND `dnssec-verify` of child |
 | RFC / draft vectors | `tests/vectors.rs` (+ `crypto::ed448` KAT) | RFC 6605 ECDSA, RFC 8080/errata 4935 Ed25519+Ed448 RRSIG KATs, RFC 8032 Ed448 empty msg, NSEC3, ML-DSA-44, MTL-ML-DSA-44 |
 | End-to-end sign | `tests/e2e_sign.rs` | Small zones through the full pipeline (in-tree) |

@@ -1,5 +1,5 @@
-//! Inline roll-candidate E2E: propose → GET/discard; mutate invalidates;
-//! re-propose → commit advances phase + served serial.
+//! Inline roll-candidate E2E: propose → review AXFR / GET / discard;
+//! mutate invalidates; re-propose → commit advances phase + served serial.
 //!
 //! Requires `signing.publish_mode = "periodic"` (control refuses otherwise).
 
@@ -8,12 +8,13 @@ mod rollover_common;
 
 use dwg_dnssec_signer::inline::client::soa_serial_from_rdata;
 use dwg_dnssec_signer::rr::types::T_SOA;
-use inline_common::{axfr_pull, update_add_a, wait_until, DaemonBuilder, DenialModeCli};
+use inline_common::{axfr_pull, free_port, update_add_a, wait_until, DaemonBuilder, DenialModeCli};
 use rollover_common::*;
 use std::fs;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const TOKEN: &str = "candidate-e2e-token";
@@ -52,7 +53,12 @@ fn served_serial(addr: &str) -> u32 {
     soa_serial_from_rdata(&soa.rdata).unwrap()
 }
 
-fn write_periodic_config(dir: &TempDir, zone: &str, key_dir: &Path) -> PathBuf {
+fn write_periodic_config(
+    dir: &TempDir,
+    zone: &str,
+    key_dir: &Path,
+    review_listen: &str,
+) -> PathBuf {
     let zone = zone.trim_end_matches('.');
     let key_rel = if key_dir.starts_with(dir.path()) {
         key_dir
@@ -84,6 +90,7 @@ listen_udp = false
 log_level = "error"
 log_format = "text"
 metrics_listen = ""
+review_listen = "{review_listen}"
 [paths]
 keys_root = "keys"
 [[zones]]
@@ -105,6 +112,27 @@ require_dnskey_evidence = false
     )
     .unwrap();
     cfg
+}
+
+fn wait_tcp_ready(addr: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_millis(50)).is_ok() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("timeout waiting for TCP listener on {addr}");
+}
+
+fn axfr_serial(addr: &str) -> u32 {
+    let rrs = axfr_pull(addr, ZONE, None);
+    assert!(
+        !rrs.is_empty(),
+        "AXFR from {addr} returned no records for {ZONE}"
+    );
+    let soa = rrs.iter().find(|r| r.rtype == T_SOA).expect("SOA");
+    soa_serial_from_rdata(&soa.rdata).unwrap()
 }
 
 fn propose_until_ok(url: &str, deadline_secs: u64) -> serde_json::Value {
@@ -136,7 +164,8 @@ fn propose_discard_mutate_refuse_repropose_commit() {
         fs::copy(entry.path(), keys.join(entry.file_name())).unwrap();
     }
 
-    let cfg = write_periodic_config(&work, "example.com", &keys);
+    let review_addr = format!("127.0.0.1:{}", free_port());
+    let cfg = write_periodic_config(&work, "example.com", &keys, &review_addr);
     let d = DaemonBuilder::new()
         .zone(ZONE)
         .denial(DenialModeCli::Nsec)
@@ -144,6 +173,7 @@ fn propose_discard_mutate_refuse_repropose_commit() {
         .work_dir(work)
         .control("127.0.0.1:0", TOKEN)
         .start();
+    wait_tcp_ready(&review_addr);
     let url = d.control_url.as_ref().unwrap().clone();
 
     let start_body = serde_json::json!({
@@ -167,13 +197,36 @@ fn propose_discard_mutate_refuse_repropose_commit() {
     thread::sleep(Duration::from_secs((ipublish_secs() as u64) + 1));
     let proposed = propose_until_ok(&url, 15);
     let cand_id = proposed["id"].as_str().unwrap().to_owned();
-    assert!(proposed["serial"].as_u64().unwrap() > 1);
+    let proposed_serial = proposed["serial"].as_u64().unwrap() as u32;
+    assert!(proposed_serial > 1);
 
     let (code, got) = control_get(&url, "/v1/zones/example.com./rollover/candidate");
     assert_eq!(code, 200, "GET candidate: {got}");
     assert_eq!(got["id"], cand_id);
     assert_eq!(got["from_phase"], "prepublish");
     assert_eq!(got["next_phase"], "activate_new");
+
+    // review_listen serves the parked candidate without touching the live zone.
+    let served_before_review = served_serial(&d.addr);
+    let review_serial = axfr_serial(&review_addr);
+    assert_eq!(
+        review_serial, proposed_serial,
+        "review AXFR serial should match propose/GET candidate serial"
+    );
+    assert_eq!(
+        got["serial"].as_u64().unwrap() as u32,
+        proposed_serial,
+        "GET candidate serial should match propose"
+    );
+    assert!(
+        review_serial > served_before_review,
+        "candidate serial {review_serial} should be ahead of served {served_before_review}"
+    );
+    assert_eq!(
+        served_serial(&d.addr),
+        served_before_review,
+        "review AXFR must not change served serial"
+    );
 
     let before_discard = served_serial(&d.addr);
     let (code, disc) = control_delete(&url, "/v1/zones/example.com./rollover/candidate");

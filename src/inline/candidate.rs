@@ -206,12 +206,20 @@ pub fn build_roll_candidate(
         shadow.begin_write()?;
         bump_soa_serial(&mut shadow, &mut bump, to_serial)?;
         sign_queue::flush_signatures(&mut shadow, &mut bump)?;
+        // bump_soa_serial patches SOA RDATA only; keep the store metadata in sync
+        // so cand.serial matches the AXFR bookend SOA on review_listen.
+        shadow.set_soa_serial(to_serial)?;
         shadow.commit_write()?;
     }
 
     let serial = shadow.soa_serial();
     let apex_key = shadow.apex_key()?;
     let soa = soa_rr_from_store(shadow.store.as_ref(), &apex_key)?;
+    debug_assert_eq!(
+        serial,
+        crate::inline::client::soa_serial_from_rdata(&soa.rdata).unwrap_or(serial),
+        "candidate SOA metadata drifted from RR serial"
+    );
     let denial = shadow.cfg.denial;
     let nsec3 = shadow.cfg.nsec3.clone();
 
