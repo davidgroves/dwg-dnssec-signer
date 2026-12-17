@@ -7,11 +7,11 @@ use super::codec::{
 };
 use super::memory::MemoryStore;
 use super::ZoneStore;
-use crate::inline::diff::SignedDiff;
+use crate::inline::diff::{RrChange, SignedDiff};
 use crate::inline::journal::DiffJournal;
 use crate::inline::state::{Nsec3Node, NsecNode, OwnerData, StoredRrsig};
-use crate::name::SortKey;
-use crate::rr::types::RrType;
+use crate::name::{encode_sort_key as name_sort_key, SortKey};
+use crate::rr::types::{self, RrType};
 use anyhow::{bail, ensure, Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1682,6 +1682,107 @@ impl RedbStore {
         Ok(())
     }
 
+    /// Apply a periodic-publish change set into published tables by syncing the
+    /// touched working rows (O(changes) instead of a full table copy).
+    ///
+    /// Falls back to [`Self::copy_working_to_published`] when `force_full` is set
+    /// (ingress replace / journal reset), when no published generation exists yet,
+    /// or when `changes` is empty (e.g. restart recovery with working ahead of
+    /// published and no in-RAM pending diff).
+    pub fn apply_changes_to_published(
+        &mut self,
+        apex: &str,
+        changes: &[RrChange],
+        force_full: bool,
+    ) -> Result<()> {
+        ensure!(
+            self.staging.is_none(),
+            "cannot publish while a write batch is open"
+        );
+        if force_full || changes.is_empty() || self.published_soa_serial()?.is_none() {
+            return self.copy_working_to_published();
+        }
+
+        let mut data_keys: BTreeSet<SortKey> = BTreeSet::new();
+        let mut nsec_keys: BTreeSet<SortKey> = BTreeSet::new();
+        let mut nsec3_hashes: BTreeSet<[u8; 20]> = BTreeSet::new();
+        let mut rrsig_slots: BTreeSet<(SortKey, RrType)> = BTreeSet::new();
+
+        for c in changes {
+            let Some(sk) = name_sort_key(&c.owner, apex) else {
+                // Out-of-zone owner in a change is unexpected; refuse so we do
+                // not silently leave published stale.
+                bail!("publish diff owner {} is outside apex {}", c.owner, apex);
+            };
+            match c.rtype {
+                types::T_NSEC => {
+                    nsec_keys.insert(sk.clone());
+                    rrsig_slots.insert((sk, types::T_NSEC));
+                }
+                types::T_NSEC3 => {
+                    let hash = nsec3_hash_from_owner(&c.owner, apex).with_context(|| {
+                        format!("NSEC3 publish touch missing hash for {}", c.owner)
+                    })?;
+                    nsec3_hashes.insert(hash);
+                    rrsig_slots.insert((sk, types::T_NSEC3));
+                }
+                types::T_RRSIG => {
+                    let covered = type_covered_from_rrsig_rdata(&c.rdata)?;
+                    rrsig_slots.insert((sk, covered));
+                }
+                types::T_NSEC3PARAM => {
+                    // NSEC3PARAM lives in apex owner data.
+                    data_keys.insert(sk);
+                }
+                _ => {
+                    data_keys.insert(sk);
+                }
+            }
+        }
+
+        let soa = self.db_soa()?;
+        let txn = self.db.begin_write().context("publish diff write")?;
+        {
+            sync_keys(
+                &txn,
+                T_DATA,
+                T_PDATA,
+                data_keys.iter().map(|k| k.as_bytes()),
+            )?;
+            sync_keys(
+                &txn,
+                T_NSECS,
+                T_PNSECS,
+                nsec_keys.iter().map(|k| k.as_bytes()),
+            )?;
+            sync_keys(
+                &txn,
+                T_NSEC3S,
+                T_PNSEC3S,
+                nsec3_hashes.iter().map(|h| h.as_slice()),
+            )?;
+            {
+                let src = txn.open_table(T_RRSIGS)?;
+                let mut dst = txn.open_table(T_PRRSIGS)?;
+                for (k, rtype) in &rrsig_slots {
+                    let key = encode_rrsig_key(k, *rtype);
+                    match src.get(key.as_slice())? {
+                        Some(v) => {
+                            dst.insert(key.as_slice(), v.value())?;
+                        }
+                        None => {
+                            let _ = dst.remove(key.as_slice())?;
+                        }
+                    }
+                }
+            }
+            let mut meta = txn.open_table(T_META)?;
+            meta.insert(META_PUBLISHED_SOA, soa.to_be_bytes().as_slice())?;
+        }
+        txn.commit().context("publish diff commit")?;
+        Ok(())
+    }
+
     pub fn published_soa_serial(&self) -> Result<Option<u32>> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(T_META)?;
@@ -1790,4 +1891,55 @@ fn copy_table(
         dest.insert(k.value(), v.value())?;
     }
     Ok(())
+}
+
+/// Copy or delete one key at a time from a working table into its published twin.
+fn sync_keys<'a, I>(
+    txn: &redb::WriteTransaction,
+    src: TableDefinition<'_, &[u8], &[u8]>,
+    dst: TableDefinition<'_, &[u8], &[u8]>,
+    keys: I,
+) -> Result<()>
+where
+    I: IntoIterator<Item = &'a [u8]>,
+{
+    let source = txn.open_table(src)?;
+    let mut dest = txn.open_table(dst)?;
+    for key in keys {
+        match source.get(key)? {
+            Some(v) => {
+                dest.insert(key, v.value())?;
+            }
+            None => {
+                let _ = dest.remove(key)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn type_covered_from_rrsig_rdata(rdata: &[u8]) -> Result<RrType> {
+    ensure!(rdata.len() >= 2, "short RRSIG rdata in publish diff");
+    Ok(u16::from_be_bytes([rdata[0], rdata[1]]))
+}
+
+/// NSEC3 owner is `{base32hex-hash}.{apex}`; recover the 20-byte hash.
+fn nsec3_hash_from_owner(owner: &str, apex: &str) -> Option<[u8; 20]> {
+    let owner = owner.trim_end_matches('.').to_ascii_lowercase();
+    let apex = apex.trim_end_matches('.').to_ascii_lowercase();
+    let label = if apex.is_empty() {
+        owner.as_str()
+    } else {
+        owner.strip_suffix(&format!(".{apex}"))?
+    };
+    if label.is_empty() || label.contains('.') {
+        return None;
+    }
+    let bytes = crate::denial::nsec3::base32hex_decode(label).ok()?;
+    if bytes.len() != 20 {
+        return None;
+    }
+    let mut hash = [0u8; 20];
+    hash.copy_from_slice(&bytes);
+    Some(hash)
 }

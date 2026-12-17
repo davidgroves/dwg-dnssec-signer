@@ -34,7 +34,17 @@ are configured via `signing.serial_policy` (default `increment`) and share
 logic with offline `--serial`.
 
 Under a memory cap, periodic publish uses durable published tables instead of
-an in-RAM zone clone.
+an in-RAM zone clone. Cutover applies the pending `SignedDiff` into those
+tables (sync touched working rows into `pdata` / `pnsecs` / `pnsec3s` /
+`prrsigs`) so large zones avoid an O(n) full copy on every publish interval.
+A full working→published copy still runs for:
+
+- the first published generation (seed)
+- ingress AXFR replace (`journal_reset`)
+- restart recovery when working is ahead of published but the in-RAM pending
+  change list was lost (empty diff)
+
+Candidate promote and MemoryStore published views keep a full snapshot/copy.
 
 ## Apex TXT and ZONEVERSION
 
