@@ -73,7 +73,12 @@ def short_match(a: str, b: str) -> bool:
     return a.startswith(b[:12]) or b.startswith(a[:12])
 
 def release_metadata_path(f: str) -> bool:
-    if f in {"Cargo.toml", "Cargo.lock", "scripts/release_check.sh"}:
+    if f in {
+        "Cargo.toml",
+        "Cargo.lock",
+        "CHANGELOG.md",
+        "scripts/release_check.sh",
+    }:
         return True
     if f.startswith("release-baselines/") and f.endswith(".json"):
         return True
