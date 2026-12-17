@@ -1416,8 +1416,9 @@ pub struct PhasePlan {
     pub set_blocker: Option<Blocker>,
     pub clear_blocker: bool,
     pub destroy_old_keys: bool,
-    /// Go-insecure `RemoveOld`: caller should strip DNSSEC material from the zone.
-    /// TODO(unsign): not yet consumed; the unsign serving mode hooks in here.
+    /// Go-insecure `RemoveOld`: inline applies strip via
+    /// [`crate::inline::go_insecure::maybe_apply_go_insecure_strip`] when the
+    /// returned roll lands in `RemoveOld` (durable `unsign` serving).
     pub strip_dnssec: bool,
 }
 
@@ -1526,8 +1527,8 @@ pub fn plan_phase_transition(
                 ));
             }
             plan.destroy_old_keys = true;
-            // TODO(unsign): go_insecure strips RRSIG/NSEC/NSEC3/NSEC3PARAM/DNSKEY
-            // and switches to unsigned serving here; surface via `strip_dnssec`.
+            // Inline strips DNSSEC + switches to durable unsign when this flag
+            // is set (phase RemoveOld on go_insecure); crypto layer only plans.
             plan.strip_dnssec = state.method.is_go_insecure();
             plan.next_eligible_at = None;
             plan.set_next_eligible = true;
