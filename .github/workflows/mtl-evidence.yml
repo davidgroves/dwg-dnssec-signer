@@ -9,7 +9,7 @@ on:
       image:
         description: "Docker image for pqc_ldns (override DWG_PQC_LDNS_IMAGE)"
         type: string
-        default: "ghcr.io/davidgroves/pqc_ldns:latest"
+        default: "ghcr.io/davidgroves/dwg-dnssec-signer/pqc_ldns:latest"
       require_image:
         description: "Fail when the image cannot be pulled"
         type: boolean
@@ -42,6 +42,13 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pull pqc_ldns image
         id: image

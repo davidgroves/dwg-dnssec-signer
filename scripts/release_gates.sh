@@ -9,7 +9,7 @@
 # 6. Optional IXFR E2E (RUN_IXFR=1) — requires demo compose already up with
 #    ixfrstress. loaded (see RELEASE.md / demo/scripts/ixfr-stress-*)
 # 7. Optional MTL interop (RUN_MTL=1): alg-19 + pqc_ldns (DWG_REQUIRE_PQC_LDNS=1;
-#    image DWG_PQC_LDNS_IMAGE, default ghcr.io/davidgroves/pqc_ldns:latest)
+#    image DWG_PQC_LDNS_IMAGE, default ghcr.io/davidgroves/dwg-dnssec-signer/pqc_ldns:latest)
 #
 # Skip the cargo suite with SKIP_INTEGRATION=1 (offline-only re-runs).
 # Skip system tests with SKIP_SYSTEM_TESTS=1 (verdict INCOMPLETE for tagging).
@@ -358,7 +358,7 @@ fi
 if [[ "${RUN_MTL:-}" == "1" ]]; then
   echo "==> mtl_interop (RUN_MTL=1; pqc_ldns)"
   export DWG_REQUIRE_PQC_LDNS=1
-  export DWG_PQC_LDNS_IMAGE="${DWG_PQC_LDNS_IMAGE:-ghcr.io/davidgroves/pqc_ldns:latest}"
+  export DWG_PQC_LDNS_IMAGE="${DWG_PQC_LDNS_IMAGE:-ghcr.io/davidgroves/dwg-dnssec-signer/pqc_ldns:latest}"
   if [[ -n "$REPORT_DIR" ]]; then
     set +e
     cargo test --release --locked --test mtl_interop -- --nocapture \
