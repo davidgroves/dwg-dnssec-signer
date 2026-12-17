@@ -1,7 +1,16 @@
 # Example: inline secondary (upstream XFR)
 
-Pull an unsigned (or already-signed-stripped) zone from a primary over AXFR/IXFR,
-re-sign locally, and NOTIFY a distribution secondary.
+Pull an unsigned or already-signed zone from a primary over AXFR/IXFR, strip
+upstream DNSSEC, re-sign locally (or serve unsigned), and NOTIFY a distribution
+secondary.
+
+Ingress DNSSEC policy (`[zones.ingress] dnssec`):
+
+- `strip_resign` (default) — drop RRSIG/NSEC/NSEC3/DNSKEY from upstream XFR and
+  sign with local keys
+- `unsign` — same strip, but serve unsigned (no local DNSKEY/RRSIG/NSEC*). Use
+  `ctl rollover-start --method go_insecure` for a staged exit from DNSSEC when
+  the parent still has DS.
 
 ## Directories
 
@@ -65,6 +74,8 @@ allow_notify = ["192.0.2.53/32"]
 upstream = "192.0.2.53:53"
 upstream_tsig = "xfer.example."
 refresh_secs = 60
+# dnssec = "strip_resign"   # default: strip upstream DNSSEC, sign locally
+# dnssec = "unsign"         # strip and serve unsigned
 
 [zones.egress]
 notify = ["192.0.2.54:53"]

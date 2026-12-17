@@ -222,6 +222,8 @@ pub struct ZoneRuntime {
     pub multi_signer: crate::inline::config::ResolvedMultiSigner,
     /// Opt-in air-gapped KSK (default disabled).
     pub offline_ksk: crate::inline::config::ResolvedOfflineKsk,
+    /// Effective DNSSEC serving mode (`strip_resign` | `unsign`).
+    pub dnssec_mode: crate::inline::dnssec_mode::DnssecMode,
 }
 
 impl ZoneRuntime {
@@ -231,6 +233,23 @@ impl ZoneRuntime {
 
     pub fn apex(&self) -> &str {
         &self.zone.cfg.apex
+    }
+
+    /// True when this zone serves unsigned (no local DNSSEC).
+    pub fn is_unsign(&self) -> bool {
+        self.dnssec_mode.is_unsign()
+    }
+
+    /// Persist durable DNSSEC mode into live state / gates.
+    pub fn persist_dnssec_mode(&self) -> anyhow::Result<()> {
+        if let Some(store) = &self.live_store {
+            let mut gates = store.load_gates(self.apex())?.unwrap_or_default();
+            gates.dnssec_mode = Some(self.dnssec_mode);
+            gates.blocked = self.blocked;
+            gates.frozen = self.frozen;
+            store.save_gates(self.apex(), &gates)?;
+        }
+        Ok(())
     }
 
     /// Backend for rollover / strategy free functions (scoped via
@@ -492,13 +511,14 @@ impl ZoneRuntime {
     /// Persist [`Self::blocked`] / [`Self::frozen`] to live state (or zone store).
     pub fn persist_publish_gates(&mut self) -> Result<()> {
         if let Some(store) = &self.live_store {
-            return store.save_gates(
-                self.apex(),
-                &crate::inline::live_state_store::ZoneGates {
-                    blocked: self.blocked,
-                    frozen: self.frozen,
-                },
-            );
+            let mut gates = store.load_gates(self.apex())?.unwrap_or_default();
+            gates.blocked = self.blocked;
+            gates.frozen = self.frozen;
+            // Preserve durable dnssec_mode; refresh from runtime when set.
+            if gates.dnssec_mode.is_none() || self.dnssec_mode.is_unsign() {
+                gates.dnssec_mode = Some(self.dnssec_mode);
+            }
+            return store.save_gates(self.apex(), &gates);
         }
         self.zone
             .store
@@ -1107,6 +1127,7 @@ impl ServeState {
                 live_store: None,
                 multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
                 offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+                dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
             })),
         );
         st
@@ -1838,34 +1859,36 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
         // Disjoint field borrows via reborrow (MutexGuard alone confuses NLL).
         let rt_mut: &mut ZoneRuntime = &mut rt;
         let serial_policy = rt_mut.serial_policy;
-        let shard = resign::resign_shard(
-            &mut rt_mut.zone,
-            &policy,
-            &mut rt_mut.resign_cursor,
-            now,
-            bump,
-            serial_policy,
-        );
-        let (diff, stats) = shard?;
-        rt_mut.resign_last_tick = Some(Instant::now());
-        ev.set_u64("examined", stats.examined as u64);
-        ev.set_u64("resigned", stats.resigned as u64);
-        ev.set_bool("wrapped", stats.wrapped);
-        ev.set_u64("serial", u64::from(rt_mut.published_serial()));
-        if let Some(m) = observe_metrics() {
-            m.record_resign(
-                apex,
-                stats.examined as u64,
-                stats.resigned as u64,
-                start.elapsed().as_secs_f64(),
+        if !rt_mut.is_unsign() {
+            let shard = resign::resign_shard(
+                &mut rt_mut.zone,
+                &policy,
+                &mut rt_mut.resign_cursor,
+                now,
+                bump,
+                serial_policy,
             );
-        }
-        if let Some(diff) = diff {
-            egress = rt_mut.after_mutation(MutationKind::Diff(diff));
+            let (diff, stats) = shard?;
+            rt_mut.resign_last_tick = Some(Instant::now());
+            ev.set_u64("examined", stats.examined as u64);
+            ev.set_u64("resigned", stats.resigned as u64);
+            ev.set_bool("wrapped", stats.wrapped);
+            ev.set_u64("serial", u64::from(rt_mut.published_serial()));
+            if let Some(m) = observe_metrics() {
+                m.record_resign(
+                    apex,
+                    stats.examined as u64,
+                    stats.resigned as u64,
+                    start.elapsed().as_secs_f64(),
+                );
+            }
+            if let Some(diff) = diff {
+                egress = rt_mut.after_mutation(MutationKind::Diff(diff));
+            }
         }
 
         // During an active rollover, also sweep RRsets whose signer set is stale.
-        if !rt_mut.key_dir.as_os_str().is_empty() {
+        if !rt_mut.is_unsign() && !rt_mut.key_dir.as_os_str().is_empty() {
             let live = rt_mut.zone_live();
             let key_dir = rt_mut.key_dir.clone();
             let configured = rt_mut.configured_strategy.clone();
@@ -1905,6 +1928,21 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                 );
                 Ok::<_, anyhow::Error>(ks)
             });
+            // Go-insecure: strip outside the live-state scope (avoids re-entry).
+            if let Ok(Some(roll)) =
+                crate::crypto::rollover::with_zone_live_state(rt_mut.zone_live(), || {
+                    crate::crypto::rollover::load_roll_state(&key_dir)
+                })
+            {
+                if crate::inline::go_insecure::maybe_apply_go_insecure_strip(rt_mut, &roll)? {
+                    let more = rt_mut.after_mutation(MutationKind::IngressReplace);
+                    if egress.is_empty() {
+                        egress = more;
+                    } else {
+                        more.execute();
+                    }
+                }
+            }
             match sweep_result {
                 Ok(Some((ks_diff, ks_stats))) => {
                     ev.set_u64("keyset_examined", ks_stats.examined as u64);
@@ -2066,12 +2104,14 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
     let mut egress = EgressPlan::none();
     let changed = {
         let mut rt = lock_zone(&zone);
-        let outcome = match ingress::apply_fetched_xfr(
+        let dnssec = rt.dnssec_mode;
+        let outcome = match ingress::apply_fetched_xfr_with(
             &mut rt.zone,
             fetched,
             now,
             &apex_txt,
             backend_version_rr,
+            dnssec,
         ) {
             Ok(o) => o,
             Err(e) => {
@@ -3292,6 +3332,7 @@ fn handle_update(
         max_batch: Some(256),
         serial_policy: rt.serial_policy,
         now_unix: Some(time::OffsetDateTime::now_utc().unix_timestamp()),
+        skip_dnssec: rt.is_unsign(),
     };
     let (reply, egress) = match apply_rr_delta_with(&mut rt.zone, &deltas, opts) {
         Ok(diff) => {
@@ -4997,6 +5038,7 @@ ns.other.example. 3600 IN A 192.0.2.2
                 live_store: None,
                 multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
                 offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+                dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
             })
             .unwrap();
             // Keep TempDir alive via leak — keys already loaded into memory.

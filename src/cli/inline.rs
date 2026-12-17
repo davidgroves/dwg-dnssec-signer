@@ -273,7 +273,7 @@ pub enum CtlCommand {
     /// Start a key rollover (explicit method; compressed timing via flags)
     RolloverStart {
         apex: String,
-        /// zsk_pre_publication | zsk_double_signature | ksk_double_ds | ksk_double_ksk | csk | algorithm | …
+        /// zsk_pre_publication | zsk_double_signature | ksk_double_ds | ksk_double_ksk | csk | algorithm | go_insecure | …
         #[arg(long)]
         method: String,
         /// Target algorithm (required for `algorithm` rolls; number or mnemonic)

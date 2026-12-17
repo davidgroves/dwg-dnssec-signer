@@ -67,6 +67,7 @@ and `recommended: <action>`.
 | `csk` | |
 | `algorithm` | (`alg`) |
 | `emergency_revoke` | (`revoke`); requires `--successor` |
+| `go_insecure` | (`go-insecure`, `unsign`); no successor; see [Go insecure](../../guides/rollover.md#go-insecure-methodgo_insecure) |
 
 When timing overrides are omitted, defaults come from `TimingPolicy::default()`:
 `ttl_dnskey=3600`, `ttl_ds=86400`, `signature_validity=14d`,

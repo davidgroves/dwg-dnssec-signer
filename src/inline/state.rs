@@ -185,6 +185,22 @@ impl InlineZone {
         })
     }
 
+    /// Construct an unsigned zone (no keys / denial / RRSIGs).
+    pub fn with_store_unsigned(cfg: InlineConfig, store: Box<dyn ZoneStore>) -> Result<Self> {
+        Ok(Self {
+            plan: SigningPlan::empty_unsigned(&cfg.apex)?,
+            cfg,
+            keys: Vec::new(),
+            peer_dnskeys: Vec::new(),
+            peer_ns: Vec::new(),
+            ns_merge: false,
+            csync: None,
+            store,
+            sign_queue: SignQueue::default(),
+            skr: None,
+        })
+    }
+
     pub fn soa_serial(&self) -> u32 {
         self.store.soa_serial().unwrap_or(0)
     }

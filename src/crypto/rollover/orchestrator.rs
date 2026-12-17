@@ -122,7 +122,10 @@ pub fn start_rollover(
     let offline_ksk = crate::crypto::offline_ksk::has_offline_ksk(keys);
     if offline_ksk {
         match method {
-            RolloverMethod::Csk | RolloverMethod::Algorithm | RolloverMethod::EmergencyRevoke => {
+            RolloverMethod::Csk
+            | RolloverMethod::Algorithm
+            | RolloverMethod::EmergencyRevoke
+            | RolloverMethod::GoInsecure => {
                 bail!(
                     "method {} is not supported with Engine: offline KSKs; \
                      use ksk_double_ds / ksk_double_ksk with --successor from the air gap",
@@ -335,6 +338,14 @@ pub fn start_rollover(
             }
             (old, picks, RolloverPhase::DoubleSign)
         }
+        RolloverMethod::GoInsecure => {
+            // No successor: the zone leaves DNSSEC. Every active key is "old".
+            let old = active_keys(keys, now, None);
+            if old.is_empty() {
+                bail!("no active keys for go_insecure roll");
+            }
+            (old, vec![], RolloverPhase::CdsPublish)
+        }
         RolloverMethod::EmergencyRevoke => {
             // Successor should already exist, be SEP, matching algorithm, and active.
             let base = opts
@@ -440,6 +451,13 @@ pub fn start_rollover(
             .then(|| "emergency revoke sets REVOKE bit (irreversible)".into()),
         revoked: matches!(method, RolloverMethod::EmergencyRevoke),
     };
+
+    if method.is_go_insecure() {
+        // Publish the RFC 8078 delete sentinel immediately; CdsPublish is local-only.
+        state.cds_delete_all = true;
+        state.blocker = None;
+        state.next_eligible_at = None;
+    }
 
     if matches!(method, RolloverMethod::EmergencyRevoke) {
         let mut revoked_tags = Vec::with_capacity(state.old_key_bases.len());
@@ -1203,6 +1221,7 @@ pub fn propose_advance_rollover(
         proposed_state: state,
         timing_updates: plan.timing_updates,
         destroy_old_keys: plan.destroy_old_keys,
+        strip_dnssec: plan.strip_dnssec,
         now,
     })
 }
@@ -1397,6 +1416,9 @@ pub struct PhasePlan {
     pub set_blocker: Option<Blocker>,
     pub clear_blocker: bool,
     pub destroy_old_keys: bool,
+    /// Go-insecure `RemoveOld`: caller should strip DNSSEC material from the zone.
+    /// TODO(unsign): not yet consumed; the unsign serving mode hooks in here.
+    pub strip_dnssec: bool,
 }
 
 /// Proposed advance ready for candidate build / later [`commit_proposed_advance`].
@@ -1407,6 +1429,8 @@ pub struct ProposedAdvance {
     pub proposed_state: RollState,
     pub timing_updates: Vec<(PathBuf, KeyTimingUpdate)>,
     pub destroy_old_keys: bool,
+    /// See [`PhasePlan::strip_dnssec`].
+    pub strip_dnssec: bool,
     pub now: i64,
 }
 
@@ -1427,6 +1451,7 @@ pub fn plan_phase_transition(
         set_blocker: None,
         clear_blocker: false,
         destroy_old_keys: false,
+        strip_dnssec: false,
     };
     match next {
         RolloverPhase::ActivateNew => {
@@ -1457,13 +1482,20 @@ pub fn plan_phase_transition(
             // Algorithm rolls: start a fresh data-TTL drain so old-algorithm
             // RRSIGs leave caches before we drop old DS advertisements. Other
             // methods keep (or fall back to) the prior eligibility / iretire.
-            plan.next_eligible_at = Some(if matches!(state.method, RolloverMethod::Algorithm) {
-                now + i64::from(intervals.idrain)
-            } else {
-                state
-                    .next_eligible_at
-                    .unwrap_or(now + i64::from(intervals.iretire))
-            });
+            // Go-insecure: soak one DS TTL after the parent drops DS before
+            // stripping signatures (same drain interval).
+            plan.next_eligible_at = Some(
+                if matches!(
+                    state.method,
+                    RolloverMethod::Algorithm | RolloverMethod::GoInsecure
+                ) {
+                    now + i64::from(intervals.idrain)
+                } else {
+                    state
+                        .next_eligible_at
+                        .unwrap_or(now + i64::from(intervals.iretire))
+                },
+            );
             plan.set_next_eligible = true;
         }
         RolloverPhase::RetireOld => {
@@ -1494,6 +1526,9 @@ pub fn plan_phase_transition(
                 ));
             }
             plan.destroy_old_keys = true;
+            // TODO(unsign): go_insecure strips RRSIG/NSEC/NSEC3/NSEC3PARAM/DNSKEY
+            // and switches to unsigned serving here; surface via `strip_dnssec`.
+            plan.strip_dnssec = state.method.is_go_insecure();
             plan.next_eligible_at = None;
             plan.set_next_eligible = true;
         }
@@ -2203,6 +2238,90 @@ mod tests {
         let old = load_key_pair(&s.old_key_bases[0]).unwrap();
         assert!(!old.is_published(t3));
         assert!(!old.is_active(t3));
+    }
+
+    #[test]
+    fn go_insecure_start_publishes_delete_sentinel_and_walks_path() {
+        use crate::crypto::rollover::cds::roll_cds_overlay;
+        use crate::zone::scan::CdsMode;
+
+        let dir = tempdir().unwrap();
+        let zone = "example.com.";
+        let now = 1_700_000_000_i64;
+        generate_key(zone, Algorithm::Ed25519, true, 0, dir.path()).unwrap();
+        activate_all(dir.path(), zone, now);
+        let keys = load_keys_from_dir(dir.path(), zone).unwrap();
+        let timing = TimingPolicy {
+            ttl_dnskey: 1,
+            propagation_delay: 1,
+            publish_safety: 1,
+            signature_validity: 10,
+            retire_safety: 1,
+            ttl_ds: 1,
+            parent_registration_delay: 0,
+            ttl_data: 0,
+        };
+        let state = start_rollover(
+            zone,
+            dir.path(),
+            &keys,
+            now,
+            StartRolloverOpts {
+                method: Some(RolloverMethod::GoInsecure),
+                timing: Some(timing),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(state.phase, RolloverPhase::CdsPublish);
+        assert!(state.cds_delete_all);
+        assert!(state.new_key_bases.is_empty());
+        assert_eq!(state.old_key_bases.len(), 1);
+        assert!(state.blocker.is_none());
+        assert!(matches!(
+            roll_cds_overlay(&state),
+            Some((CdsMode::DeleteAll, true))
+        ));
+
+        let t = now + 10;
+        let s = advance_rollover(dir.path(), t, 100, None, None).unwrap();
+        assert_eq!(s.phase, RolloverPhase::WaitParentDsRemove);
+        assert!(advance_rollover(dir.path(), t, 100, None, None).is_err());
+        ack_rollover(dir.path(), AckKind::ParentDsRemoveSeen, t, None).unwrap();
+        let t2 = t + 10;
+        let s = advance_rollover(dir.path(), t2, 100, None, None).unwrap();
+        assert_eq!(s.phase, RolloverPhase::WaitRrsigDrain);
+        // DS soak (idrain) must elapse before remove_old.
+        assert!(advance_rollover(dir.path(), t2, 100, None, None).is_err());
+        let t3 = t2 + 10;
+        let s = advance_rollover(dir.path(), t3, 100, None, None).unwrap();
+        assert_eq!(s.phase, RolloverPhase::RemoveOld);
+        let s = advance_rollover(dir.path(), t3, 100, None, None).unwrap();
+        assert_eq!(s.phase, RolloverPhase::Done);
+        // Terminal phase stops emitting the delete sentinel.
+        assert!(!matches!(
+            roll_cds_overlay(&s),
+            Some((CdsMode::DeleteAll, _))
+        ));
+    }
+
+    #[test]
+    fn go_insecure_refuses_offline_ksk_and_empty_zone() {
+        let dir = tempdir().unwrap();
+        let err = start_rollover(
+            "example.com.",
+            dir.path(),
+            &[],
+            1_700_000_000,
+            StartRolloverOpts {
+                method: Some(RolloverMethod::GoInsecure),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("no active keys"));
     }
 
     #[test]

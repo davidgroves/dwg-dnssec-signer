@@ -41,6 +41,32 @@ After start, the daemon resigns, emits phase-aware CDS, and can auto-advance
 timer/resign gates (`[zones.rollover]`). Parent DS still needs a human ack or
 `dwg-dnssec-parent-agent`. Web UI Key roll view drives the same surfaces.
 
+## Go insecure (`method=go_insecure`)
+
+Staged exit from DNSSEC (RFC 8078 §4 delete sentinel, RFC 6781 §4.4). No
+successor key is minted; every active key is treated as "old". Phase path:
+`planned → cds_publish → wait_parent_ds_remove → wait_rrsig_drain → remove_old → done`.
+
+- Start publishes the CDS/CDNSKEY delete sentinel (`0 0 0 00`) immediately;
+  it stops once the roll is `done` or `aborted`.
+- `wait_parent_ds_remove` needs the parent to remove **all** DS records.
+  With `[zones.parent_ds]` evidence, the parent DS set must be empty;
+  `ctl rollover-ack parent_ds_remove_seen` is the manual equivalent.
+- `dwg-dnssec-parent-agent --cds-poll` acts on the sentinel only when the
+  signer reports `method=go_insecure`, sends one RFC 2136 delete-all for DS,
+  confirms the DS set is empty, then acks. It refuses when
+  `--cds-owned-tags` / owned SEP scope is set (multi-signer).
+- `wait_rrsig_drain` soaks one drain interval after the parent DS is gone.
+- `remove_old` strips local DNSSEC (RRSIG/NSEC/NSEC3/DNSKEY/CDS), switches the
+  zone to durable `ingress.dnssec=unsign` serving, then deletes the old keys
+  (point of no return). Restart keeps the zone unsigned via live-state.
+- Not allowed as `method_zsk` / `method_ksk` in a strategy, and refused with
+  `Engine: offline` KSKs.
+
+```bash
+dwg-dnssec-signer-inline ctl rollover-start example.org. --method go_insecure
+```
+
 ## Strategies
 
 Presets: `manual`, `supervised`, `automatic`, `lab_fast`. TOML is the

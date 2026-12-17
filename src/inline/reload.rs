@@ -1240,6 +1240,7 @@ mod tests {
             live_store: None,
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+            dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),
@@ -1271,6 +1272,7 @@ mod tests {
             transfer_tls_names: Vec::new(),
             upstreams: Vec::new(),
             refresh_secs: 0,
+            ingress_dnssec: crate::inline::dnssec_mode::DnssecMode::StripResign,
             notify_peers: Vec::new(),
             notify_opts: crate::inline::notify::NotifySendOpts::default(),
             ddns: Vec::new(),
@@ -1432,6 +1434,7 @@ mod tests {
             live_store: None,
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+            dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),
@@ -1463,6 +1466,7 @@ mod tests {
             transfer_tls_names: Vec::new(),
             upstreams: Vec::new(),
             refresh_secs: 0,
+            ingress_dnssec: crate::inline::dnssec_mode::DnssecMode::StripResign,
             notify_peers: Vec::new(),
             notify_opts: crate::inline::notify::NotifySendOpts::default(),
             ddns: Vec::new(),

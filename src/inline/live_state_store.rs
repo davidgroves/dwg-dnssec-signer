@@ -48,6 +48,9 @@ pub struct ApiKeyRecord {
 pub struct ZoneGates {
     pub blocked: bool,
     pub frozen: bool,
+    /// Durable DNSSEC mode override (e.g. after go-insecure). `None` = honour TOML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dnssec_mode: Option<crate::inline::dnssec_mode::DnssecMode>,
 }
 
 /// Shared daemon live-state database.
@@ -175,7 +178,14 @@ impl LiveStateStore {
             return Ok(());
         }
         if blocked || frozen {
-            self.save_gates(&apex, &ZoneGates { blocked, frozen })?;
+            self.save_gates(
+                &apex,
+                &ZoneGates {
+                    blocked,
+                    frozen,
+                    dnssec_mode: None,
+                },
+            )?;
         }
         Ok(())
     }
@@ -667,6 +677,7 @@ mod tests {
                 &ZoneGates {
                     blocked: true,
                     frozen: false,
+                    dnssec_mode: None,
                 },
             )
             .unwrap();
@@ -716,6 +727,7 @@ mod tests {
                 &ZoneGates {
                     blocked: true,
                     frozen: true,
+                    dnssec_mode: None,
                 },
             )
             .unwrap();

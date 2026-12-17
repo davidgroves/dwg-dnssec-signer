@@ -255,6 +255,7 @@ pub fn member_to_resolved_zone_with_props(
         transfer_tls_names: tpl.transfer_tls_names.clone(),
         upstreams,
         refresh_secs: tpl.refresh_secs,
+        ingress_dnssec: tpl.ingress_dnssec,
         notify_peers,
         notify_opts: tpl.notify_opts.clone(),
         ddns: tpl.ddns.clone(),

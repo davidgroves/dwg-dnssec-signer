@@ -28,6 +28,20 @@ pub struct SigningPlan {
 }
 
 impl SigningPlan {
+    /// Empty plan for unsigned / go-insecure zones (no local DNSKEYs).
+    pub fn empty_unsigned(zone: &str) -> Result<Self> {
+        Ok(Self {
+            zone: to_wire_name(zone)?,
+            dnskey: Vec::new(),
+            data: Vec::new(),
+            algorithms: BTreeSet::new(),
+            sign_algorithms: BTreeSet::new(),
+            coverage: SignCoverage::All,
+            signer_rdata: BTreeSet::new(),
+            dnskey_offline: false,
+        })
+    }
+
     /// RFC 4035 complete coverage (every published algorithm signs).
     pub fn new(
         keys: &[DnssecKey],

@@ -82,6 +82,8 @@ pub struct ApplyOpts {
     pub serial_policy: crate::serial::SerialPolicy,
     /// Unix seconds for time-based policies; `None` = wall clock at bump time.
     pub now_unix: Option<i64>,
+    /// When true, skip denial maintenance and RRSIG work (ingress `unsign` mode).
+    pub skip_dnssec: bool,
 }
 
 impl Default for ApplyOpts {
@@ -91,6 +93,7 @@ impl Default for ApplyOpts {
             max_batch: Some(256),
             serial_policy: crate::serial::SerialPolicy::Increment,
             now_unix: None,
+            skip_dnssec: false,
         }
     }
 }
@@ -235,59 +238,61 @@ fn apply_rr_delta_inner(
         bump_soa_serial(zone, &mut diff, to)?;
     }
 
-    if need_full_denial {
-        crate::inline::observe::emit_lifecycle(
-            "zone.denial_rebuild",
-            &[
-                ("zone", serde_json::json!(zone.cfg.apex.as_str())),
-                ("reason", serde_json::json!("ns_change_with_descendants")),
-            ],
-        );
-        let rebuild = match zone.cfg.denial {
-            DenialMode::Nsec => nsec_incr::nsec_rebuild_all(zone)?,
-            DenialMode::Nsec3 | DenialMode::Nsec3OptOut => nsec3_incr::nsec3_rebuild_all(zone)?,
-        };
-        for ch in rebuild.changes {
-            diff.changes.push(ch);
-        }
-    } else {
-        // Removals before ensures, in ascending SortKey order. NSEC nodes do
-        // not store the owner name — `nsec_ensure` / `nsec_remove` look it up
-        // in `data`. Processing empties first (low→high) keeps predecessor
-        // lookups valid when a same-batch add sits after a deleted owner, and
-        // when two adjacent owners are both deleted.
-        let mut removals: Vec<(crate::name::SortKey, String)> = Vec::new();
-        let mut ensures: Vec<String> = Vec::new();
-        for owner in &touched {
-            let key = zone.owner_key(owner)?;
-            if zone.store.contains_data(&key)? {
-                ensures.push(owner.clone());
-            } else {
-                removals.push((key, owner.clone()));
+    if !opts.skip_dnssec {
+        if need_full_denial {
+            crate::inline::observe::emit_lifecycle(
+                "zone.denial_rebuild",
+                &[
+                    ("zone", serde_json::json!(zone.cfg.apex.as_str())),
+                    ("reason", serde_json::json!("ns_change_with_descendants")),
+                ],
+            );
+            let rebuild = match zone.cfg.denial {
+                DenialMode::Nsec => nsec_incr::nsec_rebuild_all(zone)?,
+                DenialMode::Nsec3 | DenialMode::Nsec3OptOut => nsec3_incr::nsec3_rebuild_all(zone)?,
+            };
+            for ch in rebuild.changes {
+                diff.changes.push(ch);
             }
-        }
-        removals.sort_by(|a, b| a.0.cmp(&b.0));
-        for (_key, owner) in &removals {
-            match zone.cfg.denial {
-                DenialMode::Nsec => {
-                    nsec_incr::nsec_remove(zone, &mut diff, owner)?;
-                    nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
-                }
-                DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
-                    nsec3_incr::nsec3_remove_owner(zone, &mut diff, owner)?;
-                    nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
+        } else {
+            // Removals before ensures, in ascending SortKey order. NSEC nodes do
+            // not store the owner name — `nsec_ensure` / `nsec_remove` look it up
+            // in `data`. Processing empties first (low→high) keeps predecessor
+            // lookups valid when a same-batch add sits after a deleted owner, and
+            // when two adjacent owners are both deleted.
+            let mut removals: Vec<(crate::name::SortKey, String)> = Vec::new();
+            let mut ensures: Vec<String> = Vec::new();
+            for owner in &touched {
+                let key = zone.owner_key(owner)?;
+                if zone.store.contains_data(&key)? {
+                    ensures.push(owner.clone());
+                } else {
+                    removals.push((key, owner.clone()));
                 }
             }
-        }
-        for owner in &ensures {
-            match zone.cfg.denial {
-                DenialMode::Nsec => {
-                    nsec_incr::nsec_ensure(zone, &mut diff, owner)?;
-                    nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
+            removals.sort_by(|a, b| a.0.cmp(&b.0));
+            for (_key, owner) in &removals {
+                match zone.cfg.denial {
+                    DenialMode::Nsec => {
+                        nsec_incr::nsec_remove(zone, &mut diff, owner)?;
+                        nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
+                    }
+                    DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
+                        nsec3_incr::nsec3_remove_owner(zone, &mut diff, owner)?;
+                        nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
+                    }
                 }
-                DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
-                    nsec3_incr::nsec3_ensure(zone, &mut diff, owner)?;
-                    nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
+            }
+            for owner in &ensures {
+                match zone.cfg.denial {
+                    DenialMode::Nsec => {
+                        nsec_incr::nsec_ensure(zone, &mut diff, owner)?;
+                        nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
+                    }
+                    DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
+                        nsec3_incr::nsec3_ensure(zone, &mut diff, owner)?;
+                        nsec_incr::resign_owner_data(zone, &mut diff, owner)?;
+                    }
                 }
             }
         }
@@ -296,7 +301,9 @@ fn apply_rr_delta_inner(
     if opts.bump_serial {
         zone.set_soa_serial(to)?;
     }
-    crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
+    if !opts.skip_dnssec {
+        crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
+    }
     Ok(diff)
 }
 

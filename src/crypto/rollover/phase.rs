@@ -176,5 +176,34 @@ pub fn next_phase(method: RolloverMethod, phase: RolloverPhase) -> Option<Rollov
             RemoveOld => Some(Done),
             _ => None,
         },
+        RolloverMethod::GoInsecure => match phase {
+            Planned => Some(CdsPublish),
+            CdsPublish => Some(WaitParentDsRemove),
+            WaitParentDsRemove => Some(WaitRrsigDrain),
+            WaitRrsigDrain => Some(RemoveOld),
+            RemoveOld => Some(Done),
+            _ => None,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_insecure_phase_path() {
+        use RolloverPhase::*;
+        assert_eq!(
+            phase_path(RolloverMethod::GoInsecure),
+            vec![
+                Planned,
+                CdsPublish,
+                WaitParentDsRemove,
+                WaitRrsigDrain,
+                RemoveOld,
+                Done
+            ]
+        );
     }
 }

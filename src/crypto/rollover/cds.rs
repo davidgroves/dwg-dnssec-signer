@@ -10,7 +10,7 @@ use crate::zone::scan::CdsMode;
 /// policy — typically no CDS for inline, or all-SEP CDS for offline `--cds`
 /// with no active roll). Returns `Some` when the phase gates CDS emission.
 pub fn roll_cds_overlay(state: &RollState) -> Option<(CdsMode, bool)> {
-    if state.cds_delete_all {
+    if state.cds_delete_all && !state.phase.is_terminal() {
         return Some((CdsMode::DeleteAll, true));
     }
     if !state.method.requires_parent_ds_ack() {
