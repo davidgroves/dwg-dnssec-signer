@@ -76,7 +76,25 @@ Run on each device, on the same filesystem and with the same worker count
 for both builds. `force-scalar` disables only the signer's explicit NEON
 parser kernels, not compiler vectorization or AWS-LC's own CPU dispatch.
 
+**Project-owned evidence path (preferred):** GitHub Actions
+[`.github/workflows/arm-evidence.yml`](.github/workflows/arm-evidence.yml)
+(`workflow_dispatch` on `ubuntu-24.04-arm`, same runner family as
+`release.yml` linux-aarch64). It runs
+[`scripts/arm_evidence.sh`](scripts/arm_evidence.sh) — force-scalar lib
+tests + `stress_rss.py --quick` — and uploads `tmp/arm-evidence/` as an
+artifact. Optional Criterion benches via the `run_benches` input /
+`RUN_BENCHES=1`. Do **not** put this on every PR (Track A stays on
+`ubuntu-latest`). QEMU aarch64 is **not** ARM evidence (no native
+dispatch / RSS). A Raspberry Pi is optional only for Pi-specific claims
+(especially Pi 5 **16 KiB** page size / jemalloc); it is not the
+submission path.
+
 ```bash
+# Local / self-hosted equivalent of the CI checklist:
+./scripts/arm_evidence.sh
+# RUN_BENCHES=1 ./scripts/arm_evidence.sh   # Criterion parse/sha1
+
+# Full manual checklist (same ideas; benches always on):
 rustc -vV
 cargo test --release --locked --features force-scalar --lib
 export RAYON_NUM_THREADS=4
@@ -119,8 +137,11 @@ One quick release run on that host, four workers, NSEC3 opt-out, 1 GiB:
 Both ARM targets passed locked all-targets cross-checks. Linux ARM64 under
 QEMU passed 86 library tests and produced byte-identical signed files with
 one scalar worker and four NEON workers (NSEC and forced-spill NSEC3).
-Both SHA-256 hashes matched the x86_64 run. Native Apple Silicon, Pi 4 and
-Pi 5 runs are **unverified**.
+Both SHA-256 hashes matched the x86_64 run. Prefer the `arm-evidence`
+workflow (or a real aarch64 host) over QEMU for native NEON / jemalloc
+claims. Native Apple Silicon binaries are built in `release.yml`
+(`macos-15`); that is Darwin packaging evidence, not Linux NEON. Pi 4/5
+page-size canaries remain optional extras.
 Cross-checks do not test Darwin linking, APFS, native CPU dispatch, kernel
 RSS accounting or performance. Run the commands above on each device.
 
@@ -136,6 +157,7 @@ RSS accounting or performance. Run the commands above on each device.
 | Roll candidate E2E | `tests/inline_candidate.rs` (+ `inline::candidate` unit tests) | Propose → `review_listen` AXFR / GET / discard; UPDATE invalidates; re-propose → commit; wired into `release_integration.sh` |
 | KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs` | Hook → parent-agent UPDATE/confirm/auto-ack; double-DS + double-KSK + CSK; CDS phase asserts; JFDI; in-process parent; soft independent BIND `dnssec-verify` of child |
 | RFC / draft vectors | `tests/vectors.rs` (+ `crypto::ed448` KAT) | RFC 6605 ECDSA, RFC 8080/errata 4935 Ed25519+Ed448 RRSIG KATs, RFC 8032 Ed448 empty msg, NSEC3, ML-DSA-44, MTL-ML-DSA-44 |
+| Alg 19 MTL interop | `tests/mtl_interop.rs` | Independent Verisign `pqc_ldns` verify of MTL-ML-DSA-44 zones; soft-skip without image unless `DWG_REQUIRE_PQC_LDNS=1` (see RELEASE.md § Optional evidence) |
 | End-to-end sign | `tests/e2e_sign.rs` | Small zones through the full pipeline (in-tree) |
 | Input fidelity | `tests/master_file.rs` | Expected wire records, BIND normalization, presorted order and stats |
 | Signing and publication | `tests/signing_plan.rs`, `tests/publication.rs` | Lifecycle, roles, workspace safety, failed writes and preservation of existing output |

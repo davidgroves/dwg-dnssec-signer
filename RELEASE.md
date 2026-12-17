@@ -46,6 +46,7 @@ reject the same signed zones:
 | `dnssec-verify` | ISC BIND | RRSIGs + denial chain; `-z` allows CSK |
 | `named-checkzone` | ISC BIND | Zone load / presentation integrity before verify |
 | `ldns-verify-zone` | NLnet Labs ldns | Independent second opinion on signatures + denial |
+| `pqc_ldns` `ldns-verify-zone` | Verisign PQC fork (Docker) | Alg **19** (MTL-ML-DSA-44) interop; not stock ldns |
 | dnspython ZONEMD | optional Python | Independent ZONEMD digest check (`delegation_matrix` when installed) |
 
 How those show up in the two tracks:
@@ -61,6 +62,7 @@ How those show up in the two tracks:
 | Demo ~100k `bench-03` | `dnssec-verify` in lab `tools` container | Not part of `release_gates.sh` |
 | `stress_rss.py` | **In-tree only** (`verify --publication`) | Plus `cmp` / record counts — not BIND/ldns |
 | `bench_com.sh` (`.com`) | Full-zone **in-tree** `verify --publication` @ 8 GiB **plus** independent **dnspython** RRSIG samples | **Never** full-zone BIND/ldns (they do not scale to `.com`) |
+| Optional `mtl_interop` | Verisign `pqc_ldns` image | Alg 19 only; see [Optional evidence](#optional-evidence-mtl--arm) — not every Track B run |
 
 When reading a green Track B run, treat the **container system tests** plus
 **interop_bind** / **inline_xfr_notify** as the independent acceptance evidence
@@ -168,6 +170,7 @@ docker pull "$DWG_BIND_IMAGE"
    ```bash
    SKIP_INTEGRATION=1 ./scripts/release_gates.sh          # offline-only re-run
    SKIP_SYSTEM_TESTS=1 ./scripts/release_gates.sh         # leaves verdict INCOMPLETE
+   RUN_MTL=1 ./scripts/release_gates.sh                   # alg-19 pqc_ldns (optional)
    RELEASE_INTEGRATION_DEBUG=1 ./scripts/release_integration.sh  # debug cargo
    DWG_SKIP_BIND_CONTAINER=1 ./scripts/release_integration.sh    # soft-skip BIND
    ./act-wrapper --job offline-sign-verify                # single system-test job
@@ -317,8 +320,11 @@ log, then runs these suites:
 | `--test inline_zsk_roll` | Inline ZSK roll via control API | No (in-tree) |
 | `--test inline_parent_roll` | KSK/CSK parent DS handoff (hooks + parent-agent auto-ack); run with `--test-threads=1` | **Yes — BIND container required** |
 
-**Not part of this script:** `mtl_interop` (alg 19; requires `DWG_REQUIRE_PQC_LDNS=1`
-and a `pqc_ldns` image). Soft-skip lines under require flags fail the suite.
+**Not part of this script:** `mtl_interop` (alg 19). Wire it via
+**`RUN_MTL=1`** on `release_gates.sh`, the `mtl-evidence` workflow, or a
+manual Track B `DWG_REQUIRE_PQC_LDNS=1` run — see
+[Optional evidence](#optional-evidence-mtl--arm). Soft-skip lines under
+require flags fail the suite.
 
 #### Offline gates (`release_gates.sh` after integration)
 
@@ -327,6 +333,7 @@ and a `pqc_ldns` image). Soft-skip lines under require flags fail the suite.
 | `stress_rss.py` | Synthetic **6M-owner** zones (full NSEC3; one large cut with NSEC and with NSEC3). Sign + **in-tree** `verify --publication` at **4 GiB** and **1 GiB**, peak RSS measured, outputs compared with `cmp`, record counts checked so dropped glue or wrong opt-out show up. Failures under a tiny limit usually mean merge / tuple-spill bugs — not “raise the limit”. | No BIND/ldns — in-tree verify + `cmp` |
 | `bench_com.sh` | Real **`.com`** (or `ZONE_FILE`) under the headline config: NSEC3 **with opt-out**, alg **13**, **16** threads, peak RSS **≤ 8 GiB**. After sign: (1) full-zone **in-tree** `verify --publication` under the same 8 GiB cap; (2) **independent** sampled RRSIG checks via `scripts/verify_com_independent_sample.py` (dnspython — streams the file, never loads it into BIND/ldns). Set `SKIP_VERIFY=1` to keep the old sign-only gate. | Full-zone BIND/`ldns-verify-zone` is **not** used: those tools cannot load multi‑GiB `.com` even on ~96 GiB hosts. Independence comes from dnspython’s crypto path on a reproducible sample (`SAMPLE_COUNT`, default 64). |
 | `ixfr_e2e_stress.py` (optional) | Primary→signer→secondary pipeline under overlap. Enabled with **`RUN_IXFR=1`** after the demo `ixfrstress.` lab is up (`IXFR_STRESS_ARGS` / `--zone` / `--tsig-name` for knobs; defaults match lab). Does **not** run genzone or compose. BREAK or zero samples → non-zero exit. | Demo compose dig/nsupdate + signer Prometheus metrics |
+| `mtl_interop` (optional) | Alg **19** zones verified by Verisign `pqc_ldns`. Enabled with **`RUN_MTL=1`** (`DWG_REQUIRE_PQC_LDNS=1`; image `DWG_PQC_LDNS_IMAGE`, default `ghcr.io/davidgroves/pqc_ldns:latest`). Missing/broken image fails the stage when `RUN_MTL=1`. | **Yes — `pqc_ldns` container** |
 
 `stress_rss.py --quick` (~4k owners, forced-spill parity) is useful on ARM /
 scalar checks (DEVELOPMENT.md). It does **not** replace the 6M stress gate.
@@ -363,6 +370,45 @@ including a manual ZSK roll step on `manual-zsk-roll.`. Needs the demo lab up;
 **not** a Track A or `release_gates.sh` gate and not run in CI (`playwright-note`
 job). Skips (exit 0) when the lab is down unless `UI_E2E_REQUIRE=1`. Reports land
 under `tmp/release-reports/ui-e2e/`. See [ui/README.md](ui/README.md).
+
+### Optional evidence (MTL / ARM)
+
+Two **separate** proofs. Neither is required for every PR; both are optional
+for a tagged cut unless you claim them in release notes. Keep them off Track A.
+
+| Evidence | Proves | How |
+|----------|--------|-----|
+| **MTL** | Independent verify of alg-19 zones | Docker + Verisign `pqc_ldns` (x86_64 is fine) |
+| **ARM** | Native aarch64 SIMD / NEON / jemalloc | Real arm64 (`ubuntu-24.04-arm`), not QEMU |
+
+#### MTL (`pqc_ldns`)
+
+Pin / override the image with `DWG_PQC_LDNS_IMAGE` (project default for
+hard-require runs: **`ghcr.io/davidgroves/pqc_ldns:latest`**). Build notes and
+the cSHAKE patch live under [`scripts/interop/verisign/`](scripts/interop/verisign/).
+`tests/mtl_interop.rs` soft-skips when the image is absent unless
+`DWG_REQUIRE_PQC_LDNS=1`.
+
+```bash
+# Track B / capable host (also via RUN_MTL=1 ./scripts/release_gates.sh):
+DWG_REQUIRE_PQC_LDNS=1 \
+  DWG_PQC_LDNS_IMAGE=ghcr.io/davidgroves/pqc_ldns:latest \
+  cargo test --release --locked --test mtl_interop -- --nocapture
+```
+
+Or Actions: [`.github/workflows/mtl-evidence.yml`](.github/workflows/mtl-evidence.yml)
+(`workflow_dispatch`; soft-skips on pull failure unless `require_image`).
+If GHCR packaging is not ready, one successful Track B run with the require
+flag is enough evidence for a feedback brief / release-report note.
+
+#### ARM (native aarch64)
+
+[`.github/workflows/arm-evidence.yml`](.github/workflows/arm-evidence.yml) on
+`ubuntu-24.04-arm` runs [`scripts/arm_evidence.sh`](scripts/arm_evidence.sh)
+and uploads the summary artifact. Full checklist and Pi 5 page-size notes:
+[DEVELOPMENT.md](DEVELOPMENT.md) § Native ARM validation. Do **not** treat
+QEMU as ARM evidence. A Pi is an optional bonus for 16 KiB page-size claims
+only.
 
 ---
 
