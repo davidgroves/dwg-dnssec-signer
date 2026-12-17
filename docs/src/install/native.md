@@ -73,6 +73,19 @@ curl -fsSL -O \
 sudo apt install ./dwg-dnssec-signer_0.5.3-1~trixie_amd64.deb
 ```
 
+## Homebrew (Apple Silicon)
+
+Personal tap ([`davidgroves/homebrew-tap`](https://github.com/davidgroves/homebrew-tap));
+the formula is bumped automatically on each GitHub Release from the
+`macos-aarch64` tarball.
+
+```bash
+brew install davidgroves/tap/dwg-dnssec-signer
+```
+
+Apple Silicon only (`depends_on arch: :arm64`). Intel Macs: use
+[crates.io](#cratesio) or a Release tarball / container.
+
 ## crates.io
 
 Requires Rust **1.100+**, a C toolchain, and Make:

@@ -382,6 +382,11 @@ jobs:
           Prefer the signed apt/dnf repo on GitHub Pages (indexes refresh after
           this release publishes): ${pages}
 
+          macOS Apple Silicon (Homebrew tap refreshes after this release):
+          \`\`\`bash
+          brew install davidgroves/tap/dwg-dnssec-signer
+          \`\`\`
+
           \`\`\`bash
           cargo install dwg-dnssec-signer --locked
           # installs: dwg-dnssec-signer, dwg-dnssec-signer-inline, dwg-dnssec-parent-agent

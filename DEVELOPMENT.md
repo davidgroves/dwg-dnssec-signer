@@ -244,7 +244,8 @@ git add Cargo.toml Cargo.lock release-baselines/vX.Y.Z.json
 git commit -m "Release vX.Y.Z"
 
 # 4) Pre-tag guard, then tag (release.yml publishes crates / tarballs / GHCR /
-#    .deb/.rpm; pages-repo.yml refreshes apt/dnf indexes on GitHub Pages)
+#    .deb/.rpm; pages-repo.yml refreshes apt/dnf indexes; homebrew-tap.yml
+#    bumps the macOS formula)
 REPORT_DIR=tmp/release-reports/<stamp> ./scripts/release_check.sh vX.Y.Z
 # git tag / push tag as usual
 
@@ -277,6 +278,28 @@ Local asset dry-run (no package build):
 
 ```bash
 cargo run --locked --example generate_pkg_assets -- target/pkg-assets
+```
+
+#### Homebrew tap
+
+[`homebrew-tap.yml`](.github/workflows/homebrew-tap.yml) rewrites
+`Formula/dwg-dnssec-signer.rb` in
+[`davidgroves/homebrew-tap`](https://github.com/davidgroves/homebrew-tap) on
+each Release (`macos-aarch64` tarball URL + sha256), then runs `brew audit` /
+`brew test` on `macos-15`. One-time setup:
+
+```bash
+./scripts/setup_homebrew_tap.sh              # create tap, seed formula, set secret
+./scripts/setup_homebrew_tap.sh --force-secret  # rotate HOMEBREW_TAP_TOKEN
+gh workflow run homebrew-tap.yml             # optional: re-bump / audit now
+```
+
+Requires secret `HOMEBREW_TAP_TOKEN` (PAT with `contents: write` on the tap).
+Local formula dry-run (no push):
+
+```bash
+./scripts/update_homebrew_formula.sh vX.Y.Z
+# → tmp/homebrew-formula/Formula/dwg-dnssec-signer.rb
 ```
 
 
@@ -483,7 +506,7 @@ family so IPv6 peers work. See README § Addressing.
 | `examples/` | Sample inline TOML (`inline-multizone.toml`) |
 | `demo/` | Interactive compose lab + scripts ([`demo/README.md`](demo/README.md)) |
 | `benches/` | Criterion: parse, sort, SHA-1 |
-| `scripts/` | `bench_com.sh`, `bench_offline_matrix.sh`, `bench_daemon_matrix.sh`, `bench_daemon_rate.py`, `release_integration.sh`, `release_gates.sh`, `run_system_tests.sh`, `release_performance_report.sh`, `attach_release_report.sh`, `install_release_baseline.sh`, `ixfr_e2e_stress.py`, `stress_rss.py`, `measure_rss.py`, `gen_synthetic_zone.py` (wraps `genzone`) |
+| `scripts/` | `bench_com.sh`, `bench_offline_matrix.sh`, `bench_daemon_matrix.sh`, `bench_daemon_rate.py`, `release_integration.sh`, `release_gates.sh`, `run_system_tests.sh`, `release_performance_report.sh`, `attach_release_report.sh`, `install_release_baseline.sh`, `update_homebrew_formula.sh`, `setup_homebrew_tap.sh`, `ixfr_e2e_stress.py`, `stress_rss.py`, `measure_rss.py`, `gen_synthetic_zone.py` (wraps `genzone`) |
 | `integration-tests/` | Cascade-style act system suite (`TESTING.md`, `system-tests.yml`, systest image) |
 | `act-wrapper` | Build systest image + run `integration-tests/system-tests.yml` via act |
 | `clean.sh` | Wipe `tmp/`, `spill/`, and leftover OS spill dirs |
