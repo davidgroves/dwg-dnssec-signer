@@ -333,7 +333,7 @@ require flags fail the suite.
 | `stress_rss.py` | Synthetic **6M-owner** zones (full NSEC3; one large cut with NSEC and with NSEC3). Sign + **in-tree** `verify --publication` at **4 GiB** and **1 GiB**, peak RSS measured, outputs compared with `cmp`, record counts checked so dropped glue or wrong opt-out show up. Failures under a tiny limit usually mean merge / tuple-spill bugs — not “raise the limit”. | No BIND/ldns — in-tree verify + `cmp` |
 | `bench_com.sh` | Real **`.com`** (or `ZONE_FILE`) under the headline config: NSEC3 **with opt-out**, alg **13**, **16** threads, peak RSS **≤ 8 GiB**. After sign: (1) full-zone **in-tree** `verify --publication` under the same 8 GiB cap; (2) **independent** sampled RRSIG checks via `scripts/verify_com_independent_sample.py` (dnspython — streams the file, never loads it into BIND/ldns). Set `SKIP_VERIFY=1` to keep the old sign-only gate. | Full-zone BIND/`ldns-verify-zone` is **not** used: those tools cannot load multi‑GiB `.com` even on ~96 GiB hosts. Independence comes from dnspython’s crypto path on a reproducible sample (`SAMPLE_COUNT`, default 64). |
 | `ixfr_e2e_stress.py` (optional) | Primary→signer→secondary pipeline under overlap. Enabled with **`RUN_IXFR=1`** after the demo `ixfrstress.` lab is up (`IXFR_STRESS_ARGS` / `--zone` / `--tsig-name` for knobs; defaults match lab). Does **not** run genzone or compose. BREAK or zero samples → non-zero exit. | Demo compose dig/nsupdate + signer Prometheus metrics |
-| `mtl_interop` (optional) | Alg **19** zones verified by Verisign `pqc_ldns`. Enabled with **`RUN_MTL=1`** (`DWG_REQUIRE_PQC_LDNS=1`; image `DWG_PQC_LDNS_IMAGE`, default `ghcr.io/davidgroves/pqc_ldns:latest`). Missing/broken image fails the stage when `RUN_MTL=1`. | **Yes — `pqc_ldns` container** |
+| `mtl_interop` (optional) | Alg **19** zones verified by Verisign `pqc_ldns`. Enabled with **`RUN_MTL=1`** (`DWG_REQUIRE_PQC_LDNS=1`; image `DWG_PQC_LDNS_IMAGE`, default `ghcr.io/davidgroves/dwg-dnssec-signer/pqc_ldns:latest`). Missing/broken image fails the stage when `RUN_MTL=1`. | **Yes — `pqc_ldns` container** |
 
 `stress_rss.py --quick` (~4k owners, forced-spill parity) is useful on ARM /
 scalar checks (DEVELOPMENT.md). It does **not** replace the 6M stress gate.
@@ -384,7 +384,7 @@ for a tagged cut unless you claim them in release notes. Keep them off Track A.
 #### MTL (`pqc_ldns`)
 
 Pin / override the image with `DWG_PQC_LDNS_IMAGE` (project default for
-hard-require runs: **`ghcr.io/davidgroves/pqc_ldns:latest`**). Build notes and
+hard-require runs: **`ghcr.io/davidgroves/dwg-dnssec-signer/pqc_ldns:latest`**). Build notes and
 the cSHAKE patch live under [`scripts/interop/verisign/`](scripts/interop/verisign/).
 `tests/mtl_interop.rs` soft-skips when the image is absent unless
 `DWG_REQUIRE_PQC_LDNS=1`.
@@ -392,7 +392,7 @@ the cSHAKE patch live under [`scripts/interop/verisign/`](scripts/interop/verisi
 ```bash
 # Track B / capable host (also via RUN_MTL=1 ./scripts/release_gates.sh):
 DWG_REQUIRE_PQC_LDNS=1 \
-  DWG_PQC_LDNS_IMAGE=ghcr.io/davidgroves/pqc_ldns:latest \
+  DWG_PQC_LDNS_IMAGE=ghcr.io/davidgroves/dwg-dnssec-signer/pqc_ldns:latest \
   cargo test --release --locked --test mtl_interop -- --nocapture
 ```
 
