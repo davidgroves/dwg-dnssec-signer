@@ -5,6 +5,7 @@ use crate::crypto::peer_dnskey::PeerDnskey;
 use crate::crypto::DnssecKey;
 use crate::denial::nsec3::Nsec3Params;
 use crate::inline::csync::CsyncDesire;
+use crate::inline::peer_ns::PeerNs;
 use crate::inline::sign_queue::{self, SignQueue};
 use crate::inline::store::{MemoryStore, RedbStore, ZoneStore};
 use crate::name::{encode_sort_key, SortKey};
@@ -123,6 +124,10 @@ pub struct InlineZone {
     pub keys: Vec<DnssecKey>,
     /// RFC 8901 Model 2 peer public ZSKs/SEPs (not in [`SigningPlan`]).
     pub peer_dnskeys: Vec<PeerDnskey>,
+    /// Multi-signer NS union with per-provider ownership (`ns_merge`).
+    pub peer_ns: Vec<PeerNs>,
+    /// When true, [`crate::inline::peer_ns::sync_apex_ns`] owns apex NS + glue.
+    pub ns_merge: bool,
     /// Signer-owned apex CSYNC (RFC 7477); `None` = not managing CSYNC.
     pub csync: Option<CsyncDesire>,
     pub plan: SigningPlan,
@@ -170,6 +175,8 @@ impl InlineZone {
             cfg,
             keys,
             peer_dnskeys: Vec::new(),
+            peer_ns: Vec::new(),
+            ns_merge: false,
             csync: None,
             plan,
             store,

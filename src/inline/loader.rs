@@ -633,6 +633,9 @@ pub fn load_zone_runtime(
             .with_context(|| format!("zone {}: multi_signer peer DNSKEYs", z.name))?;
         zone.peer_dnskeys = peers;
         zone.csync = crate::inline::csync::load_csync_sidecar(&z.key_dir)?;
+        let api_ns = crate::inline::peer_ns::load_peer_ns_sidecar(&z.key_dir)?;
+        zone.peer_ns = crate::inline::peer_ns::merge_peer_ns(&z.multi_signer.toml_ns, &api_ns);
+        zone.ns_merge = z.multi_signer.ns_merge;
     }
 
     let empty = zone.store.backend_is_empty()?;
@@ -663,6 +666,20 @@ pub fn load_zone_runtime(
                 "zone {}: empty store needs bootstrap path or ingress.upstream",
                 z.name
             );
+        }
+    }
+    // ns_merge without explicit local_ns: adopt current apex NS as provider=local.
+    if zone.ns_merge
+        && !zone
+            .peer_ns
+            .iter()
+            .any(|n| n.provider == crate::inline::peer_ns::LOCAL_PROVIDER)
+        && !zone.store.backend_is_empty()?
+    {
+        let seeded = crate::inline::peer_ns::seed_local_from_apex(&zone)?;
+        if !seeded.is_empty() {
+            zone.peer_ns.extend(seeded);
+            crate::inline::peer_ns::save_peer_ns_sidecar(&z.key_dir, &zone.peer_ns)?;
         }
     }
     let mut denial_rebuilt = false;

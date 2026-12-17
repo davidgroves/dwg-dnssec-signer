@@ -274,6 +274,162 @@ fn inline_peer_sep_emits_cds_not_dnskey() {
 }
 
 #[test]
+fn inline_ns_merge_adds_peer_and_leave_drops() {
+    use dwg_dnssec_signer::inline::peer_ns::{
+        remove_provider, sync_apex_ns, PeerNs, PeerNsOrigin, LOCAL_PROVIDER,
+    };
+    use dwg_dnssec_signer::name::wire::to_wire_name;
+
+    let dir = tempdir().unwrap();
+    let keys_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&keys_dir).unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        true,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        false,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let keys = load_keys_from_dir(&keys_dir, "example.com.").unwrap();
+    let cfg = InlineConfig {
+        apex: "example.com.".into(),
+        denial: DenialMode::Nsec,
+        nsec3: None,
+        nsec_ttl: 3600,
+        inception: (now - 60) as u32,
+        expiration: (now + 3600) as u32,
+        sign_alg: Default::default(),
+    };
+    let mut zone = InlineZone::new(cfg, keys, now).unwrap();
+    let apex_key = zone.apex_key().unwrap();
+    let ns_local = to_wire_name("ns0.example.com.").unwrap();
+    zone.store
+        .insert_data(
+            apex_key.clone(),
+            dwg_dnssec_signer::inline::state::OwnerData {
+                owner: "example.com.".into(),
+                records: vec![
+                    dwg_dnssec_signer::rr::RecordRef {
+                        rtype: types::T_SOA,
+                        ttl: 3600,
+                        rdata: {
+                            let mut rd = Vec::new();
+                            rd.extend_from_slice(&ns_local);
+                            rd.extend_from_slice(b"\x05admin\x07example\x03com\x00");
+                            rd.extend_from_slice(&1u32.to_be_bytes());
+                            rd.extend_from_slice(&7200u32.to_be_bytes());
+                            rd.extend_from_slice(&3600u32.to_be_bytes());
+                            rd.extend_from_slice(&1_209_600u32.to_be_bytes());
+                            rd.extend_from_slice(&3600u32.to_be_bytes());
+                            rd
+                        },
+                    },
+                    dwg_dnssec_signer::rr::RecordRef {
+                        rtype: types::T_NS,
+                        ttl: 3600,
+                        rdata: ns_local.clone(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+    let glue_key = zone.owner_key("ns0.example.com.").unwrap();
+    zone.store
+        .insert_data(
+            glue_key,
+            dwg_dnssec_signer::inline::state::OwnerData {
+                owner: "ns0.example.com.".into(),
+                records: vec![dwg_dnssec_signer::rr::RecordRef {
+                    rtype: types::T_A,
+                    ttl: 3600,
+                    rdata: vec![192, 0, 2, 1],
+                }],
+            },
+        )
+        .unwrap();
+
+    zone.ns_merge = true;
+    zone.peer_ns = vec![
+        PeerNs {
+            name: "ns0.example.com.".into(),
+            provider: LOCAL_PROVIDER.into(),
+            a: vec!["192.0.2.1".into()],
+            aaaa: vec![],
+            ttl: 3600,
+            origin: PeerNsOrigin::Api,
+        },
+        PeerNs {
+            name: "ns1.example.com.".into(),
+            provider: "other".into(),
+            a: vec!["192.0.2.2".into()],
+            aaaa: vec![],
+            ttl: 3600,
+            origin: PeerNsOrigin::Api,
+        },
+    ];
+
+    let ns_set = zone.peer_ns.clone();
+    zone.begin_write().unwrap();
+    let diff = sync_apex_ns(&mut zone, &ns_set).unwrap();
+    zone.commit_write().unwrap();
+    assert!(!diff.is_empty(), "expected NS/glue changes");
+
+    let apex = zone.store.get_data(&apex_key).unwrap().unwrap();
+    let ns_rdata: Vec<_> = apex
+        .records
+        .iter()
+        .filter(|r| r.rtype == types::T_NS)
+        .map(|r| r.rdata.clone())
+        .collect();
+    assert_eq!(ns_rdata.len(), 2);
+    assert!(ns_rdata.contains(&to_wire_name("ns0.example.com.").unwrap()));
+    assert!(ns_rdata.contains(&to_wire_name("ns1.example.com.").unwrap()));
+    let peer_glue = zone
+        .store
+        .get_data(&zone.owner_key("ns1.example.com.").unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(peer_glue
+        .records
+        .iter()
+        .any(|r| r.rtype == types::T_A && r.rdata == vec![192, 0, 2, 2]));
+
+    remove_provider(&mut zone.peer_ns, "other");
+    let ns_set = zone.peer_ns.clone();
+    zone.begin_write().unwrap();
+    let leave = sync_apex_ns(&mut zone, &ns_set).unwrap();
+    zone.commit_write().unwrap();
+    assert!(!leave.is_empty());
+    let apex = zone.store.get_data(&apex_key).unwrap().unwrap();
+    let ns_rdata: Vec<_> = apex
+        .records
+        .iter()
+        .filter(|r| r.rtype == types::T_NS)
+        .map(|r| r.rdata.clone())
+        .collect();
+    assert_eq!(ns_rdata, vec![to_wire_name("ns0.example.com.").unwrap()]);
+    assert!(zone
+        .store
+        .get_data(&zone.owner_key("ns1.example.com.").unwrap())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn inline_csync_publish_and_clear() {
     use dwg_dnssec_signer::inline::csync::CsyncDesire;
     use dwg_dnssec_signer::inline::keys::clear_apex_csync;

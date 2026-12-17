@@ -154,6 +154,9 @@ echo "Handy commands:"
 echo "  # RFC 9859 DSYNC nudge (NOTIFY → parent-agent polls):"
 echo "  ./demo/scripts/33-dsync-notify.sh"
 echo
+echo "  # Phased NS merge join/leave (operator acks; no auto timers):"
+echo "  ./demo/scripts/34-multi-signer-join-leave.sh"
+echo
 echo "  # Continuous Model 2 fastroll (owner peer-sync helper):"
 echo "  ./demo/scripts/31-dual-fastroll-watch.sh"
 echo

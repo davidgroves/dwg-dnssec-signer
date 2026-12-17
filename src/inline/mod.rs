@@ -35,6 +35,8 @@ pub mod nsec_incr;
 pub mod observe;
 pub mod parent_agent;
 pub mod parent_ds;
+pub mod multi_signer_recipe;
+pub mod peer_ns;
 pub mod publish;
 pub mod quic;
 pub mod reload;

@@ -442,6 +442,57 @@ pub enum CtlCommand {
     },
     /// Clear signer-owned apex CSYNC
     CsyncClear { apex: String },
+    /// Multi-signer status (NS merge + join/leave recipe)
+    MsStatus { apex: String },
+    /// Add/update a peer NS in the multi-signer union
+    MsNsAdd {
+        apex: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        provider: String,
+        #[arg(long, value_delimiter = ',')]
+        a: Option<Vec<String>>,
+        #[arg(long, value_delimiter = ',')]
+        aaaa: Option<Vec<String>>,
+        #[arg(long)]
+        ttl: Option<u32>,
+    },
+    /// Remove an API-managed NS from the union
+    MsNsRemove {
+        apex: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        provider: Option<String>,
+    },
+    /// Start a multi-signer join recipe
+    MsJoin {
+        apex: String,
+        #[arg(long)]
+        provider: String,
+        /// NS hostname (repeatable via multiple --ns)
+        #[arg(long = "ns")]
+        nameservers: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        a: Option<Vec<String>>,
+        #[arg(long, value_delimiter = ',')]
+        aaaa: Option<Vec<String>>,
+    },
+    /// Advance the active join/leave recipe (`--ack keys|ds|parent_ns`)
+    MsAdvance {
+        apex: String,
+        #[arg(long)]
+        ack: Option<String>,
+    },
+    /// Start a multi-signer leave recipe for a provider
+    MsLeave {
+        apex: String,
+        #[arg(long)]
+        provider: String,
+    },
+    /// Abort the active multi-signer recipe
+    MsAbort { apex: String },
     /// Show offline-KSK SKR status (coverage / id)
     SkrShow { apex: String },
     /// Import an SKR into the zone key_dir (requires [zones.offline_ksk] enabled)

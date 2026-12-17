@@ -17,7 +17,20 @@ offline `--extra-dnskey`): [Multi-signer example](../examples/multi-signer.md).
 [zones.multi_signer]
 enabled = true
 cds_poll_scope = "owned"          # parent CDS removes only this signer’s SEPs
+# Legacy shorthand — metadata only unless ns_merge / local_ns / peer_ns is set:
 peer_nameservers = ["ns1.example."]
+
+# NS merge (experimental): daemon owns apex NS (+ in-bailiwick glue) as the
+# union of local ∪ peer entries with per-provider ownership. Leave drops by
+# provider label. peer_nameservers alone does *not* enable merge.
+# ns_merge = true
+# [[zones.multi_signer.local_ns]]
+# name = "ns0.example."
+# a = ["192.0.2.1"]
+# [[zones.multi_signer.peer_ns]]
+# name = "ns1.example."
+# provider = "other-signer"
+# a = ["192.0.2.2"]
 
 # Optional TOML seed (immutable origin). Prefer API/ctl imports so retired
 # peer keys can be removed during rolls.
@@ -34,6 +47,26 @@ Control / ctl:
 | Import public ZSK/SEP | `peer-dnskey-add --presentation …` | `POST …/peer-dnskeys` |
 | Drop API-managed peer | `peer-dnskey-remove --key-tag N` | `DELETE …/peer-dnskeys/{tag}` |
 | Apex CSYNC | `csync-set` / `csync-clear` | `PUT/DELETE …/csync` |
+| NS merge status / recipe | `ms-status` | `GET …/multi-signer` |
+| Add/update owned NS | `ms-ns-add --name … --provider …` | `POST …/multi-signer/ns` |
+| Drop API-managed NS | `ms-ns-remove --name …` | `DELETE …/multi-signer/ns/{name}` |
+| Start join recipe | `ms-join --provider … --ns …` | `POST …/multi-signer/join` |
+| Advance join/leave | `ms-advance [--ack keys\|ds\|parent_ns]` | `POST …/multi-signer/join/advance` |
+| Start leave recipe | `ms-leave --provider …` | `POST …/multi-signer/leave` |
+| Abort recipe | `ms-abort` | `DELETE …/multi-signer/recipe` |
+
+### Join / leave (operator-driven)
+
+Phased recipes — **no automatic wait-timers**. Operator advances each step and
+acks evidence when required:
+
+**Join:** import peer DNSKEY/SEP → ack DS → merge NS → publish CSYNC → ack parent NS  
+**Leave:** drop provider NS → publish CSYNC → ack parent NS → (optional peer-DNSKEY remove)
+
+`ns_merge` turns on when you set `ns_merge = true`, configure structured
+`local_ns` / `peer_ns`, or start `ms-join`. Legacy `peer_nameservers` alone
+stays forward-compat metadata. Lab walkthrough:
+`demo/scripts/34-multi-signer-join-leave.sh`.
 
 Offline: `--extra-dnskey` / `--dnskey keep` for Model 2-shaped zonefiles.
 
@@ -84,6 +117,7 @@ Watch / one-shot checks:
 
 ```bash
 ./demo/scripts/30-multi-signer-csync.sh   # union DNSKEY/CDS + CSYNC parental NS
+./demo/scripts/34-multi-signer-join-leave.sh  # phased NS merge join/leave (acks)
 ./demo/scripts/31-dual-fastroll-watch.sh  # host-side watch + sync (optional if dual-driver is up)
 docker compose -f demo/docker-compose.yml logs -f dual-driver
 ```

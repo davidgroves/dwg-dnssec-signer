@@ -568,3 +568,85 @@ pub struct ReloadResponse {
     pub updated: Vec<String>,
     pub skipped: Vec<ReloadSkipped>,
 }
+
+// ---- Multi-signer NS merge / join-leave ------------------------------------
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PeerNsSummary {
+    pub name: String,
+    pub provider: String,
+    pub a: Vec<String>,
+    pub aaaa: Vec<String>,
+    pub ttl: u32,
+    pub origin: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MultiSignerStatusResponse {
+    pub apex: String,
+    pub enabled: bool,
+    pub ns_merge: bool,
+    pub nameservers: Vec<PeerNsSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<MultiSignerRecipeSummary>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MultiSignerRecipeSummary {
+    pub kind: String,
+    pub provider: String,
+    pub phase: String,
+    pub next_action: String,
+    pub nameservers: Vec<PeerNsSummary>,
+    pub updated_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PeerNsAddBody {
+    pub name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub a: Vec<String>,
+    #[serde(default)]
+    pub aaaa: Vec<String>,
+    #[serde(default)]
+    pub ttl: Option<u32>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PeerNsMutateResponse {
+    pub apex: String,
+    pub nameservers: Vec<PeerNsSummary>,
+    pub apex_changed: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MultiSignerJoinNs {
+    pub name: String,
+    #[serde(default)]
+    pub a: Vec<String>,
+    #[serde(default)]
+    pub aaaa: Vec<String>,
+    #[serde(default)]
+    pub ttl: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MultiSignerJoinBody {
+    pub provider: String,
+    pub nameservers: Vec<MultiSignerJoinNs>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MultiSignerLeaveBody {
+    pub provider: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema, Default)]
+pub struct MultiSignerAdvanceBody {
+    /// Optional ack: `keys` | `ds` | `parent_ns`
+    #[serde(default)]
+    pub ack: Option<String>,
+}

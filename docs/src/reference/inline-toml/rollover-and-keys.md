@@ -68,13 +68,25 @@ enabled = true
 
 ## `[zones.multi_signer]`
 
-RFC 8901 Model 2 peer ZSK/SEP + CSYNC support.
+RFC 8901 Model 2 peer ZSK/SEP + CSYNC support. Optional **NS merge** owns apex
+NS (+ in-bailiwick glue) as a per-provider union; join/leave recipes are
+operator-advanced (`ctl ms-*`). See [Multi-signer guide](../../guides/multi-signer.md).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | `false` | Activates multi-signer features (also true when `peer_dnskeys` is non-empty) |
-| `peer_nameservers` | [`host:port`] | `[]` | Forward-compat for DNSKEY evidence |
+| `enabled` | bool | `false` | Activates multi-signer features (also true when `peer_dnskeys` / `ns_merge` is set) |
+| `ns_merge` | bool | `false` | Daemon owns apex NS as local ∪ peer (also implied by `local_ns` / `peer_ns`) |
+| `peer_nameservers` | [`hostname`] | `[]` | Legacy shorthand; participates in merge **only** when `ns_merge` / structured NS is on |
 | `cds_poll_scope` | `owned` \| `off` | — | Parent CDS-poll scope |
+
+### `[[zones.multi_signer.local_ns]]` / `[[zones.multi_signer.peer_ns]]`
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `name` | string | Absolute NS hostname |
+| `provider` | string | Ownership label (`local` default for `local_ns`; **required** for `peer_ns`) |
+| `a` / `aaaa` | [`ip`] | In-bailiwick glue (presentation) |
+| `ttl` | u32 | NS/glue TTL (default 3600) |
 
 ### `[[zones.multi_signer.peer_dnskeys]]`
 
@@ -89,6 +101,16 @@ Exactly one of `path` or `presentation` is required.
 ```toml
 [zones.multi_signer]
 enabled = true
+ns_merge = true
+
+[[zones.multi_signer.local_ns]]
+name = "ns0.example."
+a = ["192.0.2.1"]
+
+[[zones.multi_signer.peer_ns]]
+name = "ns1.example."
+provider = "peer-a"
+a = ["192.0.2.2"]
 
 [[zones.multi_signer.peer_dnskeys]]
 path = "peers/other-zsk.key"

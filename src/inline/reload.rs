@@ -653,29 +653,40 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
         };
         let api_peers = load_peer_dnskeys_sidecar(&z.key_dir).unwrap_or_default();
         let peers = merge_peer_dnskeys(&z.multi_signer.toml_peers, &api_peers);
+        let now = {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
+        };
+        let mut need_reload = false;
         if peers != rt.zone.peer_dnskeys {
-            let now = {
-                use std::time::{SystemTime, UNIX_EPOCH};
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0)
-            };
             if validate_peers_against_local(&rt.zone.keys, &peers, now, &rt.zone.cfg.sign_alg)
                 .is_ok()
             {
                 rt.zone.peer_dnskeys = peers;
-                let policy = rt.apex_dnssec_policy();
-                let serial_policy = rt.serial_policy;
-                let _ = crate::inline::keys::reload_keys(
-                    &mut rt.zone,
-                    &rt.key_dir,
-                    now,
-                    &policy,
-                    serial_policy,
-                );
-                changed = true;
+                need_reload = true;
             }
+        }
+        let api_ns = crate::inline::peer_ns::load_peer_ns_sidecar(&z.key_dir).unwrap_or_default();
+        let ns = crate::inline::peer_ns::merge_peer_ns(&z.multi_signer.toml_ns, &api_ns);
+        if ns != rt.zone.peer_ns || z.multi_signer.ns_merge != rt.zone.ns_merge {
+            rt.zone.peer_ns = ns;
+            rt.zone.ns_merge = z.multi_signer.ns_merge;
+            need_reload = true;
+        }
+        if need_reload {
+            let policy = rt.apex_dnssec_policy();
+            let serial_policy = rt.serial_policy;
+            let _ = crate::inline::keys::reload_keys(
+                &mut rt.zone,
+                &rt.key_dir,
+                now,
+                &policy,
+                serial_policy,
+            );
+            changed = true;
         }
         rt.multi_signer = z.multi_signer.clone();
         rt.offline_ksk = z.offline_ksk.clone();

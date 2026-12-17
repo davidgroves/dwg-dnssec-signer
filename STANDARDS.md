@@ -196,7 +196,7 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 | [RFC 7477](https://datatracker.ietf.org/doc/html/rfc7477) | Signer-owned apex **CSYNC** publish/clear (`ctl csync-set` / `csync-clear`, `PUT/DELETE /v1/zones/{apex}/csync`). Parent-agent `--csync-poll` copies child **NS** (+ in-bailiwick A/AAAA) to the parent via UPDATE. |
 | [RFC 9859](https://datatracker.ietf.org/doc/html/rfc9859) | After CDS/CDNSKEY/CSYNC changes, optional child `[zones.dsync]` sends NOTIFY to discovered (or static) endpoints; parent-agent listens and preempts poll timers. |
 | [RFC 8078](https://datatracker.ietf.org/doc/html/rfc8078) | CDS/CDNSKEY: union CDS with peer SEPs; **delete-all sentinel refused** while peer keys are configured. Parent CDS-poll: `--cds-owned-tags` bootstraps ownership; each poll **refreshes** from the signer’s `owned_sep_key_tags` so KSK rolls stay correct. Removals stay scoped to owned tags; adds still follow full CDS. |
-| [draft-ietf-dnsop-dnssec-automation](https://datatracker.ietf.org/doc/html/draft-ietf-dnsop-dnssec-automation) | Caps 1–4 + CSYNC publish (caps 5–6) for Model 2 peer. Join/leave orchestration and NS merge remain later. |
+| [draft-ietf-dnsop-dnssec-automation](https://datatracker.ietf.org/doc/html/draft-ietf-dnsop-dnssec-automation) | Caps 1–6 for Model 2 peer, plus **experimental** operator-driven NS merge + join/leave (`ns_merge`, `ctl ms-*`, `…/multi-signer/*`). Full controller / automatic wait-timers remain later. |
 
 **Algorithm coupling:** under the default signing policy (`multi-alg-policy=all` /
 RFC 4035), peer DNSKEYs must share an algorithm with a published local key.
