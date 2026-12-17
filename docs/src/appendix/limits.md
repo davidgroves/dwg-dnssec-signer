@@ -3,7 +3,7 @@
 ## Limits (v1)
 
 - No BIND raw/compressed I/O
-- Offline and inline paths are experimental
+- Entire project is experimental and rapidly changing — see [Maturity](maturity.md)
 - Inline: SIMPLE ZONEMD needs periodic publish (MERKLE3 may use stream); use
   `--data-dir` and optional `--memory-limit` for large zones; not an
   OpenTelemetry SDK integration

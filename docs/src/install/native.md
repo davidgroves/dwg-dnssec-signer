@@ -1,10 +1,13 @@
 # Native install
 
-Three binaries land on `PATH` with every method below:
+Three binaries land on `PATH` with every method below (all **Experimental**;
+see [Maturity](../appendix/maturity.md)):
 
-- `dwg-dnssec-signer` — experimental offline signer
-- `dwg-dnssec-signer-inline` — experimental incremental daemon
-- `dwg-dnssec-parent-agent` — experimental parent DS agent
+- `dwg-dnssec-signer` — experimental offline signer (most stable surface;
+  still under-assured)
+- `dwg-dnssec-signer-inline` — experimental incremental daemon (rapidly
+  evolving)
+- `dwg-dnssec-parent-agent` — experimental parent DS agent (rapidly evolving)
 
 ## apt / dnf (GitHub Pages)
 

@@ -68,7 +68,11 @@ Order of operations (capable host; Track A CI green on the same SHA first):
    ```
 
 Offline, inline, and parent-agent stay **experimental** through pre-1.0 tags;
-do not cut `v1.0.0` unless the user explicitly asks.
+do not cut `v1.0.0` unless the user explicitly asks. Operator maturity
+language (all Experimental / rapid change; offline most stable but
+under-assured; inline + parent rapidly evolving; draft-tracking as a moving
+target) lives in [`docs/src/appendix/maturity.md`](docs/src/appendix/maturity.md)
+— do not invent Supported claims in other docs.
 
 ## What this project is
 

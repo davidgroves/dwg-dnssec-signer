@@ -2,9 +2,15 @@
 
 ## Status
 
-This software is **not expected for production use** at present. That covers
-the experimental offline signer (`dwg-dnssec-signer`), inline daemon
+This software is **not expected for production use** at present. The entire
+project is **Experimental** and likely to change rapidly. That covers the
+offline signer (`dwg-dnssec-signer`), inline daemon
 (`dwg-dnssec-signer-inline`), and `dwg-dnssec-parent-agent`.
+
+Relative stability (offline most stable but still under-assured; inline and
+parent-agent rapidly evolving; draft-tracking as a moving target) is spelled
+out in
+[`docs/src/appendix/maturity.md`](docs/src/appendix/maturity.md).
 
 Treat keys, zone data, the control API, and any network listeners as lab or
 evaluation surfaces. Do not assume production hardening, SLAs, or private

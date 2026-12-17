@@ -14,9 +14,9 @@ and guides). Contributor build/test layout and release gates live in
 
 | Binary | Role | Status |
 |--------|------|--------|
-| `dwg-dnssec-signer` | Offline bulk sign / verify / keygen / rollover CLI | **Experimental** |
-| `dwg-dnssec-signer-inline` | Incremental multi-zone daemon (AXFR/IXFR, UPDATE, catalogs, control UI) | **Experimental** |
-| `dwg-dnssec-parent-agent` | Companion for parent DS publish + ack during KSK/CSK rolls | **Experimental** |
+| `dwg-dnssec-signer` | Offline bulk sign / verify / keygen / rollover CLI | **Experimental** (most stable; still under-assured) |
+| `dwg-dnssec-signer-inline` | Incremental multi-zone daemon (AXFR/IXFR, UPDATE, catalogs, control UI) | **Experimental** (rapidly evolving) |
+| `dwg-dnssec-parent-agent` | Companion for parent DS publish + ack during KSK/CSK rolls | **Experimental** (rapidly evolving) |
 
 Default install paths (cargo, release tarball, GHCR) ship all three. The
 container image entrypoint is the **offline** signer; override it for inline.
@@ -30,9 +30,12 @@ container image entrypoint is the **offline** signer; override it for inline.
 
 ## Maturity
 
-The project is **not expected for production use** at present. See
-[Security](appendix/security.md). Docs are still structured as production-shaped
-runbooks so the layout does not need a rewrite later.
+The **entire project is Experimental** and **likely to change rapidly**. It is
+**not expected for production use**. Offline one-shot signing is the most
+stable surface, but still needs stronger correctness assurance; the inline
+daemon and parent-agent are rapidly evolving. Pre-RFC Internet-Draft features
+are a moving target. Full contract: [Maturity](appendix/maturity.md). Also
+[Security](appendix/security.md).
 
 ## How this book is organized
 
@@ -44,7 +47,7 @@ runbooks so the layout does not need a rewrite later.
   defaults, examples). Start with [Conventions](reference/conventions.md).
   OpenAPI on a running daemon remains authoritative for REST shapes.
 - **Guides** — deeper topics (catalogs, rollover, HSM, …).
-- **Appendix** — concepts, standards, limits.
+- **Appendix** — maturity, concepts, standards, limits.
 
 Authoritative working config examples stay in `examples/` (especially
 `examples/inline-multizone.toml`). Live control API docs are at `/docs`,
