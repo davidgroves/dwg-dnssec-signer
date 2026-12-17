@@ -6,7 +6,7 @@
 | `--zone` | `<ZONE>` | — | yes |  |
 | `--input` | `<INPUT>` | — | yes |  |
 | `--key-dir` | `<KEY_DIR>` | — | yes |  |
-| `--denial` | `nsec` \| `nsec3` | `nsec` | — |  |
+| `--denial` | `nsec` \| `nsec3` \| `nsec3optout` | `nsec` | — |  |
 | `--nsec3-iterations` | `<NSEC3_ITERATIONS>` | `0` | — |  |
 | `--nsec3-salt` | `<NSEC3_SALT>` | `""` | — |  |
 | `--nsec3-opt-out` | flag | `off` | — | Opt-out when denial=nsec3 (default on) |

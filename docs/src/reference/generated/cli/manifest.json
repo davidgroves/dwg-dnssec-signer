@@ -13,7 +13,9 @@
   "inline-ctl-block": [
     "apex"
   ],
-  "inline-ctl-config": [],
+  "inline-ctl-config": [
+    "output"
+  ],
   "inline-ctl-config-effective": [
     "output"
   ],

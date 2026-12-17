@@ -19,7 +19,9 @@
 ### `config`
 
 
-_No options or arguments._
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `-o`, `--output` | `<OUTPUT>` | — | — | Write TOML to this path instead of stdout |
 
 ### `config-effective`
 
