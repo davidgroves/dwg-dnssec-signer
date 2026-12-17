@@ -24,6 +24,7 @@
 - [XFR-over-TLS](examples/xfr-tls.md)
 - [ACME for XoT certs](examples/acme-tls.md)
 - [Control UI behind a proxy](examples/control-proxy.md)
+- [IdP in front of the control plane](examples/idp-proxy.md)
 
 # Install
 

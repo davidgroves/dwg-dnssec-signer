@@ -2,7 +2,10 @@
 
 The inline control API and embedded Web UI listen on **plain HTTP**
 (`control_listen`). There is no TLS termination inside the daemon for that
-socket. Recipe: [Control UI behind a proxy](../examples/control-proxy.md).
+socket. Recipes: [Control UI behind a proxy](../examples/control-proxy.md)
+(lab basic auth) and [IdP in front of the control plane](../examples/idp-proxy.md)
+(oauth2-proxy / Authelia; demo `./scripts/40-oidc-up.sh`). OIDC stays in that
+proxy.
 Treat exposure as:
 
 1. Bind `control_listen` to loopback only, **or**
@@ -42,7 +45,9 @@ admin_groups = ["dwg-signer-admin"]
 ```
 
 Group matching is case-insensitive; the groups header splits on `,`, space, or
-`;`. Privileges: read ⊂ operator ⊂ admin.
+`;`. Admin includes operator; operator includes read. With every
+`[daemon.authz]` list empty, a proxy user gets read and operator. With any
+list set, a non-matching user still gets read — reject extras at the IdP.
 
 API keys are stored hashed in `{paths.data_root}/state.redb` (or
 `[daemon.control_store].data_dir`). Mint them from the UI or
@@ -72,10 +77,9 @@ The demo lab uses basic auth and injects oauth2-proxy-style headers
 }
 ```
 
-For real deployments, replace basic auth with your IdP (oauth2-proxy, Authelia,
-Caddy + OIDC, nginx + oauth2, …). The contract the daemon cares about is:
-**overwrite** the configured identity headers on every request; do not forward
-client-supplied values.
+For an IdP, follow [oauth2-proxy or Authelia](../examples/idp-proxy.md). The
+contract the daemon cares about is: **overwrite** the configured identity
+headers on every request; do not forward client-supplied values.
 
 ## What TLS does *not* cover here
 

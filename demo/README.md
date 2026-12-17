@@ -61,6 +61,19 @@ Web UI is part of the default stack (basic auth **demo** / **demo**):
 
 Direct control ports (`:19101` / `:19104` / `:19105`) remain break-glass Bearer (`secrets/control.token`).
 
+**Optional OIDC** (Entra emulator + oauth2-proxy, same pattern as
+dns-zone-manager-go):
+
+```bash
+./scripts/40-oidc-up.sh    # from demo/
+# http://127.0.0.1:19180/ → Sign in with Entra ID
+# e.g. writer@dns-zone-manager.test / pass-writer
+./scripts/40-oidc-down.sh  # back to basic auth
+```
+
+Fixture and users: [`config/entra/README.md`](config/entra/README.md).
+Expects default `SIGNER_UI_PORT=19180`. Playwright `ui-e2e` stays on basic auth.
+
 **Model 2 automation:** compose `dual-driver` keeps peer ZSK/SEP imports in sync and
 starts coordinated algorithm rolls; dual-signer0 also runs continuous ZSK/KSK
 (`lab_fast`). See [docs/src/guides/multi-signer.md](../docs/src/guides/multi-signer.md).
@@ -87,7 +100,8 @@ cd demo && docker compose down -v
 | `distribution-dual0` | Slave of dual-signer0 | 15363 → 53 |
 | `distribution-dual1` | Slave of dual-signer1 | 15364 → 53 |
 | `parent-agent-dual0` / `dual1` | CDS owned-tags + CSYNC-poll + **DSYNC listen :5359** for `dual.` | — |
-| `ui-proxy`  | Caddy basic-auth → control UIs (`/` + `/dual0/` + `/dual1/`) | 19180 → 80 |
+| `ui-proxy`  | Caddy → control UIs (`/` + `/dual0/` + `/dual1/`); basic auth by default, OIDC via `40-oidc-up.sh` | 19180 → 80 |
+| `auth-gateway` / `entra` / `oauth2-proxy` | Optional IdP front (`--profile auth`) | 18444 → Entra |
 | `parent-agent` | Hook → DS UPDATE in fake-root `.` for `demo.` | 19200 → 9200 |
 | `parent-agent-fastroll` | Hook → DS UPDATE in `fastroll.` for `child.fastroll.` | — |
 | `parent-agent-veryfastroll` | Hook → DS UPDATE in `veryfastroll.` for `child.veryfastroll.` | — |

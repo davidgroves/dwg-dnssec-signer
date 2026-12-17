@@ -19,5 +19,7 @@
 - `dnssec-signzone` flag compatibility
 - Vendoring SoftHSM/Cosmian as product APIs (use external packages/images)
 - Translating the full demo compose into a production reference architecture
+- OIDC inside the control listener (front it with oauth2-proxy or Authelia;
+  [IdP recipe](../examples/idp-proxy.md); lab: `demo/scripts/40-oidc-up.sh`)
 
 Design rationale for the offline path: [`NOTES.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/NOTES.md).
