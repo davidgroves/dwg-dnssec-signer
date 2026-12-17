@@ -1,0 +1,5 @@
+# Review routing after v0.6.0. Branch protection requires a PR into main;
+# CODEOWNERS marks who should review changes in these paths.
+/src/                         @davidgroves
+/scripts/                     @davidgroves
+/.github/workflows/           @davidgroves

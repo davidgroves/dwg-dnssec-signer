@@ -6,6 +6,15 @@ documentation. Build, test, layout, and release gates live in:
 - [`DEVELOPMENT.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/DEVELOPMENT.md)
 - [`RELEASE.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/RELEASE.md)
 
+## Pull requests on `main`
+
+As of **v0.6.0**, `main` is PR-driven: push a branch and open a pull
+request; do not push commits straight to `main`. Branch protection
+requires a green Track A CI check (`cargo test`) before merge. Path
+owners for review routing live in
+[`.github/CODEOWNERS`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/.github/CODEOWNERS)
+(`src/`, `scripts/`, `.github/workflows/`).
+
 To preview the book locally:
 
 ```bash
