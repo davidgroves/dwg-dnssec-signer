@@ -41,7 +41,7 @@ docker run --rm --entrypoint dwg-dnssec-signer-inline \
   ghcr.io/davidgroves/dwg-dnssec-signer:latest --help
 
 # bash/zsh completions for offline, inline, and parent-agent
-dwg-dnssec-signer --setup-autocomplete
+dwg-dnssec-signer completion
 ```
 
 Details: [Native install](docs/src/install/native.md) ·

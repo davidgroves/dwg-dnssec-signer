@@ -72,12 +72,8 @@ pub const VERSION: &str = env!("DWG_DNSSEC_SIGNER_VERSION");
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// Install bash/zsh completions for all shipped programs
-    #[arg(long)]
-    pub setup_autocomplete: bool,
-
     #[command(subcommand)]
-    pub command: Option<Commands>,
+    pub command: Commands,
 }
 
 #[derive(Debug, Subcommand)]
@@ -99,6 +95,8 @@ pub enum Commands {
     Ksk(KskArgs),
     /// Generate a synthetic com-like unsigned zone (SIMD emit)
     Genzone(GenzoneArgs),
+    /// Install bash/zsh completions for all shipped programs
+    Completion,
 }
 
 #[derive(Debug, Clone, Parser)]

@@ -122,7 +122,7 @@ image is Linux-only; see [Containers](containers.md).
 ## Shell completions
 
 ```bash
-dwg-dnssec-signer --setup-autocomplete
+dwg-dnssec-signer completion
 ```
 
 Installs **bash or zsh** completions (from `$SHELL`) for all three shipped

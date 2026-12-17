@@ -1,6 +1,6 @@
 //! Install bash or zsh completions for all shipped programs.
 //!
-//! `dwg-dnssec-signer --setup-autocomplete` writes clap completions for:
+//! `dwg-dnssec-signer completion` writes clap completions for:
 //! - `dwg-dnssec-signer` (offline)
 //! - `dwg-dnssec-signer-inline`
 //! - `dwg-dnssec-parent-agent`
