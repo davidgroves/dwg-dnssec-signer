@@ -178,6 +178,14 @@ cargo build --release --locked --bin dwg-dnssec-signer
 python3 scripts/gen_synthetic_zone.py --help
 ```
 
+## Pull requests on `main`
+
+As of **v0.6.0**, land work via PR (no direct pushes to `main`). Branch
+protection requires the Track A `cargo test` check. Review routing for
+`src/`, `scripts/`, and `.github/workflows/` is in
+[`.github/CODEOWNERS`](.github/CODEOWNERS). Operator-facing note:
+[docs contributing](docs/src/appendix/contributing.md).
+
 ## Performance and compliance tests
 
 Two tracks — **commits / PRs** (cheap CI) vs **tagged release** (manual, capable
