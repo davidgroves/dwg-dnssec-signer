@@ -107,7 +107,7 @@ if [[ "$WRITE_PUBLIC" -eq 1 ]]; then
 fi
 
 echo
-echo "Public key (also published as ${PAGES_URL}gpg.key after deploy):"
+echo "Public key (also published as ${PAGES_URL}gpg.key after combined Pages deploy):"
 printf '%s\n' "$PUB"
 echo
 echo "Done. Trigger indexes with: gh workflow run pages-repo.yml"

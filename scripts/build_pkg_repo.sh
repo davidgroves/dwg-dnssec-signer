@@ -60,7 +60,8 @@ mapfile -t TAGS < <(gh release list --repo "$REPO" --limit "$MAX_TAGS" --json ta
 
 write_landing() {
   cp "$WORKDIR/gpg.key" "$OUT/gpg.key"
-  cat >"$OUT/index.html" <<EOF
+  # packages.html (not index.html) so merging into the mdBook tree keeps the docs home.
+  cat >"$OUT/packages.html" <<EOF
 <!DOCTYPE html>
 <html lang="en">
 <head>

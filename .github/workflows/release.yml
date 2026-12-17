@@ -426,3 +426,12 @@ jobs:
             --title "$TAG" \
             --notes "$notes" \
             "${assets[@]}"
+
+  # GITHUB_TOKEN release create does not fire release:published for siblings;
+  # call pages-repo explicitly so apt/dnf indexes refresh with the new assets.
+  pages-repo:
+    name: Package repository (GitHub Pages)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [github-release]
+    uses: ./.github/workflows/pages-repo.yml
+    secrets: inherit
