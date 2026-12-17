@@ -1034,6 +1034,102 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             format!("/v1/zones/{}/csync", enc_apex(apex)),
             None,
         ),
+        CtlCommand::MsStatus { apex } => (
+            "GET",
+            format!("/v1/zones/{}/multi-signer", enc_apex(apex)),
+            None,
+        ),
+        CtlCommand::MsNsAdd {
+            apex,
+            name,
+            provider,
+            a,
+            aaaa,
+            ttl,
+        } => {
+            let mut body = json!({
+                "name": name,
+                "provider": provider,
+            });
+            if let Some(v) = a {
+                body["a"] = json!(v);
+            }
+            if let Some(v) = aaaa {
+                body["aaaa"] = json!(v);
+            }
+            if let Some(t) = ttl {
+                body["ttl"] = json!(t);
+            }
+            (
+                "POST",
+                format!("/v1/zones/{}/multi-signer/ns", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::MsNsRemove {
+            apex,
+            name,
+            provider,
+        } => {
+            let mut path = format!(
+                "/v1/zones/{}/multi-signer/ns/{}",
+                enc_apex(apex),
+                enc_apex(name)
+            );
+            if let Some(p) = provider {
+                path.push_str(&format!("?provider={}", enc_apex(p)));
+            }
+            ("DELETE", path, None)
+        }
+        CtlCommand::MsJoin {
+            apex,
+            provider,
+            nameservers,
+            a,
+            aaaa,
+        } => {
+            let ns: Vec<_> = nameservers
+                .iter()
+                .map(|n| {
+                    json!({
+                        "name": n,
+                        "provider": provider,
+                        "a": a.clone().unwrap_or_default(),
+                        "aaaa": aaaa.clone().unwrap_or_default(),
+                    })
+                })
+                .collect();
+            let body = json!({
+                "provider": provider,
+                "nameservers": ns,
+            });
+            (
+                "POST",
+                format!("/v1/zones/{}/multi-signer/join", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::MsAdvance { apex, ack } => {
+            let body = json!({ "ack": ack });
+            (
+                "POST",
+                format!("/v1/zones/{}/multi-signer/join/advance", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::MsLeave { apex, provider } => {
+            let body = json!({ "provider": provider });
+            (
+                "POST",
+                format!("/v1/zones/{}/multi-signer/leave", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::MsAbort { apex } => (
+            "DELETE",
+            format!("/v1/zones/{}/multi-signer/recipe", enc_apex(apex)),
+            None,
+        ),
         CtlCommand::SkrShow { apex } => ("GET", format!("/v1/zones/{}/skr", enc_apex(apex)), None),
         CtlCommand::SkrImport { apex, path, text } => {
             let mut body = json!({});

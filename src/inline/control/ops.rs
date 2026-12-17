@@ -17,17 +17,19 @@ use crate::inline::serve::{
 };
 use crate::inline::state::InlineZone;
 use crate::mem::current_rss;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use super::types::{
     CsyncMutateResponse, CsyncSetBody, CsyncStatusResponse, KeysMintBody, KeysReloadResponse,
-    LogLevelResponse, MetricsSnapshot, NotifyResponse, PeerDnskeyAddBody, PeerDnskeyListResponse,
-    PeerDnskeyMutateResponse, PeerDnskeySummary, PublishResponse, RefreshQueued, ReloadResponse,
-    ReloadSkipped, ResignToggleResponse, ReviewDecisionResponse, ReviewSummary, RolloverAckBody,
-    RolloverAdvanceBody, RolloverStartBody, RolloverStrategyPutBody, ShutdownBody,
+    LogLevelResponse, MetricsSnapshot, MultiSignerAdvanceBody, MultiSignerJoinBody,
+    MultiSignerLeaveBody, MultiSignerRecipeSummary, MultiSignerStatusResponse, NotifyResponse,
+    PeerDnskeyAddBody, PeerDnskeyListResponse, PeerDnskeyMutateResponse, PeerDnskeySummary,
+    PeerNsAddBody, PeerNsMutateResponse, PeerNsSummary, PublishResponse, RefreshQueued,
+    ReloadResponse, ReloadSkipped, ResignToggleResponse, ReviewDecisionResponse, ReviewSummary,
+    RolloverAckBody, RolloverAdvanceBody, RolloverStartBody, RolloverStrategyPutBody, ShutdownBody,
     ShutdownResponse, SkrImportBody, SkrImportResponse, SkrStatusResponse, StatusResponse,
     ZoneGateResponse, ZoneKeySummary, ZoneMetricSnap, ZoneSummary,
 };
@@ -2323,6 +2325,359 @@ pub fn skr_import(
     drop(rt);
     egress.execute();
     Ok(resp)
+}
+
+fn peer_ns_summary(n: &crate::inline::peer_ns::PeerNs) -> PeerNsSummary {
+    PeerNsSummary {
+        name: n.name.clone(),
+        provider: n.provider.clone(),
+        a: n.a.clone(),
+        aaaa: n.aaaa.clone(),
+        ttl: n.ttl,
+        origin: match n.origin {
+            crate::inline::peer_ns::PeerNsOrigin::Toml => "toml".into(),
+            crate::inline::peer_ns::PeerNsOrigin::Api => "api".into(),
+        },
+    }
+}
+
+fn recipe_summary(
+    r: &crate::inline::multi_signer_recipe::MultiSignerRecipe,
+) -> MultiSignerRecipeSummary {
+    MultiSignerRecipeSummary {
+        kind: match r.kind {
+            crate::inline::multi_signer_recipe::RecipeKind::Join => "join".into(),
+            crate::inline::multi_signer_recipe::RecipeKind::Leave => "leave".into(),
+        },
+        provider: r.provider.clone(),
+        phase: r.phase.as_str().into(),
+        next_action: r.next_action.clone(),
+        nameservers: r.nameservers.iter().map(peer_ns_summary).collect(),
+        updated_at: r.updated_at,
+        last_error: r.last_error.clone(),
+    }
+}
+
+fn apply_ns_and_reload(
+    rt: &mut crate::inline::serve::ZoneRuntime,
+) -> Result<(bool, crate::inline::serve::EgressPlan)> {
+    use crate::inline::peer_ns::{ensure_local_seeded, save_peer_ns_sidecar};
+    if rt.zone.ns_merge {
+        let _ = ensure_local_seeded(&mut rt.zone)?;
+    }
+    save_peer_ns_sidecar(&rt.key_dir, &rt.zone.peer_ns)?;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let policy = rt.apex_dnssec_policy();
+    let serial_policy = rt.serial_policy;
+    let key_dir = rt.key_dir.clone();
+    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let apex_changed = diff.is_some();
+    let egress = match diff {
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        None => crate::inline::serve::EgressPlan::none(),
+    };
+    Ok((apex_changed, egress))
+}
+
+pub fn multi_signer_status(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+) -> Result<MultiSignerStatusResponse> {
+    use crate::inline::multi_signer_recipe::load_recipe;
+    let arc = zone_arc(state, apex).context("zone not found")?;
+    let rt = lock_zone(&arc);
+    let recipe = load_recipe(&rt.key_dir)?.map(|r| recipe_summary(&r));
+    Ok(MultiSignerStatusResponse {
+        apex: rt.apex().to_string(),
+        enabled: rt.multi_signer.is_active() || !rt.zone.peer_dnskeys.is_empty(),
+        ns_merge: rt.zone.ns_merge,
+        nameservers: rt.zone.peer_ns.iter().map(peer_ns_summary).collect(),
+        recipe,
+    })
+}
+
+pub fn peer_ns_add(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: PeerNsAddBody,
+) -> Result<PeerNsMutateResponse> {
+    use crate::inline::peer_ns::{PeerNs, PeerNsOrigin};
+    let arc = zone_arc(state, apex).context("zone not found")?;
+    let mut rt = lock_zone(&arc);
+    ensure!(
+        rt.zone.ns_merge || rt.multi_signer.ns_merge,
+        "enable [zones.multi_signer] ns_merge = true (or configure local_ns/peer_ns) first"
+    );
+    rt.zone.ns_merge = true;
+    rt.multi_signer.ns_merge = true;
+    let ns = PeerNs {
+        name: body.name,
+        provider: body.provider,
+        a: body.a,
+        aaaa: body.aaaa,
+        ttl: body.ttl.unwrap_or(3600),
+        origin: PeerNsOrigin::Api,
+    }
+    .normalize()?;
+    if let Some(existing) = rt
+        .zone
+        .peer_ns
+        .iter_mut()
+        .find(|e| e.provider == ns.provider && e.name == ns.name)
+    {
+        *existing = ns;
+    } else {
+        rt.zone.peer_ns.push(ns);
+    }
+    let (apex_changed, egress) = apply_ns_and_reload(&mut rt)?;
+    let resp = PeerNsMutateResponse {
+        apex: rt.apex().to_string(),
+        nameservers: rt.zone.peer_ns.iter().map(peer_ns_summary).collect(),
+        apex_changed,
+    };
+    drop(rt);
+    egress.execute();
+    Ok(resp)
+}
+
+pub fn peer_ns_remove(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    name: &str,
+    provider: Option<&str>,
+) -> Result<PeerNsMutateResponse> {
+    use crate::inline::peer_ns::PeerNsOrigin;
+    let arc = zone_arc(state, apex).context("zone not found")?;
+    let mut rt = lock_zone(&arc);
+    let name = crate::inline::state::InlineZone::normalize_owner(name);
+    let before = rt.zone.peer_ns.len();
+    rt.zone.peer_ns.retain(|e| {
+        if e.name != name {
+            return true;
+        }
+        if let Some(p) = provider {
+            if e.provider != p {
+                return true;
+            }
+        }
+        if e.origin == PeerNsOrigin::Toml {
+            return true; // keep; caller must edit TOML
+        }
+        false
+    });
+    ensure!(
+        rt.zone.peer_ns.len() < before,
+        "NS {name} not found as an API-managed entry (TOML entries must be edited in config)"
+    );
+    let (apex_changed, egress) = apply_ns_and_reload(&mut rt)?;
+    let resp = PeerNsMutateResponse {
+        apex: rt.apex().to_string(),
+        nameservers: rt.zone.peer_ns.iter().map(peer_ns_summary).collect(),
+        apex_changed,
+    };
+    drop(rt);
+    egress.execute();
+    Ok(resp)
+}
+
+pub fn multi_signer_join_start(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: MultiSignerJoinBody,
+) -> Result<MultiSignerStatusResponse> {
+    use crate::inline::multi_signer_recipe::{load_recipe, save_recipe, MultiSignerRecipe};
+    use crate::inline::peer_ns::{PeerNs, PeerNsOrigin};
+    let arc = zone_arc(state, apex).context("zone not found")?;
+    let mut rt = lock_zone(&arc);
+    if load_recipe(&rt.key_dir)?.is_some() {
+        bail!("a multi-signer recipe is already active; abort it first");
+    }
+    rt.zone.ns_merge = true;
+    rt.multi_signer.ns_merge = true;
+    let _ = crate::inline::peer_ns::ensure_local_seeded(&mut rt.zone)?;
+    crate::inline::peer_ns::save_peer_ns_sidecar(&rt.key_dir, &rt.zone.peer_ns)?;
+    let mut nameservers = Vec::new();
+    for n in body.nameservers {
+        nameservers.push(
+            PeerNs {
+                name: n.name,
+                provider: body.provider.clone(),
+                a: n.a,
+                aaaa: n.aaaa,
+                ttl: n.ttl.unwrap_or(3600),
+                origin: PeerNsOrigin::Api,
+            }
+            .normalize()?,
+        );
+    }
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut recipe = MultiSignerRecipe::start_join(&body.provider, nameservers, now)?;
+    recipe.refresh_next_action();
+    save_recipe(&rt.key_dir, Some(&recipe))?;
+    drop(rt);
+    multi_signer_status(state, apex)
+}
+
+pub fn multi_signer_leave_start(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: MultiSignerLeaveBody,
+) -> Result<MultiSignerStatusResponse> {
+    use crate::inline::multi_signer_recipe::{load_recipe, save_recipe, MultiSignerRecipe};
+    let arc = zone_arc(state, apex).context("zone not found")?;
+    let rt = lock_zone(&arc);
+    if load_recipe(&rt.key_dir)?.is_some() {
+        bail!("a multi-signer recipe is already active; abort it first");
+    }
+    ensure!(rt.zone.ns_merge, "ns_merge is not enabled for this zone");
+    let owned: Vec<_> = rt
+        .zone
+        .peer_ns
+        .iter()
+        .filter(|n| n.provider == body.provider)
+        .cloned()
+        .collect();
+    ensure!(
+        !owned.is_empty(),
+        "no NS entries owned by provider {}",
+        body.provider
+    );
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut recipe = MultiSignerRecipe::start_leave(&body.provider, owned, now)?;
+    recipe.refresh_next_action();
+    save_recipe(&rt.key_dir, Some(&recipe))?;
+    drop(rt);
+    multi_signer_status(state, apex)
+}
+
+pub fn multi_signer_advance(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: MultiSignerAdvanceBody,
+) -> Result<MultiSignerStatusResponse> {
+    use crate::inline::csync::{save_csync_sidecar, CsyncDesire};
+    use crate::inline::multi_signer_recipe::{
+        load_recipe, save_recipe, RecipeAck, RecipeKind, RecipePhase,
+    };
+    use crate::inline::peer_ns::remove_provider;
+    let ack = RecipeAck::parse(body.ack.as_deref())?;
+    let arc = zone_arc(state, apex).context("zone not found")?;
+    let mut rt = lock_zone(&arc);
+    let mut recipe = load_recipe(&rt.key_dir)?.context("no active multi-signer recipe")?;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut egress = crate::inline::serve::EgressPlan::none();
+
+    match recipe.kind {
+        RecipeKind::Join => match recipe.phase {
+            RecipePhase::Started => {
+                let has_peer = rt.zone.peer_dnskeys.iter().any(|p| {
+                    p.provider
+                        .as_deref()
+                        .is_some_and(|pr| pr == recipe.provider)
+                });
+                ensure!(
+                    has_peer || matches!(ack, RecipeAck::Keys),
+                    "import peer DNSKEYs for provider {} (or advance with ack=keys)",
+                    recipe.provider
+                );
+                recipe.phase = RecipePhase::KeysReady;
+            }
+            RecipePhase::KeysReady => {
+                ensure!(
+                    matches!(ack, RecipeAck::Ds),
+                    "ack parent DS evidence with ack=ds before merging NS"
+                );
+                recipe.phase = RecipePhase::DsAcked;
+            }
+            RecipePhase::DsAcked => {
+                for ns in &recipe.nameservers {
+                    if let Some(existing) = rt
+                        .zone
+                        .peer_ns
+                        .iter_mut()
+                        .find(|e| e.provider == ns.provider && e.name == ns.name)
+                    {
+                        *existing = ns.clone();
+                    } else {
+                        rt.zone.peer_ns.push(ns.clone());
+                    }
+                }
+                let (changed, eg) = apply_ns_and_reload(&mut rt)?;
+                let _ = changed;
+                egress = eg;
+                recipe.phase = RecipePhase::NsMerged;
+            }
+            RecipePhase::NsMerged => {
+                let desire = CsyncDesire::default();
+                rt.zone.csync = Some(desire.clone());
+                save_csync_sidecar(&rt.key_dir, Some(&desire))?;
+                let (_, eg) = apply_ns_and_reload(&mut rt)?;
+                egress = eg;
+                recipe.phase = RecipePhase::CsyncPublished;
+            }
+            RecipePhase::CsyncPublished => {
+                ensure!(
+                    matches!(ack, RecipeAck::ParentNs),
+                    "ack parent NS with ack=parent_ns"
+                );
+                recipe.phase = RecipePhase::Done;
+            }
+            RecipePhase::ParentNsAcked | RecipePhase::Done => {
+                recipe.phase = RecipePhase::Done;
+            }
+        },
+        RecipeKind::Leave => match recipe.phase {
+            RecipePhase::Started => {
+                remove_provider(&mut rt.zone.peer_ns, &recipe.provider);
+                let (_, eg) = apply_ns_and_reload(&mut rt)?;
+                egress = eg;
+                recipe.phase = RecipePhase::NsMerged;
+            }
+            RecipePhase::NsMerged => {
+                let desire = CsyncDesire::default();
+                rt.zone.csync = Some(desire.clone());
+                save_csync_sidecar(&rt.key_dir, Some(&desire))?;
+                let (_, eg) = apply_ns_and_reload(&mut rt)?;
+                egress = eg;
+                recipe.phase = RecipePhase::CsyncPublished;
+            }
+            RecipePhase::CsyncPublished => {
+                ensure!(
+                    matches!(ack, RecipeAck::ParentNs),
+                    "ack parent NS with ack=parent_ns"
+                );
+                recipe.phase = RecipePhase::ParentNsAcked;
+            }
+            RecipePhase::ParentNsAcked => {
+                recipe.phase = RecipePhase::Done;
+            }
+            _ => bail!("leave recipe in unexpected phase {}", recipe.phase.as_str()),
+        },
+    }
+
+    recipe.updated_at = now;
+    recipe.last_error = None;
+    recipe.refresh_next_action();
+    if recipe.phase == RecipePhase::Done {
+        save_recipe(&rt.key_dir, None)?;
+    } else {
+        save_recipe(&rt.key_dir, Some(&recipe))?;
+    }
+    drop(rt);
+    egress.execute();
+    multi_signer_status(state, apex)
+}
+
+pub fn multi_signer_abort(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+) -> Result<MultiSignerStatusResponse> {
+    use crate::inline::multi_signer_recipe::save_recipe;
+    let arc = zone_arc(state, apex).context("zone not found")?;
+    let rt = lock_zone(&arc);
+    save_recipe(&rt.key_dir, None)?;
+    drop(rt);
+    multi_signer_status(state, apex)
 }
 
 #[cfg(test)]

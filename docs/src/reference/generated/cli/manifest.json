@@ -60,6 +60,40 @@
   "inline-ctl-log-level": [
     "level"
   ],
+  "inline-ctl-ms-abort": [
+    "apex"
+  ],
+  "inline-ctl-ms-advance": [
+    "apex",
+    "ack"
+  ],
+  "inline-ctl-ms-join": [
+    "apex",
+    "provider",
+    "ns",
+    "a",
+    "aaaa"
+  ],
+  "inline-ctl-ms-leave": [
+    "apex",
+    "provider"
+  ],
+  "inline-ctl-ms-ns-add": [
+    "apex",
+    "name",
+    "provider",
+    "a",
+    "aaaa",
+    "ttl"
+  ],
+  "inline-ctl-ms-ns-remove": [
+    "apex",
+    "name",
+    "provider"
+  ],
+  "inline-ctl-ms-status": [
+    "apex"
+  ],
   "inline-ctl-notify": [
     "apex"
   ],

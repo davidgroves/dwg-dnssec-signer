@@ -274,6 +274,17 @@ pub fn sync_apex_dnssec(
         }
     }
     sign_queue::flush_signatures(zone, &mut diff)?;
+
+    // Multi-signer NS merge: keep apex NS (+ in-bailiwick glue) aligned with
+    // the ownership set after DNSKEY/CDS/CSYNC sync.
+    if zone.ns_merge {
+        let _ = crate::inline::peer_ns::ensure_local_seeded(zone)?;
+        let ns_set = zone.peer_ns.clone();
+        let ns_diff = crate::inline::peer_ns::sync_apex_ns(zone, &ns_set)?;
+        for ch in ns_diff.changes {
+            diff.changes.push(ch);
+        }
+    }
     Ok(diff)
 }
 

@@ -653,14 +653,39 @@ pub struct MultiSignerSection {
     /// When true (or when peer_dnskeys is non-empty), multi-signer UI/features activate.
     #[serde(default)]
     pub enabled: bool,
-    /// Peer authoritative nameservers (Phase 2 DNSKEY evidence); accepted now for forward config.
+    /// When true, daemon owns apex NS (+ in-bailiwick glue) as local ∪ peer NS.
+    #[serde(default)]
+    pub ns_merge: bool,
+    /// Shorthand peer NS hostnames (provider=`peer`, no glue). Prefer `peer_ns`.
     #[serde(default)]
     pub peer_nameservers: Vec<String>,
-    /// Parent CDS-poll scope (Phase 2); `owned` | `off`. Stored for forward compatibility.
+    /// Local nameservers this signer contributes to the NS union.
+    #[serde(default)]
+    pub local_ns: Vec<PeerNsSection>,
+    /// Peer nameservers with ownership + optional glue.
+    #[serde(default)]
+    pub peer_ns: Vec<PeerNsSection>,
+    /// Parent CDS-poll scope; `owned` | `off`.
     #[serde(default)]
     pub cds_poll_scope: Option<String>,
     #[serde(default)]
     pub peer_dnskeys: Vec<PeerDnskeySection>,
+}
+
+/// One NS entry under `[zones.multi_signer.local_ns]` / `peer_ns`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PeerNsSection {
+    /// Absolute NS hostname.
+    pub name: String,
+    /// Ownership label (required for `peer_ns`; defaults to `local` for `local_ns`).
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub a: Vec<String>,
+    #[serde(default)]
+    pub aaaa: Vec<String>,
+    #[serde(default)]
+    pub ttl: Option<u32>,
 }
 
 /// One peer public ZSK (`[[zones.multi_signer.peer_dnskeys]]`).
@@ -1168,16 +1193,20 @@ pub struct ResolvedOfflineKsk {
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedMultiSigner {
     pub enabled: bool,
+    /// Own apex NS from [`Self::toml_ns`] ∪ API sidecar when true.
+    pub ns_merge: bool,
     pub peer_nameservers: Vec<String>,
     /// `owned` | `off` | unset
     pub cds_poll_scope: Option<String>,
     /// Peers declared in TOML (origin=Toml).
     pub toml_peers: Vec<crate::crypto::peer_dnskey::PeerDnskey>,
+    /// Local + peer NS from TOML (origin=Toml), before API merge.
+    pub toml_ns: Vec<crate::inline::peer_ns::PeerNs>,
 }
 
 impl ResolvedMultiSigner {
     pub fn is_active(&self) -> bool {
-        self.enabled || !self.toml_peers.is_empty()
+        self.enabled || !self.toml_peers.is_empty() || !self.toml_ns.is_empty() || self.ns_merge
     }
 }
 
@@ -2004,16 +2033,71 @@ fn resolve_multi_signer(
             other => bail!("{ctx}: multi_signer.cds_poll_scope unknown value {other:?}"),
         }
     }
-    let peer_nameservers = section
+    let peer_nameservers: Vec<String> = section
         .peer_nameservers
         .iter()
         .map(|s| normalize_name(s))
         .collect();
+    let mut toml_ns = Vec::new();
+    for (i, ent) in section.local_ns.iter().enumerate() {
+        let ns = crate::inline::peer_ns::PeerNs {
+            name: ent.name.clone(),
+            provider: ent
+                .provider
+                .clone()
+                .unwrap_or_else(|| crate::inline::peer_ns::LOCAL_PROVIDER.into()),
+            a: ent.a.clone(),
+            aaaa: ent.aaaa.clone(),
+            ttl: ent.ttl.unwrap_or(3600),
+            origin: crate::inline::peer_ns::PeerNsOrigin::Toml,
+        }
+        .normalize()
+        .with_context(|| format!("{ctx}: multi_signer.local_ns[{i}]"))?;
+        toml_ns.push(ns);
+    }
+    for (i, ent) in section.peer_ns.iter().enumerate() {
+        let provider = ent.provider.clone().ok_or_else(|| {
+            anyhow::anyhow!("{ctx}: multi_signer.peer_ns[{i}]: provider label required")
+        })?;
+        let ns = crate::inline::peer_ns::PeerNs {
+            name: ent.name.clone(),
+            provider,
+            a: ent.a.clone(),
+            aaaa: ent.aaaa.clone(),
+            ttl: ent.ttl.unwrap_or(3600),
+            origin: crate::inline::peer_ns::PeerNsOrigin::Toml,
+        }
+        .normalize()
+        .with_context(|| format!("{ctx}: multi_signer.peer_ns[{i}]"))?;
+        toml_ns.push(ns);
+    }
+    // Legacy shorthand only participates when ns_merge is explicitly on
+    // (or structured local_ns/peer_ns already imply merge). Otherwise
+    // peer_nameservers stays forward-compat metadata and does not own apex NS.
+    let structured_ns = !section.local_ns.is_empty() || !section.peer_ns.is_empty();
+    let ns_merge = section.ns_merge || structured_ns;
+    if ns_merge {
+        for (i, host) in peer_nameservers.iter().enumerate() {
+            let ns = crate::inline::peer_ns::PeerNs {
+                name: host.clone(),
+                provider: "peer".into(),
+                a: Vec::new(),
+                aaaa: Vec::new(),
+                ttl: 3600,
+                origin: crate::inline::peer_ns::PeerNsOrigin::Toml,
+            }
+            .normalize()
+            .with_context(|| format!("{ctx}: multi_signer.peer_nameservers[{i}]"))?;
+            toml_ns.push(ns);
+        }
+    }
     Ok(ResolvedMultiSigner {
-        enabled: section.enabled || !toml_peers.is_empty(),
+        enabled: section.enabled || !toml_peers.is_empty() || ns_merge,
+        ns_merge,
         peer_nameservers,
         cds_poll_scope: section.cds_poll_scope.clone(),
         toml_peers,
+        toml_ns,
     })
 }
 

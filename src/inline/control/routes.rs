@@ -20,12 +20,14 @@ use super::rollover_stream;
 use super::types::{
     CsyncMutateResponse, CsyncSetBody, CsyncStatusResponse, ErrorBody, EventOkResponse,
     EventsResponse, HealthResponse, KeysMintBody, KeysReloadResponse, LogLevelBody,
-    LogLevelResponse, MetricsSnapshot, NotifyResponse, PeerDnskeyAddBody, PeerDnskeyListResponse,
-    PeerDnskeyMutateResponse, PublishResponse, RefreshBody, RefreshQueued, ReloadResponse,
-    ResignToggleResponse, ReviewDecisionResponse, ReviewListResponse, RolloverAckBody,
-    RolloverAdvanceBody, RolloverStartBody, RolloverStrategyPutBody, ShutdownBody,
-    ShutdownResponse, SkrImportBody, SkrImportResponse, SkrStatusResponse, StatusResponse,
-    UiConfigResponse, UiFeatures, UiUser, ZoneGateResponse, ZoneListResponse, ZoneSummary,
+    LogLevelResponse, MetricsSnapshot, MultiSignerAdvanceBody, MultiSignerJoinBody,
+    MultiSignerLeaveBody, MultiSignerStatusResponse, NotifyResponse, PeerDnskeyAddBody,
+    PeerDnskeyListResponse, PeerDnskeyMutateResponse, PeerNsAddBody, PeerNsMutateResponse,
+    PublishResponse, RefreshBody, RefreshQueued, ReloadResponse, ResignToggleResponse,
+    ReviewDecisionResponse, ReviewListResponse, RolloverAckBody, RolloverAdvanceBody,
+    RolloverStartBody, RolloverStrategyPutBody, ShutdownBody, ShutdownResponse, SkrImportBody,
+    SkrImportResponse, SkrStatusResponse, StatusResponse, UiConfigResponse, UiFeatures, UiUser,
+    ZoneGateResponse, ZoneListResponse, ZoneSummary,
 };
 use super::{ui, ControlState};
 
@@ -126,6 +128,35 @@ pub fn router(state: ControlState) -> Router {
         .route(
             "/v1/zones/{apex}/csync",
             get(csync_get).put(csync_set).delete(csync_clear),
+        )
+        .route("/v1/zones/{apex}/multi-signer", get(multi_signer_status))
+        .route(
+            "/v1/zones/{apex}/multi-signer/ns",
+            get(multi_signer_status).post(peer_ns_add),
+        )
+        .route(
+            "/v1/zones/{apex}/multi-signer/ns/{name}",
+            delete(peer_ns_remove),
+        )
+        .route(
+            "/v1/zones/{apex}/multi-signer/join",
+            post(multi_signer_join),
+        )
+        .route(
+            "/v1/zones/{apex}/multi-signer/join/advance",
+            post(multi_signer_advance),
+        )
+        .route(
+            "/v1/zones/{apex}/multi-signer/leave",
+            post(multi_signer_leave),
+        )
+        .route(
+            "/v1/zones/{apex}/multi-signer/leave/advance",
+            post(multi_signer_advance),
+        )
+        .route(
+            "/v1/zones/{apex}/multi-signer/recipe",
+            delete(multi_signer_abort),
         )
         .route("/v1/zones/{apex}/skr", get(skr_status).post(skr_import))
         .route("/v1/reviews", get(list_reviews))
@@ -1855,6 +1886,298 @@ pub async fn csync_clear(
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::csync_clear(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/multi-signer",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Multi-signer NS merge + recipe status", body = MultiSignerStatusResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn multi_signer_status(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::multi_signer_status(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/multi-signer/ns",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = PeerNsAddBody,
+    responses(
+        (status = 200, description = "Peer/local NS added or updated", body = PeerNsMutateResponse),
+        (status = 400, description = "ns_merge off or bad body", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn peer_ns_add(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<
+        Json<crate::inline::control::types::PeerNsAddBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "bad_json".into(),
+                    event: None,
+                    detail: Some(e.to_string()),
+                }),
+            )
+                .into_response();
+        }
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::peer_ns_add(&serve, &apex_c, body)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/zones/{apex}/multi-signer/ns/{name}",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("apex" = String, Path, description = "Zone apex"),
+        ("name" = String, Path, description = "NS hostname"),
+        ("provider" = Option<String>, Query, description = "Ownership label filter")
+    ),
+    responses(
+        (status = 200, description = "API-managed NS removed", body = PeerNsMutateResponse),
+        (status = 400, description = "Missing or TOML-owned", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn peer_ns_remove(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path((apex, name)): Path<(String, String)>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let provider = q.get("provider").map(|s| s.as_str());
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    let name_c = name.clone();
+    let provider_owned = provider.map(|s| s.to_owned());
+    match tokio::task::spawn_blocking(move || {
+        ops::peer_ns_remove(&serve, &apex_c, &name_c, provider_owned.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/multi-signer/join",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = MultiSignerJoinBody,
+    responses(
+        (status = 200, description = "Join recipe started", body = MultiSignerStatusResponse),
+        (status = 400, description = "Recipe already active or bad body", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn multi_signer_join(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<
+        Json<crate::inline::control::types::MultiSignerJoinBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "bad_json".into(),
+                    event: None,
+                    detail: Some(e.to_string()),
+                }),
+            )
+                .into_response();
+        }
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::multi_signer_join_start(&serve, &apex_c, body))
+        .await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/multi-signer/leave",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = MultiSignerLeaveBody,
+    responses(
+        (status = 200, description = "Leave recipe started", body = MultiSignerStatusResponse),
+        (status = 400, description = "ns_merge off or recipe active", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn multi_signer_leave(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<
+        Json<crate::inline::control::types::MultiSignerLeaveBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "bad_json".into(),
+                    event: None,
+                    detail: Some(e.to_string()),
+                }),
+            )
+                .into_response();
+        }
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::multi_signer_leave_start(&serve, &apex_c, body))
+        .await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/zones/{apex}/multi-signer/join/advance",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = MultiSignerAdvanceBody,
+    responses(
+        (status = 200, description = "Recipe advanced one phase", body = MultiSignerStatusResponse),
+        (status = 400, description = "Missing ack or wrong phase", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone / no recipe", body = ErrorBody)
+    )
+)]
+pub async fn multi_signer_advance(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<
+        Json<crate::inline::control::types::MultiSignerAdvanceBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(_) => crate::inline::control::types::MultiSignerAdvanceBody::default(),
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::multi_signer_advance(&serve, &apex_c, body))
+        .await
+    {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/zones/{apex}/multi-signer/recipe",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "Active recipe aborted", body = MultiSignerStatusResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn multi_signer_abort(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::multi_signer_abort(&serve, &apex_c)).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&apex, &e),
         Err(_) => internal("join error"),

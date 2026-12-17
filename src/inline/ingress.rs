@@ -352,9 +352,15 @@ pub fn apply_upstream_ixfr(
     backend_version_rr: bool,
 ) -> Result<SignedDiff> {
     let from = zone.soa_serial();
+    // Drop deltas that would clobber ns_merge-owned apex NS / managed glue.
+    let filtered: Vec<_> = deltas
+        .iter()
+        .filter(|d| !crate::inline::peer_ns::update_targets_owned(zone, &d.owner, d.rtype))
+        .cloned()
+        .collect();
     let mut diff = apply_rr_delta_with(
         zone,
-        deltas,
+        &filtered,
         ApplyOpts {
             // Defer SOA bump so the published tip matches upstream's serial.
             bump_serial: false,
@@ -372,6 +378,14 @@ pub fn apply_upstream_ixfr(
             backend_version_rr,
             remote_serial,
         )?;
+        // Belt-and-suspenders: re-assert owned NS after any residual IXFR noise.
+        if zone.ns_merge {
+            let ns_set = zone.peer_ns.clone();
+            let ns_diff = crate::inline::peer_ns::sync_apex_ns(zone, &ns_set)?;
+            for ch in ns_diff.changes {
+                diff.changes.push(ch);
+            }
+        }
         crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
         zone.set_soa_serial(remote_serial)?;
         Ok(())
@@ -433,6 +447,12 @@ pub fn load_axfr_into_zone(
     let serial = read_soa_serial(&entry)?;
     crate::inline::apex_txt::inject_into_owner_data(&mut entry, apex_txt, serial)?;
     zone.store.insert_data(apex_key.clone(), entry)?;
+    // ns_merge: seed local from apex if needed, then drop upstream apex NS
+    // (+ orphan glue); sync_apex_dnssec restores the ownership union.
+    if zone.ns_merge {
+        let _ = crate::inline::peer_ns::ensure_local_seeded(zone)?;
+        crate::inline::peer_ns::strip_upstream_apex_ns(zone)?;
+    }
     if backend_version_rr {
         crate::inline::backend_version::inject_into_zone(zone, serial)?;
     }
@@ -596,5 +616,146 @@ mod tests {
         zone.commit_write().unwrap();
         assert_eq!(zone.soa_serial(), 50);
         assert_eq!(zone.unsigned_soa_serial(), 5);
+    }
+
+    #[test]
+    fn ixfr_ignores_ns_merge_owned_apex_ns() {
+        use crate::inline::peer_ns::{PeerNs, PeerNsOrigin, LOCAL_PROVIDER};
+        use crate::name::wire::to_wire_name;
+        use crate::rr::types::T_NS;
+
+        let (_dir, mut zone) = zone_with_example();
+        zone.ns_merge = true;
+        zone.peer_ns = vec![PeerNs {
+            name: "ns.example.com.".into(),
+            provider: LOCAL_PROVIDER.into(),
+            a: vec!["192.0.2.1".into()],
+            aaaa: vec![],
+            ttl: 3600,
+            origin: PeerNsOrigin::Api,
+        }];
+        let rogue = to_wire_name("ns-rogue.example.com.").unwrap();
+        let before_ns: Vec<_> = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap()
+            .records
+            .iter()
+            .filter(|r| r.rtype == T_NS)
+            .map(|r| r.rdata.clone())
+            .collect();
+        assert_eq!(before_ns.len(), 1);
+
+        apply_upstream_ixfr(
+            &mut zone,
+            &[
+                UnsignedDelta::add("example.com.", T_NS, 3600, rogue.clone()),
+                UnsignedDelta::add("demo2.example.com.", T_A, 300, vec![198, 51, 100, 2]),
+            ],
+            7,
+            &[],
+            false,
+        )
+        .unwrap();
+
+        let after_ns: Vec<_> = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap()
+            .records
+            .iter()
+            .filter(|r| r.rtype == T_NS)
+            .map(|r| r.rdata.clone())
+            .collect();
+        assert_eq!(after_ns, before_ns);
+        assert!(!after_ns.contains(&rogue));
+        assert!(zone
+            .store
+            .get_data(&zone.owner_key("demo2.example.com.").unwrap())
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn axfr_strips_upstream_ns_when_ns_merge() {
+        use crate::inline::peer_ns::{PeerNs, PeerNsOrigin, LOCAL_PROVIDER};
+        use crate::inline::view::WireRr;
+        use crate::name::wire::to_wire_name;
+        use crate::rr::types::{T_NS, T_SOA};
+
+        let (_dir, mut zone) = zone_with_example();
+        zone.ns_merge = true;
+        zone.peer_ns = vec![PeerNs {
+            name: "ns.example.com.".into(),
+            provider: LOCAL_PROVIDER.into(),
+            a: vec!["192.0.2.1".into()],
+            aaaa: vec![],
+            ttl: 3600,
+            origin: PeerNsOrigin::Api,
+        }];
+        let ns_local = to_wire_name("ns.example.com.").unwrap();
+        let ns_rogue = to_wire_name("ns-rogue.example.com.").unwrap();
+        let mut soa = Vec::new();
+        soa.extend_from_slice(&ns_local);
+        soa.extend_from_slice(b"\x01a\x07example\x03com\x00");
+        soa.extend_from_slice(&9u32.to_be_bytes());
+        soa.extend_from_slice(&7200u32.to_be_bytes());
+        soa.extend_from_slice(&3600u32.to_be_bytes());
+        soa.extend_from_slice(&1_209_600u32.to_be_bytes());
+        soa.extend_from_slice(&3600u32.to_be_bytes());
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let rrs = vec![
+            WireRr {
+                owner: "example.com.".into(),
+                rtype: T_SOA,
+                ttl: 3600,
+                rdata: soa,
+            },
+            WireRr {
+                owner: "example.com.".into(),
+                rtype: T_NS,
+                ttl: 3600,
+                rdata: ns_rogue.clone(),
+            },
+            WireRr {
+                owner: "example.com.".into(),
+                rtype: T_NS,
+                ttl: 3600,
+                rdata: ns_local.clone(),
+            },
+            WireRr {
+                owner: "ns.example.com.".into(),
+                rtype: T_A,
+                ttl: 3600,
+                rdata: vec![192, 0, 2, 1],
+            },
+            WireRr {
+                owner: "ns-rogue.example.com.".into(),
+                rtype: T_A,
+                ttl: 3600,
+                rdata: vec![192, 0, 2, 99],
+            },
+        ];
+        load_axfr_into_zone(&mut zone, &rrs, now, &[], false).unwrap();
+        let apex = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
+        let ns: Vec<_> = apex
+            .records
+            .iter()
+            .filter(|r| r.rtype == T_NS)
+            .map(|r| r.rdata.clone())
+            .collect();
+        assert_eq!(ns, vec![ns_local]);
+        assert!(!ns.contains(&ns_rogue));
+        assert!(zone
+            .store
+            .get_data(&zone.owner_key("ns-rogue.example.com.").unwrap())
+            .unwrap()
+            .is_none());
     }
 }

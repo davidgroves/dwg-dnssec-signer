@@ -24,6 +24,13 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-ctl-keys-reload`](inline-ctl-keys-reload.md) | `dwg-dnssec-signer-inline ctl keys-reload` | 1 |
 | [`inline-ctl-live-config`](inline-ctl-live-config.md) | `dwg-dnssec-signer-inline ctl live-config` | 1 |
 | [`inline-ctl-log-level`](inline-ctl-log-level.md) | `dwg-dnssec-signer-inline ctl log-level` | 1 |
+| [`inline-ctl-ms-abort`](inline-ctl-ms-abort.md) | `dwg-dnssec-signer-inline ctl ms-abort` | 1 |
+| [`inline-ctl-ms-advance`](inline-ctl-ms-advance.md) | `dwg-dnssec-signer-inline ctl ms-advance` | 2 |
+| [`inline-ctl-ms-join`](inline-ctl-ms-join.md) | `dwg-dnssec-signer-inline ctl ms-join` | 5 |
+| [`inline-ctl-ms-leave`](inline-ctl-ms-leave.md) | `dwg-dnssec-signer-inline ctl ms-leave` | 2 |
+| [`inline-ctl-ms-ns-add`](inline-ctl-ms-ns-add.md) | `dwg-dnssec-signer-inline ctl ms-ns-add` | 6 |
+| [`inline-ctl-ms-ns-remove`](inline-ctl-ms-ns-remove.md) | `dwg-dnssec-signer-inline ctl ms-ns-remove` | 3 |
+| [`inline-ctl-ms-status`](inline-ctl-ms-status.md) | `dwg-dnssec-signer-inline ctl ms-status` | 1 |
 | [`inline-ctl-notify`](inline-ctl-notify.md) | `dwg-dnssec-signer-inline ctl notify` | 1 |
 | [`inline-ctl-peer-dnskey-add`](inline-ctl-peer-dnskey-add.md) | `dwg-dnssec-signer-inline ctl peer-dnskey-add` | 4 |
 | [`inline-ctl-peer-dnskey-list`](inline-ctl-peer-dnskey-list.md) | `dwg-dnssec-signer-inline ctl peer-dnskey-list` | 1 |
