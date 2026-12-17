@@ -8,13 +8,26 @@ primary when you are not the signing authority, or as the landing mode after
 For the usual “pull unsigned/signed primary and re-sign with our keys” path,
 see [Inline secondary](inline-secondary.md) (`dnssec = "strip_resign"`).
 
+## Lab pipeline: BIND-signed → strip → unsigned distribution
+
+Demo zone `bindsigned.`:
+
+1. **Primary (BIND)** — `dnssec-policy "lab-bindsigned"` (CSK ECDSAP256SHA256);
+   AXFR carries DNSKEY / RRSIG / NSEC.
+2. **Signer** — static `[[zones]]` with `ingress.dnssec = "unsign"`; strips
+   DNSSEC meta and serves unsigned.
+3. **Distribution** — secondary of the signer; zone remains unsigned.
+
+Config: `demo/config/primary/named.conf`, `demo/config/signer/inline.toml`,
+`demo/config/distribution/named.conf`. Exercise with
+`demo/scripts/36-bindsigned-strip.sh`.
+
 ## Static zone
 
 ```toml
 [[zones]]
 apex = "example."
-# key_dir optional / may be empty under unsign
-key_dir = "keys/example."
+# key_dir omitted under unsign (keys_root is not applied)
 
 [zones.ingress]
 upstream = "192.0.2.53:53"
@@ -64,6 +77,9 @@ group.abc123.zones.catalog.example.  TXT "unsign"
 
 Lab: `demo/config/signer/inline.toml` defines `unsigned-secondary` and
 `unsign-group`; exercise with `demo/scripts/35-catalog-unsign.sh`.
+For a BIND-signed primary that stays stripped end-to-end (including
+distribution), use the static `bindsigned.` path above
+(`36-bindsigned-strip.sh`).
 
 ## Staged exit from DNSSEC
 

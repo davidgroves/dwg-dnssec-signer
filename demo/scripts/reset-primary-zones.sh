@@ -23,16 +23,20 @@ for src in "$SEEDS"/*.zone; do
   cp -f -- "$src" "$PRIMARY/$base"
   echo "    $base"
 done
-# Drop journals before chmod — they are often owned by the BIND container uid.
-for jnl in "$PRIMARY"/*.jnl; do
+# Drop journals / inline-signing artifacts before chmod — often owned by BIND uid.
+for jnl in "$PRIMARY"/*.jnl "$PRIMARY"/*.signed "$PRIMARY"/*.signed.jnl; do
   rm -f -- "$jnl" 2>/dev/null || true
 done
+# BIND dnssec-policy key dir for bindsigned. (regenerated on next named start).
+rm -rf -- "$PRIMARY/keys/bindsigned" 2>/dev/null || true
+mkdir -p "$PRIMARY/keys/bindsigned"
 shopt -u nullglob
 
 chmod -R a+rwX "$PRIMARY" 2>/dev/null || true
-if compgen -G "$PRIMARY"/*.jnl >/dev/null 2>&1; then
-  echo "    warning: some *.jnl remain (permission); stop the lab or remove as root" >&2
+if compgen -G "$PRIMARY"/*.jnl >/dev/null 2>&1 \
+  || compgen -G "$PRIMARY"/*.signed >/dev/null 2>&1; then
+  echo "    warning: some *.jnl/*.signed remain (permission); stop the lab or remove as root" >&2
 else
-  echo "    cleared *.jnl under $PRIMARY"
+  echo "    cleared *.jnl / *.signed under $PRIMARY"
 fi
 echo "Done. Restart primary (and dependents) if the lab is running."

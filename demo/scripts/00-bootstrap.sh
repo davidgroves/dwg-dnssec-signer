@@ -314,6 +314,8 @@ member.			NS	ns.member.
 ns.member.		A	10.66.0.10
 newmember.		NS	ns.newmember.
 ns.newmember.		A	10.66.0.10
+bindsigned.		NS	ns.bindsigned.
+ns.bindsigned.		A	10.66.0.10
 churn1.			NS	ns.churn1.
 ns.churn1.		A	10.66.0.10
 churn2.			NS	ns.churn2.

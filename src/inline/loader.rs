@@ -1110,7 +1110,10 @@ fn load_zone_runtime_unsign(
 
     let (meta_blocked, meta_frozen) = zone.store.load_publish_gates().unwrap_or((false, false));
     let (blocked, frozen) = if let Some(store) = &live_store {
-        let _ = store.migrate_zone_from_sidecars(&z.name, &z.key_dir, true);
+        // Unsign often has an empty key_dir; skip sidecar migrate (nothing to import).
+        if !z.key_dir.as_os_str().is_empty() {
+            let _ = store.migrate_zone_from_sidecars(&z.name, &z.key_dir, true);
+        }
         let _ = store.trim_history(&z.name, z.rollover_strategy.history_max);
         let _ = store.migrate_gates_if_absent(&z.name, meta_blocked, meta_frozen);
         match store.load_gates(&z.name)? {

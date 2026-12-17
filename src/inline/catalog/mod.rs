@@ -194,9 +194,14 @@ pub fn member_to_resolved_zone_with_props(
 ) -> Result<ResolvedZone> {
     let name = InlineZone::normalize_owner(member_apex);
     let leaf = name.trim_end_matches('.');
-    let key_dir = keys_root
-        .map(|r| r.join(leaf))
-        .context("catalog member needs paths.keys_root (or per-catalog keys_root)")?;
+    // Unsign members need no local keys; skip keys_root rather than inventing a path.
+    let key_dir = if tpl.ingress_dnssec.is_unsign() {
+        PathBuf::new()
+    } else {
+        keys_root
+            .map(|r| r.join(leaf))
+            .context("catalog member needs paths.keys_root (or per-catalog keys_root)")?
+    };
     let data_dir = data_root.map(|r| r.join(leaf));
     let bootstrap = zones_root.map(|r| r.join(format!("{leaf}.zone")));
 

@@ -790,3 +790,34 @@ notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
+
+# ---------------------------------------------------------------------------
+# BIND dnssec-policy → strip → unsigned distribution
+# Primary signs bindsigned. via dnssec-policy; we strip and serve unsigned.
+# See demo/scripts/36-bindsigned-strip.sh and docs/src/examples/inline-unsign.md.
+# ---------------------------------------------------------------------------
+
+[[zones]]
+name = "bindsigned."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+resign = false
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+dnssec = "unsign"
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"

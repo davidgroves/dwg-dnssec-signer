@@ -1826,17 +1826,23 @@ fn resolve_zone(
     daemon_hooks: Option<&HookConfig>,
     daemon_review: Option<&ReviewConfig>,
 ) -> Result<ResolvedZone> {
-    let key_dir = z
-        .key_dir
-        .clone()
-        .or_else(|| {
-            paths
-                .keys_root
-                .as_ref()
-                .map(|r| r.join(name.trim_end_matches('.')))
-        })
-        .context("zone key_dir (or paths.keys_root) required")?;
-    let key_dir = abs(base, key_dir);
+    let ingress_dnssec = resolve_ingress_dnssec(&z.ingress, &format!("zone {name}"))?;
+    // Unsign serves no local keys: skip keys_root fallback unless key_dir is explicit.
+    let key_dir = if ingress_dnssec.is_unsign() {
+        z.key_dir.clone().map(|p| abs(base, p)).unwrap_or_default()
+    } else {
+        let key_dir = z
+            .key_dir
+            .clone()
+            .or_else(|| {
+                paths
+                    .keys_root
+                    .as_ref()
+                    .map(|r| r.join(name.trim_end_matches('.')))
+            })
+            .context("zone key_dir (or paths.keys_root) required")?;
+        abs(base, key_dir)
+    };
 
     let data_dir = z
         .data_dir
@@ -1919,7 +1925,7 @@ fn resolve_zone(
         transfer_tls_names,
         upstreams: upstreams_from_ingress(&z.ingress, base),
         refresh_secs: z.ingress.refresh_secs,
-        ingress_dnssec: resolve_ingress_dnssec(&z.ingress, &format!("zone {name}"))?,
+        ingress_dnssec,
         notify_peers: notify_peers_from_egress(&z.egress),
         notify_opts: notify_opts_from_egress(&z.egress, base, &format!("zone {name}"))?,
         ddns: z.egress.ddns.clone(),
@@ -3737,5 +3743,40 @@ timeout_ms = 2500
         assert_eq!(d.timeout_ms, 2500);
         assert_eq!(d.servers, vec!["192.0.2.53:53".to_string()]);
         assert_eq!(d.bootstrap, vec!["192.0.2.1:53".to_string()]);
+    }
+
+    #[test]
+    fn unsign_zone_skips_keys_root() {
+        use crate::inline::dnssec_mode::DnssecMode;
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[paths]
+keys_root = "keys"
+data_root = "data"
+[[zones]]
+name = "bindsigned.example."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+resign = false
+[zones.ingress]
+upstream = "192.0.2.53:53"
+dnssec = "unsign"
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones.len(), 1);
+        assert!(r.zones[0].ingress_dnssec.is_unsign());
+        assert_eq!(r.zones[0].ingress_dnssec, DnssecMode::Unsign);
+        assert!(
+            r.zones[0].key_dir.as_os_str().is_empty(),
+            "unsign must not invent key_dir from keys_root: {:?}",
+            r.zones[0].key_dir
+        );
     }
 }
