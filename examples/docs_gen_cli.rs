@@ -25,13 +25,16 @@ const FRAGMENTS_REL: &str = "docs/src/reference/fragments";
 /// Pages that must `{{#include …/generated/cli/<id>.md}}` an inventory (or
 /// aggregate). Every clap inventory must appear here or under an aggregate.
 const INCLUDE_MAP: &[(&str, &str)] = &[
-    ("offline", "docs/src/reference/offline-cli.md"),
     ("offline-sign", "docs/src/reference/offline/sign.md"),
     ("offline-verify", "docs/src/reference/offline/verify.md"),
     ("offline-keygen", "docs/src/reference/offline/keygen.md"),
     ("offline-ds", "docs/src/reference/offline/ds.md"),
     ("offline-settime", "docs/src/reference/offline/settime.md"),
     ("offline-genzone", "docs/src/reference/offline/genzone.md"),
+    (
+        "offline-completion",
+        "docs/src/reference/offline/completion.md",
+    ),
     ("offline-rollover", "docs/src/reference/offline/rollover.md"),
     (
         "offline-rollover-status",

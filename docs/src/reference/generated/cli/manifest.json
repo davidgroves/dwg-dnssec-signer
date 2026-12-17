@@ -271,9 +271,7 @@
     "denial",
     "updates"
   ],
-  "offline": [
-    "setup-autocomplete"
-  ],
+  "offline-completion": [],
   "offline-ds": [
     "key",
     "digest",

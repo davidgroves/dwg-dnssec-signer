@@ -63,6 +63,7 @@
   - [rollover](reference/offline/rollover.md)
   - [ksk](reference/offline/ksk.md)
   - [genzone](reference/offline/genzone.md)
+  - [completion](reference/offline/completion.md)
 - [Inline daemon CLI](reference/inline-daemon-cli.md)
 - [Inline TOML](reference/inline-toml.md)
   - [daemon and paths](reference/inline-toml/daemon.md)

@@ -505,7 +505,7 @@ family so IPv6 peers work. See README § Addressing.
 
 | Path | Role |
 |------|------|
-| `src/cli/` | Offline clap (`sign`, `verify`, …); `complete` (`--setup-autocomplete`); shared `inline` / `parent_agent` clap surfaces |
+| `src/cli/` | Offline clap (`sign`, `verify`, …); `complete` (`completion`); shared `inline` / `parent_agent` clap surfaces |
 | `src/bin/dwg-dnssec-signer-inline.rs` | Incremental / inline daemon binary (clap in `src/cli/inline.rs`) |
 | `src/bin/dwg-dnssec-parent-agent.rs` | Parent DS agent binary (clap in `src/cli/parent_agent.rs`) |
 | `src/inline/` | Inline store, serve, catalogs, resign, observe |

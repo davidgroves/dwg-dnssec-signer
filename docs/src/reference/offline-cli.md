@@ -6,18 +6,8 @@ zones. See [Conventions](conventions.md) for typography, units, and exit codes.
 ## Synopsis
 
 ```text
-dwg-dnssec-signer [OPTIONS] <COMMAND>
+dwg-dnssec-signer <COMMAND>
 ```
-
-## Global options
-
-{{#include generated/cli/offline.md}}
-
-`--setup-autocomplete` installs bash/zsh completions for **all shipped
-programs** (`dwg-dnssec-signer`, `dwg-dnssec-signer-inline`,
-`dwg-dnssec-parent-agent`). Cannot be combined with a subcommand. Uses `$SHELL`
-/ `$HOME`; writes under `~/.local/share/…` and updates `~/.bashrc` /
-`~/.zshrc` idempotently (see [Native install](../install/native.md#shell-completions)).
 
 Running with no arguments prints help (`arg_required_else_help`).
 
@@ -33,6 +23,7 @@ Running with no arguments prints help (`arg_required_else_help`).
 | [`rollover`](offline/rollover.md) | Key rollover orchestration |
 | [`ksk`](offline/ksk.md) | Air-gapped KSK ceremony (KSR / SKR) |
 | [`genzone`](offline/genzone.md) | Synthetic com-like unsigned zone |
+| [`completion`](offline/completion.md) | Install bash/zsh completions for all shipped programs |
 
 Raw clap help: [Generated help](generated/README.md) (`offline-help.txt`).
 
@@ -57,7 +48,7 @@ Digest names for [`ds`](offline/ds.md): `2` / `sha256` / `SHA-256`; `4` /
 
 ```bash
 # Completions for offline + inline + parent-agent (bash or zsh)
-dwg-dnssec-signer --setup-autocomplete
+dwg-dnssec-signer completion
 
 # Typical offline sign (see sign page for full flags)
 dwg-dnssec-signer sign \

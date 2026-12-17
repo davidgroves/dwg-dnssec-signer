@@ -68,7 +68,7 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-load`](inline-load.md) | `dwg-dnssec-signer-inline load` | 8 |
 | [`inline-serve`](inline-serve.md) | `dwg-dnssec-signer-inline serve` | 31 |
 | [`inline-smoke`](inline-smoke.md) | `dwg-dnssec-signer-inline smoke` | 3 |
-| [`offline`](offline.md) | `dwg-dnssec-signer` | 1 |
+| [`offline-completion`](offline-completion.md) | `dwg-dnssec-signer completion` | 0 |
 | [`offline-ds`](offline-ds.md) | `dwg-dnssec-signer ds` | 4 |
 | [`offline-genzone`](offline-genzone.md) | `dwg-dnssec-signer genzone` | 5 |
 | [`offline-keygen`](offline-keygen.md) | `dwg-dnssec-signer keygen` | 10 |
