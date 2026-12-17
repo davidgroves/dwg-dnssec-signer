@@ -1,0 +1,154 @@
+# Packaging knobs only. DNSSEC / zone / catalog / ACL policy lives in the
+# mounted inline.toml ConfigMap — not in these values.
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/davidgroves/dwg-dnssec-signer
+  # Pin to a release tag in production (matches Chart.yaml appVersion).
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  fsGroup: 65532
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+
+# Required: ConfigMap that already contains key "inline.toml".
+#   kubectl create configmap signer-config --from-file=inline.toml=./inline.toml
+config:
+  existingConfigMap: ""
+  # Key inside the ConfigMap (mounted at /config/inline.toml).
+  key: inline.toml
+
+# Optional Secret whose keys are mounted as files under /secrets/.
+# Reference those paths from inline.toml (secret_file, control_token_file, …).
+secrets:
+  existingSecret: ""
+  # Optional TLS material Secret mounted under /tls/.
+  existingTlsSecret: ""
+
+persistence:
+  data:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+    # Existing claim name; skips volumeClaimTemplates for data when set.
+    existingClaim: ""
+  keys:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 1Gi
+    existingClaim: ""
+
+service:
+  dns:
+    type: ClusterIP
+    # Clients often expect :53; container listens on targetPort (nonroot).
+    port: 53
+    targetPort: 5353
+    annotations: {}
+    labels: {}
+    # Extra ports (e.g. XoT 853) when enabled in the mounted TOML.
+    extraPorts: []
+    # - name: xot
+    #   port: 853
+    #   targetPort: 853
+    #   protocol: TCP
+  control:
+    enabled: true
+    type: ClusterIP
+    port: 9101
+    targetPort: 9101
+    annotations: {}
+    labels: {}
+  metrics:
+    enabled: true
+    type: ClusterIP
+    port: 9100
+    targetPort: 9100
+    annotations: {}
+    labels: {}
+
+# Optional Ingress for the control plane / UI (plain HTTP upstream).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: signer.example.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# HTTP probes need control_listen enabled in the mounted TOML (default :9101).
+probes:
+  liveness:
+    enabled: true
+    path: /health
+    port: control
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    enabled: true
+    path: /health
+    port: control
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+# SIGTERM drain is ~max(2 × tcp_idle, 60s); leave headroom.
+terminationGracePeriodSeconds: 150
+
+resources: {}
+  # requests:
+  #   cpu: 250m
+  #   memory: 512Mi
+  # limits:
+  #   memory: 4Gi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Extra env (e.g. DWG_LOG_LEVEL). Prefer control_token_file in TOML over
+# DWG_CONTROL_TOKEN in values for production.
+env: []
+  # - name: DWG_LOG_LEVEL
+  #   value: info
+
+extraVolumeMounts: []
+extraVolumes: []

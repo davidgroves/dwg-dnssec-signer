@@ -60,6 +60,9 @@ addresses the container actually listens on (often `0.0.0.0` inside the
 network namespace), and terminate TLS + auth at a reverse proxy on the host —
 see [Control plane and reverse proxy](../deploy/reverse-proxy.md).
 
+For Kubernetes, use the in-tree Helm chart (mount your own `inline.toml`
+ConfigMap; values are packaging only) — [Helm (Kubernetes)](../deploy/helm.md).
+
 ### Minimal compose (illustrative)
 
 Not the demo lab. One service + optional Caddy:

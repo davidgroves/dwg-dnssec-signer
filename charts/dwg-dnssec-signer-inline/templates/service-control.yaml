@@ -1,0 +1,51 @@
+{{- if .Values.service.control.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "dwg-dnssec-signer-inline.fullname" . }}-control
+  labels:
+    {{- include "dwg-dnssec-signer-inline.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control
+    {{- with .Values.service.control.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.service.control.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.control.type }}
+  selector:
+    {{- include "dwg-dnssec-signer-inline.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: control
+      port: {{ .Values.service.control.port }}
+      targetPort: {{ .Values.service.control.targetPort }}
+      protocol: TCP
+{{- end }}
+{{- if .Values.service.metrics.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "dwg-dnssec-signer-inline.fullname" . }}-metrics
+  labels:
+    {{- include "dwg-dnssec-signer-inline.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+    {{- with .Values.service.metrics.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.service.metrics.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.metrics.type }}
+  selector:
+    {{- include "dwg-dnssec-signer-inline.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: metrics
+      port: {{ .Values.service.metrics.port }}
+      targetPort: {{ .Values.service.metrics.targetPort }}
+      protocol: TCP
+{{- end }}

@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "dwg-dnssec-signer-inline.fullname" . }}-dns
+  labels:
+    {{- include "dwg-dnssec-signer-inline.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dns
+    {{- with .Values.service.dns.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.service.dns.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.dns.type }}
+  selector:
+    {{- include "dwg-dnssec-signer-inline.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: dns-tcp
+      port: {{ .Values.service.dns.port }}
+      targetPort: {{ .Values.service.dns.targetPort }}
+      protocol: TCP
+    - name: dns-udp
+      port: {{ .Values.service.dns.port }}
+      targetPort: {{ .Values.service.dns.targetPort }}
+      protocol: UDP
+    {{- range .Values.service.dns.extraPorts }}
+    - name: {{ .name }}
+      port: {{ .port }}
+      targetPort: {{ .targetPort | default .port }}
+      protocol: {{ .protocol | default "TCP" }}
+    {{- end }}

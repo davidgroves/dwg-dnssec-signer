@@ -1,0 +1,34 @@
+# Packaging-only values for helm install / upgrade.
+# Zone policy is NOT here — mount a ConfigMap with inline.toml instead.
+
+config:
+  existingConfigMap: signer-config
+
+secrets:
+  existingSecret: signer-secrets
+
+image:
+  tag: "0.6.0"
+
+persistence:
+  data:
+    size: 10Gi
+  keys:
+    size: 1Gi
+
+service:
+  dns:
+    type: ClusterIP
+    # Service :53 → container :5353 (nonroot distroless).
+    port: 53
+    targetPort: 5353
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    # Keep above daemon.memory_limit in the mounted TOML (cgroup includes page cache).
+    memory: 2Gi
+
+terminationGracePeriodSeconds: 150

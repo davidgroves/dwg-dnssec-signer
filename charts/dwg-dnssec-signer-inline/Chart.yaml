@@ -1,0 +1,22 @@
+apiVersion: v2
+name: dwg-dnssec-signer-inline
+description: >
+  Kubernetes packaging for dwg-dnssec-signer-inline. Mount your own inline.toml
+  ConfigMap; Helm values are packaging knobs only (image, PVC, Service), not
+  DNSSEC policy.
+type: application
+version: 0.1.0
+appVersion: "0.6.0"
+home: https://github.com/davidgroves/dwg-dnssec-signer
+sources:
+  - https://github.com/davidgroves/dwg-dnssec-signer
+keywords:
+  - dns
+  - dnssec
+  - signer
+maintainers:
+  - name: dwg
+    url: https://github.com/davidgroves/dwg-dnssec-signer
+annotations:
+  # Single-replica local redb; not an HA chart.
+  category: Networking

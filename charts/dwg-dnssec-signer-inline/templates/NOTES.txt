@@ -1,0 +1,43 @@
+dwg-dnssec-signer-inline ({{ .Chart.AppVersion }})
+
+Helm packages the pod, disks, and Services. DNSSEC policy is NOT in values —
+it comes from the ConfigMap you mounted:
+
+  config.existingConfigMap={{ .Values.config.existingConfigMap }}
+  mounted at /config/inline.toml
+
+Mental model:
+  Helm  = how the signer runs in the cluster
+  TOML  = what it signs and how
+
+Single replica only (local redb under paths.data_root). Treat PVCs like a
+database: back up data + keys; do not scale replicas for HA.
+
+DNS Service (UDP+TCP):
+  {{ include "dwg-dnssec-signer-inline.fullname" . }}-dns.{{ .Release.Namespace }}.svc
+  port {{ .Values.service.dns.port }} → container {{ .Values.service.dns.targetPort }}
+
+{{- if .Values.service.control.enabled }}
+
+Control Service:
+  {{ include "dwg-dnssec-signer-inline.fullname" . }}-control.{{ .Release.Namespace }}.svc:{{ .Values.service.control.port }}
+  Probes use GET /health — ensure control_listen is enabled in your TOML.
+{{- end }}
+
+Your mounted TOML should use absolute paths that match the chart mounts, e.g.:
+
+  [daemon]
+  listen = "0.0.0.0:{{ .Values.service.dns.targetPort }}"
+  metrics_listen = "0.0.0.0:{{ .Values.service.metrics.targetPort }}"
+  control_listen = "0.0.0.0:{{ .Values.service.control.targetPort }}"
+  control_token_file = "/secrets/control.token"
+
+  [paths]
+  data_root = "/data"
+  keys_root = "/keys"
+  zones_root = "/zones"
+
+Day-2: edit the ConfigMap (not helm --set) for zone/ACL/denial changes, then
+ctl reload / restart as appropriate. Image bumps: helm upgrade with a new tag.
+
+Docs: deploy/helm.md in the project docs book.

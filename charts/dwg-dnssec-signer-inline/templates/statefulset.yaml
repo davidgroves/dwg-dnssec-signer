@@ -1,0 +1,201 @@
+{{- include "dwg-dnssec-signer-inline.requireConfigMap" . }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "dwg-dnssec-signer-inline.fullname" . }}
+  labels:
+    {{- include "dwg-dnssec-signer-inline.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "dwg-dnssec-signer-inline.fullname" . }}-dns
+  replicas: {{ .Values.replicaCount }}
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      {{- include "dwg-dnssec-signer-inline.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config-ref: {{ .Values.config.existingConfigMap | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "dwg-dnssec-signer-inline.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "dwg-dnssec-signer-inline.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: signer
+          image: {{ include "dwg-dnssec-signer-inline.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # Release image ENTRYPOINT is the offline signer; override for inline.
+          command:
+            - /usr/local/bin/dwg-dnssec-signer-inline
+          args:
+            - serve
+            - --config
+            - /config/inline.toml
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: dns
+              containerPort: {{ .Values.service.dns.targetPort }}
+              protocol: TCP
+            - name: dns-udp
+              containerPort: {{ .Values.service.dns.targetPort }}
+              protocol: UDP
+            {{- if .Values.service.control.enabled }}
+            - name: control
+              containerPort: {{ .Values.service.control.targetPort }}
+              protocol: TCP
+            {{- end }}
+            {{- if .Values.service.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.service.metrics.targetPort }}
+              protocol: TCP
+            {{- end }}
+          {{- with .Values.env }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            {{- if or .Values.persistence.data.enabled .Values.persistence.data.existingClaim }}
+            - name: data
+              mountPath: /data
+            {{- end }}
+            {{- if or .Values.persistence.keys.enabled .Values.persistence.keys.existingClaim }}
+            - name: keys
+              mountPath: /keys
+            {{- end }}
+            {{- if .Values.secrets.existingSecret }}
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.existingTlsSecret }}
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if .Values.probes.liveness.enabled }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.probes.liveness.path }}
+              port: {{ .Values.probes.liveness.port }}
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+          {{- end }}
+          {{- if .Values.probes.readiness.enabled }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.probes.readiness.path }}
+              port: {{ .Values.probes.readiness.port }}
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Values.config.existingConfigMap | quote }}
+            items:
+              - key: {{ .Values.config.key | quote }}
+                path: inline.toml
+        {{- if .Values.persistence.data.existingClaim }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.data.existingClaim | quote }}
+        {{- end }}
+        {{- if .Values.persistence.keys.existingClaim }}
+        - name: keys
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.keys.existingClaim | quote }}
+        {{- end }}
+        {{- if .Values.secrets.existingSecret }}
+        - name: secrets
+          secret:
+            secretName: {{ .Values.secrets.existingSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.secrets.existingTlsSecret }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.secrets.existingTlsSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if or (and .Values.persistence.data.enabled (not .Values.persistence.data.existingClaim)) (and .Values.persistence.keys.enabled (not .Values.persistence.keys.existingClaim)) }}
+  volumeClaimTemplates:
+    {{- if and .Values.persistence.data.enabled (not .Values.persistence.data.existingClaim) }}
+    - metadata:
+        name: data
+        labels:
+          {{- include "dwg-dnssec-signer-inline.selectorLabels" . | nindent 10 }}
+          app.kubernetes.io/component: data
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.data.accessModes | nindent 10 }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.data.size | quote }}
+        {{- with .Values.persistence.data.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+    {{- end }}
+    {{- if and .Values.persistence.keys.enabled (not .Values.persistence.keys.existingClaim) }}
+    - metadata:
+        name: keys
+        labels:
+          {{- include "dwg-dnssec-signer-inline.selectorLabels" . | nindent 10 }}
+          app.kubernetes.io/component: keys
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.keys.accessModes | nindent 10 }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.keys.size | quote }}
+        {{- with .Values.persistence.keys.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+    {{- end }}
+  {{- end }}

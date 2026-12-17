@@ -1,0 +1,64 @@
+# Example secondary-style config for the Helm chart.
+# Mount paths match the chart defaults (/config, /data, /keys, /secrets).
+# Create a ConfigMap from this file — do not put zone policy in Helm values:
+#   kubectl create configmap signer-config --from-file=inline.toml=./secondary-inline.toml
+#
+# Replace upstream/NOTIFY addresses and ACL CIDRs for your cluster.
+# Generate keys into the keys PVC (e.g. keygen into /keys/example.) before or
+# after first start; empty redb bootstraps from upstream AXFR.
+
+version = 1
+
+[daemon]
+listen = "0.0.0.0:5353"
+listen_udp = true
+metrics_listen = "0.0.0.0:9100"
+control_listen = "0.0.0.0:9101"
+control_token_file = "/secrets/control.token"
+log_level = "info"
+log_format = "json"
+# Peak RSS cap; with a limit set, every zone needs redb under data_root.
+memory_limit = "512M"
+
+[paths]
+data_root = "/data"
+keys_root = "/keys"
+zones_root = "/zones"
+
+[[tsig.keys]]
+name = "xfer.example."
+algorithm = "hmac-sha256"
+secret_file = "/secrets/xfer.b64"
+
+[[zones]]
+apex = "example."
+key_dir = "/keys/example."
+
+[zones.denial]
+mode = "nsec3optout"
+
+[zones.signing]
+publish_mode = "stream"
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+
+[zones.listen]
+tsig = ["xfer.example."]
+tsig_required = true
+
+# Allow XFR/NOTIFY from your cluster peer CIDRs (not the compose lab 10.66/24).
+[zones.acl]
+allow_transfer = ["10.0.0.0/8"]
+allow_notify = ["10.0.0.0/8"]
+
+[zones.ingress]
+# ClusterDNS name or IP:port of the unsigned primary.
+upstream = "primary.dns.svc.cluster.local:53"
+upstream_tsig = "xfer.example."
+refresh_secs = 60
+
+[zones.egress]
+notify = ["distribution.dns.svc.cluster.local:53"]
+notify_tsig = "xfer.example."

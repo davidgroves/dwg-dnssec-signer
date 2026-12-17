@@ -127,6 +127,7 @@ Settled product decisions (do not reopen without the user asking):
 | SIMD kernels | `src/simd/` |
 | Progress UI | `src/progress.rs` |
 | Incremental / inline daemon | `src/inline/`, `src/bin/dwg-dnssec-signer-inline.rs` |
+| Helm chart (inline; mount TOML) | `charts/dwg-dnssec-signer-inline/`; docs `docs/src/deploy/helm.md` |
 | Inline TOML config / multi-zone load | `src/inline/config.rs`, `src/inline/loader.rs` |
 | Catalog zones (RFC 9432) / templates | `src/inline/catalog/`, `[[templates]]` / `[[catalogs]]` |
 | Catalog XFR properties (draft-axu) | `src/inline/catalog/props.rs`, `src/inline/acl.rs`; per-catalog `[catalogs.xfr_properties]` |
