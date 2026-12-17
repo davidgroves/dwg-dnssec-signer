@@ -95,7 +95,8 @@ struct TuiPaint {
 type CpuTicks = (u64, u64);
 type CpuSample = (CpuTicks, Vec<CpuTicks>);
 
-/// System-wide and per-core CPU utilization from `/proc/stat` deltas.
+/// System-wide and per-core CPU utilization from host tick deltas
+/// (Linux `/proc/stat`, Darwin `host_processor_info`).
 /// None means no measurement, distinct from a measured idle CPU.
 #[derive(Default)]
 struct CpuMonitor {
@@ -107,13 +108,13 @@ struct CpuMonitor {
 impl CpuMonitor {
     fn new() -> Self {
         Self {
-            prev: read_proc_stat_cpus(),
+            prev: read_cpu_sample(),
             ..Self::default()
         }
     }
 
     fn sample(&mut self) {
-        self.update(read_proc_stat_cpus());
+        self.update(read_cpu_sample());
     }
 
     fn update(&mut self, sample: Option<CpuSample>) {
@@ -151,11 +152,25 @@ fn parse_cpu_times(line: &str) -> Option<CpuTicks> {
     Some((idle, total))
 }
 
-/// Aggregate `(idle, total)` plus per-`cpuN` samples.
-fn read_proc_stat_cpus() -> Option<CpuSample> {
-    if !cfg!(target_os = "linux") {
-        return None;
+/// Aggregate `(idle, total)` plus per-core samples.
+fn read_cpu_sample() -> Option<CpuSample> {
+    #[cfg(target_os = "linux")]
+    {
+        read_proc_stat_cpus()
     }
+    #[cfg(target_os = "macos")]
+    {
+        read_host_processor_cpus()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// Linux: aggregate `(idle, total)` plus per-`cpuN` samples from `/proc/stat`.
+#[cfg(target_os = "linux")]
+fn read_proc_stat_cpus() -> Option<CpuSample> {
     let s = std::fs::read_to_string("/proc/stat").ok()?;
     let mut agg = None;
     let mut per = Vec::new();
@@ -173,6 +188,69 @@ fn read_proc_stat_cpus() -> Option<CpuSample> {
         }
     }
     Some((agg?, per))
+}
+
+/// Darwin: per-core user/system/idle/nice ticks via `host_processor_info`.
+#[cfg(target_os = "macos")]
+fn read_host_processor_cpus() -> Option<CpuSample> {
+    let mut cpu_count: libc::natural_t = 0;
+    let mut info: libc::processor_info_array_t = std::ptr::null_mut();
+    let mut info_count: libc::mach_msg_type_number_t = 0;
+    // SAFETY: host_processor_info writes count/info on KERN_SUCCESS; the
+    // returned array is vm_deallocate'd below. mach_host_self is the usual
+    // host port for this query (libc marks it deprecated in favour of mach2).
+    #[allow(deprecated)]
+    let rc = unsafe {
+        libc::host_processor_info(
+            libc::mach_host_self(),
+            libc::PROCESSOR_CPU_LOAD_INFO,
+            &mut cpu_count,
+            &mut info,
+            &mut info_count,
+        )
+    };
+    if rc != libc::KERN_SUCCESS || info.is_null() || cpu_count == 0 {
+        return None;
+    }
+
+    let n = info_count as usize;
+    let states = libc::CPU_STATE_MAX as usize;
+    let expected = (cpu_count as usize).saturating_mul(states);
+    // SAFETY: info points at info_count CPU-load words from host_processor_info
+    // (four natural_t ticks per core: user/system/idle/nice).
+    let ticks = unsafe { std::slice::from_raw_parts(info.cast::<u32>(), n) };
+    let sample = if n >= expected {
+        let mut per = Vec::with_capacity(cpu_count as usize);
+        let mut agg_idle = 0u64;
+        let mut agg_total = 0u64;
+        for core in 0..cpu_count as usize {
+            let base = core * states;
+            let user = u64::from(ticks[base + libc::CPU_STATE_USER as usize]);
+            let system = u64::from(ticks[base + libc::CPU_STATE_SYSTEM as usize]);
+            let idle = u64::from(ticks[base + libc::CPU_STATE_IDLE as usize]);
+            let nice = u64::from(ticks[base + libc::CPU_STATE_NICE as usize]);
+            let total = user + system + idle + nice;
+            per.push((idle, total));
+            agg_idle = agg_idle.saturating_add(idle);
+            agg_total = agg_total.saturating_add(total);
+        }
+        Some(((agg_idle, agg_total), per))
+    } else {
+        None
+    };
+
+    // SAFETY: deallocate the buffer host_processor_info allocated for us.
+    // mach_task_self is deprecated in libc in favour of mach2; same pattern
+    // as other Darwin helpers in this crate.
+    #[allow(deprecated)]
+    unsafe {
+        let _ = libc::vm_deallocate(
+            libc::mach_task_self(),
+            info as libc::vm_address_t,
+            n * size_of::<u32>(),
+        );
+    }
+    sample
 }
 
 fn util_color(pct: f64) -> ratatui::style::Color {
@@ -844,10 +922,16 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn darwin_does_not_report_process_time_as_system_utilization() {
+    fn darwin_reports_system_and_per_core_utilization() {
         let mut cpu = CpuMonitor::new();
+        // Baseline was taken in new(); sleep so host ticks advance.
+        std::thread::sleep(Duration::from_millis(50));
         cpu.sample();
-        assert_eq!(cpu.util_pct, None);
-        assert!(cpu.core_util.is_empty());
+        assert!(cpu.util_pct.is_some(), "system utilization");
+        assert!(!cpu.core_util.is_empty(), "per-core samples");
+        assert!(
+            cpu.core_util.iter().any(Option::is_some),
+            "at least one core utilization"
+        );
     }
 }
