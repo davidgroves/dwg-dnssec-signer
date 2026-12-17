@@ -50,11 +50,15 @@ dwg-dnssec-signer keygen \
 dwg-dnssec-signer sign \
   --zone example.com. --input example.com.zone --output example.com.signed \
   --key-dir keys/ --denial nsec3optout \
-  --memory-limit 8G --tmpdir /var/tmp/signer --stats
+  --memory-limit 8G --tmpdir /var/tmp/signer --stats --tui
 
 dwg-dnssec-signer verify \
   --zone example.com. --input example.com.signed --memory-limit 8G
 ```
+
+`--tui` opens a full-screen progress dashboard for the signing process (phases,
+RSS, CPU). Omit it for a single status line on a TTY, or use `--progress-lines`
+/ `--quiet` instead.
 
 Full tutorial: [Sign a zone offline](docs/src/tutorials/offline-sign.md).
 

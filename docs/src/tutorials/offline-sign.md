@@ -16,14 +16,31 @@ dwg-dnssec-signer keygen \
 dwg-dnssec-signer sign \
   --zone example.com. --input example.com.zone --output example.com.signed \
   --key-dir keys/ --denial nsec3optout \
-  --memory-limit 8G --tmpdir /var/tmp/signer --stats
+  --memory-limit 8G --tmpdir /var/tmp/signer --stats --tui
 
 dwg-dnssec-signer verify \
   --zone example.com. --input example.com.signed --memory-limit 8G
 ```
 
+`--tui` shows the signing process in a full-screen dashboard (parse / sort /
+scan / denial / sign phases, peak RSS vs `--memory-limit`, and CPU). Without
+it, a TTY gets a single in-place status line; use `--progress-lines` for
+newline updates or `--quiet` to silence progress. A prerecorded `.com` run
+with `--tui` is embedded below.
+
 `sign` writes beside the destination and renames into place on success.
 Destination must be a writable regular file or absent (not a symlink).
+
+## What `--tui` looks like
+
+<video controls width="100%" poster="../assets/offline-sign-tui-com-poster.png">
+  <source src="../assets/offline-sign-tui-com.webm" type="video/webm">
+  <source src="../assets/offline-sign-tui-com.mp4" type="video/mp4">
+</video>
+
+Signing `zones/com.unsigned` (NSEC3 opt-out, algorithm 13, `--memory-limit 8G`).
+The clip is an 8× speed-up of a real run (~5½ minutes wall on this host). Raw
+asciicast: [`offline-sign-tui-com.cast`](../assets/offline-sign-tui-com.cast).
 
 ## What just happened
 

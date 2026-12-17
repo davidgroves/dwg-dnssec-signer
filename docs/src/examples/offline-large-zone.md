@@ -36,8 +36,12 @@ dwg-dnssec-signer sign \
   --start-clean \
   --threads "$(nproc)" \
   --stats \
-  --progress-lines
+  --tui
 ```
+
+`--tui` shows the signing process (phases, RSS, CPU). Use `--progress-lines`
+instead when you need a log-friendly newline stream (for example under
+`tee`).
 
 Tips:
 

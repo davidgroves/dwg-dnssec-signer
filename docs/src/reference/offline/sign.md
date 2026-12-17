@@ -41,8 +41,13 @@ dwg-dnssec-signer sign \
   --denial nsec3optout \
   --memory-limit 8G \
   --serial unixtime \
-  --cds --cdnskey
+  --cds --cdnskey \
+  --tui
 ```
+
+`--tui` opens a full-screen progress dashboard for the signing process. See
+the [offline sign tutorial](../../tutorials/offline-sign.md) for a prerecorded
+`.com` example.
 
 <details>
 <summary>ZONEMD + verify-after + trust anchor</summary>
