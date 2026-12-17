@@ -122,6 +122,30 @@ the tagged-release track.
 Run this on a capable host before tagging. Confirm Track A is green on the
 same commit first.
 
+### Preferred entry: `do-release`
+
+The attended program drives **Track A check + full Track B evidence + cut**
+(baseline install, version bump/commit, tag/push, attach) with a live step
+board and coarse ETAs:
+
+```bash
+./scripts/do-release.sh --version vX.Y.Z
+./scripts/do-release.sh --version vX.Y.Z --auto-approve   # skip confirms when green
+./scripts/do-release.sh --resume [DIR]                    # repair failed stages
+./scripts/do-release.sh --clean --version vX.Y.Z          # new stamp; unlocks cut
+./scripts/do-release.sh --version vX.Y.Z --ixfr --mtl     # optional stages
+./scripts/do-release.sh --version vX.Y.Z --dry-run        # board only
+```
+
+- Confirms before long or irreversible steps; `--auto-approve` YOLO’s only when
+  the step’s gate is already green (still stops on red / incomplete).
+- **Resume ≠ cut-ready.** A resumed or partial run may re-run failed evidence
+  stages, but install baseline / bump / tag / attach stay **blocked** until a
+  **clean full PASS** (`--clean`) on a new stamp.
+- State: `tmp/release-reports/<stamp>/do-release-state.json` (gitignored with
+  the stamp). Helpers: `scripts/do_release_state.py`, `scripts/do_release_tui.py`.
+- Underlying scripts below remain valid for advanced / partial use.
+
 ### Prerequisites
 
 | Need | Notes |

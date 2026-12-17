@@ -227,6 +227,17 @@ release** (same commit as the Cargo version bump, or immediately before the
 tag). Do not tag a release that lacks the new baseline in git. Do not invent
 metrics. Never commit `tmp/release-reports/` (gitignored evidence only).
 
+Preferred attended entry (step board + confirms + resume; see
+[RELEASE.md](RELEASE.md) § do-release):
+
+```bash
+./scripts/do-release.sh --version vX.Y.Z
+./scripts/do-release.sh --resume          # after fixing a failure; cut still blocked
+./scripts/do-release.sh --clean --version vX.Y.Z   # full clean PASS unlocks cut
+```
+
+Manual equivalent:
+
 ```bash
 # 1) Track B report (gates + perf matrix + scorecard). Must PASS. Keep the stamp dir.
 #    Wall-clock ~1.5–2.5 h on a capable host (see RELEASE.md).
@@ -506,7 +517,7 @@ family so IPv6 peers work. See README § Addressing.
 | `examples/` | Sample inline TOML (`inline-multizone.toml`) |
 | `demo/` | Interactive compose lab + scripts ([`demo/README.md`](demo/README.md)) |
 | `benches/` | Criterion: parse, sort, SHA-1 |
-| `scripts/` | `bench_com.sh`, `bench_offline_matrix.sh`, `bench_daemon_matrix.sh`, `bench_daemon_rate.py`, `release_integration.sh`, `release_gates.sh`, `run_system_tests.sh`, `release_performance_report.sh`, `attach_release_report.sh`, `install_release_baseline.sh`, `update_homebrew_formula.sh`, `setup_homebrew_tap.sh`, `ixfr_e2e_stress.py`, `stress_rss.py`, `measure_rss.py`, `gen_synthetic_zone.py` (wraps `genzone`) |
+| `scripts/` | `do-release.sh` (attended A+B + cut), `do_release_state.py`, `do_release_tui.py`, `bench_com.sh`, `bench_offline_matrix.sh`, `bench_daemon_matrix.sh`, `bench_daemon_rate.py`, `release_integration.sh`, `release_gates.sh`, `run_system_tests.sh`, `release_performance_report.sh`, `attach_release_report.sh`, `install_release_baseline.sh`, `update_homebrew_formula.sh`, `setup_homebrew_tap.sh`, `ixfr_e2e_stress.py`, `stress_rss.py`, `measure_rss.py`, `gen_synthetic_zone.py` (wraps `genzone`) |
 | `integration-tests/` | Cascade-style act system suite (`TESTING.md`, `system-tests.yml`, systest image) |
 | `act-wrapper` | Build systest image + run `integration-tests/system-tests.yml` via act |
 | `clean.sh` | Wipe `tmp/`, `spill/`, and leftover OS spill dirs |

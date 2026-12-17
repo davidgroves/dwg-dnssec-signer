@@ -20,7 +20,16 @@ the baseline breaks `--baseline previous` history and leaves the next release
 without a regression check. Full checklist: [RELEASE.md](RELEASE.md) Track B;
 knobs: [DEVELOPMENT.md](DEVELOPMENT.md) § Cutting a release.
 
-Order of operations (capable host; Track A CI green on the same SHA first):
+Preferred operator entry (Track A check + Track B + cut with confirms):
+
+```bash
+./scripts/do-release.sh --version vX.Y.Z
+# resume after a fixed failure (cut stays blocked until a later --clean PASS):
+./scripts/do-release.sh --resume
+```
+
+Manual order of operations (capable host; Track A CI green on the same SHA
+first) — what `do-release` drives:
 
 1. **Run gates + build the report** (this *is* the baseline evidence — required,
    not optional for a tagged release):
@@ -153,7 +162,7 @@ Settled product decisions (do not reopen without the user asking):
 | Prep-release cargo integration | `scripts/release_integration.sh` (inline + ZSK + KSK/CSK parent-roll) |
 | Prep-release offline gates | `scripts/release_gates.sh` (integration + **system tests** + stress + `.com`; optional `RUN_IXFR=1`) |
 | Container system tests (small-zone E2E) | `./act-wrapper` / `scripts/run_system_tests.sh`; layout `integration-tests/` — peers + BIND/ldns **in-image only**; never full-zone `.com` verify |
-| Release performance report | `scripts/release_performance_report.sh --run-gates --run-perf-matrix` → `tmp/release-reports/` (never commit); offline/daemon matrices; **commit** baseline via `install_release_baseline.sh` *before* tag; zip attach with `attach_release_report.sh` — see § HOW TO CUT A RELEASE |
+| Release program (A+B + cut) | `scripts/do-release.sh --version vX.Y.Z` (preferred); underlying `release_performance_report.sh` / `install_release_baseline.sh` / `release_check.sh` / `attach_release_report.sh` — see § HOW TO CUT A RELEASE / RELEASE.md § do-release |
 | Homebrew tap (macOS aarch64) | `davidgroves/homebrew-tap`; bump via `scripts/update_homebrew_formula.sh` / `.github/workflows/homebrew-tap.yml` on Release; setup `scripts/setup_homebrew_tap.sh` |
 | Offline alg×denial matrix | `scripts/bench_offline_matrix.sh` (1M owners / 10% secure default) |
 | Daemon paced rate matrix | `demo/scripts/bench-04-alg-notify-rate.sh` / `scripts/bench_daemon_matrix.sh` (X=10/s Y=32) |
