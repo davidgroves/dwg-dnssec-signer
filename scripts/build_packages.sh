@@ -48,11 +48,11 @@ install_build_deps_rpm() {
 ensure_rust() {
   if ! command -v rustc >/dev/null 2>&1; then
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-      | sh -s -- -y --default-toolchain 1.89 --profile minimal
+      | sh -s -- -y --default-toolchain 1.100 --profile minimal
   fi
   # shellcheck disable=SC1091
   source "${CARGO_HOME:-$HOME/.cargo}/env"
-  rustup default 1.89
+  rustup default 1.100
   rustc --version
 }
 

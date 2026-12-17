@@ -83,7 +83,21 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           DWG_DNSSEC_SIGNER_VERSION: ${{ github.ref_name }}
-        run: cargo publish --locked
+        run: |
+          set -euo pipefail
+          # Idempotent on tag re-push when 0.x.y was already published from a
+          # prior attempt (e.g. packages failed after crates succeeded).
+          if out="$(cargo publish --locked 2>&1)"; then
+            printf '%s\n' "$out"
+          else
+            rc=$?
+            printf '%s\n' "$out"
+            if printf '%s\n' "$out" | grep -Eqi 'already exists|already uploaded'; then
+              echo "crates.io already has this version; continuing"
+            else
+              exit "$rc"
+            fi
+          fi
 
   binaries:
     name: Binary (${{ matrix.artifact }})
