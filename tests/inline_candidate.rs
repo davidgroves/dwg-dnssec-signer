@@ -8,9 +8,7 @@ mod rollover_common;
 
 use dwg_dnssec_signer::inline::client::soa_serial_from_rdata;
 use dwg_dnssec_signer::rr::types::T_SOA;
-use inline_common::{
-    axfr_pull, update_add_a, wait_until, DaemonBuilder, DenialModeCli,
-};
+use inline_common::{axfr_pull, update_add_a, wait_until, DaemonBuilder, DenialModeCli};
 use rollover_common::*;
 use std::fs;
 use std::path::{Path, PathBuf};
