@@ -1,0 +1,79 @@
+# Example: strip and serve unsigned
+
+Accept a signed (or unsigned) upstream over XFR, strip DNSSEC meta and apex
+DNSKEY/CDS, and **serve unsigned**. Use this for pass-through of a signed
+primary when you are not the signing authority, or as the landing mode after
+[`go_insecure`](../guides/rollover.md#go-insecure-methodgo_insecure).
+
+For the usual “pull unsigned/signed primary and re-sign with our keys” path,
+see [Inline secondary](inline-secondary.md) (`dnssec = "strip_resign"`).
+
+## Static zone
+
+```toml
+[[zones]]
+apex = "example."
+# key_dir optional / may be empty under unsign
+key_dir = "keys/example."
+
+[zones.ingress]
+upstream = "192.0.2.53:53"
+upstream_tsig = "xfer.example."
+refresh_secs = 60
+dnssec = "unsign"
+
+[zones.signing]
+resign = false
+# zonemd is refused with unsign
+```
+
+Incompatible with `multi_signer`, `offline_ksk`, and `signing.zonemd`.
+
+## Catalog: signal unsign with a group → template
+
+draft-axu XFR properties only overlay primaries / notify / ACLs — they do **not**
+carry a DNSSEC policy. To request unsign per member, map a catalog **group TXT**
+to a template whose `ingress.dnssec = "unsign"` (same pattern as NSEC vs NSEC3
+templates).
+
+```toml
+[[templates]]
+name = "unsigned-secondary"
+
+[templates.ingress]
+upstream = "192.0.2.53:53"
+dnssec = "unsign"
+
+[templates.signing]
+resign = false
+
+[[catalogs]]
+name = "catalog.example."
+template = "signed-secondary"
+
+[catalogs.groups]
+"unsign" = "unsigned-secondary"
+```
+
+On the catalog primary:
+
+```text
+abc123.zones.catalog.example.        PTR example.com.
+group.abc123.zones.catalog.example.  TXT "unsign"
+```
+
+Lab: `demo/config/signer/inline.toml` defines `unsigned-secondary` and
+`unsign-group`; exercise with `demo/scripts/35-catalog-unsign.sh`.
+
+## Staged exit from DNSSEC
+
+If the zone is still secure at the parent, do **not** flip TOML to `unsign`
+while DS remains published. Start a go-insecure roll instead:
+
+```bash
+dwg-dnssec-signer-inline ctl rollover-start example.com. --method go_insecure
+```
+
+That publishes the CDS delete sentinel, waits for an empty parent DS, soaks
+TTL, then strips and lands in durable `unsign`. Details:
+[Go insecure](../guides/rollover.md#go-insecure-methodgo_insecure).

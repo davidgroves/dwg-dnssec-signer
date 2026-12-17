@@ -7,10 +7,11 @@ secondary.
 Ingress DNSSEC policy (`[zones.ingress] dnssec`):
 
 - `strip_resign` (default) — drop RRSIG/NSEC/NSEC3/DNSKEY from upstream XFR and
-  sign with local keys
-- `unsign` — same strip, but serve unsigned (no local DNSKEY/RRSIG/NSEC*). Use
-  `ctl rollover-start --method go_insecure` for a staged exit from DNSSEC when
-  the parent still has DS.
+  sign with local keys (this page)
+- `unsign` — same strip, but serve unsigned — see
+  [Strip and serve unsigned](inline-unsign.md). For a staged parent-safe exit
+  from DNSSEC use `ctl rollover-start --method go_insecure`
+  ([rollover guide](../guides/rollover.md#go-insecure-methodgo_insecure)).
 
 ## Directories
 

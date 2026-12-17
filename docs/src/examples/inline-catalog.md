@@ -44,19 +44,30 @@ tsig = ["xfer.example."]
 upstream = "192.0.2.53:53"
 upstream_tsig = "xfer.example."
 refresh_secs = 60
+# dnssec = "strip_resign"  # default
 
 [templates.egress]
 notify = ["192.0.2.54:53"]
 notify_tsig = "xfer.example."
 
+# Optional: strip-and-serve-unsigned profile (no local keys required).
+[[templates]]
+name = "unsigned-secondary"
+[templates.signing]
+resign = false
+[templates.ingress]
+upstream = "192.0.2.53:53"
+dnssec = "unsign"
+
 [[catalogs]]
 name = "catalog.example."
 template = "signed-secondary"
-# Optional: map catalog group TXT → another template
-# [catalogs.groups]
+# Map catalog group TXT → another template (denial / unsign / …)
+[catalogs.groups]
+"unsign" = "unsigned-secondary"
 # "nsec" = "signed-nsec"
 
-# Optional draft-axu overlays:
+# Optional draft-axu overlays (primaries/notify/ACLs only — not dnssec policy):
 # [catalogs.xfr_properties]
 # enabled = true
 # allow_override = true
@@ -64,9 +75,9 @@ template = "signed-secondary"
 
 ## Member keys
 
-Each member needs a `key_dir` under `keys_root` (or an explicit path once the
-member exists). Lab bootstrap often pre-creates `keys/<label>/` CSKs before
-adding the PTR.
+Signed templates need a `key_dir` under `keys_root` (lab bootstrap often
+pre-creates `keys/<label>/` CSKs before adding the PTR). An `unsign` template
+may use an empty key directory.
 
 ## Catalog content (on the primary that serves the catalog)
 
@@ -75,8 +86,12 @@ catalog.example.            SOA … (
 catalog.example.            NS ns.example.
 version.catalog.example.    TXT "2"
 abc123.zones.catalog.example. PTR example.com.
+# Optional policy pick (maps via [catalogs.groups]):
+group.abc123.zones.catalog.example. TXT "unsign"
 ```
 
 After the catalog XFR lands, `ctl zones` lists `example.com.`. Lab exercise:
-`demo/scripts/05-catalog-add-member.sh`. Guide: [Catalogs](../guides/catalogs.md).
+`demo/scripts/05-catalog-add-member.sh`. Unsign group:
+`demo/scripts/35-catalog-unsign.sh`. Guide: [Catalogs](../guides/catalogs.md).
+Unsigned recipe: [Strip and serve unsigned](inline-unsign.md).
 Full sample: `examples/inline-multizone.toml`.

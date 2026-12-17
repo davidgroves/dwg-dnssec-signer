@@ -9,6 +9,7 @@ these pages are the “how do I wire X” recipes. Flag and key detail lives in
 | [Offline KSK + ZSK + CDS](offline-split-keys.md) | Split keys, CDS/CDNSKEY, ZONEMD, verify-after |
 | [Offline large zone / spill](offline-large-zone.md) | `genzone`, hard RSS, forced spill |
 | [Inline secondary](inline-secondary.md) | Upstream XFR, TSIG, NOTIFY, durable store |
+| [Strip and serve unsigned](inline-unsign.md) | `ingress.dnssec=unsign`, catalog group → template |
 | [Periodic publish + ZONEMD](inline-periodic-zonemd.md) | Periodic mode, ZONEMD, review-ready |
 | [Catalog members](inline-catalog.md) | RFC 9432 catalog + template |
 | [Multi-signer (Model 2)](multi-signer.md) | Two providers, peer DNSKEY, CSYNC, parent DS |

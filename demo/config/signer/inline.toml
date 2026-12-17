@@ -160,6 +160,33 @@ notify_tsig = "xfer.lab."
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
 
+# Strip upstream DNSSEC and serve unsigned (no local keys / RRSIG / NSEC*).
+# Select via catalog group TXT "unsign-group" (see demo/scripts/35-catalog-unsign.sh).
+[[templates]]
+name = "unsigned-secondary"
+[templates.denial]
+mode = "nsec"
+[templates.signing]
+journal = 32
+resign = false
+[templates.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[templates.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[templates.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+dnssec = "unsign"
+[templates.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[templates.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+
 # ---------------------------------------------------------------------------
 # Catalog (members pulled from primary)
 # ---------------------------------------------------------------------------
@@ -170,6 +197,7 @@ template = "signed-secondary"
 # No local bootstrap file — AXFR from primary on empty store.
 [catalogs.groups]
 "nsec-group" = "nsec-secondary"
+"unsign-group" = "unsigned-secondary"
 [catalogs.denial]
 mode = "nsec"
 [catalogs.listen]
