@@ -115,13 +115,14 @@ mkdir -p "$FORMULA_DIR"
 python3 - "$FORMULA" "$URL" "$SHA256" "$VER" <<'PY'
 import pathlib, sys
 path, url, sha256, ver = sys.argv[1:5]
+# version is inferred from the release URL; Homebrew rejects a redundant
+# version stanza and wants SPDX via any_of for dual license.
 text = f'''class DwgDnssecSigner < Formula
   desc "DNSSEC zone signer for very large zones"
   homepage "https://github.com/davidgroves/dwg-dnssec-signer"
   url "{url}"
   sha256 "{sha256}"
-  license "MIT OR Apache-2.0"
-  version "{ver}"
+  license any_of: ["MIT", "Apache-2.0"]
 
   depends_on arch: :arm64
 
@@ -132,7 +133,7 @@ text = f'''class DwgDnssecSigner < Formula
   end
 
   test do
-    assert_match version.to_s, shell_output("#{{bin}}/dwg-dnssec-signer --version")
+    assert_match "{ver}", shell_output("#{{bin}}/dwg-dnssec-signer --version")
   end
 end
 '''
