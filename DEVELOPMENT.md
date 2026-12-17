@@ -272,7 +272,12 @@ distro containers ([`release.yml`](.github/workflows/release.yml) `packages`
 job). Assets attach to the GitHub Release.
 
 [`pages-repo.yml`](.github/workflows/pages-repo.yml) rebuilds **signed** apt/dnf
-indexes on GitHub Pages (blobs stay on Releases). One-time setup (or rotation):
+indexes and merges them into the mdBook tree for one GitHub Pages artifact
+(docs home + `/gpg.key` + `/deb` + `/rpm`; blobs stay on Releases).
+`release.yml` calls it via `workflow_call` after `gh release create`
+(`GITHUB_TOKEN` does not fire `release: published` for sibling workflows).
+`docs.yml` rebuilds the same combined site on main so docs deploys do not wipe
+the package indexes. One-time setup (or rotation):
 
 ```bash
 ./scripts/setup_pkg_repo_gpg.sh          # create key + gh secret + enable Pages
@@ -282,8 +287,9 @@ gh workflow run pages-repo.yml           # optional: publish indexes now
 
 That script sets `PKG_REPO_GPG_PRIVATE_KEY`, writes
 `pkg/common/pkg-repo-public.asc`, and switches Pages to **GitHub Actions**.
-After the first successful `pages-repo` run:
-`https://<owner>.github.io/dwg-dnssec-signer/`.
+After the first successful combined Pages deploy:
+`https://<owner>.github.io/dwg-dnssec-signer/` (docs) and
+`…/gpg.key` / `…/packages.html` (apt/dnf).
 
 Local asset dry-run (no package build):
 

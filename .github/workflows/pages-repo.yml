@@ -1,15 +1,20 @@
-# Rebuild signed apt/dnf indexes on GitHub Pages after a Release is published.
-# Package blobs stay on Release assets; Pages hosts indexes + gpg.key + snippets.
+# Rebuild signed apt/dnf indexes and publish them alongside the mdBook on
+# GitHub Pages. Package blobs stay on Release assets; Pages hosts indexes +
+# gpg.key + snippets under the same site as the operator docs.
 #
 # Requires repo secret PKG_REPO_GPG_PRIVATE_KEY (armored private key).
 # Optional: PKG_REPO_GPG_PASSPHRASE.
 # Repo Settings → Pages → Source = GitHub Actions.
+#
+# release.yml invokes this via workflow_call after gh release create (GITHUB_TOKEN
+# does not fire release:published for sibling workflows).
 name: Package repository (GitHub Pages)
 
 on:
   release:
     types: [published]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -17,7 +22,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages-pkg-repo
+  group: pages-site
   cancel-in-progress: false
 
 jobs:
@@ -45,6 +50,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             dpkg-dev apt-utils createrepo-c gnupg python3 gzip
 
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install mdBook
+        uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.4
+
       - name: Build signed indexes
         env:
           PKG_REPO_GPG_PRIVATE_KEY: ${{ secrets.PKG_REPO_GPG_PRIVATE_KEY }}
@@ -54,8 +69,17 @@ jobs:
           PKG_REPO_MAX_TAGS: "20"
         run: |
           set -euo pipefail
-          chmod +x scripts/build_pkg_repo.sh
+          chmod +x scripts/build_pkg_repo.sh scripts/merge_pkg_into_book.sh
           ./scripts/build_pkg_repo.sh site
+
+      - name: Build book
+        run: |
+          set -euo pipefail
+          ./scripts/docs_generate_reference.sh --check
+          mdbook build
+
+      - name: Merge package repo into book
+        run: ./scripts/merge_pkg_into_book.sh site book
 
       - name: Setup Pages
         uses: actions/configure-pages@v6
@@ -63,7 +87,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: site
+          path: book
 
       - name: Deploy to GitHub Pages
         id: deployment
