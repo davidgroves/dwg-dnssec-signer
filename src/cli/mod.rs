@@ -261,7 +261,7 @@ pub enum RolloverCmd {
         zone: String,
         #[arg(long)]
         key_dir: PathBuf,
-        /// zsk_pre_publication | zsk_double_signature | ksk_double_ds | ksk_double_ksk | csk | algorithm | …
+        /// zsk_pre_publication | zsk_double_signature | ksk_double_ds | ksk_double_ksk | csk | algorithm | go_insecure | …
         #[arg(long)]
         method: String,
         #[arg(long)]

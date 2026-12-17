@@ -4,7 +4,7 @@
 | Option | Value | Default | Required | Description |
 |--------|-------|---------|----------|-------------|
 | `<APEX>` | `<APEX>` | — | yes |  |
-| `--method` | `<METHOD>` | — | yes | zsk_pre_publication \| zsk_double_signature \| ksk_double_ds \| ksk_double_ksk \| csk \| algorithm \| … |
+| `--method` | `<METHOD>` | — | yes | zsk_pre_publication \| zsk_double_signature \| ksk_double_ds \| ksk_double_ksk \| csk \| algorithm \| go_insecure \| … |
 | `--algorithm` | `<ALGORITHM>` | — | — | Target algorithm (required for `algorithm` rolls; number or mnemonic) |
 | `--successor` | `<SUCCESSOR>` | — | — | Existing successor key base (without .key/.private) |
 | `--bits` | `<BITS>` | — | — | RSA modulus bits when minting a successor (alg 8; default 2048) |

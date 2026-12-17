@@ -131,6 +131,7 @@ fn zone_summary(rt: &ZoneRuntime, catalogs: &BTreeMap<String, CatalogRuntime>) -
         journal_depth: rt.serve_journal_len(),
         resign_enabled,
         resign_paused: !resign_enabled,
+        dnssec_mode: rt.dnssec_mode.as_str().to_string(),
         blocked: rt.blocked,
         frozen: rt.frozen,
         membership,
@@ -1013,6 +1014,9 @@ pub fn rollover_start_zone(
         bail!("zone_not_found");
     };
     let mut rt = lock_zone(&arc);
+    if rt.is_unsign() {
+        bail!("zone is unsigned (dnssec_mode=unsign); cannot start a key rollover");
+    }
     if rt.key_dir.as_os_str().is_empty() {
         bail!("no_key_dir");
     }
@@ -1141,12 +1145,19 @@ pub fn rollover_advance_zone(
     if let Ok(mut cache) = dnskey_evidence_cache().lock() {
         cache.remove(&apex);
     }
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
-    let egress = match diff {
-        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
-        None => crate::inline::serve::EgressPlan::none(),
+    let stripped = crate::inline::go_insecure::maybe_apply_go_insecure_strip(&mut rt, &roll)?;
+    let egress = if stripped {
+        rt.after_mutation(crate::inline::publish::MutationKind::IngressReplace)
+    } else if rt.is_unsign() {
+        crate::inline::serve::EgressPlan::none()
+    } else {
+        let policy = rt.apex_dnssec_policy();
+        let serial_policy = rt.serial_policy;
+        let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+        match diff {
+            Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+            None => crate::inline::serve::EgressPlan::none(),
+        }
     };
     drop(rt);
     egress.execute();

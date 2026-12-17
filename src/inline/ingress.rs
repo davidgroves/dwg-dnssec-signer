@@ -127,6 +127,25 @@ pub fn apply_fetched_xfr(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
 ) -> Result<RefreshOutcome> {
+    apply_fetched_xfr_with(
+        zone,
+        fetched,
+        now,
+        apex_txt,
+        backend_version_rr,
+        crate::inline::dnssec_mode::DnssecMode::StripResign,
+    )
+}
+
+/// Apply fetched XFR with an explicit DNSSEC serving mode.
+pub fn apply_fetched_xfr_with(
+    zone: &mut InlineZone,
+    fetched: FetchedXfr,
+    now: i64,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
+    dnssec: crate::inline::dnssec_mode::DnssecMode,
+) -> Result<RefreshOutcome> {
     match fetched {
         FetchedXfr::Unchanged { .. } => Ok(RefreshOutcome::Unchanged),
         FetchedXfr::Ixfr {
@@ -158,9 +177,17 @@ pub fn apply_fetched_xfr(
                     ("peer", serde_json::json!(peer)),
                     ("deltas", serde_json::json!(deltas.len())),
                     ("serial_to", serde_json::json!(to_serial)),
+                    ("dnssec", serde_json::json!(dnssec.as_str())),
                 ],
             );
-            let diff = apply_upstream_ixfr(zone, &deltas, to_serial, apex_txt, backend_version_rr)?;
+            let diff = apply_upstream_ixfr_with(
+                zone,
+                &deltas,
+                to_serial,
+                apex_txt,
+                backend_version_rr,
+                dnssec,
+            )?;
             Ok(RefreshOutcome::Incremental(diff))
         }
         FetchedXfr::Axfr { peer, reason, rrs } => {
@@ -171,9 +198,10 @@ pub fn apply_fetched_xfr(
                     ("type", serde_json::json!("axfr")),
                     ("peer", serde_json::json!(peer)),
                     ("reason", serde_json::json!(reason)),
+                    ("dnssec", serde_json::json!(dnssec.as_str())),
                 ],
             );
-            load_axfr_into_zone(zone, &rrs, now, apex_txt, backend_version_rr)?;
+            load_axfr_into_zone_with(zone, &rrs, now, apex_txt, backend_version_rr, dnssec)?;
             Ok(RefreshOutcome::Replaced)
         }
     }
@@ -270,18 +298,20 @@ pub fn fetch_from_upstream(
             peer,
             remote_serial,
         }),
-        Ok(IxfrResult::Diffs(deltas)) if !deltas.is_empty() => Ok(FetchedXfr::Ixfr {
-            peer,
-            from_serial: plan.local_serial,
-            to_serial: remote_serial,
-            deltas,
-        }),
-        Ok(IxfrResult::Diffs(_)) => {
-            let rrs = client::axfr_pull_opts(upstream, apex, tsig, connect)?;
-            Ok(FetchedXfr::Axfr {
+        Ok(IxfrResult::Diffs(deltas)) => {
+            // Empty after stripping DNSSEC meta / apex key material means the
+            // upstream only re-signed — bump serial to match, do not AXFR.
+            if deltas.is_empty() && remote_serial == plan.local_serial {
+                return Ok(FetchedXfr::Unchanged {
+                    peer,
+                    remote_serial,
+                });
+            }
+            Ok(FetchedXfr::Ixfr {
                 peer,
-                reason: "empty_ixfr",
-                rrs,
+                from_serial: plan.local_serial,
+                to_serial: remote_serial,
+                deltas,
             })
         }
         Ok(IxfrResult::Axfr(rrs)) => Ok(FetchedXfr::Axfr {
@@ -351,11 +381,36 @@ pub fn apply_upstream_ixfr(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
 ) -> Result<SignedDiff> {
+    apply_upstream_ixfr_with(
+        zone,
+        deltas,
+        remote_serial,
+        apex_txt,
+        backend_version_rr,
+        crate::inline::dnssec_mode::DnssecMode::StripResign,
+    )
+}
+
+/// Apply upstream IXFR under an explicit DNSSEC serving mode.
+pub fn apply_upstream_ixfr_with(
+    zone: &mut InlineZone,
+    deltas: &[crate::inline::apply::UnsignedDelta],
+    remote_serial: u32,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
+    dnssec: crate::inline::dnssec_mode::DnssecMode,
+) -> Result<SignedDiff> {
     let from = zone.soa_serial();
-    // Drop deltas that would clobber ns_merge-owned apex NS / managed glue.
+    // Drop deltas that would clobber ns_merge-owned apex NS / managed glue,
+    // plus any residual apex DNSSEC material (parity with AXFR strip).
     let filtered: Vec<_> = deltas
         .iter()
-        .filter(|d| !crate::inline::peer_ns::update_targets_owned(zone, &d.owner, d.rtype))
+        .filter(|d| {
+            if types::is_stripped_inbound(d.rtype) || types::is_apex_dnssec_material(d.rtype) {
+                return false;
+            }
+            !crate::inline::peer_ns::update_targets_owned(zone, &d.owner, d.rtype)
+        })
         .cloned()
         .collect();
     let mut diff = apply_rr_delta_with(
@@ -365,6 +420,7 @@ pub fn apply_upstream_ixfr(
             // Defer SOA bump so the published tip matches upstream's serial.
             bump_serial: false,
             max_batch: None,
+            skip_dnssec: dnssec.is_unsign(),
             ..Default::default()
         },
     )?;
@@ -386,7 +442,9 @@ pub fn apply_upstream_ixfr(
                 diff.changes.push(ch);
             }
         }
-        crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
+        if dnssec.signs() {
+            crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
+        }
         zone.set_soa_serial(remote_serial)?;
         Ok(())
     }) {
@@ -408,11 +466,32 @@ pub fn load_axfr_into_zone(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
 ) -> Result<()> {
+    load_axfr_into_zone_with(
+        zone,
+        rrs,
+        now,
+        apex_txt,
+        backend_version_rr,
+        crate::inline::dnssec_mode::DnssecMode::StripResign,
+    )
+}
+
+/// Load AXFR under an explicit DNSSEC serving mode (`strip_resign` or `unsign`).
+pub fn load_axfr_into_zone_with(
+    zone: &mut InlineZone,
+    rrs: &[WireRr],
+    now: i64,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
+    dnssec: crate::inline::dnssec_mode::DnssecMode,
+) -> Result<()> {
     zone.begin_write()?;
     zone.store.clear_all()?;
 
+    let mut stripped = 0u64;
     for rr in rrs {
-        if types::is_dnssec_meta(rr.rtype) || rr.rtype == types::T_ZONEMD {
+        if types::is_stripped_inbound(rr.rtype) || types::is_apex_dnssec_material(rr.rtype) {
+            stripped += 1;
             continue;
         }
         let owner = InlineZone::normalize_owner(&rr.owner);
@@ -430,16 +509,15 @@ pub fn load_axfr_into_zone(
         .store
         .get_data(&apex_key)?
         .context("AXFR missing apex")?;
-    // Strip upstream DNSSEC meta; local keys + Model 2 peers are re-injected via
-    // sync_apex_dnssec (apex_dnssec_records alone omits peer ZSK/SEP → CDS).
+    // Belt-and-suspenders: apex key material may arrive without is_apex filter
+    // if an older client path injected it into OwnerData.
     entry.records.retain(|r| {
-        !matches!(
-            r.rtype,
-            types::T_DNSKEY | types::T_CDS | types::T_CDNSKEY | types::T_CSYNC | types::T_ZONEMD
-        )
+        !types::is_apex_dnssec_material(r.rtype)
+            && r.rtype != types::T_ZONEMD
+            && !types::is_dnssec_meta(r.rtype)
     });
 
-    if zone.cfg.denial.is_nsec3() {
+    if dnssec.signs() && zone.cfg.denial.is_nsec3() {
         let p = zone.cfg.nsec3.as_ref().context("NSEC3 params")?.clone();
         entry.records.retain(|r| r.rtype != types::T_NSEC3PARAM);
         entry.upsert_rr(types::T_NSEC3PARAM, zone.cfg.nsec_ttl, p.nsec3param_rdata());
@@ -459,28 +537,70 @@ pub fn load_axfr_into_zone(
 
     zone.set_soa_serial(serial)?;
     zone.set_unsigned_soa_serial(serial)?;
-    // Default policy: CdsMode::None; sync_apex promotes to SepKeys when peer
-    // SEPs are present (Model 2 union CDS) and injects peer ZSKs into DNSKEY.
-    let _ = sync_apex_dnssec(zone, now, &ApexDnssecPolicy::default())?;
 
-    match zone.cfg.denial {
-        DenialMode::Nsec => {
-            let _ = nsec_incr::nsec_rebuild_all(zone)?;
+    if dnssec.signs() {
+        // Default policy: CdsMode::None; sync_apex promotes to SepKeys when peer
+        // SEPs are present (Model 2 union CDS) and injects peer ZSKs into DNSKEY.
+        let _ = sync_apex_dnssec(zone, now, &ApexDnssecPolicy::default())?;
+        match zone.cfg.denial {
+            DenialMode::Nsec => {
+                let _ = nsec_incr::nsec_rebuild_all(zone)?;
+            }
+            DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
+                let _ = nsec3_incr::nsec3_rebuild_all(zone)?;
+            }
         }
-        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
-            let _ = nsec3_incr::nsec3_rebuild_all(zone)?;
-        }
+    } else {
+        // Unsign: no local keys / denial / RRSIGs (clear_all already wiped tables).
+        zone.keys.clear();
+        zone.plan = crate::sign::rrsig::SigningPlan::empty_unsigned(&zone.cfg.apex)?;
+        crate::inline::sign_queue::clear(zone);
     }
+
     if zone.store.data_is_empty()? {
         bail!("AXFR produced empty zone");
     }
     zone.commit_write()?;
+    if stripped > 0 {
+        crate::inline::observe::emit_lifecycle(
+            "zone.xfr_in",
+            &[
+                ("zone", serde_json::json!(zone.cfg.apex.as_str())),
+                ("warning", serde_json::json!("stripped_inbound_dnssec")),
+                ("stripped_rr_count", serde_json::json!(stripped)),
+                ("dnssec", serde_json::json!(dnssec.as_str())),
+            ],
+        );
+    }
     if !apex_txt.is_empty() {
         crate::inline::apex_txt::note_inject(zone.cfg.apex.as_str(), serial);
     }
     if backend_version_rr {
         crate::inline::backend_version::note_inject(zone.cfg.apex.as_str(), serial);
     }
+    Ok(())
+}
+
+/// Clear local DNSSEC material and leave the zone unsigned (go-insecure strip).
+pub fn strip_local_dnssec(zone: &mut InlineZone) -> Result<()> {
+    zone.begin_write()?;
+    zone.store.clear_rrsigs()?;
+    zone.store.clear_nsecs()?;
+    zone.store.clear_nsec3s()?;
+    let apex_key = zone.apex_key()?;
+    if let Some(mut entry) = zone.store.get_data(&apex_key)? {
+        entry.records.retain(|r| {
+            !types::is_apex_dnssec_material(r.rtype)
+                && r.rtype != types::T_NSEC3PARAM
+                && r.rtype != types::T_ZONEMD
+                && !types::is_dnssec_meta(r.rtype)
+        });
+        zone.store.insert_data(apex_key, entry)?;
+    }
+    zone.keys.clear();
+    zone.plan = crate::sign::rrsig::SigningPlan::empty_unsigned(&zone.cfg.apex)?;
+    crate::inline::sign_queue::clear(zone);
+    zone.commit_write()?;
     Ok(())
 }
 
@@ -757,5 +877,105 @@ mod tests {
             .get_data(&zone.owner_key("ns-rogue.example.com.").unwrap())
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn axfr_unsign_strips_dnssec_and_skips_local_sign() {
+        use crate::inline::dnssec_mode::DnssecMode;
+        use crate::inline::view::WireRr;
+        use crate::name::wire::to_wire_name;
+        use crate::rr::types::{T_DNSKEY, T_RRSIG};
+
+        let (_dir, mut zone) = zone_with_example();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let soa = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap()
+            .rrset(types::T_SOA)
+            .into_iter()
+            .next()
+            .unwrap()
+            .clone();
+        let ns = to_wire_name("ns.example.com.").unwrap();
+        let rrs = vec![
+            WireRr {
+                owner: "example.com.".into(),
+                rtype: types::T_SOA,
+                ttl: 3600,
+                rdata: soa.rdata.clone(),
+            },
+            WireRr {
+                owner: "example.com.".into(),
+                rtype: types::T_NS,
+                ttl: 3600,
+                rdata: ns,
+            },
+            WireRr {
+                owner: "example.com.".into(),
+                rtype: T_DNSKEY,
+                ttl: 3600,
+                rdata: vec![0, 3, 8, 1, 2, 3, 4],
+            },
+            WireRr {
+                owner: "example.com.".into(),
+                rtype: T_RRSIG,
+                ttl: 3600,
+                rdata: vec![0, 48, 0, 0],
+            },
+            WireRr {
+                owner: "www.example.com.".into(),
+                rtype: T_A,
+                ttl: 300,
+                rdata: vec![192, 0, 2, 80],
+            },
+        ];
+        load_axfr_into_zone_with(&mut zone, &rrs, now, &[], false, DnssecMode::Unsign).unwrap();
+        let apex = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(!apex.records.iter().any(|r| r.rtype == T_DNSKEY));
+        assert!(!apex.records.iter().any(|r| types::is_dnssec_meta(r.rtype)));
+        assert!(zone.keys.is_empty());
+        // Unsign path must not invent local DNSKEY/NSEC material.
+        assert!(zone
+            .store
+            .rrsig_keys_for_owner(&zone.apex_key().unwrap())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn strip_local_dnssec_clears_apex_keys() {
+        let (_dir, mut zone) = zone_with_example();
+        assert!(!zone.keys.is_empty());
+        let apex_before = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(apex_before
+            .records
+            .iter()
+            .any(|r| r.rtype == types::T_DNSKEY));
+        strip_local_dnssec(&mut zone).unwrap();
+        assert!(zone.keys.is_empty());
+        let apex = zone
+            .store
+            .get_data(&zone.apex_key().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(!apex
+            .records
+            .iter()
+            .any(|r| types::is_apex_dnssec_material(r.rtype)));
+        assert!(zone
+            .store
+            .rrsig_keys_for_owner(&zone.apex_key().unwrap())
+            .unwrap()
+            .is_empty());
     }
 }

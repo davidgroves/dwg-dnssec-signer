@@ -338,7 +338,9 @@ pub fn ixfr_pull_opts(
         i += 1; // old SOA
                 // deletes until next SOA
         while i < all.len() && all[i].rtype != types::T_SOA {
-            if !types::is_dnssec_meta(all[i].rtype) {
+            if !types::is_stripped_inbound(all[i].rtype)
+                && !types::is_apex_dnssec_material(all[i].rtype)
+            {
                 deltas.push(UnsignedDelta::delete_rr(
                     all[i].owner.clone(),
                     all[i].rtype,
@@ -353,7 +355,9 @@ pub fn ixfr_pull_opts(
         // new SOA for this increment
         i += 1;
         while i < all.len() && all[i].rtype != types::T_SOA {
-            if !types::is_dnssec_meta(all[i].rtype) {
+            if !types::is_stripped_inbound(all[i].rtype)
+                && !types::is_apex_dnssec_material(all[i].rtype)
+            {
                 deltas.push(UnsignedDelta::add(
                     all[i].owner.clone(),
                     all[i].rtype,

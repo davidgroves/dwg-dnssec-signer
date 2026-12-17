@@ -22,6 +22,9 @@ pub enum RolloverMethod {
     Algorithm,
     /// Emergency RFC 5011 revoke path (not a routine roll).
     EmergencyRevoke,
+    /// Staged go-insecure: CDS/CDNSKEY delete sentinel, parent removes all DS,
+    /// signatures drain, then DNSSEC material is removed (RFC 8078 §4 / RFC 6781 §4.4).
+    GoInsecure,
 }
 
 impl RolloverMethod {
@@ -35,6 +38,7 @@ impl RolloverMethod {
             Self::Csk => "csk",
             Self::Algorithm => "algorithm",
             Self::EmergencyRevoke => "emergency_revoke",
+            Self::GoInsecure => "go_insecure",
         }
     }
 
@@ -52,6 +56,7 @@ impl RolloverMethod {
             "csk" => Self::Csk,
             "algorithm" | "alg" => Self::Algorithm,
             "emergency_revoke" | "revoke" => Self::EmergencyRevoke,
+            "go_insecure" | "go-insecure" | "unsign" => Self::GoInsecure,
             _ => return None,
         })
     }
@@ -66,7 +71,12 @@ impl RolloverMethod {
                 | Self::Csk
                 | Self::Algorithm
                 | Self::EmergencyRevoke
+                | Self::GoInsecure
         )
+    }
+
+    pub fn is_go_insecure(self) -> bool {
+        matches!(self, Self::GoInsecure)
     }
 
     pub fn is_zsk(self) -> bool {
@@ -78,5 +88,21 @@ impl RolloverMethod {
             self,
             Self::KskDoubleDs | Self::KskDoubleKsk | Self::KskDoubleRrset
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_insecure_parse_and_ack() {
+        for s in ["go_insecure", "go-insecure", "unsign"] {
+            assert_eq!(RolloverMethod::parse(s), Some(RolloverMethod::GoInsecure));
+        }
+        assert_eq!(RolloverMethod::GoInsecure.as_str(), "go_insecure");
+        assert!(RolloverMethod::GoInsecure.requires_parent_ds_ack());
+        assert!(RolloverMethod::GoInsecure.is_go_insecure());
+        assert!(!RolloverMethod::Csk.is_go_insecure());
     }
 }

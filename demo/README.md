@@ -152,6 +152,8 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `22-hsm-roll.sh` | Phase 5: full `ctl rollover-start` CSK roll on `pkcs11.` / `kmip.` with the script acking DS, then DNSKEY/`dnssec-verify`/`delv` on distribution; SoftHSM key count back to baseline (`destroy_on_remove`). ~2–3 min per zone; soft-skip if not provisioned |
 | `24-review-gate.sh` | Phase 5: `[zones.review] mode=hold` (reject / approve via control API) and roll candidate `rollover-propose` → AXFR on `review_listen` → discard / invalidate / commit |
 | `25-catalog-groups-nsec.sh` | Phase 5: catalog `group … TXT "nsec-group"` → NSEC template on `newmember.`; full NSEC3 vs opt-out and a deep ENT chain (`NSEC_SKIP_CATALOG=1` / `NSEC_SKIP_NSEC3=1`) |
+| `35-catalog-unsign.sh` | Catalog `group … TXT "unsign-group"` → `unsigned-secondary` (`ingress.dnssec=unsign`); no DNSKEY/RRSIG on AXFR; removal restores signed default |
+| `36-bindsigned-strip.sh` | BIND `dnssec-policy` on `bindsigned.` → signer `ingress.dnssec=unsign` → distribution remains unsigned |
 | `27-restart-and-backup.sh` | Phase 5: `ctl backup` / restore + `docker compose restart signer` on `demo.`; serial stays monotonic, distribution (and Knot) converge |
 | `26-observability-assert.sh` | Prometheus `inline_*` series (via Grafana proxy) + Loki OTLP events; exits 1 if empty |
 | `smoke.sh` | Non-interactive fail-fast runner: 01 02 03 04 05 06 08 09 10 15 16 (`SMOKE_SKIP`, `SMOKE_EXTRAS="18 21 26"`) |

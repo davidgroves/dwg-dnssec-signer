@@ -20,7 +20,7 @@ pub enum DsUpdateOp {
     Add(DsSpec),
     /// Delete exactly this DS RDATA (CLASS NONE, TTL 0).
     DeleteSpecific(DsSpec),
-    /// Delete the whole DS RRset at the child name (CLASS ANY). Not used by hooks.
+    /// Delete the whole DS RRset at the child name (CLASS ANY). Used only for `go_insecure`.
     DeleteAll,
 }
 

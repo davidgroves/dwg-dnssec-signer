@@ -478,6 +478,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             live_store: None,
             multi_signer: dwg_dnssec_signer::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: dwg_dnssec_signer::inline::config::ResolvedOfflineKsk::default(),
+            dnssec_mode: dwg_dnssec_signer::inline::dnssec_mode::DnssecMode::StripResign,
         })?;
         // Optional live-state DB beside the zone store (enables backup/restore).
         if let Some(dd) = &args.data_dir {

@@ -395,6 +395,7 @@ mod tests {
                 proposed_state: roll,
                 timing_updates: vec![],
                 destroy_old_keys: false,
+                strip_dnssec: false,
                 now: 0,
             },
             fingerprint: fp,

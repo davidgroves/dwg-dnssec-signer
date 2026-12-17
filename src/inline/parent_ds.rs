@@ -609,6 +609,21 @@ fn expected_ds_check(
             }
             Ok((true, String::new()))
         }
+        AckKind::ParentDsRemoveSeen if state.method.is_go_insecure() => {
+            // Go-insecure: parent must hold no DS at all (not just our old tags).
+            if observed.is_empty() {
+                Ok((true, String::new()))
+            } else {
+                let tags: Vec<String> = observed.iter().map(|o| o.key_tag.to_string()).collect();
+                Ok((
+                    false,
+                    format!(
+                        "go_insecure requires empty parent DS; still has tag(s) {}",
+                        tags.join(", ")
+                    ),
+                ))
+            }
+        }
         AckKind::ParentDsRemoveSeen => {
             for base in &state.old_key_bases {
                 let k = load_key_pair(base)?;

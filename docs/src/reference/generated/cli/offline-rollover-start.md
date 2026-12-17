@@ -5,7 +5,7 @@
 |--------|-------|---------|----------|-------------|
 | `--zone` | `<ZONE>` | — | yes |  |
 | `--key-dir` | `<KEY_DIR>` | — | yes |  |
-| `--method` | `<METHOD>` | — | yes | zsk_pre_publication \| zsk_double_signature \| ksk_double_ds \| ksk_double_ksk \| csk \| algorithm \| … |
+| `--method` | `<METHOD>` | — | yes | zsk_pre_publication \| zsk_double_signature \| ksk_double_ds \| ksk_double_ksk \| csk \| algorithm \| go_insecure \| … |
 | `--successor` | `<SUCCESSOR>` | — | — |  |
 | `--algorithm` | `<ALGORITHM>` | — | — |  |
 | `--bits` | `<BITS>` | — | — | RSA modulus bits when minting a successor (alg 8; default 2048) |

@@ -333,6 +333,7 @@ pub fn strategy_set_override(
     if reason.trim().is_empty() {
         bail!("strategy override requires a non-empty reason");
     }
+    patch.validate_methods()?;
     let mut strategy = if let Some(ref p) = patch.preset {
         RolloverStrategy::from_preset(p)?
     } else {
@@ -424,14 +425,20 @@ pub fn zone_strategy_tick(
                         ev.set_str("phase", new_state.phase.as_str());
                         ev.set_str("roll_id", new_state.id.as_str());
                         ev.finish();
-                        let policy = apex_policy_from_strategy(&strategy);
-                        let _ = zone_reload_keys(
-                            zone,
-                            key_dir,
-                            now,
-                            policy,
-                            crate::serial::SerialPolicy::Increment,
-                        )?;
+                        // Go-insecure strip is applied by the ZoneRuntime caller
+                        // (serve tick / control); here only reload keys when still signing.
+                        if !new_state.method.is_go_insecure()
+                            || new_state.phase != crate::crypto::rollover::RolloverPhase::RemoveOld
+                        {
+                            let policy = apex_policy_from_strategy(&strategy);
+                            let _ = zone_reload_keys(
+                                zone,
+                                key_dir,
+                                now,
+                                policy,
+                                crate::serial::SerialPolicy::Increment,
+                            )?;
+                        }
                         reloaded = true;
                     }
                     Err(e) => {

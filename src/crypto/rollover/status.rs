@@ -804,7 +804,10 @@ fn explain_propagation_for_phase(r: &RollState, eligible_at: i64, now: i64) -> W
             }
         }
         RolloverPhase::WaitRrsigDrain => {
-            if matches!(r.method, RolloverMethod::Algorithm) {
+            if matches!(
+                r.method,
+                RolloverMethod::Algorithm | RolloverMethod::GoInsecure
+            ) {
                 explain_idrain(timing, Some(eligible_at), now)
             } else {
                 explain_iretire(timing, Some(eligible_at), now)
@@ -1197,10 +1200,14 @@ fn approval_for_phase(
         RolloverPhase::WaitParentDsRemove if !r.parent_ds_remove_acked => (
             true,
             Some("parent_ds_remove_seen".into()),
-            Some(format!(
-                "Approve parent REMOVE DS for {}",
-                fmt_tag_list(keys, &r.old_key_tags)
-            )),
+            Some(if r.method.is_go_insecure() {
+                "Approve parent removed ALL DS records".to_owned()
+            } else {
+                format!(
+                    "Approve parent REMOVE DS for {}",
+                    fmt_tag_list(keys, &r.old_key_tags)
+                )
+            }),
         ),
         RolloverPhase::WaitTrustAnchor if !r.trust_anchor_acked => (
             true,
@@ -1287,6 +1294,13 @@ fn phase_actions(
             actions.push(format!("DNSKEY {old} remain active signers"));
             actions.push(format!("Activate DNSKEY {new} as additional signer(s)"));
         }
+        CdsPublish if r.method.is_go_insecure() => {
+            actions.push("Publish CDS/CDNSKEY delete sentinel (RFC 8078 §4)".into());
+            actions.push(format!(
+                "Parent will need to remove ALL DS records (covering DNSKEY {old})"
+            ));
+            ds_remove = ds_old.clone();
+        }
         CdsPublish => {
             actions.push(format!(
                 "Publish CDS/CDNSKEY covering successor DNSKEY {new}"
@@ -1316,6 +1330,11 @@ fn phase_actions(
                 "DNSKEY {old} stay published until retire/remove phases"
             ));
         }
+        WaitRrsigDrain if r.method.is_go_insecure() => {
+            actions.push(format!(
+                "Wait for DS and RRSIGs from DNSKEY {old} to leave caches before going unsigned"
+            ));
+        }
         WaitRrsigDrain => {
             actions.push(format!(
                 "Wait for RRSIGs produced by DNSKEY {old} to expire from caches"
@@ -1340,6 +1359,12 @@ fn phase_actions(
                 ds_remove = ds_old.clone();
             }
         }
+        WaitParentDsRemove if r.method.is_go_insecure() => {
+            actions.push(format!(
+                "Parent must remove ALL DS records (delete sentinel published); expected DS for DNSKEY {old}"
+            ));
+            ds_remove = ds_old;
+        }
         WaitParentDsRemove => {
             actions.push(format!(
                 "Parent must REMOVE DS for predecessor DNSKEY {old}"
@@ -1348,6 +1373,11 @@ fn phase_actions(
             if ds_remove.is_empty() {
                 actions.push("(No SEP DS computed for old tags — may be ZSK-only)".into());
             }
+        }
+        RemoveOld if r.method.is_go_insecure() => {
+            actions.push(format!(
+                "Delete DNSKEY {old}; strip DNSSEC records and serve the zone unsigned"
+            ));
         }
         RemoveOld => {
             actions.push(format!(
@@ -1362,6 +1392,9 @@ fn phase_actions(
             actions.push(format!(
                 "Confirm trust-anchor / parent update for DNSKEY {new}"
             ));
+        }
+        Done if r.method.is_go_insecure() => {
+            actions.push("Go-insecure finished; zone is no longer DNSSEC-signed".into());
         }
         Done => {
             actions.push(format!("Rollover finished; active DNSKEY {new}"));

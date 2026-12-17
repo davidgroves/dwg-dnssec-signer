@@ -524,6 +524,24 @@ pub struct RolloverStrategyPatch {
     pub min_spare_ksk: Option<usize>,
 }
 
+impl RolloverStrategyPatch {
+    /// Refuse `go_insecure` as a scheduled / default roll method (operator-started only).
+    pub fn validate_methods(&self) -> Result<()> {
+        for (field, m) in [
+            ("method_zsk", self.method_zsk),
+            ("method_ksk", self.method_ksk),
+        ] {
+            if matches!(m, Some(x) if x.is_go_insecure()) {
+                bail!(
+                    "{field}=go_insecure is not allowed in a rollover strategy; \
+                     start go_insecure explicitly (rollover start --method go_insecure)"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GatePoliciesPatch {
     pub start: Option<GatePolicy>,

@@ -1,7 +1,9 @@
 //! Optional CDS poll mode: derive parent DS changes from the child's CDS RRset.
 //!
 //! Disabled unless explicitly configured. An empty CDS RRset never causes
-//! deletions, and the RFC 8078 delete sentinel is ignored (logged only).
+//! deletions, and the RFC 8078 delete sentinel is ignored (logged only) unless
+//! the signer reports an active `go_insecure` roll (then all parent DS are
+//! deleted, never in an owned-tag / multi-signer scope).
 
 use super::confirm::wait_for_ds;
 use super::ds::DsSpec;
@@ -33,7 +35,7 @@ pub struct CdsPollConfig {
 pub struct CdsPlan {
     pub add: Vec<DsSpec>,
     pub remove: Vec<DsSpec>,
-    /// CDS RRset carried the delete sentinel (ignored).
+    /// CDS RRset carried the delete sentinel (ignored unless `go_insecure`).
     pub delete_sentinel_seen: bool,
 }
 
@@ -202,7 +204,49 @@ fn poll_once(
     };
     let plan = plan_from_cds_scoped(&cds, &parent, owned);
     if plan.delete_sentinel_seen {
-        eprintln!("[parent-agent] cds-poll {child}: CDS delete sentinel ignored");
+        let go_insecure = agent
+            .signer
+            .rollover_ds(child)
+            .map(|p| p.method.as_deref() == Some("go_insecure"))
+            .unwrap_or(false);
+        if !go_insecure {
+            eprintln!("[parent-agent] cds-poll {child}: CDS delete sentinel ignored");
+            return Ok(());
+        }
+        if !cfg.owned_key_tags.is_empty() {
+            eprintln!(
+                "[parent-agent] cds-poll {child}: go_insecure delete sentinel refused \
+                 (owned-key-tags scope is set; would remove peer DS)"
+            );
+            return Ok(());
+        }
+        if !parent.is_empty() {
+            agent.send_ops(child, &[DsUpdateOp::DeleteAll])?;
+            let obs = wait_for_ds(
+                &agent.parent_ds_cfg(),
+                child,
+                &[],
+                &parent,
+                agent.cfg.confirm_timeout,
+                agent.cfg.poll_interval,
+                tsig,
+            )?;
+            if !obs.is_empty() {
+                anyhow::bail!(
+                    "go_insecure: parent DS not empty after delete-all ({} remain)",
+                    obs.len()
+                );
+            }
+        }
+        if !pending
+            .iter()
+            .any(|p| p.kind == AckKind::ParentDsRemoveSeen)
+        {
+            pending.push(PendingAck {
+                kind: AckKind::ParentDsRemoveSeen,
+                deadline: Instant::now() + agent.cfg.confirm_timeout,
+            });
+        }
         return Ok(());
     }
     if plan.add.is_empty() && plan.remove.is_empty() {
@@ -282,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn sentinel_ignored() {
+    fn sentinel_planned_for_go_insecure_handling() {
         let s = DsSpec::from_rdata(&[0, 0, 0, 0]).unwrap();
         let p = plan_from_cds(&[s], &[ds(1)]);
         assert!(p.delete_sentinel_seen);

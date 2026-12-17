@@ -14,6 +14,7 @@
 - [Offline KSK + ZSK + CDS](examples/offline-split-keys.md)
 - [Offline large zone / spill](examples/offline-large-zone.md)
 - [Inline secondary](examples/inline-secondary.md)
+- [Strip and serve unsigned](examples/inline-unsign.md)
 - [Periodic publish + ZONEMD](examples/inline-periodic-zonemd.md)
 - [Catalog members](examples/inline-catalog.md)
 - [Multi-signer (Model 2)](examples/multi-signer.md)

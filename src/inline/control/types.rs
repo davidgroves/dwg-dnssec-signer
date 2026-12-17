@@ -47,6 +47,8 @@ pub struct ZoneSummary {
     pub resign_enabled: bool,
     /// Convenience inverse of `resign_enabled`.
     pub resign_paused: bool,
+    /// Effective DNSSEC serving mode (`strip_resign` | `unsign`).
+    pub dnssec_mode: String,
     /// Block mode: no NOTIFY/DDNS; AXFR/IXFR REFUSED (EDE 18).
     pub blocked: bool,
     /// Freeze mode: hold published serial; dirty may accumulate; XFR still served.

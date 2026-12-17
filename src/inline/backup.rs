@@ -485,6 +485,7 @@ mod tests {
             live_store: Some(live),
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+            dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
         }
     }
 
@@ -515,6 +516,7 @@ mod tests {
             &ZoneGates {
                 blocked: true,
                 frozen: true,
+                dnssec_mode: None,
             },
         )
         .unwrap();
@@ -557,6 +559,7 @@ mod tests {
             &ZoneGates {
                 blocked: false,
                 frozen: false,
+                dnssec_mode: None,
             },
         )
         .unwrap();

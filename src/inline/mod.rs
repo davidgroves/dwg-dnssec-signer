@@ -22,8 +22,10 @@ pub mod csync;
 pub mod diff;
 pub mod dnskey_evidence;
 pub mod dnsmsg;
+pub mod dnssec_mode;
 pub mod dsync;
 pub mod egress;
+pub mod go_insecure;
 pub mod ingress;
 pub mod journal;
 pub mod keys;
@@ -66,6 +68,7 @@ pub use config::{
     ResolvedZone,
 };
 pub use diff::{RrChange, SignedDiff};
+pub use dnssec_mode::DnssecMode;
 pub use ingress::RefreshOutcome;
 pub use journal::DiffJournal;
 pub use keys::{reload_keys, sync_apex_dnssec, ApexDnssecPolicy};

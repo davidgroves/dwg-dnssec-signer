@@ -78,6 +78,18 @@ fn upstreams_from_ingress(ingress: &IngressSection, base: &Path) -> Vec<Upstream
     }
 }
 
+fn resolve_ingress_dnssec(
+    ingress: &IngressSection,
+    ctx: &str,
+) -> Result<crate::inline::dnssec_mode::DnssecMode> {
+    match &ingress.dnssec {
+        None => Ok(crate::inline::dnssec_mode::DnssecMode::StripResign),
+        Some(s) => crate::inline::dnssec_mode::DnssecMode::parse(s).ok_or_else(|| {
+            anyhow::anyhow!("{ctx}: ingress.dnssec {s:?} (expected strip_resign or unsign)")
+        }),
+    }
+}
+
 fn notify_peers_from_egress(egress: &EgressSection) -> Vec<NotifyPeerSpec> {
     let tsig = egress.notify_tsig.as_ref().map(|s| normalize_name(s));
     egress
@@ -896,6 +908,9 @@ pub struct IngressSection {
     pub upstream_tsig: Option<String>,
     #[serde(default)]
     pub refresh_secs: u64,
+    /// How to treat inbound DNSSEC: `strip_resign` (default) or `unsign`.
+    #[serde(default)]
+    pub dnssec: Option<String>,
     /// Fetch upstream XFR over TLS (XoT).
     #[serde(default)]
     pub upstream_tls: bool,
@@ -1139,6 +1154,8 @@ pub struct ResolvedZone {
     pub transfer_tls_names: Vec<String>,
     pub upstreams: Vec<UpstreamEndpoint>,
     pub refresh_secs: u64,
+    /// Ingress DNSSEC policy (`strip_resign` | `unsign`).
+    pub ingress_dnssec: crate::inline::dnssec_mode::DnssecMode,
     pub notify_peers: Vec<NotifyPeerSpec>,
     pub notify_opts: crate::inline::notify::NotifySendOpts,
     pub ddns: Vec<String>,
@@ -1251,6 +1268,8 @@ pub struct ResolvedTemplate {
     pub allow_transfer: TransferAcl,
     pub upstreams: Vec<UpstreamEndpoint>,
     pub refresh_secs: u64,
+    /// Ingress DNSSEC policy (`strip_resign` | `unsign`).
+    pub ingress_dnssec: crate::inline::dnssec_mode::DnssecMode,
     pub notify_peers: Vec<NotifyPeerSpec>,
     pub notify_opts: crate::inline::notify::NotifySendOpts,
     pub ddns: Vec<String>,
@@ -1807,17 +1826,23 @@ fn resolve_zone(
     daemon_hooks: Option<&HookConfig>,
     daemon_review: Option<&ReviewConfig>,
 ) -> Result<ResolvedZone> {
-    let key_dir = z
-        .key_dir
-        .clone()
-        .or_else(|| {
-            paths
-                .keys_root
-                .as_ref()
-                .map(|r| r.join(name.trim_end_matches('.')))
-        })
-        .context("zone key_dir (or paths.keys_root) required")?;
-    let key_dir = abs(base, key_dir);
+    let ingress_dnssec = resolve_ingress_dnssec(&z.ingress, &format!("zone {name}"))?;
+    // Unsign serves no local keys: skip keys_root fallback unless key_dir is explicit.
+    let key_dir = if ingress_dnssec.is_unsign() {
+        z.key_dir.clone().map(|p| abs(base, p)).unwrap_or_default()
+    } else {
+        let key_dir = z
+            .key_dir
+            .clone()
+            .or_else(|| {
+                paths
+                    .keys_root
+                    .as_ref()
+                    .map(|r| r.join(name.trim_end_matches('.')))
+            })
+            .context("zone key_dir (or paths.keys_root) required")?;
+        abs(base, key_dir)
+    };
 
     let data_dir = z
         .data_dir
@@ -1866,7 +1891,7 @@ fn resolve_zone(
     let allow_transfer =
         enrich_transfer_acl(allow_transfer_base, &listen_tsig_names, &transfer_tls_names);
 
-    Ok(ResolvedZone {
+    let resolved = ResolvedZone {
         name: name.to_string(),
         data_dir,
         key_dir,
@@ -1900,6 +1925,7 @@ fn resolve_zone(
         transfer_tls_names,
         upstreams: upstreams_from_ingress(&z.ingress, base),
         refresh_secs: z.ingress.refresh_secs,
+        ingress_dnssec,
         notify_peers: notify_peers_from_egress(&z.egress),
         notify_opts: notify_opts_from_egress(&z.egress, base, &format!("zone {name}"))?,
         ddns: z.egress.ddns.clone(),
@@ -1932,7 +1958,25 @@ fn resolve_zone(
         multi_signer: resolve_multi_signer(&z.multi_signer, base, &format!("zone {name}"))?,
         offline_ksk: resolve_offline_ksk(&z.offline_ksk, base, &format!("zone {name}"))?,
         sign_alg: resolve_sign_alg_opts(&z.signing, &format!("zone {name}"))?,
-    })
+    };
+    validate_ingress_dnssec(&resolved, &format!("zone {name}"))?;
+    Ok(resolved)
+}
+
+fn validate_ingress_dnssec(z: &ResolvedZone, ctx: &str) -> Result<()> {
+    if !z.ingress_dnssec.is_unsign() {
+        return Ok(());
+    }
+    if z.multi_signer.is_active() {
+        bail!("{ctx}: ingress.dnssec=unsign is incompatible with multi_signer");
+    }
+    if z.offline_ksk.enabled {
+        bail!("{ctx}: ingress.dnssec=unsign is incompatible with offline_ksk");
+    }
+    if z.zonemd.is_some() {
+        bail!("{ctx}: ingress.dnssec=unsign is incompatible with signing.zonemd");
+    }
+    Ok(())
 }
 
 fn resolve_sign_alg_opts(
@@ -2227,6 +2271,9 @@ fn resolve_rollover_section(
         || patch.mint_policy.is_some()
         || patch.min_spare_zsk.is_some()
         || patch.min_spare_ksk.is_some();
+    patch
+        .validate_methods()
+        .with_context(|| format!("{ctx}: rollover"))?;
     if has_patch {
         strategy.merge_patch(&patch);
         // Keep the preset name when only intervals/timing were overlaid on a named preset.
@@ -2450,6 +2497,7 @@ fn resolve_template(
         allow_transfer,
         upstreams: upstreams_from_ingress(&t.ingress, base),
         refresh_secs: t.ingress.refresh_secs,
+        ingress_dnssec: resolve_ingress_dnssec(&t.ingress, &format!("template {name}"))?,
         notify_peers: notify_peers_from_egress(&t.egress),
         notify_opts: notify_opts_from_egress(&t.egress, base, &format!("template {name}"))?,
         ddns: t.egress.ddns.clone(),
@@ -2518,6 +2566,7 @@ fn resolve_catalog(
             upstream: c.ingress.upstream.clone(),
             upstream_tsig: c.ingress.upstream_tsig.clone(),
             refresh_secs: c.ingress.refresh_secs,
+            dnssec: c.ingress.dnssec.clone(),
             upstream_tls: c.ingress.upstream_tls,
             upstream_tls_server_name: c.ingress.upstream_tls_server_name.clone(),
             upstream_tls_ca: c.ingress.upstream_tls_ca.clone(),
@@ -3694,5 +3743,40 @@ timeout_ms = 2500
         assert_eq!(d.timeout_ms, 2500);
         assert_eq!(d.servers, vec!["192.0.2.53:53".to_string()]);
         assert_eq!(d.bootstrap, vec!["192.0.2.1:53".to_string()]);
+    }
+
+    #[test]
+    fn unsign_zone_skips_keys_root() {
+        use crate::inline::dnssec_mode::DnssecMode;
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[paths]
+keys_root = "keys"
+data_root = "data"
+[[zones]]
+name = "bindsigned.example."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+resign = false
+[zones.ingress]
+upstream = "192.0.2.53:53"
+dnssec = "unsign"
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones.len(), 1);
+        assert!(r.zones[0].ingress_dnssec.is_unsign());
+        assert_eq!(r.zones[0].ingress_dnssec, DnssecMode::Unsign);
+        assert!(
+            r.zones[0].key_dir.as_os_str().is_empty(),
+            "unsign must not invent key_dir from keys_root: {:?}",
+            r.zones[0].key_dir
+        );
     }
 }

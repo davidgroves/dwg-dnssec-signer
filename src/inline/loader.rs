@@ -8,6 +8,7 @@ use crate::inline::catalog::{
 };
 use crate::inline::config::{PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedZone};
 use crate::inline::ingress;
+use crate::inline::journal::DiffJournal;
 use crate::inline::live_state_store::LiveStateStore;
 use crate::inline::observe::{emit_lifecycle, metrics, WideEvent, EVENT_CATALOG_SYNC};
 use crate::inline::publish::{
@@ -557,6 +558,25 @@ pub fn load_zone_runtime(
     memory_capped: bool,
     live_store: Option<Arc<LiveStateStore>>,
 ) -> Result<ZoneRuntime> {
+    // Durable go-insecure / unsign override wins over TOML until cleared.
+    let durable_mode = live_store
+        .as_ref()
+        .and_then(|s| s.load_gates(&z.name).ok().flatten())
+        .and_then(|g| g.dnssec_mode);
+    let dnssec_mode = durable_mode.unwrap_or(z.ingress_dnssec);
+
+    if dnssec_mode.is_unsign() {
+        return load_zone_runtime_unsign(
+            z,
+            keys,
+            now,
+            role,
+            memory_capped,
+            live_store,
+            dnssec_mode,
+        );
+    }
+
     let dns_keys = load_keys_from_dir(&z.key_dir, &z.name)
         .with_context(|| format!("loading keys for {} from {}", z.name, z.key_dir.display()))?;
     let offline = crate::crypto::offline_ksk::has_offline_ksk(&dns_keys);
@@ -935,7 +955,291 @@ pub fn load_zone_runtime(
         live_store,
         multi_signer: z.multi_signer.clone(),
         offline_ksk: z.offline_ksk.clone(),
+        dnssec_mode,
     })
+}
+
+fn load_zone_runtime_unsign(
+    z: &ResolvedZone,
+    keys: &crate::inline::tsig::TsigKeyStore,
+    now: i64,
+    role: ZoneRole,
+    memory_capped: bool,
+    live_store: Option<Arc<LiveStateStore>>,
+    dnssec_mode: crate::inline::dnssec_mode::DnssecMode,
+) -> Result<ZoneRuntime> {
+    let icfg = z.inline_config(now)?;
+    let mut zone = if let Some(dir) = &z.data_dir {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("create data_dir {}", dir.display()))?;
+        let _ = crate::inline::store::purge_candidate_dir(dir);
+        let store = crate::inline::store::RedbStore::open(dir.join("zone.redb"))?;
+        InlineZone::with_store_unsigned(icfg, Box::new(store))?
+    } else {
+        InlineZone::with_store_unsigned(icfg, Box::new(crate::inline::store::MemoryStore::new()))?
+    };
+
+    let empty = zone.store.backend_is_empty()?;
+    if empty || z.rebootstrap {
+        if let Some(boot) = &z.bootstrap {
+            if boot.exists() {
+                crate::inline::bootstrap::bootstrap_from_zonefile_full(
+                    &mut zone,
+                    boot,
+                    now,
+                    3600,
+                    &z.apex_txt,
+                    z.backend_version_rr_enabled(),
+                )
+                .with_context(|| format!("bootstrap {}", boot.display()))?;
+                // Bootstrap injects DNSKEY for signed mode; strip for unsign.
+                ingress::strip_local_dnssec(&mut zone)?;
+            } else if z.has_upstream() {
+                bootstrap_from_upstreams_with(&mut zone, z, keys, now, dnssec_mode)?;
+            } else if empty {
+                bail!(
+                    "zone {}: empty store needs bootstrap path or ingress.upstream",
+                    z.name
+                );
+            }
+        } else if z.has_upstream() {
+            bootstrap_from_upstreams_with(&mut zone, z, keys, now, dnssec_mode)?;
+        } else if empty {
+            bail!(
+                "zone {}: empty store needs bootstrap path or ingress.upstream",
+                z.name
+            );
+        }
+    } else {
+        // Existing store: ensure DNSSEC tables are empty under unsign.
+        ingress::strip_local_dnssec(&mut zone)?;
+    }
+
+    let journal = DiffJournal::new(z.journal);
+    let upstreams: Vec<RuntimeUpstream> = z
+        .upstreams
+        .iter()
+        .filter_map(|u| {
+            let tsig = match &u.tsig {
+                Some(n) => match keys.get(n) {
+                    Some(k) => Some(k.clone()),
+                    None => {
+                        emit_lifecycle(
+                            "zone.upstream_skip",
+                            &[
+                                ("zone", json!(z.name.as_str())),
+                                ("upstream", json!(u.addr.as_str())),
+                                ("warning", json!(format!("TSIG key {n} not found"))),
+                            ],
+                        );
+                        return None;
+                    }
+                },
+                None => None,
+            };
+            Some(RuntimeUpstream {
+                addr: u.addr.clone(),
+                tsig,
+                tls: u.tls,
+                tls_server_name: u.tls_server_name.clone(),
+                tls_ca: u.tls_ca.clone(),
+                tls_insecure: u.tls_insecure,
+                tls_client_cert: u.tls_client_cert.clone(),
+                tls_client_key: u.tls_client_key.clone(),
+            })
+        })
+        .collect();
+    let notify_peers: Vec<RuntimeNotifyPeer> = z
+        .notify_peers
+        .iter()
+        .filter_map(|p| {
+            let tsig = match &p.tsig {
+                Some(n) => match keys.get(n) {
+                    Some(k) => Some(k.clone()),
+                    None => {
+                        emit_lifecycle(
+                            "zone.notify_skip",
+                            &[
+                                ("zone", json!(z.name.as_str())),
+                                ("peer", json!(p.addr.as_str())),
+                                ("warning", json!(format!("TSIG key {n} not found"))),
+                            ],
+                        );
+                        return None;
+                    }
+                },
+                None => None,
+            };
+            Some(RuntimeNotifyPeer {
+                addr: p.addr.clone(),
+                tsig,
+            })
+        })
+        .collect();
+    let first_upstream_tsig = upstreams.iter().find_map(|u| u.tsig.clone());
+    let egress_tsig = z
+        .ddns_tsig
+        .as_ref()
+        .and_then(|n| keys.get(n).cloned())
+        .or(first_upstream_tsig);
+
+    let publish = match z.publish_mode {
+        PublishMode::Stream => PublishPolicy::stream(),
+        PublishMode::Periodic => PublishPolicy::periodic(z.publish_interval_secs),
+    };
+    let published = if publish.is_periodic() {
+        let mut view = if memory_capped {
+            ensure!(
+                z.data_dir.is_some(),
+                "periodic publish under memory_limit requires data_dir for {}",
+                z.name
+            );
+            ensure_durable_seed(zone.store.as_mut())?;
+            PublishedView::durable(z.journal)
+        } else {
+            PublishedView::from_memory(zone.store.as_ref(), z.journal)?
+        };
+        for d in journal.iter_diffs() {
+            view.journal.push(d.clone());
+        }
+        Some(view)
+    } else {
+        None
+    };
+    let pending = PendingPublish::default();
+
+    let (meta_blocked, meta_frozen) = zone.store.load_publish_gates().unwrap_or((false, false));
+    let (blocked, frozen) = if let Some(store) = &live_store {
+        // Unsign often has an empty key_dir; skip sidecar migrate (nothing to import).
+        if !z.key_dir.as_os_str().is_empty() {
+            let _ = store.migrate_zone_from_sidecars(&z.name, &z.key_dir, true);
+        }
+        let _ = store.trim_history(&z.name, z.rollover_strategy.history_max);
+        let _ = store.migrate_gates_if_absent(&z.name, meta_blocked, meta_frozen);
+        match store.load_gates(&z.name)? {
+            Some(g) => (g.blocked, g.frozen),
+            None => (meta_blocked, meta_frozen),
+        }
+    } else {
+        (meta_blocked, meta_frozen)
+    };
+
+    Ok(ZoneRuntime {
+        zone,
+        key_dir: z.key_dir.clone(),
+        data_dir: z.data_dir.clone(),
+        hooks: z.hooks.clone(),
+        review: z.review.clone(),
+        parent_ds: z.parent_ds.clone(),
+        dnskey_evidence: z.dnskey_evidence.clone(),
+        dsync: z.dsync.clone(),
+        configured_strategy: z.rollover_strategy.clone(),
+        journal,
+        upstreams,
+        refresh_secs: z.refresh_secs,
+        notify_peers,
+        notify_opts: z.notify_opts.clone(),
+        ddns_peers: z.ddns.clone(),
+        egress_tsig,
+        allow_transfer: z.allow_transfer.clone(),
+        allow_query: z.allow_query.clone(),
+        transfer_auth: z.transfer_auth,
+        allow_update: z.allow_update.clone(),
+        allow_notify: z.allow_notify.clone(),
+        refresh_tx: None,
+        role,
+        resign: ResignPolicy {
+            enabled: false,
+            interval_secs: z.resign_interval_secs.max(1),
+            window_secs: z.resign_window_secs,
+            inception_offset_secs: z.inception_offset_secs,
+            expiration_offset_secs: z.expiration_offset_secs,
+            examine_budget: z.resign_examine_budget,
+            resign_limit: z.resign_limit,
+        },
+        resign_cursor: None,
+        keyset_cursor: None,
+        resign_last_tick: None,
+        publish,
+        serial_policy: z.serial_policy,
+        published,
+        pending,
+        zonemd: None,
+        zonemd_scheme: z.zonemd_scheme,
+        zonemd_ttl: z.zonemd_ttl,
+        merkle3: None,
+        apex_txt: z.apex_txt.clone(),
+        provide_zoneversion: z.provide_zoneversion,
+        provide_backend_version: z.provide_backend_version,
+        backend_version_rr: z.backend_version_rr,
+        blocked,
+        frozen,
+        pending_review: None,
+        review_bypass_once: false,
+        pending_candidate: None,
+        working_gen: 0,
+        live_store,
+        multi_signer: z.multi_signer.clone(),
+        offline_ksk: z.offline_ksk.clone(),
+        dnssec_mode,
+    })
+}
+
+fn bootstrap_from_upstreams_with(
+    zone: &mut InlineZone,
+    z: &ResolvedZone,
+    keys: &crate::inline::tsig::TsigKeyStore,
+    now: i64,
+    dnssec: crate::inline::dnssec_mode::DnssecMode,
+) -> Result<()> {
+    let default_tsig = z.listen_tsig_names.first().and_then(|n| keys.get(n));
+    let mut last_err = None;
+    for u in &z.upstreams {
+        let tsig = match &u.tsig {
+            Some(n) => match keys.get(n) {
+                Some(k) => Some(k),
+                None => continue,
+            },
+            None => default_tsig,
+        };
+        let plan = ingress::RefreshFetchPlan {
+            apex: zone.cfg.apex.clone(),
+            empty: zone.store.backend_is_empty()?,
+            local_serial: zone.soa_serial(),
+            local_soa_rdata: Vec::new(),
+        };
+        match ingress::fetch_from_upstream(
+            &plan,
+            u.addr.as_str(),
+            true,
+            true,
+            tsig,
+            &crate::inline::client::ConnectOpts {
+                tls: u.tls,
+                tls_opts: crate::inline::tls::ClientTlsOpts {
+                    server_name: u.tls_server_name.clone(),
+                    ca_file: u.tls_ca.clone(),
+                    insecure: u.tls_insecure,
+                    client_cert_file: u.tls_client_cert.clone(),
+                    client_key_file: u.tls_client_key.clone(),
+                },
+            },
+        ) {
+            Ok(fetched) => {
+                ingress::apply_fetched_xfr_with(
+                    zone,
+                    fetched,
+                    now,
+                    &z.apex_txt,
+                    z.backend_version_rr_enabled(),
+                    dnssec,
+                )?;
+                return Ok(());
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no usable upstreams for {}", z.name)))
 }
 
 fn bootstrap_from_upstreams(

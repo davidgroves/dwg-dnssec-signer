@@ -52,7 +52,7 @@ function app() {
     _rollAbort: null,
     rollMethods: [
       'zsk_pre_publication', 'zsk_double_signature', 'ksk_double_ds', 'ksk_double_ksk',
-      'ksk_double_rrset', 'csk', 'algorithm', 'emergency_revoke',
+      'ksk_double_rrset', 'csk', 'algorithm', 'emergency_revoke', 'go_insecure',
     ],
     jfdiReason: '',
     strategyView: null,
@@ -124,6 +124,7 @@ function app() {
         csk: 'CSK',
         algorithm: 'Algorithm roll',
         emergency_revoke: 'Emergency revoke',
+        go_insecure: 'Go insecure (unsign)',
       };
       return map[method] || method || '—';
     },

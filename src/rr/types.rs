@@ -40,6 +40,16 @@ pub fn is_dnssec_meta(t: RrType) -> bool {
     matches!(t, T_RRSIG | T_NSEC | T_NSEC3 | T_NSEC3PARAM)
 }
 
+/// Apex DNSSEC key / parental signaling types replaced by local policy on ingress.
+pub fn is_apex_dnssec_material(t: RrType) -> bool {
+    matches!(t, T_DNSKEY | T_CDS | T_CDNSKEY | T_CSYNC)
+}
+
+/// True when inbound XFR/UPDATE should drop this RR before unsigned apply.
+pub fn is_stripped_inbound(t: RrType) -> bool {
+    is_dnssec_meta(t) || t == T_ZONEMD
+}
+
 /// Types whose RDATA contains domain names that must be lowercased for
 /// canonical form (RFC 4034 §6.2).
 pub fn rdata_has_dname(t: RrType) -> bool {
