@@ -67,11 +67,11 @@ Without adding a repo:
 ```bash
 # example — pick the asset for your distro/arch from the Release page
 sudo dnf install \
-  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.5.3/dwg-dnssec-signer-0.5.3-1.el9.x86_64.rpm
+  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.6.0/dwg-dnssec-signer-0.6.0-1.el9.x86_64.rpm
 
 curl -fsSL -O \
-  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.5.3/dwg-dnssec-signer_0.5.3-1~trixie_amd64.deb
-sudo apt install ./dwg-dnssec-signer_0.5.3-1~trixie_amd64.deb
+  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.6.0/dwg-dnssec-signer_0.6.0-1~trixie_amd64.deb
+sudo apt install ./dwg-dnssec-signer_0.6.0-1~trixie_amd64.deb
 ```
 
 ## Homebrew (Apple Silicon)
