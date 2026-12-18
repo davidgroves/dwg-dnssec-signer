@@ -117,6 +117,10 @@ pub fn router(state: ControlState) -> Router {
             get(strategy_get).put(strategy_put).delete(strategy_delete),
         )
         .route("/v1/zones/{apex}/keys", post(keys_mint))
+        .route("/v1/zones/{apex}/keys/import", post(keys_import))
+        .route("/v1/zones/{apex}/keys/export", post(keys_export))
+        .route("/v1/zones/{apex}/keys/backup", post(keys_backup))
+        .route("/v1/zones/{apex}/keys/restore", post(keys_restore))
         .route(
             "/v1/zones/{apex}/peer-dnskeys",
             get(peer_dnskeys_list).post(peer_dnskey_add),
@@ -1692,6 +1696,106 @@ pub async fn keys_mint(
     let serve = state.serve.clone();
     let apex_c = apex.clone();
     match tokio::task::spawn_blocking(move || ops::keys_mint_zone(&serve, &apex_c, body)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+pub async fn keys_import(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<
+        Json<crate::inline::control::types::KeysImportBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::keys_import_zone(&serve, &apex_c, body)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+pub async fn keys_export(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<
+        Json<crate::inline::control::types::KeysExportBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    if let Err(e) = auth.0.require_operator() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::keys_export_zone(&serve, &apex_c, body)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+pub async fn keys_backup(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<
+        Json<crate::inline::control::types::KeysBackupBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::keys_backup_zone(&serve, &apex_c, body)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+pub async fn keys_restore(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<
+        Json<crate::inline::control::types::KeysRestoreBody>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::keys_restore_zone(&serve, &apex_c, body)).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&apex, &e),
         Err(_) => internal("join error"),

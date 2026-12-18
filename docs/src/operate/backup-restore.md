@@ -18,6 +18,10 @@ A live-state store must exist (`paths.data_root` or
 
 `--redact-secrets` drops `*.private` and `*.pem` from the dump.
 
+For **encrypted, dual-credential** private-key transport between signers, use
+the sealed [`KeyBundle`](../guides/key-store.md) (`keys backup` / `keys restore`)
+instead of relying on cleartext dump key maps.
+
 ```mermaid
 flowchart LR
   dump[SignerDump]

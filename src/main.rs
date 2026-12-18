@@ -19,6 +19,7 @@ fn main() -> Result<()> {
         Commands::Settime(args) => dwg_dnssec_signer::cli::settime::run(args),
         Commands::Rollover(args) => dwg_dnssec_signer::cli::rollover::run(args),
         Commands::Ksk(args) => dwg_dnssec_signer::cli::ksk::run(args),
+        Commands::Keys(args) => dwg_dnssec_signer::cli::keys::run(args),
         Commands::Genzone(args) => dwg_dnssec_signer::cli::genzone::run(args),
         Commands::Completion => dwg_dnssec_signer::cli::complete::setup(),
     }

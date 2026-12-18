@@ -505,6 +505,61 @@ pub struct RolloverStrategyPutBody {
     pub reason: String,
 }
 
+/// Body for `POST /v1/zones/{apex}/keys/import`.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct KeysImportBody {
+    /// Directory of BIND `K*.key` / `.private` pairs.
+    pub from_dir: String,
+    /// Overwrite same zone+alg+tag; still refuses cross-algorithm keytag clashes.
+    #[serde(default)]
+    pub replace: bool,
+}
+
+/// Body for `POST /v1/zones/{apex}/keys/export`.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct KeysExportBody {
+    pub out_dir: String,
+}
+
+/// Body for `POST /v1/zones/{apex}/keys/backup` (sealed KeyBundle).
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct KeysBackupBody {
+    pub output: String,
+    /// `a1` (split) or `b1` (dest + passphrase).
+    #[serde(default = "default_bundle_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub operator_a_pub: Option<String>,
+    #[serde(default)]
+    pub operator_b_pub: Option<String>,
+    #[serde(default)]
+    pub dest_pub: Option<String>,
+    #[serde(default)]
+    pub passphrase: Option<String>,
+}
+
+fn default_bundle_mode() -> String {
+    "a1".into()
+}
+
+/// Body for `POST /v1/zones/{apex}/keys/restore`.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct KeysRestoreBody {
+    pub bundle: String,
+    #[serde(default = "default_bundle_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub operator_a_priv: Option<String>,
+    #[serde(default)]
+    pub operator_b_priv: Option<String>,
+    #[serde(default)]
+    pub dest_priv: Option<String>,
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    #[serde(default)]
+    pub replace: bool,
+}
+
 /// Body for `POST /v1/zones/{apex}/keys` (mint a new key into `key_dir`).
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct KeysMintBody {

@@ -283,6 +283,11 @@ pub fn load_keys_from_dir(dir: &Path, zone: &str) -> Result<Vec<DnssecKey>> {
 }
 
 pub(crate) fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
+    with_suffix_pub(base, suffix)
+}
+
+/// Public alias of the BIND key base + suffix join (`.key` / `.private` / `.pem`).
+pub fn with_suffix_pub(base: &Path, suffix: &str) -> PathBuf {
     let mut path = base.as_os_str().to_owned();
     path.push(suffix);
     path.into()

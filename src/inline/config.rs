@@ -560,6 +560,34 @@ pub struct PathsSection {
     pub data_root: Option<PathBuf>,
     pub keys_root: Option<PathBuf>,
     pub zones_root: Option<PathBuf>,
+    /// Default multi-zone `keys.redb` when a zone uses `keys.backend = "database"`.
+    pub keys_db: Option<PathBuf>,
+}
+
+/// Per-zone key store settings (`[zones.keys]`).
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct ZoneKeysSection {
+    /// `files` (default) or `database`.
+    #[serde(default = "default_keys_backend")]
+    pub backend: String,
+    /// Path to `keys.redb` (default: `{paths.keys_db}` or `{paths.data_root}/keys.redb`).
+    pub store_path: Option<PathBuf>,
+    /// 32-byte (or base64) KEK file for database envelope encryption.
+    pub kek_file: Option<PathBuf>,
+}
+
+impl Default for ZoneKeysSection {
+    fn default() -> Self {
+        Self {
+            backend: default_keys_backend(),
+            store_path: None,
+            kek_file: None,
+        }
+    }
+}
+
+fn default_keys_backend() -> String {
+    "files".into()
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]
@@ -588,6 +616,9 @@ pub struct ZoneSection {
     pub enabled: bool,
     pub data_dir: Option<PathBuf>,
     pub key_dir: Option<PathBuf>,
+    /// Key inventory backend (`files` default, or `database` for keys.redb).
+    #[serde(default)]
+    pub keys: ZoneKeysSection,
     pub bootstrap: Option<PathBuf>,
     #[serde(default)]
     pub rebootstrap: bool,
@@ -1122,6 +1153,12 @@ pub struct ResolvedZone {
     pub name: String,
     pub data_dir: Option<PathBuf>,
     pub key_dir: PathBuf,
+    /// `files` or `database`.
+    pub key_backend: String,
+    /// Multi-zone keys database path when `key_backend == "database"`.
+    pub keys_db: Option<PathBuf>,
+    /// KEK file for database private-blob encryption.
+    pub keys_kek_file: Option<PathBuf>,
     pub bootstrap: Option<PathBuf>,
     pub rebootstrap: bool,
     pub denial: DenialMode,
@@ -1313,6 +1350,7 @@ pub struct ResolvedPaths {
     pub data_root: Option<PathBuf>,
     pub keys_root: Option<PathBuf>,
     pub zones_root: Option<PathBuf>,
+    pub keys_db: Option<PathBuf>,
 }
 
 /// Resolved inbound XoT + optional ACME.
@@ -1413,6 +1451,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         data_root: raw.paths.data_root.as_ref().map(|p| abs(base, p.clone())),
         keys_root: raw.paths.keys_root.as_ref().map(|p| abs(base, p.clone())),
         zones_root: raw.paths.zones_root.as_ref().map(|p| abs(base, p.clone())),
+        keys_db: raw.paths.keys_db.as_ref().map(|p| abs(base, p.clone())),
     };
 
     let mut templates = HashMap::new();
@@ -1891,10 +1930,54 @@ fn resolve_zone(
     let allow_transfer =
         enrich_transfer_acl(allow_transfer_base, &listen_tsig_names, &transfer_tls_names);
 
+    let key_backend = {
+        let raw = z.keys.backend.trim().to_ascii_lowercase();
+        let raw = if raw.is_empty() {
+            "files".to_string()
+        } else {
+            raw
+        };
+        if !matches!(
+            raw.as_str(),
+            "files" | "file" | "disk" | "database" | "db" | "redb"
+        ) {
+            bail!("zone {name}: keys.backend must be files or database");
+        }
+        if matches!(raw.as_str(), "file" | "disk") {
+            "files".into()
+        } else if matches!(raw.as_str(), "db" | "redb") {
+            "database".into()
+        } else {
+            raw
+        }
+    };
+    let keys_db = if key_backend == "database" {
+        Some(
+            z.keys
+                .store_path
+                .clone()
+                .map(|p| abs(base, p))
+                .or_else(|| paths.keys_db.clone())
+                .or_else(|| paths.data_root.as_ref().map(|r| r.join("keys.redb")))
+                .with_context(|| {
+                    format!(
+                        "zone {name}: keys.backend=database requires keys.store_path, \
+                         paths.keys_db, or paths.data_root"
+                    )
+                })?,
+        )
+    } else {
+        z.keys.store_path.clone().map(|p| abs(base, p))
+    };
+    let keys_kek_file = z.keys.kek_file.clone().map(|p| abs(base, p));
+
     let resolved = ResolvedZone {
         name: name.to_string(),
         data_dir,
         key_dir,
+        key_backend,
+        keys_db,
+        keys_kek_file,
         bootstrap,
         rebootstrap: z.rebootstrap,
         denial,
@@ -2529,6 +2612,7 @@ fn resolve_catalog(
         enabled: true,
         data_dir: c.data_dir.clone(),
         key_dir: c.key_dir.clone(),
+        keys: ZoneKeysSection::default(),
         bootstrap: c.bootstrap.clone(),
         rebootstrap: c.rebootstrap,
         denial: DenialSection {

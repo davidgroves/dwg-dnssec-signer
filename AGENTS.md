@@ -96,7 +96,7 @@ Settled product decisions (do not reopen without the user asking):
 - Headline bench: NSEC3 **with opt-out**, alg 13; NSEC / full NSEC3 are supported but not timing targets
 - Always strip RRSIG/NSEC/NSEC3/NSEC3PARAM and re-sign from scratch
 - CLI is its own design (not `dnssec-signzone` flag-compatible)
-- Keys: BIND `K*.key` / `K*.private` by default; optional PKCS#8 PEM sidecar via `Engine: pkcs8` + `Path:` (`keygen --key-format pkcs8`); optional HSM via `Engine: pkcs11|kmip` in `.private` (Cargo features `hsm` / `hsm-pkcs11` / `hsm-kmip`).
+- Keys: BIND `K*.key` / `K*.private` by default; optional PKCS#8 PEM sidecar via `Engine: pkcs8` + `Path:` (`keygen --key-format pkcs8`); optional HSM via `Engine: pkcs11|kmip` in `.private` (Cargo features `hsm` / `hsm-pkcs11` / `hsm-kmip`). Optional encrypted multi-zone `keys.redb` via `[zones.keys] backend = "database"` (`src/crypto/store/`); sealed dual-cred `KeyBundle` (`keys backup|restore`, Mode A1/B1). Keytags must stay unique per zone (refuse clashes).
 - Crypto: `aws-lc-rs` for 8/13/14/15/18; pinned `ed448-goldilocks` for 16
 - Alg 18 is ML-DSA-44 (`draft-westerbaan-dnssec-mldsa`); alg 19 is MTL-ML-DSA-44 (`draft-kaizer-dnsop-ml-dsa-mtl-dnssec`); isolate draft churn in the algorithm registry / `src/crypto/mtl.rs`
 - Platform focus: x86_64 Linux + runtime SIMD dispatch; scalar fallback elsewhere
@@ -120,6 +120,7 @@ Settled product decisions (do not reopen without the user asking):
 | Algorithms, key files, DS | `src/crypto/` |
 | Offline air-gapped KSK (KSR/SKR, `Engine: offline`) | `src/crypto/offline_ksk/`, `src/cli/ksk.rs`, offline `--skr`; inline `[zones.offline_ksk]`, control `…/skr` / `ctl skr-*`; demo `34-offline-ksk-ceremony.sh` |
 | PKCS#8 PEM/DER sidecar (`Engine: pkcs8`) | `src/crypto/pkcs8.rs`, `keygen --key-format` |
+| Key store (files / `keys.redb`) + sealed KeyBundle | `src/crypto/store/`, `src/cli/keys.rs`, `[zones.keys]`, ctl `keys-import|export|backup|restore`; docs `docs/src/guides/key-store.md` |
 | HSM PKCS#11 / KMIP | `src/crypto/hsm/` (`cryptoki`, `kmip-protocol`); inline `[hsm]`; offline `--hsm-config`; demo SoftHSM + Cosmian profile |
 | MTL-ML-DSA-44 (alg 19) / inline batch queue | `src/crypto/mtl.rs`, `src/inline/sign_queue.rs` |
 | Key rollover (RFC 6781/7583) | `src/crypto/rollover/`, `src/crypto/settime.rs`, `src/inline/keys.rs`, `src/inline/rollover_api.rs` |

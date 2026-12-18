@@ -1,6 +1,7 @@
 //! Bootstrap [`ServeState`] from CLI args or resolved TOML config.
 
 use crate::crypto::keyfile::load_keys_from_dir;
+use crate::crypto::store::KeyStore;
 use crate::inline::bootstrap::{ensure_nsec3param, remove_nsec3param};
 use crate::inline::catalog::{
     member_to_resolved_zone_with_props, parse_members, parse_xfr_bundle, resolve_member_props,
@@ -550,6 +551,35 @@ fn rebuild_denial_for_config(zone: &mut InlineZone) -> Result<()> {
     Ok(())
 }
 
+/// Load DNSSEC keys for a zone from the configured key backend.
+///
+/// `database` opens `keys.redb`, then mirrors records into `key_dir` so existing
+/// rollover / settime paths that expect BIND files keep working. Keytag clashes
+/// are refused by the store layer (same gate as peer/local uniqueness).
+fn load_zone_dns_keys(z: &ResolvedZone) -> Result<Vec<crate::crypto::keyfile::DnssecKey>> {
+    let backend = z.key_backend.trim().to_ascii_lowercase();
+    if matches!(backend.as_str(), "database" | "db" | "redb") {
+        let path = z
+            .keys_db
+            .as_ref()
+            .context("keys.backend=database requires keys_db path")?;
+        let kek = match &z.keys_kek_file {
+            Some(p) => crate::crypto::store::KekSource::File(p.clone()),
+            None => crate::crypto::store::KekSource::EphemeralGenerate,
+        };
+        let store = crate::crypto::store::DbKeyStore::open(
+            path,
+            crate::crypto::store::DbKeyStoreOpts { kek, create: true },
+        )?;
+        // Mirror into key_dir for file-shaped rollover APIs.
+        if !z.key_dir.as_os_str().is_empty() {
+            let _ = crate::crypto::store::export_keys_to_dir(&store, &z.name, &z.key_dir)?;
+        }
+        return store.list(&z.name);
+    }
+    load_keys_from_dir(&z.key_dir, &z.name)
+}
+
 pub fn load_zone_runtime(
     z: &ResolvedZone,
     keys: &crate::inline::tsig::TsigKeyStore,
@@ -577,8 +607,14 @@ pub fn load_zone_runtime(
         );
     }
 
-    let dns_keys = load_keys_from_dir(&z.key_dir, &z.name)
-        .with_context(|| format!("loading keys for {} from {}", z.name, z.key_dir.display()))?;
+    let dns_keys = load_zone_dns_keys(z).with_context(|| {
+        format!(
+            "loading keys for {} (backend={}, key_dir={})",
+            z.name,
+            z.key_backend,
+            z.key_dir.display()
+        )
+    })?;
     let offline = crate::crypto::offline_ksk::has_offline_ksk(&dns_keys);
     if offline {
         anyhow::ensure!(

@@ -86,6 +86,7 @@
 - [Review hold](guides/review.md)
 - [Parent DS and parent-agent](guides/parent-ds.md)
 - [HSM keys](guides/hsm.md)
+- [Key store and sealed transport](guides/key-store.md)
 
 # Appendix
 
