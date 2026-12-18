@@ -16,6 +16,8 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.6.1] — 2026-12-18
+
 ### Added
 
 - Helm chart for the inline signer (`charts/dwg-dnssec-signer-inline`;
@@ -71,5 +73,6 @@ Feedback / evaluation release. Entire project remains Experimental.
 - Operator docs and SECURITY point at the maturity contract for component
   stance.
 
-[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.5.4...v0.6.0
