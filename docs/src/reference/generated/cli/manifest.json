@@ -42,6 +42,24 @@
   "inline-ctl-freeze": [
     "apex"
   ],
+  "inline-ctl-keys-backup": [
+    "apex",
+    "output",
+    "mode",
+    "operator-a-pub",
+    "operator-b-pub",
+    "dest-pub",
+    "passphrase"
+  ],
+  "inline-ctl-keys-export": [
+    "apex",
+    "out-dir"
+  ],
+  "inline-ctl-keys-import": [
+    "apex",
+    "from-dir",
+    "replace"
+  ],
   "inline-ctl-keys-mint": [
     "apex",
     "algorithm",
@@ -53,6 +71,16 @@
   ],
   "inline-ctl-keys-reload": [
     "apex"
+  ],
+  "inline-ctl-keys-restore": [
+    "apex",
+    "bundle",
+    "mode",
+    "operator-a-priv",
+    "operator-b-priv",
+    "dest-priv",
+    "passphrase",
+    "replace"
   ],
   "inline-ctl-live-config": [
     "apex"
@@ -296,6 +324,82 @@
     "hsm-server",
     "hsm-config",
     "spare"
+  ],
+  "offline-keys-backup": [
+    "zone",
+    "output",
+    "mode",
+    "backend",
+    "key-dir",
+    "keys-db",
+    "kek-file",
+    "kek-passphrase",
+    "operator-a-pub",
+    "operator-b-pub",
+    "dest-pub",
+    "passphrase"
+  ],
+  "offline-keys-export": [
+    "zone",
+    "out-dir",
+    "backend",
+    "key-dir",
+    "keys-db",
+    "kek-file",
+    "kek-passphrase"
+  ],
+  "offline-keys-gen-transport-key": [
+    "out-priv",
+    "out-pub"
+  ],
+  "offline-keys-import": [
+    "zone",
+    "from-dir",
+    "from-key",
+    "from-dump",
+    "backend",
+    "key-dir",
+    "keys-db",
+    "kek-file",
+    "kek-passphrase",
+    "replace",
+    "skip"
+  ],
+  "offline-keys-list": [
+    "zone",
+    "backend",
+    "key-dir",
+    "keys-db",
+    "kek-file",
+    "kek-passphrase"
+  ],
+  "offline-keys-migrate": [
+    "zone",
+    "from-backend",
+    "from-key-dir",
+    "from-keys-db",
+    "to-backend",
+    "to-key-dir",
+    "to-keys-db",
+    "kek-file",
+    "kek-passphrase",
+    "replace"
+  ],
+  "offline-keys-restore": [
+    "zone",
+    "bundle",
+    "mode",
+    "backend",
+    "key-dir",
+    "keys-db",
+    "kek-file",
+    "kek-passphrase",
+    "operator-a-priv",
+    "operator-b-priv",
+    "dest-priv",
+    "passphrase",
+    "replace",
+    "skip"
   ],
   "offline-ksk-export-public": [
     "key",

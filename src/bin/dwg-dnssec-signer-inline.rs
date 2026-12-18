@@ -968,6 +968,90 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
                 Some(body.to_string()),
             )
         }
+        CtlCommand::KeysImport {
+            apex,
+            from_dir,
+            replace,
+        } => (
+            "POST",
+            format!("/v1/zones/{}/keys/import", enc_apex(apex)),
+            Some(
+                json!({
+                    "from_dir": from_dir.display().to_string(),
+                    "replace": replace,
+                })
+                .to_string(),
+            ),
+        ),
+        CtlCommand::KeysExport { apex, out_dir } => (
+            "POST",
+            format!("/v1/zones/{}/keys/export", enc_apex(apex)),
+            Some(json!({ "out_dir": out_dir.display().to_string() }).to_string()),
+        ),
+        CtlCommand::KeysBackup {
+            apex,
+            output,
+            mode,
+            operator_a_pub,
+            operator_b_pub,
+            dest_pub,
+            passphrase,
+        } => {
+            let mut body = json!({
+                "output": output.display().to_string(),
+                "mode": mode,
+            });
+            if let Some(p) = operator_a_pub {
+                body["operator_a_pub"] = json!(p.display().to_string());
+            }
+            if let Some(p) = operator_b_pub {
+                body["operator_b_pub"] = json!(p.display().to_string());
+            }
+            if let Some(p) = dest_pub {
+                body["dest_pub"] = json!(p.display().to_string());
+            }
+            if let Some(p) = passphrase {
+                body["passphrase"] = json!(p);
+            }
+            (
+                "POST",
+                format!("/v1/zones/{}/keys/backup", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
+        CtlCommand::KeysRestore {
+            apex,
+            bundle,
+            mode,
+            operator_a_priv,
+            operator_b_priv,
+            dest_priv,
+            passphrase,
+            replace,
+        } => {
+            let mut body = json!({
+                "bundle": bundle.display().to_string(),
+                "mode": mode,
+                "replace": replace,
+            });
+            if let Some(p) = operator_a_priv {
+                body["operator_a_priv"] = json!(p.display().to_string());
+            }
+            if let Some(p) = operator_b_priv {
+                body["operator_b_priv"] = json!(p.display().to_string());
+            }
+            if let Some(p) = dest_priv {
+                body["dest_priv"] = json!(p.display().to_string());
+            }
+            if let Some(p) = passphrase {
+                body["passphrase"] = json!(p);
+            }
+            (
+                "POST",
+                format!("/v1/zones/{}/keys/restore", enc_apex(apex)),
+                Some(body.to_string()),
+            )
+        }
         CtlCommand::PeerDnskeyList { apex } => (
             "GET",
             format!("/v1/zones/{}/peer-dnskeys", enc_apex(apex)),

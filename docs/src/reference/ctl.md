@@ -186,6 +186,18 @@ dwg-dnssec-signer-inline ctl keys-mint example. \
   --algorithm 13 --role zsk
 ```
 
+### `keys-import` / `keys-export`
+
+Import BIND pairs from a directory into the zone `key_dir`, or export store keys
+to a `key_dir`. Refuses zone-wide keytag clashes (use `replace` only for the
+same zone+algorithm+tag).
+
+### `keys-backup` / `keys-restore`
+
+Write or restore a sealed dual-credential [`KeyBundle`](../guides/key-store.md)
+(`--mode a1` or `b1`). Prefer this over cleartext `SignerDump` key maps for
+transport between signers.
+
 ---
 
 ## Rollover

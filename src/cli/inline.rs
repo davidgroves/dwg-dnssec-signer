@@ -401,6 +401,55 @@ pub enum CtlCommand {
         #[arg(long, default_value_t = false)]
         spare: bool,
     },
+    /// Import BIND key pairs from a directory into the zone key store
+    KeysImport {
+        apex: String,
+        #[arg(long)]
+        from_dir: PathBuf,
+        #[arg(long, default_value_t = false)]
+        replace: bool,
+    },
+    /// Export zone keys to a BIND key_dir
+    KeysExport {
+        apex: String,
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
+    /// Sealed dual-credential KeyBundle backup for a zone
+    KeysBackup {
+        apex: String,
+        #[arg(long, short = 'o')]
+        output: PathBuf,
+        /// a1 or b1
+        #[arg(long, default_value = "a1")]
+        mode: String,
+        #[arg(long)]
+        operator_a_pub: Option<PathBuf>,
+        #[arg(long)]
+        operator_b_pub: Option<PathBuf>,
+        #[arg(long)]
+        dest_pub: Option<PathBuf>,
+        #[arg(long)]
+        passphrase: Option<String>,
+    },
+    /// Restore a sealed KeyBundle into the zone key store
+    KeysRestore {
+        apex: String,
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long, default_value = "a1")]
+        mode: String,
+        #[arg(long)]
+        operator_a_priv: Option<PathBuf>,
+        #[arg(long)]
+        operator_b_priv: Option<PathBuf>,
+        #[arg(long)]
+        dest_priv: Option<PathBuf>,
+        #[arg(long)]
+        passphrase: Option<String>,
+        #[arg(long, default_value_t = false)]
+        replace: bool,
+    },
     /// List multi-signer peer DNSKEYs (RFC 8901 Model 2)
     PeerDnskeyList { apex: String },
     /// Add a peer public ZSK (path to .key or --presentation)

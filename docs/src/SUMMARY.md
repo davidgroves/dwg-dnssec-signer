@@ -62,6 +62,7 @@
   - [settime](reference/offline/settime.md)
   - [rollover](reference/offline/rollover.md)
   - [ksk](reference/offline/ksk.md)
+  - [keys](reference/offline/keys.md)
   - [genzone](reference/offline/genzone.md)
   - [completion](reference/offline/completion.md)
 - [Inline daemon CLI](reference/inline-daemon-cli.md)
@@ -86,6 +87,7 @@
 - [Review hold](guides/review.md)
 - [Parent DS and parent-agent](guides/parent-ds.md)
 - [HSM keys](guides/hsm.md)
+- [Key store and sealed transport](guides/key-store.md)
 
 # Appendix
 

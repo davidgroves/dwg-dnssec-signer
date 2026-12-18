@@ -5,6 +5,7 @@ pub mod ds;
 pub mod genzone;
 pub mod inline;
 pub mod keygen;
+pub mod keys;
 pub mod ksk;
 pub mod parent_agent;
 pub mod rollover;
@@ -93,10 +94,168 @@ pub enum Commands {
     Rollover(RolloverArgs),
     /// Opt-in air-gapped KSK ceremony (KSR / SKR)
     Ksk(KskArgs),
+    /// Key store: list / import / export / migrate / sealed backup
+    Keys(KeysArgs),
     /// Generate a synthetic com-like unsigned zone (SIMD emit)
     Genzone(GenzoneArgs),
     /// Install bash/zsh completions for all shipped programs
     Completion,
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct KeysArgs {
+    #[command(subcommand)]
+    pub cmd: KeysCmd,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum KeysCmd {
+    /// List keys in a store
+    List {
+        #[arg(long)]
+        zone: String,
+        #[arg(long, default_value = "files")]
+        backend: String,
+        #[arg(long)]
+        key_dir: Option<PathBuf>,
+        #[arg(long)]
+        keys_db: Option<PathBuf>,
+        #[arg(long)]
+        kek_file: Option<PathBuf>,
+        #[arg(long)]
+        kek_passphrase: Option<String>,
+    },
+    /// Import BIND key pairs (or a SignerDump keys map) into a store
+    Import {
+        #[arg(long)]
+        zone: String,
+        #[arg(long)]
+        from_dir: Option<PathBuf>,
+        #[arg(long)]
+        from_key: Option<PathBuf>,
+        #[arg(long)]
+        from_dump: Option<PathBuf>,
+        #[arg(long, default_value = "files")]
+        backend: String,
+        #[arg(long)]
+        key_dir: Option<PathBuf>,
+        #[arg(long)]
+        keys_db: Option<PathBuf>,
+        #[arg(long)]
+        kek_file: Option<PathBuf>,
+        #[arg(long)]
+        kek_passphrase: Option<String>,
+        #[arg(long, default_value_t = false)]
+        replace: bool,
+        #[arg(long, default_value_t = false)]
+        skip: bool,
+    },
+    /// Export store keys to a BIND key_dir
+    Export {
+        #[arg(long)]
+        zone: String,
+        #[arg(long)]
+        out_dir: PathBuf,
+        #[arg(long, default_value = "files")]
+        backend: String,
+        #[arg(long)]
+        key_dir: Option<PathBuf>,
+        #[arg(long)]
+        keys_db: Option<PathBuf>,
+        #[arg(long)]
+        kek_file: Option<PathBuf>,
+        #[arg(long)]
+        kek_passphrase: Option<String>,
+    },
+    /// Copy keys from one store backend to another
+    Migrate {
+        #[arg(long)]
+        zone: String,
+        #[arg(long)]
+        from_backend: String,
+        #[arg(long)]
+        from_key_dir: Option<PathBuf>,
+        #[arg(long)]
+        from_keys_db: Option<PathBuf>,
+        #[arg(long)]
+        to_backend: String,
+        #[arg(long)]
+        to_key_dir: Option<PathBuf>,
+        #[arg(long)]
+        to_keys_db: Option<PathBuf>,
+        #[arg(long)]
+        kek_file: Option<PathBuf>,
+        #[arg(long)]
+        kek_passphrase: Option<String>,
+        #[arg(long, default_value_t = false)]
+        replace: bool,
+    },
+    /// Sealed dual-credential KeyBundle backup
+    Backup {
+        #[arg(long)]
+        zone: String,
+        #[arg(long, short = 'o')]
+        output: Option<PathBuf>,
+        /// a1 (split X25519×2) or b1 (dest X25519 + passphrase)
+        #[arg(long, default_value = "a1")]
+        mode: String,
+        #[arg(long, default_value = "files")]
+        backend: String,
+        #[arg(long)]
+        key_dir: Option<PathBuf>,
+        #[arg(long)]
+        keys_db: Option<PathBuf>,
+        #[arg(long)]
+        kek_file: Option<PathBuf>,
+        #[arg(long)]
+        kek_passphrase: Option<String>,
+        #[arg(long)]
+        operator_a_pub: Option<PathBuf>,
+        #[arg(long)]
+        operator_b_pub: Option<PathBuf>,
+        #[arg(long)]
+        dest_pub: Option<PathBuf>,
+        #[arg(long)]
+        passphrase: Option<String>,
+    },
+    /// Restore a sealed KeyBundle into a store
+    Restore {
+        #[arg(long)]
+        zone: Option<String>,
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long, default_value = "a1")]
+        mode: String,
+        #[arg(long, default_value = "files")]
+        backend: String,
+        #[arg(long)]
+        key_dir: Option<PathBuf>,
+        #[arg(long)]
+        keys_db: Option<PathBuf>,
+        #[arg(long)]
+        kek_file: Option<PathBuf>,
+        #[arg(long)]
+        kek_passphrase: Option<String>,
+        #[arg(long)]
+        operator_a_priv: Option<PathBuf>,
+        #[arg(long)]
+        operator_b_priv: Option<PathBuf>,
+        #[arg(long)]
+        dest_priv: Option<PathBuf>,
+        #[arg(long)]
+        passphrase: Option<String>,
+        #[arg(long, default_value_t = false)]
+        replace: bool,
+        #[arg(long, default_value_t = false)]
+        skip: bool,
+    },
+    /// Generate an X25519 transport/operator keypair for KeyBundle wraps
+    GenTransportKey {
+        #[arg(long)]
+        out_priv: PathBuf,
+        #[arg(long)]
+        out_pub: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Parser)]

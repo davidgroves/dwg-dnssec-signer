@@ -81,6 +81,36 @@ _No options or arguments._
 |--------|-------|---------|----------|-------------|
 | `<APEX>` | `<APEX>` | — | yes |  |
 
+### `keys-backup`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `-o`, `--output` | `<OUTPUT>` | — | yes |  |
+| `--mode` | `<MODE>` | `a1` | — | a1 or b1 |
+| `--operator-a-pub` | `<OPERATOR_A_PUB>` | — | — |  |
+| `--operator-b-pub` | `<OPERATOR_B_PUB>` | — | — |  |
+| `--dest-pub` | `<DEST_PUB>` | — | — |  |
+| `--passphrase` | `<PASSPHRASE>` | — | — |  |
+
+### `keys-export`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `--out-dir` | `<OUT_DIR>` | — | yes |  |
+
+### `keys-import`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `--from-dir` | `<FROM_DIR>` | — | yes |  |
+| `--replace` | flag | `off` | — |  |
+
 ### `keys-mint`
 
 
@@ -100,6 +130,20 @@ _No options or arguments._
 | Option | Value | Default | Required | Description |
 |--------|-------|---------|----------|-------------|
 | `<APEX>` | `<APEX>` | — | yes |  |
+
+### `keys-restore`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `--bundle` | `<BUNDLE>` | — | yes |  |
+| `--mode` | `<MODE>` | `a1` | — |  |
+| `--operator-a-priv` | `<OPERATOR_A_PRIV>` | — | — |  |
+| `--operator-b-priv` | `<OPERATOR_B_PRIV>` | — | — |  |
+| `--dest-priv` | `<DEST_PRIV>` | — | — |  |
+| `--passphrase` | `<PASSPHRASE>` | — | — |  |
+| `--replace` | flag | `off` | — |  |
 
 ### `live-config`
 

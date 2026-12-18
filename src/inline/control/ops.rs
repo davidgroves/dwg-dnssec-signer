@@ -19,7 +19,7 @@ use crate::inline::state::InlineZone;
 use crate::mem::current_rss;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::types::{
@@ -1746,6 +1746,188 @@ pub fn keys_mint_zone(
         "key_base": base.display().to_string(),
         "key_count": key_count,
         "spare": body.spare,
+    }))
+}
+
+fn zone_file_store(rt: &ZoneRuntime) -> Result<crate::crypto::store::FileKeyStore> {
+    if rt.key_dir.as_os_str().is_empty() {
+        bail!("no_key_dir");
+    }
+    crate::crypto::store::FileKeyStore::open(&rt.key_dir)
+}
+
+/// Import BIND pairs into the zone key_dir (refuses keytag clashes).
+pub fn keys_import_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: crate::inline::control::types::KeysImportBody,
+) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let mut rt = lock_zone(&arc);
+    let store = zone_file_store(&rt)?;
+    let policy = if body.replace {
+        crate::crypto::store::ConflictPolicy::Replace
+    } else {
+        crate::crypto::store::ConflictPolicy::Error
+    };
+    let report = crate::crypto::store::import_keys_from_dir(
+        &store,
+        Path::new(&body.from_dir),
+        &apex,
+        policy,
+    )?;
+    let key_dir = rt.key_dir.clone();
+    let now = now_unix();
+    let policy = rt.apex_dnssec_policy();
+    let serial_policy = rt.serial_policy;
+    let (status, _) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "zone": apex,
+        "imported": report.imported,
+        "replaced": report.replaced,
+        "skipped": report.skipped,
+        "key_count": status.keys.len(),
+    }))
+}
+
+pub fn keys_export_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: crate::inline::control::types::KeysExportBody,
+) -> Result<serde_json::Value> {
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let rt = lock_zone(&arc);
+    let store = zone_file_store(&rt)?;
+    let n = crate::crypto::store::export_keys_to_dir(&store, &apex, Path::new(&body.out_dir))?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "zone": apex,
+        "exported": n,
+        "out_dir": body.out_dir,
+    }))
+}
+
+pub fn keys_backup_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: crate::inline::control::types::KeysBackupBody,
+) -> Result<serde_json::Value> {
+    use crate::crypto::store::{backup_keys, SealCredentials, X25519Public};
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let rt = lock_zone(&arc);
+    let store = zone_file_store(&rt)?;
+    let mode = body.mode.trim().to_ascii_lowercase();
+    let creds = match mode.as_str() {
+        "a1" | "split" | "split-a1" => {
+            let a = std::fs::read_to_string(
+                body.operator_a_pub
+                    .as_ref()
+                    .context("operator_a_pub required")?,
+            )?;
+            let b = std::fs::read_to_string(
+                body.operator_b_pub
+                    .as_ref()
+                    .context("operator_b_pub required")?,
+            )?;
+            SealCredentials::SplitA1 {
+                operator_a: X25519Public {
+                    public_b64: a.trim().into(),
+                },
+                operator_b: X25519Public {
+                    public_b64: b.trim().into(),
+                },
+            }
+        }
+        "b1" | "dest" | "dest-b1" => {
+            let d = std::fs::read_to_string(body.dest_pub.as_ref().context("dest_pub required")?)?;
+            SealCredentials::DestB1 {
+                destination: X25519Public {
+                    public_b64: d.trim().into(),
+                },
+                passphrase: body.passphrase.clone().context("passphrase required")?,
+            }
+        }
+        other => bail!("unknown mode {other}"),
+    };
+    let bundle = backup_keys(&store, &[&apex], &creds)?;
+    let json = serde_json::to_string_pretty(&bundle)?;
+    std::fs::write(&body.output, json).with_context(|| format!("writing {}", body.output))?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "zone": apex,
+        "output": body.output,
+        "mode": mode,
+        "keys": bundle.zones.len(),
+    }))
+}
+
+pub fn keys_restore_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: crate::inline::control::types::KeysRestoreBody,
+) -> Result<serde_json::Value> {
+    use crate::crypto::store::{
+        load_x25519_private, restore_keys, ConflictPolicy, KeyBundle, OpenCredentials,
+    };
+    let apex = normalize_apex(apex);
+    let Some(arc) = zone_arc(state, &apex) else {
+        bail!("zone_not_found");
+    };
+    let mut rt = lock_zone(&arc);
+    let store = zone_file_store(&rt)?;
+    let txt = std::fs::read_to_string(&body.bundle)
+        .with_context(|| format!("reading {}", body.bundle))?;
+    let bundle: KeyBundle = serde_json::from_str(&txt)?;
+    let mode = body.mode.trim().to_ascii_lowercase();
+    let creds = match mode.as_str() {
+        "a1" | "split" | "split-a1" => OpenCredentials::SplitA1 {
+            operator_a: load_x25519_private(Path::new(
+                body.operator_a_priv
+                    .as_ref()
+                    .context("operator_a_priv required")?,
+            ))?,
+            operator_b: load_x25519_private(Path::new(
+                body.operator_b_priv
+                    .as_ref()
+                    .context("operator_b_priv required")?,
+            ))?,
+        },
+        "b1" | "dest" | "dest-b1" => OpenCredentials::DestB1 {
+            destination: load_x25519_private(Path::new(
+                body.dest_priv.as_ref().context("dest_priv required")?,
+            ))?,
+            passphrase: body.passphrase.clone().context("passphrase required")?,
+        },
+        other => bail!("unknown mode {other}"),
+    };
+    let policy = if body.replace {
+        ConflictPolicy::Replace
+    } else {
+        ConflictPolicy::Error
+    };
+    let report = restore_keys(&store, &bundle, &creds, policy)?;
+    let key_dir = rt.key_dir.clone();
+    let now = now_unix();
+    let dnssec_policy = rt.apex_dnssec_policy();
+    let serial_policy = rt.serial_policy;
+    let (status, _) = zone_reload_keys(&mut rt.zone, &key_dir, now, dnssec_policy, serial_policy)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "zone": apex,
+        "imported": report.imported,
+        "replaced": report.replaced,
+        "skipped": report.skipped,
+        "key_count": status.keys.len(),
     }))
 }
 

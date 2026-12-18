@@ -14,6 +14,7 @@ pub mod peer_dnskey;
 pub mod pkcs8;
 pub mod rollover;
 pub mod settime;
+pub mod store;
 pub mod traits;
 
 // Re-export common rollover types for the control plane.
