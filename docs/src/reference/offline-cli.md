@@ -22,6 +22,7 @@ Running with no arguments prints help (`arg_required_else_help`).
 | [`settime`](offline/settime.md) | Set BIND Publish/Activate/Inactive/Delete times |
 | [`rollover`](offline/rollover.md) | Key rollover orchestration |
 | [`ksk`](offline/ksk.md) | Air-gapped KSK ceremony (KSR / SKR) |
+| [`keys`](offline/keys.md) | Key store import/export and sealed KeyBundle transport |
 | [`genzone`](offline/genzone.md) | Synthetic com-like unsigned zone |
 | [`completion`](offline/completion.md) | Install bash/zsh completions for all shipped programs |
 

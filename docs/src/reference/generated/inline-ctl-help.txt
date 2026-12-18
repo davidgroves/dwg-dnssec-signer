@@ -44,6 +44,13 @@ Commands:
   csync-get                Show signer-owned apex CSYNC (RFC 7477)
   csync-set                Publish apex CSYNC (default: immediate NS sync)
   csync-clear              Clear signer-owned apex CSYNC
+  ms-status                Multi-signer status (NS merge + join/leave recipe)
+  ms-ns-add                Add/update a peer NS in the multi-signer union
+  ms-ns-remove             Remove an API-managed NS from the union
+  ms-join                  Start a multi-signer join recipe
+  ms-advance               Advance the active join/leave recipe (`--ack keys|ds|parent_ns`)
+  ms-leave                 Start a multi-signer leave recipe for a provider
+  ms-abort                 Abort the active multi-signer recipe
   skr-show                 Show offline-KSK SKR status (coverage / id)
   skr-import               Import an SKR into the zone key_dir (requires [zones.offline_ksk] enabled)
   reviews                  List signed publishes held for operator review (review.mode = hold)
