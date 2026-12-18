@@ -249,6 +249,7 @@ fn wait_udp_ack(sock: &UdpSocket, peer: &SocketAddr) -> Result<()> {
             {
                 bail!("UDP NOTIFY ACK timeout from {peer}");
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e).context("UDP NOTIFY recv"),
         }
     }

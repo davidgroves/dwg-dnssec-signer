@@ -129,7 +129,8 @@ fn udp_loop(sock: UdpSocket, child: String, bus: DsyncNudgeBus, stop: Arc<Atomic
             }
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut => {}
+                    || e.kind() == std::io::ErrorKind::TimedOut
+                    || e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => {
                 eprintln!("[parent-agent] dsync udp: {e}");
                 thread::sleep(Duration::from_millis(100));

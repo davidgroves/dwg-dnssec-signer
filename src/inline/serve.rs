@@ -1337,9 +1337,17 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         let listen = opts.listen.clone();
         let run = Arc::clone(&running);
         thread::spawn(move || {
-            if let Err(e) = serve_udp(&listen, st, run) {
-                let mut ev = WideEvent::new("daemon.udp_stop");
-                ev.error(format!("{e:#}"));
+            // Restart after unexpected recv errors so a single EINTR / IO fault
+            // cannot leave the daemon TCP-only (compose dig healthchecks use UDP).
+            while run.load(Ordering::Relaxed) {
+                match serve_udp(&listen, Arc::clone(&st), Arc::clone(&run)) {
+                    Ok(()) => break,
+                    Err(e) => {
+                        let mut ev = WideEvent::new("daemon.udp_stop");
+                        ev.error(format!("{e:#}"));
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                }
             }
         });
     }
@@ -1683,7 +1691,10 @@ fn serve_udp(listen: &str, state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
             Ok(v) => v,
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
+                    || e.kind() == std::io::ErrorKind::TimedOut
+                    // EINTR (e.g. docker/stop signals) must not kill the UDP
+                    // listener — healthchecks and dependents rely on it.
+                    || e.kind() == std::io::ErrorKind::Interrupted =>
             {
                 continue;
             }
