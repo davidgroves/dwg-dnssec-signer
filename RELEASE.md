@@ -392,11 +392,14 @@ the zip asset only.
 #### Control UI browser E2E (`demo/scripts/ui-e2e.sh`) — optional, lab-only
 
 Middle tier between cargo tests and a human click-through: Playwright (Chromium)
-drives `ui/dist` through the lab `ui-proxy` (`:19180`, basic auth `demo`/`demo`),
-including a manual ZSK roll step on `manual-zsk-roll.`. Needs the demo lab up;
-**not** a Track A or `release_gates.sh` gate and not run in CI (`playwright-note`
-job). Skips (exit 0) when the lab is down unless `UI_E2E_REQUIRE=1`. Reports land
-under `tmp/release-reports/ui-e2e/`. See [ui/README.md](ui/README.md).
+drives `ui/dist` through the lab `ui-proxy` (`:19180`, basic auth `demo`/`demo`).
+Needs the demo lab up; **not** a Track A / CI gate (`playwright-note` job only
+records that policy). Optional Track B: `RUN_UI_E2E=1` in
+[`scripts/release_gates.sh`](scripts/release_gates.sh) or
+`./scripts/do-release.sh --ui-e2e` (enables mutating specs by default). Casual
+`npm run test:e2e` / `ui-e2e.sh` is smoke-only unless `UI_E2E_MUTATE=1`. Skips
+(exit 0) when the lab is down unless `UI_E2E_REQUIRE=1`. Reports land under
+`tmp/release-reports/ui-e2e/`. See [ui/README.md](ui/README.md).
 
 ### Optional evidence (MTL / ARM)
 

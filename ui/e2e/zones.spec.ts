@@ -17,9 +17,8 @@ test.describe('zones', () => {
 
     await page.getByTestId('zone-filter').fill('manual-');
     await expect(page).toHaveURL(/[?&]q=manual-/);
-    await expect(page.getByTestId('zone-row')).toHaveCount(
-      await page.locator('[data-testid="zone-row"][data-apex^="manual-"]').count(),
-    );
+    // Exactly the three manual roll zones (and no others matching "manual-").
+    await expect(page.getByTestId('zone-row')).toHaveCount(manual.length);
     for (const apex of manual) await expect(zoneRow(page, apex)).toBeVisible();
 
     await page.getByTestId('zone-filter').fill('no-such-zone-xyz');

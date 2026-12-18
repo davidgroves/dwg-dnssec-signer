@@ -8,6 +8,25 @@ export type UiConfig = {
   user?: { id?: string; email?: string } | null;
 };
 
+export type ReviewSummary = {
+  id: string;
+  zone: string;
+  serial: number;
+  path?: string;
+  created_at?: number;
+};
+
+export type ZoneSummary = {
+  apex: string;
+  frozen?: boolean;
+  blocked?: boolean;
+  dirty?: boolean;
+  review_pending?: boolean;
+  published_serial?: number;
+  working_serial?: number;
+  unsigned_serial?: number;
+};
+
 /** Open a path (e.g. `/?view=roll&apex=x.`) with basic auth (from config) and wait for the app shell. */
 export async function ensureLoggedIn(page: Page, path = '/'): Promise<void> {
   await page.goto(path);
@@ -56,6 +75,85 @@ export async function confirmModal(page: Page): Promise<string> {
   await page.getByTestId('confirm-yes').click();
   await expect(modal).toBeHidden();
   return title;
+}
+
+export async function listZones(request: APIRequestContext): Promise<ZoneSummary[]> {
+  const r = await request.get('/v1/zones');
+  expect(r.ok(), `/v1/zones → ${r.status()}`).toBeTruthy();
+  const body = await r.json();
+  return (body.zones || []) as ZoneSummary[];
+}
+
+export async function getZone(request: APIRequestContext, apex: string): Promise<ZoneSummary | undefined> {
+  const zones = await listZones(request);
+  return zones.find((z) => z.apex === apex);
+}
+
+export async function listReviews(request: APIRequestContext): Promise<ReviewSummary[]> {
+  const r = await request.get('/v1/reviews');
+  expect(r.ok(), `/v1/reviews → ${r.status()}`).toBeTruthy();
+  const body = await r.json();
+  return (body.reviews || []) as ReviewSummary[];
+}
+
+/** True when rollover GET shows an active (non-terminal) roll. */
+export async function rollIsActive(request: APIRequestContext, apex: string): Promise<boolean> {
+  const r = await request.get(`/v1/zones/${encodeURIComponent(apex)}/rollover`);
+  if (!r.ok()) return false;
+  const body = await r.json();
+  const phase = body?.roll?.phase as string | undefined;
+  if (!phase) return false;
+  return !['done', 'aborted', 'rolled_back'].includes(phase);
+}
+
+/**
+ * Abort any in-flight roll so UI tests start from a known idle state.
+ * Prefers safe-abort; falls back to hard abort. Ignores "nothing to abort".
+ */
+export async function ensureRollIdle(request: APIRequestContext, apex: string): Promise<void> {
+  if (!(await rollIsActive(request, apex))) return;
+  for (const path of ['safe-abort', 'abort'] as const) {
+    const r = await request.post(`/v1/zones/${encodeURIComponent(apex)}/rollover/${path}`);
+    if (r.ok() || r.status() === 404 || r.status() === 409) break;
+  }
+  // Give the UI/API a moment to settle; do not fail hard if still active (gates).
+  for (let i = 0; i < 20; i++) {
+    if (!(await rollIsActive(request, apex))) return;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+/** Ensure zone is not frozen (API). */
+export async function ensureUnfrozen(request: APIRequestContext, apex: string): Promise<void> {
+  const z = await getZone(request, apex);
+  if (!z?.frozen) return;
+  const r = await request.post(`/v1/zones/${encodeURIComponent(apex)}/unfreeze`);
+  expect(r.ok(), `unfreeze ${apex} → ${r.status()}`).toBeTruthy();
+}
+
+/**
+ * Prefer an existing held review. When UI_E2E_REVIEW_ZONE is set, try publish
+ * once (parks only if that zone has review.mode=hold and is dirty).
+ */
+export async function ensureHeldReview(
+  request: APIRequestContext,
+): Promise<ReviewSummary | null> {
+  const existing = await listReviews(request);
+  if (existing.length) return existing[0];
+
+  const seedZone = process.env.UI_E2E_REVIEW_ZONE?.trim();
+  if (!seedZone) return null;
+
+  const pending = (await listZones(request)).find((z) => z.apex === seedZone && z.review_pending);
+  if (pending) {
+    const again = await listReviews(request);
+    return again.find((r) => r.zone === seedZone) || again[0] || null;
+  }
+
+  // Best-effort: publish may park when hold is configured and the zone is dirty.
+  await request.post(`/v1/zones/${encodeURIComponent(seedZone)}/publish`);
+  const after = await listReviews(request);
+  return after.find((r) => r.zone === seedZone) || after[0] || null;
 }
 
 export const BASE = LAB.baseURL;

@@ -333,9 +333,11 @@ fi
 # Optional Playwright UI E2E (lab must be up; see demo/scripts/ui-e2e.sh)
 UI_E2E_STATUS=skipped
 if [[ "${RUN_UI_E2E:-}" == "1" ]]; then
-  echo "==> ui-e2e.sh (RUN_UI_E2E=1)"
+  echo "==> ui-e2e.sh (RUN_UI_E2E=1; UI_E2E_MUTATE=${UI_E2E_MUTATE:-1})"
   UI_E2E_REQUIRE=1
   export UI_E2E_REQUIRE
+  # Track B opt-in runs the mutating suite unless the caller overrides.
+  export UI_E2E_MUTATE="${UI_E2E_MUTATE:-1}"
   if [[ -n "$REPORT_DIR" ]]; then
     export UI_E2E_REPORT_DIR="${UI_E2E_REPORT_DIR:-$REPORT_DIR/ui-e2e}"
   fi

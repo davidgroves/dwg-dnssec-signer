@@ -4,6 +4,9 @@ import { LAB } from './e2e/env';
 /**
  * Lab-only UI E2E: Caddy `ui-proxy` (basic auth demo/demo) → signer control UI.
  * Start the lab first (`demo/README.md`); see `ui/README.md`.
+ *
+ * Default project is Chromium. Firefox is available via `--project=firefox`
+ * after `npx playwright install firefox`.
  */
 export default defineConfig({
   testDir: './e2e',
@@ -37,6 +40,8 @@ export default defineConfig({
     actionTimeout: 10_000,
   },
 
-  // Chromium first; add firefox / webkit once the first wave is stable.
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+  ],
 });

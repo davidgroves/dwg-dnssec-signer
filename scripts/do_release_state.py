@@ -29,6 +29,7 @@ BUDGET_S: dict[str, int] = {
     "offline_matrix": 50 * 60,
     "daemon_matrix": 20 * 60,
     "ixfr_e2e": 30 * 60,
+    "ui_e2e": 15 * 60,
     "mtl_interop": 10 * 60,
     "assemble_report": 5 * 60,
     "clean_gate": 30,
@@ -68,6 +69,7 @@ STEP_ORDER = (
     "offline_matrix",
     "daemon_matrix",
     "ixfr_e2e",
+    "ui_e2e",
     "mtl_interop",
     "assemble_report",
     "clean_gate",
@@ -89,6 +91,7 @@ STEP_LABELS = {
     "offline_matrix": "Offline alg×denial matrix",
     "daemon_matrix": "Daemon paced-rate matrix",
     "ixfr_e2e": "IXFR E2E (optional)",
+    "ui_e2e": "UI Playwright E2E (optional)",
     "mtl_interop": "MTL interop (optional)",
     "assemble_report": "Assemble report + baseline compare",
     "clean_gate": "Clean full-run gate",
@@ -201,6 +204,7 @@ def new_state(
     version: str,
     *,
     ixfr: bool = False,
+    ui_e2e: bool = False,
     mtl: bool = False,
     auto_approve: bool = False,
     clean: bool = True,
@@ -211,6 +215,8 @@ def new_state(
     for sid in STEP_ORDER:
         enabled = True
         if sid == "ixfr_e2e" and not ixfr:
+            enabled = False
+        if sid == "ui_e2e" and not ui_e2e:
             enabled = False
         if sid == "mtl_interop" and not mtl:
             enabled = False
@@ -225,6 +231,7 @@ def new_state(
         "updated_at": utc_now(),
         "flags": {
             "ixfr": ixfr,
+            "ui_e2e": ui_e2e,
             "mtl": mtl,
             "auto_approve": auto_approve,
             "clean_start": clean,
@@ -403,6 +410,7 @@ def sync_from_manifest(state: dict[str, Any], report_dir: Path) -> dict[str, Any
         "offline_matrix": "offline_matrix",
         "daemon_matrix": "daemon_matrix",
         "ixfr_e2e": "ixfr_e2e",
+        "ui_e2e": "ui_e2e",
         "mtl_interop": "mtl_interop",
     }
     for mid, sid in mapping.items():
@@ -433,6 +441,7 @@ def ensure_state_for_resume(
     version: str | None,
     *,
     ixfr: bool,
+    ui_e2e: bool,
     mtl: bool,
     auto_approve: bool,
 ) -> dict[str, Any]:
@@ -451,6 +460,23 @@ def ensure_state_for_resume(
             find_step(state, "ixfr_e2e")["enabled"] = True
             if find_step(state, "ixfr_e2e")["status"] == "skipped":
                 find_step(state, "ixfr_e2e")["status"] = "pending"
+        if ui_e2e:
+            # Older stamps may lack the step; add it when enabling mid-run.
+            try:
+                step = find_step(state, "ui_e2e")
+            except KeyError:
+                step = empty_step("ui_e2e", enabled=True)
+                # Insert before mtl_interop when present.
+                ids = [s["id"] for s in state["steps"]]
+                if "mtl_interop" in ids:
+                    state["steps"].insert(ids.index("mtl_interop"), step)
+                else:
+                    state["steps"].append(step)
+            else:
+                step["enabled"] = True
+                if step["status"] == "skipped":
+                    step["status"] = "pending"
+            state["flags"]["ui_e2e"] = True
         if mtl:
             find_step(state, "mtl_interop")["enabled"] = True
             if find_step(state, "mtl_interop")["status"] == "skipped":
@@ -474,6 +500,7 @@ def ensure_state_for_resume(
         report_dir,
         version,
         ixfr=ixfr,
+        ui_e2e=ui_e2e,
         mtl=mtl,
         auto_approve=auto_approve,
         clean=False,
@@ -486,6 +513,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         report_dir,
         args.version,
         ixfr=args.ixfr,
+        ui_e2e=args.ui_e2e,
         mtl=args.mtl,
         auto_approve=args.auto_approve,
         clean=not args.resume_marker,
@@ -500,6 +528,7 @@ def cmd_ensure_resume(args: argparse.Namespace) -> int:
         report_dir,
         args.version,
         ixfr=args.ixfr,
+        ui_e2e=args.ui_e2e,
         mtl=args.mtl,
         auto_approve=args.auto_approve,
     )
@@ -607,7 +636,7 @@ def cmd_selftest(_: argparse.Namespace) -> int:
 
     with tempfile.TemporaryDirectory() as td:
         rd = Path(td)
-        st = new_state(rd, "v9.9.9", ixfr=False, mtl=False, clean=True)
+        st = new_state(rd, "v9.9.9", ixfr=False, ui_e2e=False, mtl=False, clean=True)
         assert st["partial_or_resume"] is False
         for sid in REQUIRED_EVIDENCE:
             set_step_status(st, sid, "running")
@@ -638,6 +667,7 @@ def main() -> int:
     p.add_argument("--report-dir", required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--ixfr", action="store_true")
+    p.add_argument("--ui-e2e", action="store_true")
     p.add_argument("--mtl", action="store_true")
     p.add_argument("--auto-approve", action="store_true")
     p.add_argument("--resume-marker", action="store_true")
@@ -647,6 +677,7 @@ def main() -> int:
     p.add_argument("--report-dir", required=True)
     p.add_argument("--version")
     p.add_argument("--ixfr", action="store_true")
+    p.add_argument("--ui-e2e", action="store_true")
     p.add_argument("--mtl", action="store_true")
     p.add_argument("--auto-approve", action="store_true")
     p.set_defaults(func=cmd_ensure_resume)

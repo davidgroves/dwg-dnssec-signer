@@ -102,8 +102,8 @@
               <input x-show="mint.engine !== 'disk'" x-model="mint.hsm_server" placeholder="HSM server id" size="16" />
               <input type="number" min="512" x-model.number="mint.size" placeholder="RSA bits (optional)" />
               <div class="actions">
-                <button type="button" @click="mintOpen=false">Cancel</button>
-                <button type="submit" class="primary" :disabled="!!busyKey" :class="btnClass('keys:mint')"
+                <button type="button" data-testid="mint-cancel" @click="mintOpen=false">Cancel</button>
+                <button type="submit" class="primary" data-testid="mint-submit" :disabled="!!busyKey" :class="btnClass('keys:mint')"
                   x-text="isBusy('keys:mint') ? 'Working…' : 'Mint key'"></button>
               </div>
             </form>
@@ -174,67 +174,67 @@
               data-tip="Receiving live SSE updates for this zone">Live</span>
           </h1>
           <div class="gate-row">
-            <span class="gate gate-block tip" tabindex="0" data-tip="Publish and transfers held" x-show="zoneDetail?.blocked">BLOCKED</span>
-            <span class="gate gate-freeze tip" tabindex="0" data-tip="Auto-publish frozen at the signed serial" x-show="zoneDetail?.frozen">FROZEN</span>
+            <span class="gate gate-block tip" data-testid="zone-gate-blocked" tabindex="0" data-tip="Publish and transfers held" x-show="zoneDetail?.blocked">BLOCKED</span>
+            <span class="gate gate-freeze tip" data-testid="zone-gate-frozen" tabindex="0" data-tip="Auto-publish frozen at the signed serial" x-show="zoneDetail?.frozen">FROZEN</span>
             <span class="gate gate-roll tip" tabindex="0" :data-tip="rollBadgeTitle(zoneDetail)"
               x-show="zoneDetail?.roll_phase" x-text="'ROLL ' + phaseLabel(zoneDetail?.roll_phase)"></span>
             <span class="gate gate-review tip" tabindex="0" data-tip="Signed publish held for human review" x-show="zoneDetail?.review_pending">REVIEW HELD</span>
           </div>
-          <p class="muted hero-meta tip" tabindex="0" :data-tip="serialsTip(zoneDetail)">
-            unsigned <span x-text="zoneDetail?.unsigned_serial ?? '—'"></span>
-            · signed <span x-text="zoneDetail?.published_serial"></span>
-            · working <span x-text="zoneDetail?.working_serial"></span>
+          <p class="muted hero-meta tip" data-testid="zone-hero-meta" tabindex="0" :data-tip="serialsTip(zoneDetail)">
+            unsigned <span data-testid="zone-unsigned-serial" x-text="zoneDetail?.unsigned_serial ?? '—'"></span>
+            · signed <span data-testid="zone-published-serial" x-text="zoneDetail?.published_serial"></span>
+            · working <span data-testid="zone-working-serial" x-text="zoneDetail?.working_serial"></span>
             · resign <span x-text="zoneDetail?.resign_paused ? 'paused' : 'enabled'"></span>
           </p>
           <p class="muted" x-text="publishDetailLabel(zoneDetail)"></p>
 
           <div class="actions zone-actions" x-show="canOps">
             <div class="actions-primary">
-              <button type="button" class="primary"
+              <button type="button" class="primary" data-testid="zone-publish"
                 :disabled="!!busyKey"
                 :class="btnClass('zone:publish')"
                 @click="zoneAction('publish')"
                 x-text="isBusy('zone:publish') ? 'Working…' : 'Publish'"></button>
-              <button type="button"
+              <button type="button" data-testid="zone-refresh"
                 :disabled="!!busyKey"
                 :class="btnClass('zone:refresh')"
                 @click="zoneAction('refresh', {force:false,axfr:false})"
                 x-text="isBusy('zone:refresh') ? 'Working…' : 'Refresh'"></button>
               <div class="menu">
-                <button type="button" @click="zoneMoreOpen = !zoneMoreOpen" :aria-expanded="zoneMoreOpen">More ▾</button>
+                <button type="button" data-testid="zone-more" @click="zoneMoreOpen = !zoneMoreOpen" :aria-expanded="zoneMoreOpen">More ▾</button>
                 <div class="menu-panel" x-show="zoneMoreOpen" x-cloak @click.outside="zoneMoreOpen=false">
-                  <button type="button"
+                  <button type="button" data-testid="zone-force-axfr"
                     :disabled="!!busyKey"
                     :class="btnClass('zone:refresh')"
                     @click="zoneMoreOpen=false; zoneAction('refresh', {force:true,axfr:true})"
                     x-text="isBusy('zone:refresh') ? 'Working…' : 'Force AXFR'"></button>
-                  <button type="button"
+                  <button type="button" data-testid="zone-notify"
                     :disabled="!!busyKey"
                     :class="btnClass('zone:notify')"
                     @click="zoneMoreOpen=false; zoneAction('notify')"
                     x-text="isBusy('zone:notify') ? 'Working…' : 'Notify secondaries'"></button>
-                  <button type="button"
+                  <button type="button" data-testid="zone-keys-reload"
                     :disabled="!!busyKey"
                     :class="btnClass('zone:keys/reload')"
                     @click="zoneMoreOpen=false; zoneAction('keys/reload')"
                     x-text="isBusy('zone:keys/reload') ? 'Working…' : 'Reload keys'"></button>
-                  <button type="button"
+                  <button type="button" data-testid="zone-resign-toggle"
                     :disabled="!!busyKey"
                     :class="btnClass(zoneDetail?.resign_paused ? 'zone:resign/resume' : 'zone:resign/pause')"
                     @click="zoneMoreOpen=false; zoneAction(zoneDetail?.resign_paused ? 'resign/resume' : 'resign/pause')"
                     x-text="isBusy(zoneDetail?.resign_paused ? 'zone:resign/resume' : 'zone:resign/pause') ? 'Working…' : (zoneDetail?.resign_paused ? 'Resume resign' : 'Pause resign')"></button>
-                  <button type="button" x-show="features.key_mint"
+                  <button type="button" data-testid="zone-mint-open" x-show="features.key_mint"
                     @click="zoneMoreOpen=false; mintOpen=true">Mint key…</button>
                 </div>
               </div>
             </div>
             <div class="actions-danger">
-              <button type="button" class="warn-block"
+              <button type="button" class="warn-block" data-testid="zone-block"
                 :disabled="!!busyKey"
                 :class="btnClass(zoneDetail?.blocked ? 'zone:unblock' : 'zone:block')"
                 @click="zoneAction(zoneDetail?.blocked ? 'unblock' : 'block')"
                 x-text="isBusy(zoneDetail?.blocked ? 'zone:unblock' : 'zone:block') ? 'Working…' : (zoneDetail?.blocked ? 'Unblock' : 'Block')"></button>
-              <button type="button" class="warn-freeze"
+              <button type="button" class="warn-freeze" data-testid="zone-freeze"
                 :disabled="!!busyKey"
                 :class="btnClass(zoneDetail?.frozen ? 'zone:unfreeze' : 'zone:freeze')"
                 @click="zoneAction(zoneDetail?.frozen ? 'unfreeze' : 'freeze')"
@@ -361,11 +361,11 @@
               Use <code>ctl csync-set / csync-clear</code> or the REST API.
             </p>
             <div class="row" style="gap:0.5rem;flex-wrap:wrap;align-items:center">
-              <button type="button" class="primary" :disabled="!!busyKey"
+              <button type="button" class="primary" data-testid="csync-set" :disabled="!!busyKey"
                 :class="btnClass('csync:set')"
                 @click="csyncSet()"
                 x-text="isBusy('csync:set') ? '…' : 'Publish CSYNC (NS)'"></button>
-              <button type="button" class="danger" :disabled="!!busyKey"
+              <button type="button" class="danger" data-testid="csync-clear" :disabled="!!busyKey"
                 :class="btnClass('csync:clear')"
                 @click="csyncClear()"
                 x-text="isBusy('csync:clear') ? '…' : 'Clear CSYNC'"></button>
@@ -601,12 +601,12 @@
                       </label>
                       <label class="field strategy-reason">
                         <span>Reason (required)</span>
-                        <input type="text" x-model="strategyReason" placeholder="Why change the strategy?" autocomplete="off" required />
+                        <input type="text" data-testid="strategy-reason" x-model="strategyReason" placeholder="Why change the strategy?" autocomplete="off" required />
                       </label>
-                      <button type="submit" class="primary"
+                      <button type="submit" class="primary" data-testid="strategy-save"
                         :disabled="!!busyKey || !strategyReason.trim()" :class="btnClass('roll:strategy')"
                         x-text="isBusy('roll:strategy') ? 'Working…' : 'Save override'"></button>
-                      <button type="button" x-show="strategyView.overridden"
+                      <button type="button" data-testid="strategy-clear" x-show="strategyView.overridden"
                         :disabled="!!busyKey" :class="btnClass('roll:strategy-clear')"
                         @click="strategyClear()"
                         x-text="isBusy('roll:strategy-clear') ? 'Working…' : 'Clear override'"></button>
@@ -894,16 +894,16 @@
             </thead>
             <tbody>
               <template x-for="r in reviews" :key="r.id">
-                <tr>
+                <tr data-testid="review-row" :data-review-id="r.id" :data-zone="r.zone">
                   <td x-text="r.zone"></td>
                   <td x-text="r.serial"></td>
                   <td x-text="fmtTs(r.created_at)"></td>
                   <td><code class="path tip" tabindex="0" :data-tip="r.path" x-text="basename(r.path)"></code></td>
                   <td class="actions" x-show="canOps">
-                    <button type="button" class="primary" :disabled="!!busyKey" :class="btnClass('review:approve:' + r.id)"
+                    <button type="button" class="primary" data-testid="review-approve" :disabled="!!busyKey" :class="btnClass('review:approve:' + r.id)"
                       @click="reviewDecide(r, 'approve')"
                       x-text="isBusy('review:approve:' + r.id) ? 'Working…' : 'Approve'"></button>
-                    <button type="button" class="warn-block" :disabled="!!busyKey" :class="btnClass('review:reject:' + r.id)"
+                    <button type="button" class="warn-block" data-testid="review-reject" :disabled="!!busyKey" :class="btnClass('review:reject:' + r.id)"
                       @click="reviewDecide(r, 'reject')"
                       x-text="isBusy('review:reject:' + r.id) ? 'Working…' : 'Reject'"></button>
                   </td>
@@ -921,14 +921,14 @@
             <h2>Daemon</h2>
             <p class="muted">Operator controls for config reload and logging.</p>
             <div class="actions daemon-controls" data-testid="daemon-controls" x-show="canOps">
-              <button type="button"
+              <button type="button" data-testid="daemon-reload"
                 :disabled="!!busyKey"
                 :class="btnClass('daemon:reload')"
                 @click="daemonReload()"
                 x-text="isBusy('daemon:reload') ? 'Working…' : 'Soft reload'"></button>
               <label class="field">
                 <span>Log level</span>
-                <select
+                <select data-testid="daemon-log-level"
                   :disabled="!!busyKey"
                   :class="btnClass('daemon:log')"
                   x-model="logLevel"
@@ -947,19 +947,19 @@
             <h2>Configuration</h2>
             <p class="muted">Dump the loaded TOML (redacted) or an effective TOML with CLI/boot overrides crystallised.</p>
             <div class="actions">
-              <button type="button"
+              <button type="button" data-testid="config-dump-loaded"
                 :disabled="!!busyKey"
                 :class="btnClass('config:loaded')"
                 @click="loadConfigDump('loaded')"
                 x-text="isBusy('config:loaded') ? 'Working…' : 'Show loaded (TOML)'"></button>
-              <button type="button"
+              <button type="button" data-testid="config-dump-effective"
                 :disabled="!!busyKey"
                 :class="btnClass('config:effective')"
                 @click="loadConfigDump('effective')"
                 x-text="isBusy('config:effective') ? 'Working…' : 'Show effective (TOML)'"></button>
-              <button type="button" x-show="cfgDump"
+              <button type="button" data-testid="config-dump-copy" x-show="cfgDump"
                 @click="copyText(cfgDump)">Copy</button>
-              <button type="button" x-show="cfgDump"
+              <button type="button" data-testid="config-dump-download" x-show="cfgDump"
                 @click="downloadConfigDump()">Download</button>
             </div>
             <pre class="config-dump" data-testid="config-dump" x-show="cfgDump" x-text="cfgDump"></pre>
@@ -968,13 +968,13 @@
           <div class="settings-section" data-testid="view-apikeys" x-show="features.api_keys" x-cloak>
             <h2>API keys</h2>
             <form @submit.prevent="mintKey()" x-show="canOps || privileges.includes('read')">
-              <input x-model="newKeyName" placeholder="name" required />
-              <label><input type="checkbox" x-model="newKeyRead" /> read</label>
-              <label><input type="checkbox" x-model="newKeyOps" /> operator</label>
-              <button type="submit" :disabled="!!busyKey" :class="btnClass('apikey:mint')"
+              <input data-testid="apikey-name" x-model="newKeyName" placeholder="name" required />
+              <label><input type="checkbox" data-testid="apikey-priv-read" x-model="newKeyRead" /> read</label>
+              <label><input type="checkbox" data-testid="apikey-priv-ops" x-model="newKeyOps" /> operator</label>
+              <button type="submit" data-testid="apikey-mint" :disabled="!!busyKey" :class="btnClass('apikey:mint')"
                 x-text="isBusy('apikey:mint') ? 'Working…' : 'Mint'"></button>
             </form>
-            <p x-show="mintedSecret" class="secret">
+            <p x-show="mintedSecret" class="secret" data-testid="apikey-minted">
               Copy now: <code x-text="mintedSecret"></code>
               <button type="button" @click="copySecret()">Copy</button>
             </p>
@@ -982,12 +982,12 @@
               <thead><tr><th>Name</th><th>Prefix</th><th>Privileges</th><th></th></tr></thead>
               <tbody>
                 <template x-for="k in apiKeys" :key="k.id">
-                  <tr>
+                  <tr data-testid="apikey-row" :data-key-id="k.id" :data-key-name="k.name">
                     <td x-text="k.name"></td>
                     <td x-text="k.key_prefix"></td>
                     <td x-text="(k.privileges||[]).join(', ')"></td>
                     <td>
-                      <button type="button" x-show="!k.revoked_at"
+                      <button type="button" data-testid="apikey-revoke" x-show="!k.revoked_at"
                         :disabled="!!busyKey"
                         :class="btnClass('apikey:revoke:' + k.id)"
                         @click="revokeKey(k.id)"

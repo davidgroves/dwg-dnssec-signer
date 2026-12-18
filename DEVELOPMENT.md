@@ -166,6 +166,7 @@ RSS accounting or performance. Run the commands above on each device.
 | Delegation matrix | `tests/delegation_matrix.rs` | Cuts, glue, ENTs, DNAME × denial modes; in-tree `verify` negative tests; **independent** ISC BIND 9.21 container `dnssec-verify` (required unless `DWG_SKIP_BIND_CONTAINER=1`); optional dnspython ZONEMD |
 | BIND / ldns interop | `tests/interop_bind.rs` | **Independent** host `dnssec-verify` **and** `ldns-verify-zone` for algs 8+13; soft-skip unless `DWG_REQUIRE_BIND_TOOLS=1` (prep-release) |
 | Inline demo lab | [`demo/`](demo/README.md) | docker-compose lab (BIND primary → signer → distribution + validator + tools + Grafana LGTM); `bench-03` / alg18 scripts use tools-container `dnssec-verify` — not a substitute for `cargo test` |
+| Control UI browser E2E | [`ui/`](ui/README.md), [`demo/scripts/ui-e2e.sh`](demo/scripts/ui-e2e.sh) | Playwright (Chromium) against lab `ui-proxy` (`:19180`). Lab-only middle tier; not Track A / CI. Optional Track B via `RUN_UI_E2E=1` or `do-release.sh --ui-e2e`. Smoke by default; `UI_E2E_MUTATE=1` for rolls / freeze / settings. |
 | Container system tests | [`integration-tests/`](integration-tests/TESTING.md) | Cascade-style `./act-wrapper` suite: in-image BIND/Knot/NSD + hard `dnssec-verify`/`ldns-verify-zone` on **small zones**; IXFR apply-and-compare; mid-roll verify. Required Track B stage via `scripts/run_system_tests.sh`. Not PR CI. |
 
 Synthetic com-like zones (SIMD emit; ~2.5% secure DS by default):

@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Playwright browser E2E for the control Web UI (ui/dist) against the running demo lab.
-# Lab-only middle tier: not a CI gate (see RELEASE.md / DEMO_LAB.md).
+# Lab-only middle tier: not a CI / Track A gate (see RELEASE.md / DEMO_LAB.md).
+# Optional Track B: RUN_UI_E2E=1 ./scripts/release_gates.sh or do-release.sh --ui-e2e.
 #
-#   ./demo/scripts/ui-e2e.sh                 # check lab, install deps, run chromium suite
+#   ./demo/scripts/ui-e2e.sh                 # check lab, install deps, chromium smoke
+#   UI_E2E_MUTATE=1 ./demo/scripts/ui-e2e.sh # enable mutating specs (rolls, freeze, …)
 #   UI_E2E_REQUIRE=1 ./demo/scripts/ui-e2e.sh # lab down => exit 1 (default: SKIP, exit 0)
-#   UI_E2E_MUTATE=0  ./demo/scripts/ui-e2e.sh # do not start/advance a roll on manual-zsk-roll.
 #   ./demo/scripts/ui-e2e.sh -g routing       # extra args go to `playwright test`
 #
 # Env: UI_BASE_URL (default http://127.0.0.1:19180), UI_USER/UI_PASS (demo/demo),
 #      UI_CONTROL_URL / UI_CONTROL_TOKEN[_FILE] (break-glass login test),
+#      UI_E2E_MUTATE=1 to drive mutating ops (default: smoke only),
 #      UI_E2E_REPORT_DIR (default <repo>/tmp/release-reports/ui-e2e),
 #      SKIP_PLAYWRIGHT_INSTALL=1 (skip `playwright install chromium`).
 set -euo pipefail
@@ -51,7 +53,8 @@ mkdir -p "$REPORT_DIR"
 export PLAYWRIGHT_REPORT_DIR="$REPORT_DIR/html"
 export PLAYWRIGHT_OUTPUT_DIR="$REPORT_DIR/test-results"
 set +e
-npx playwright test "$@" 2>&1 | tee "$REPORT_DIR/run.log"
+# Default to chromium project so firefox need not be installed.
+npx playwright test --project=chromium "$@" 2>&1 | tee "$REPORT_DIR/run.log"
 rc=${PIPESTATUS[0]}
 set -e
 

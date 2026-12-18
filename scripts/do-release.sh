@@ -6,7 +6,7 @@
 #   ./scripts/do-release.sh --version v0.6.1 --auto-approve
 #   ./scripts/do-release.sh --resume [DIR]
 #   ./scripts/do-release.sh --clean --version v0.6.1
-#   ./scripts/do-release.sh --version v0.6.1 --ixfr --mtl
+#   ./scripts/do-release.sh --version v0.6.1 --ixfr --ui-e2e --mtl
 #   ./scripts/do-release.sh --help
 #
 # Resume can fix failed evidence stages. Tagging/cut requires a clean full
@@ -24,6 +24,7 @@ AUTO_APPROVE=0
 RESUME=0
 CLEAN=0
 IXFR=0
+UI_E2E=0
 MTL=0
 RUN_DIR=""
 DRY_RUN=0
@@ -48,6 +49,7 @@ Options:
   --clean              New stamp; only a clean full PASS unlocks cut steps
   --run-dir DIR        Explicit stamp directory
   --ixfr               Enable IXFR E2E (demo lab must already be up)
+  --ui-e2e             Enable Playwright UI E2E (demo lab UI must be up)
   --mtl                Enable MTL / pqc_ldns interop stage
   --skip-track-a       Do not query GitHub Actions (local-only; still logged)
   --dry-run            Show board + planned steps; do not run gates/cut
@@ -137,6 +139,7 @@ while [[ $# -gt 0 ]]; do
       RUN_DIR="$1"
       ;;
     --ixfr) IXFR=1 ;;
+    --ui-e2e) UI_E2E=1 ;;
     --mtl) MTL=1 ;;
     --skip-track-a) SKIP_TRACK_A=1 ;;
     --dry-run) DRY_RUN=1 ;;
@@ -169,6 +172,7 @@ fi
 
 INIT_ARGS=()
 [[ "$IXFR" -eq 1 ]] && INIT_ARGS+=(--ixfr)
+[[ "$UI_E2E" -eq 1 ]] && INIT_ARGS+=(--ui-e2e)
 [[ "$MTL" -eq 1 ]] && INIT_ARGS+=(--mtl)
 [[ "$AUTO_APPROVE" -eq 1 ]] && INIT_ARGS+=(--auto-approve)
 
@@ -338,7 +342,7 @@ run_evidence_stage() {
   if [[ "$rc" -eq 0 ]]; then
     set_step "$step" passed --log "$log"
     case "$step" in
-      integration|system_tests|stress_rss|bench_com|offline_matrix|daemon_matrix|ixfr_e2e|mtl_interop)
+      integration|system_tests|stress_rss|bench_com|offline_matrix|daemon_matrix|ixfr_e2e|ui_e2e|mtl_interop)
         "${MANIFEST_PY[@]}" --report-dir "$RUN_DIR" --set-stage "$step" passed || true
         ;;
     esac
@@ -407,6 +411,15 @@ if [[ "$IXFR" -eq 1 ]] && should_run ixfr_e2e; then
     python3 -B "$ROOT/scripts/ixfr_e2e_stress.py" --out-dir "$RUN_DIR/ixfr-e2e"
 fi
 
+if [[ "$UI_E2E" -eq 1 ]] && should_run ui_e2e; then
+  export RUN_UI_E2E=1
+  export UI_E2E_REQUIRE=1
+  export UI_E2E_MUTATE="${UI_E2E_MUTATE:-1}"
+  export UI_E2E_REPORT_DIR="${UI_E2E_REPORT_DIR:-$RUN_DIR/ui-e2e}"
+  run_evidence_stage --self-log ui_e2e "demo/scripts/ui-e2e.sh (Playwright)" \
+    "$ROOT/demo/scripts/ui-e2e.sh"
+fi
+
 if [[ "$MTL" -eq 1 ]] && should_run mtl_interop; then
   set_step mtl_interop running --log "$RUN_DIR/mtl_interop.log"
   board
@@ -454,7 +467,7 @@ gates = {
     "stress_passed": st("stress_rss") == "passed",
     "com_passed": st("bench_com") == "passed",
     "ixfr_passed": st("ixfr_e2e") == "passed",
-    "ui_e2e_passed": False,
+    "ui_e2e_passed": st("ui_e2e") == "passed",
     "mtl_passed": st("mtl_interop") == "passed",
     "ixfr_ran": st("ixfr_e2e") == "passed",
     "passed": all(st(n) == "passed" for n in ("integration","system_tests","stress_rss","bench_com")),
