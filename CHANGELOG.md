@@ -16,6 +16,33 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Added
+
+- Helm chart for the inline signer (`charts/dwg-dnssec-signer-inline`;
+  mount-only TOML).
+- Homebrew tap install (`davidgroves/tap/dwg-dnssec-signer`) with automated
+  formula bumps from the release workflow.
+- Attended `./scripts/do-release.sh` program for Track A+B cuts.
+- Inline ingress **unsign** mode and staged **go-insecure** rollover
+  (`strip_dnssec`), plus catalog/demo lab coverage through a BIND-signed path.
+- One combined man page per binary documenting all subcommand options.
+- README install table/snippets for apt, dnf, and one-shot `.deb`/`.rpm`.
+
+### Changed
+
+- Replace `--setup-autocomplete` with a `completion` subcommand.
+- Require PRs to land on `main` after v0.6.0 (CODEOWNERS / branch protection
+  notes).
+
+### Fixed
+
+- macOS TUI CPU stats via `host_processor_info`.
+- GitHub Pages package-repo GPG / apt 404s: combined docs + package deploy,
+  relative pool `Filename` paths with mirrored `.deb`s, and absolute pool
+  paths for `dpkg-scanpackages` dists generation.
+- Homebrew tap update not running after `GITHUB_TOKEN` releases
+  (`workflow_call` from the release workflow).
+
 ## [0.6.0] — 2026-12-17
 
 Feedback / evaluation release. Entire project remains Experimental.
