@@ -151,6 +151,7 @@ Settled product decisions (do not reopen without the user asking):
 | Inline memory cap / streaming AXFR | `[daemon].memory_limit`, `src/inline/store/` (redb range: pred / descendants / owner RRSIGs), `axfr_snap.rs`, `AxfrBatcher` in `dnsmsg.rs` |
 | Inline observability (wide JSON / Prometheus / OTLP) | `src/inline/observe/` |
 | Inline control REST API (axum/tokio island) + `ctl` | `src/inline/control/`, `dwg-dnssec-signer-inline ctl` |
+| Control break-glass token (auto-mint / keygen / ctl discovery) | `src/inline/control_token.rs`, `control-keygen`, `[daemon].control_token_*`; default `control/break-glass.token` |
 | Control OpenAPI (utoipa Swagger UI / ReDoc) | `src/inline/control/openapi.rs` (`/docs`, `/redoc`, `/openapi.json`) |
 | Control Web UI (Alpine embed) + proxy auth / API keys | `ui/dist/` (`rust-embed`), `src/inline/control/{auth,store,apikeys,ui}.rs`; `[daemon.proxy_auth]` / `[daemon.authz]` / `control.redb`; demo `ui-proxy` on `:19180` |
 | Rollover strategies (manual/auto gates, schedule, overrides) | `src/crypto/rollover/strategy.rs`, `[zones.rollover]`, `{key_dir}/.dwg-strategy.json`, control `…/rollover/strategy` |

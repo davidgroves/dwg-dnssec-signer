@@ -25,8 +25,10 @@ log_format = "json"
 metrics_listen = "127.0.0.1:9100"
 # Control REST API (axum); empty disables. Requires a Bearer token.
 # control_listen = "127.0.0.1:9101"
-# control_token = "change-me"
-# control_token_file = "secrets/control.token"
+# # omit token on loopback → auto-mint {paths.data_root}/control/break-glass.token
+# # or: dwg-dnssec-signer-inline control-keygen -a
+# control_token_file = "control/break-glass.token"
+# control_token_auto = true  # required only for non-loopback control_listen
 # Roll-candidate AXFR (Cascade-style review listener). Empty disables.
 # After `ctl rollover-propose`, dig @review_listen AXFR the zone for audit,
 # then `ctl rollover-commit` (or discard). The candidate is a point-in-time

@@ -66,6 +66,8 @@ function app() {
     reviews: [],
     user: null,
     proxyAuthEnabled: false,
+    controlTokenFile: null,
+    controlTokenAutoMinted: false,
     mintedSecret: '',
     cfgDump: '',
     cfgKind: '',
@@ -291,6 +293,8 @@ function app() {
         const r = await fetch(this.url('/ui/config'), { credentials: 'include' });
         const c = await r.json();
         this.proxyAuthEnabled = !!c.proxy_auth_enabled;
+        this.controlTokenFile = c.control_token_file || null;
+        this.controlTokenAutoMinted = !!c.control_token_auto_minted;
         this.features = c.features || this.features;
         this.privileges = c.privileges || [];
         this.user = c.user || null;

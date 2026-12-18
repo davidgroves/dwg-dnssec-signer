@@ -8,6 +8,7 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 
 | Id | Command | Args |
 |----|---------|------|
+| [`inline-control-keygen`](inline-control-keygen.md) | `dwg-dnssec-signer-inline control-keygen` | 4 |
 | [`inline-ctl`](inline-ctl.md) | `dwg-dnssec-signer-inline ctl` | 4 |
 | [`inline-ctl-backup`](inline-ctl-backup.md) | `dwg-dnssec-signer-inline ctl backup` | 3 |
 | [`inline-ctl-block`](inline-ctl-block.md) | `dwg-dnssec-signer-inline ctl block` | 1 |

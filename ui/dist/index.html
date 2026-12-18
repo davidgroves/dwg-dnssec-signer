@@ -47,9 +47,20 @@
       <p>Enter the control token to continue.</p>
       <input type="password" data-testid="login-token" x-model="tokenInput" placeholder="control token" @keydown.enter="saveToken()" />
       <button type="button" data-testid="login-submit" @click="saveToken()">Continue</button>
-      <details class="login-help">
+      <details class="login-help" open>
         <summary>Need a token?</summary>
-        <p class="muted">Use the control Bearer token (break-glass) when not behind a reverse proxy, or open this UI through oauth2-proxy / basic-auth so identity is injected for you.</p>
+        <p class="muted" x-show="controlTokenFile">
+          Break-glass token file on this host:
+          <code data-testid="login-token-file" x-text="controlTokenFile"></code>
+          <span x-show="controlTokenAutoMinted">(auto-minted at startup)</span>.
+          Run <code>cat</code> on that path and paste below, or use
+          <code>dwg-dnssec-signer-inline ctl</code> which discovers the same file.
+        </p>
+        <p class="muted" x-show="!controlTokenFile">
+          Use the control Bearer token (break-glass) when not behind a reverse proxy,
+          or open this UI through oauth2-proxy / basic-auth so identity is injected for you.
+          Mint with <code>dwg-dnssec-signer-inline control-keygen -a</code>.
+        </p>
       </details>
       <p class="err" data-testid="login-error" x-text="error"></p>
     </section>

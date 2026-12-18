@@ -8,7 +8,8 @@
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use dwg_dnssec_signer::cli::inline::{
-    Cli, Commands, CtlArgs, CtlCommand, DenialCli, LoadArgs, ServeArgs, SmokeArgs,
+    Cli, Commands, ControlKeygenArgs, CtlArgs, CtlCommand, DenialCli, LoadArgs, ServeArgs,
+    SmokeArgs,
 };
 use dwg_dnssec_signer::crypto::algorithm::Algorithm;
 use dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir;
@@ -53,8 +54,22 @@ fn main() -> Result<()> {
         Commands::Smoke(args) => run_smoke(args),
         Commands::Load(args) => run_load(args),
         Commands::Serve(args) => run_serve(args),
+        Commands::ControlKeygen(args) => run_control_keygen(args),
         Commands::Ctl(args) => run_ctl(args),
     }
+}
+
+fn run_control_keygen(args: ControlKeygenArgs) -> Result<()> {
+    let token = dwg_dnssec_signer::inline::control_token::mint_token_file(&args.file, args.force)?;
+    println!(
+        "wrote {} (mode 0600, {} bytes)",
+        args.file.display(),
+        token.len()
+    );
+    if args.print_toml {
+        dwg_dnssec_signer::inline::control_token::print_toml_snippet(&args.listen, &args.file);
+    }
+    Ok(())
 }
 
 fn run_smoke(args: SmokeArgs) -> Result<()> {
@@ -229,13 +244,34 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             no_udp: args.no_udp,
             metrics_listen: args.metrics_listen.clone(),
             control_listen: args.control_listen.clone(),
-            control_token: resolve_cli_control_token(&args)?,
+            control_token: resolve_cli_control_token_override(&args)?,
             otlp_endpoint: args.otlp_endpoint.clone(),
             log_level: args.log_level.clone(),
             log_format: args.log_format.clone(),
             memory_limit: cli_memory_limit,
         };
         apply_cli_overrides(&mut cfg, &overrides)?;
+        // CLI --control-token-file pointing at a missing path: mint there.
+        if let Some(path) = &args.control_token_file {
+            if cfg.control_token.is_empty() && !path.is_file() {
+                let ensured = dwg_dnssec_signer::inline::control_token::ensure_control_token(
+                    &cfg.control_listen,
+                    cfg.control_token_auto,
+                    dwg_dnssec_signer::inline::control_token::ResolvedControlToken {
+                        token: String::new(),
+                        path: Some(path.clone()),
+                        auto_minted: false,
+                    },
+                    path,
+                )?;
+                cfg.control_token = ensured.token;
+                cfg.control_token_path = ensured.path;
+                cfg.control_token_auto_minted = ensured.auto_minted;
+            } else if path.is_file() && overrides.control_token.is_some() {
+                cfg.control_token_path = Some(path.clone());
+                cfg.control_token_auto_minted = false;
+            }
+        }
         let listen = cfg.listen.clone();
         let listen_udp = cfg.listen_udp;
         let memory_limit = cfg.memory_limit;
@@ -344,13 +380,31 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             .clone()
             .unwrap_or_else(|| "127.0.0.1:9100".into());
         let control_listen = args.control_listen.clone().unwrap_or_default();
-        let control_token = resolve_cli_control_token(&args)?.unwrap_or_default();
-        if !control_listen.trim().is_empty() && control_token.is_empty() {
-            bail!(
-                "--control-listen is set but control token is empty \
-                 (--control-token, --control-token-file, or DWG_CONTROL_TOKEN)"
-            );
-        }
+        let mint_path = args
+            .control_token_file
+            .clone()
+            .or_else(|| {
+                args.data_dir
+                    .as_ref()
+                    .map(|d| d.join(dwg_dnssec_signer::inline::control_token::DEFAULT_TOKEN_REL))
+            })
+            .unwrap_or_else(|| {
+                PathBuf::from(dwg_dnssec_signer::inline::control_token::DEFAULT_TOKEN_REL)
+            });
+        let explicit = dwg_dnssec_signer::inline::control_token::resolve_explicit_token(
+            args.control_token.as_deref().unwrap_or(""),
+            args.control_token_file.as_deref(),
+            None,
+        )?;
+        let resolved = dwg_dnssec_signer::inline::control_token::ensure_control_token(
+            &control_listen,
+            None,
+            explicit,
+            &mint_path,
+        )?;
+        let control_token = resolved.token;
+        control_opts.control_token_path = resolved.path;
+        control_opts.control_token_auto_minted = resolved.auto_minted;
         let otlp_endpoint = args.otlp_endpoint.clone().or_else(|| {
             std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
                 .ok()
@@ -629,6 +683,8 @@ fn serve_control_opts_from_cfg(
         auth,
         api_keys: None, // filled from ServeState.live_store after load
         ui_dir: None,
+        control_token_path: cfg.control_token_path.clone(),
+        control_token_auto_minted: cfg.control_token_auto_minted,
     })
 }
 
@@ -641,11 +697,15 @@ fn attach_control_store(
     }
 }
 
-fn resolve_cli_control_token(args: &ServeArgs) -> Result<Option<String>> {
+/// CLI override token when the file already exists (missing files mint later).
+fn resolve_cli_control_token_override(args: &ServeArgs) -> Result<Option<String>> {
     if let Some(path) = &args.control_token_file {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("reading --control-token-file {}", path.display()))?;
-        return Ok(Some(text.trim().to_string()));
+        if path.is_file() {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading --control-token-file {}", path.display()))?;
+            return Ok(Some(text.trim().to_string()));
+        }
+        return Ok(None);
     }
     if let Some(t) = &args.control_token {
         return Ok(Some(t.clone()));
@@ -660,20 +720,13 @@ fn resolve_cli_control_token(args: &ServeArgs) -> Result<Option<String>> {
 }
 
 fn run_ctl(args: CtlArgs) -> Result<()> {
-    let token = if let Some(path) = &args.token_file {
-        std::fs::read_to_string(path)
-            .with_context(|| format!("reading --token-file {}", path.display()))?
-            .trim()
-            .to_string()
-    } else if let Some(t) = args.token.clone() {
-        t
-    } else {
-        // Optional ctl.toml: url + token
-        load_ctl_config_token().unwrap_or_default()
-    };
-    if token.is_empty() {
-        bail!("control token required (--token, --token-file, or DWG_CONTROL_TOKEN)");
-    }
+    let (toml_token, toml_token_file) = load_ctl_config();
+    let token = dwg_dnssec_signer::inline::control_token::resolve_ctl_token(
+        args.token.as_deref(),
+        args.token_file.as_deref(),
+        toml_token.as_deref(),
+        toml_token_file.as_deref(),
+    )?;
     let base = args.url.trim_end_matches('/').to_string();
     if let CtlCommand::RolloverWatch { zone, interval_ms } = &args.command {
         return run_ctl_rollover_watch(&base, &token, zone.as_deref(), *interval_ms, args.quiet);
@@ -1489,24 +1542,38 @@ fn enc_apex(s: &str) -> String {
     out
 }
 
-fn load_ctl_config_token() -> Option<String> {
-    let home = std::env::var_os("HOME")?;
+/// Minimal ctl.toml parse: `token` and/or `token_file`.
+fn load_ctl_config() -> (Option<String>, Option<PathBuf>) {
+    let Some(home) = std::env::var_os("HOME") else {
+        return (None, None);
+    };
     let path = PathBuf::from(home).join(".config/dwg-dnssec-signer/ctl.toml");
-    let text = std::fs::read_to_string(path).ok()?;
-    // Minimal parse: token = "..."
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (None, None);
+    };
+    let mut token = None;
+    let mut token_file = None;
     for line in text.lines() {
         let line = line.trim();
-        if let Some(rest) = line.strip_prefix("token") {
+        if let Some(rest) = line.strip_prefix("token_file") {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let v = rest.trim().trim_matches('"').trim_matches('\'');
+                if !v.is_empty() {
+                    token_file = Some(PathBuf::from(v));
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("token") {
             let rest = rest.trim_start();
             if let Some(rest) = rest.strip_prefix('=') {
                 let v = rest.trim().trim_matches('"').trim_matches('\'').to_string();
                 if !v.is_empty() {
-                    return Some(v);
+                    token = Some(v);
                 }
             }
         }
     }
-    None
+    (token, token_file)
 }
 
 fn init_observe_from(
