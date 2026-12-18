@@ -27,6 +27,10 @@ Typical local URLs (ports overridable via `demo/.env`):
 - Grafana: `http://127.0.0.1:13000/`
 - Signer DNS / metrics / control: see `demo/README.md`
 
+**Watch a KSK roll:** Key roll → `child.veryfastroll.` (Live on). Prerecorded
+clip and operator notes:
+[Watching a roll in the Web UI](../guides/rollover.md#watching-a-roll-in-the-web-ui).
+
 ### Model 2 dual signers (`dual.`)
 
 Two independent signers (`dual-signer0` / `dual-signer1`) share unsigned
