@@ -55,19 +55,10 @@ dwg-dnssec-parent-agent \
   --dsync-listen 127.0.0.1:5359
 ```
 
-Model 2: pass owned SEP tags (or let the agent refresh from
-`GET …/peer-dnskeys`):
-
-```bash
-# … --cds-owned-tags 12345,67890
-```
-
-HTTP 200 from a hook is **not** an ack. Manual break-glass:
-
-```bash
-dwg-dnssec-signer-inline ctl rollover-ack \
-  --zone example.com. --kind parent_ds_seen
-```
+Model 2: pass `--cds-owned-tags` (or let the agent refresh from
+`GET …/peer-dnskeys`). HTTP 200 from a hook is **not** an ack — see
+[Parent DS](../guides/parent-ds.md) for evidence gating and break-glass
+`rollover-ack`.
 
 Lab: `demo/scripts/08-parent-ksk-roll.sh`, dual stack in
 [Multi-signer setup](multi-signer.md).

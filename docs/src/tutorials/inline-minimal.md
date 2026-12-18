@@ -1,7 +1,6 @@
 # Tutorial: run the inline daemon
 
-> **Experimental.** Not expected for production use. See
-> [Security](../appendix/security.md).
+> Experimental — [Maturity](../appendix/maturity.md) · [Security](../appendix/security.md).
 
 Goal: serve one zone from a TOML file with durable redb storage and a
 loopback control API — **without** the full demo compose stack.

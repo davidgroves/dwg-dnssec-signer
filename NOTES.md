@@ -1,8 +1,8 @@
 # Notes
 
 Design rationale for the two signers in this package. Operator docs:
-[README.md](README.md) and the [docs book](docs/src/SUMMARY.md). Build,
-layout, and tests: [DEVELOPMENT.md](DEVELOPMENT.md).
+[docs book](docs/src/SUMMARY.md). Build, layout, and tests:
+[DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Purpose
 

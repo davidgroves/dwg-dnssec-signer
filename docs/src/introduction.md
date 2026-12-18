@@ -4,11 +4,10 @@
 signs from scratch under an explicit peak-RSS limit (`--memory-limit`), strips
 existing RRSIG / NSEC / NSEC3 / NSEC3PARAM, and re-signs.
 
-This book and the GitHub README are both first-class operator documentation.
-The README covers install, quick starts, and a map into the rest of the docs;
-this book is the full runbook (tutorials through deploy, operate, reference,
-and guides). Contributor build/test layout and release gates live in
-`DEVELOPMENT.md` and `RELEASE.md`.
+**This book is the operator source of truth** (tutorials through deploy,
+operate, reference, and guides). The GitHub README is a short landing page
+(install teaser, quick start, map into this book). Contributor build/test
+layout and release gates live in `DEVELOPMENT.md` and `RELEASE.md`.
 
 ## Two products in one tree
 
@@ -20,6 +19,7 @@ and guides). Contributor build/test layout and release gates live in
 
 Default install paths (cargo, release tarball, GHCR) ship all three. The
 container image entrypoint is the **offline** signer; override it for inline.
+See also [Offline vs inline](appendix/offline-vs-inline.md).
 
 ## When to use which
 
@@ -31,12 +31,8 @@ container image entrypoint is the **offline** signer; override it for inline.
 
 ## Maturity
 
-The **entire project is Experimental** and **likely to change rapidly**. It is
-**not expected for production use**. Offline one-shot signing is the most
-stable surface, but still needs stronger correctness assurance; the inline
-daemon and parent-agent are rapidly evolving. Pre-RFC Internet-Draft features
-are a moving target. Full contract: [Maturity](appendix/maturity.md). Also
-[Security](appendix/security.md).
+The entire project is Experimental and not for production use. Full contract:
+[Maturity](appendix/maturity.md). Also [Security](appendix/security.md).
 
 ## How this book is organized
 

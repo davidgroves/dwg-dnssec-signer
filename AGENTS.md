@@ -1,9 +1,9 @@
 # Agent notes
 
-Read [README.md](README.md) and the [docs book](docs/src/SUMMARY.md) for
-operator behaviour, and [DEVELOPMENT.md](DEVELOPMENT.md) for build, test, and
-layout. This file is project constraints for agents working in this repo.
-Prefer it over rediscovering design from chat history.
+Operator behaviour: [docs book](docs/src/SUMMARY.md) (README is a landing
+page only). Build, test, and layout: [DEVELOPMENT.md](DEVELOPMENT.md). This
+file is project constraints for agents working in this repo. Prefer it over
+rediscovering design from chat history.
 
 ## Defaults
 
@@ -18,72 +18,19 @@ Prefer it over rediscovering design from chat history.
 
 **Do not tag or publish until the Track B performance baseline is on disk,
 committed, and part of the same release commit as the version bump.** Skipping
-the baseline breaks `--baseline previous` history and leaves the next release
-without a regression check. Full checklist: [RELEASE.md](RELEASE.md) Track B;
-knobs: [DEVELOPMENT.md](DEVELOPMENT.md) § Cutting a release.
-
-Preferred operator entry (Track A check + Track B + cut with confirms):
+the baseline breaks `--baseline previous` history. Full checklist and numbered
+steps: [RELEASE.md](RELEASE.md) Track B / do-release. Packaging knobs:
+[DEVELOPMENT.md](DEVELOPMENT.md) § Cutting a release.
 
 ```bash
 ./scripts/do-release.sh --version vX.Y.Z
-# resume after a fixed failure (cut stays blocked until a later --clean PASS):
-./scripts/do-release.sh --resume
+./scripts/do-release.sh --resume   # after a fixed failure; cut needs a later --clean PASS
 ```
 
-Manual order of operations (capable host; Track A CI green on the same SHA
-first) — what `do-release` drives:
-
-1. **Run gates + build the report** (this *is* the baseline evidence — required,
-   not optional for a tagged release):
-
-   ```bash
-   ./scripts/release_performance_report.sh --run-gates --run-perf-matrix --include-inline --baseline previous
-   ```
-
-   Keep the stamp dir (`tmp/release-reports/<stamp>/`). Verdict must be **PASS**.
-   Expect **~1.5–2.5 h** wall on a capable host (gates ~25–45 min + offline
-   1 M×21 matrix ~40–60 min + daemon paced rate ~15–25 min). Do **not** invent
-   or hand-edit metrics. Never commit `tmp/release-reports/`.
-
-2. **Install the baseline into the tree before any tag:**
-
-   ```bash
-   ./scripts/install_release_baseline.sh vX.Y.Z tmp/release-reports/<stamp>/perf-baseline.json
-   ```
-
-   That writes `release-baselines/vX.Y.Z.json`. Confirm it exists.
-
-3. **Bump version** (`Cargo.toml` / lock as needed) and **commit the baseline
-   with the release** — same commit as the version bump (or an immediately
-   preceding commit on the release branch that lands before the tag). Example:
-
-   ```bash
-   git add Cargo.toml Cargo.lock release-baselines/vX.Y.Z.json
-   git commit -m "Release vX.Y.Z"
-   ```
-
-   A release without `release-baselines/vX.Y.Z.json` in git is incomplete.
-
-4. **Pre-tag guard**, then tag / let `release.yml` publish:
-
-   ```bash
-   REPORT_DIR=tmp/release-reports/<stamp> ./scripts/release_check.sh vX.Y.Z
-   # then tag vX.Y.Z (human or release workflow)
-   ```
-
-5. **After the GitHub Release exists**, attach the zip (durable asset; does not
-   replace step 2–3):
-
-   ```bash
-   ./scripts/attach_release_report.sh vX.Y.Z tmp/release-reports/<stamp>
-   ```
-
-Offline, inline, and parent-agent stay **experimental** through pre-1.0 tags;
-do not cut `v1.0.0` unless the user explicitly asks. Operator maturity
-language (all Experimental / rapid change; offline most stable but
-under-assured; inline + parent rapidly evolving; draft-tracking as a moving
-target) lives in [`docs/src/appendix/maturity.md`](docs/src/appendix/maturity.md)
-— do not invent Supported claims in other docs.
+Do not invent metrics; never commit `tmp/release-reports/`. Do not cut
+`v1.0.0` unless the user explicitly asks. Maturity language:
+[`docs/src/appendix/maturity.md`](docs/src/appendix/maturity.md) — do not
+invent Supported claims.
 
 ## What this project is
 
@@ -157,7 +104,7 @@ Settled product decisions (do not reopen without the user asking):
 | Rollover strategies (manual/auto gates, schedule, overrides) | `src/crypto/rollover/strategy.rs`, `[zones.rollover]`, `{key_dir}/.dwg-strategy.json`, control `…/rollover/strategy` |
 | Rollover SSE progress streams | `src/inline/control/rollover_stream.rs`, `GET …/rollover/stream`, `GET /v1/rollover/stream`, UI Live + `ctl rollover-watch` |
 | Review hold (human approve/reject) | `src/review/` `mode=hold`; `GET/POST /v1/reviews` |
-| Clean shutdown (SIGTERM / `POST /v1/shutdown` / `ctl shutdown`) | `serve_tcp` drain + publish flush in `src/inline/serve.rs`; recovery docs in README § Clean shutdown vs crash recovery |
+| Clean shutdown (SIGTERM / `POST /v1/shutdown` / `ctl shutdown`) | `serve_tcp` drain + publish flush in `src/inline/serve.rs`; recovery docs in [docs/src/operate/day2.md](docs/src/operate/day2.md) |
 | Inline zone store (memory/redb) | `src/inline/store/` |
 | Live state (`state.redb`) / backup dump | `src/inline/live_state_store.rs`, `src/inline/backup.rs`; control `GET/POST /v1/backup|restore`, `ctl backup|restore` |
 | com.txt bench | `scripts/bench_com.sh` (default `zones/com.unsigned`) |
@@ -166,7 +113,7 @@ Settled product decisions (do not reopen without the user asking):
 | Prep-release cargo integration | `scripts/release_integration.sh` (inline + ZSK + KSK/CSK parent-roll) |
 | Prep-release offline gates | `scripts/release_gates.sh` (integration + **system tests** + stress + `.com`; optional `RUN_IXFR=1`) |
 | Container system tests (small-zone E2E) | `./act-wrapper` / `scripts/run_system_tests.sh`; layout `integration-tests/` — peers + BIND/ldns **in-image only**; never full-zone `.com` verify |
-| Release program (A+B + cut) | `scripts/do-release.sh --version vX.Y.Z` (preferred); underlying `release_performance_report.sh` / `install_release_baseline.sh` / `release_check.sh` / `attach_release_report.sh` — see § HOW TO CUT A RELEASE / RELEASE.md § do-release |
+| Release program (A+B + cut) | `scripts/do-release.sh --version vX.Y.Z` (preferred); full steps in [RELEASE.md](RELEASE.md) § do-release |
 | Homebrew tap (macOS aarch64) | `davidgroves/homebrew-tap`; bump via `scripts/update_homebrew_formula.sh` / `.github/workflows/homebrew-tap.yml` on Release; setup `scripts/setup_homebrew_tap.sh` |
 | Offline alg×denial matrix | `scripts/bench_offline_matrix.sh` (1M owners / 10% secure default) |
 | Daemon paced rate matrix | `demo/scripts/bench-04-alg-notify-rate.sh` / `scripts/bench_daemon_matrix.sh` (X=10/s Y=32) |
@@ -233,34 +180,8 @@ Settled product decisions (do not reopen without the user asking):
 
 ## Inline daemon (experimental)
 
-`dwg-dnssec-signer-inline` (and `dwg-dnssec-parent-agent`) ship in release
-tarballs, GHCR, and `cargo install`. Offline and inline are both labeled
-experimental. Default GHCR entrypoint remains the offline signer.
 AXFR out and upstream XFR fetch must not hold `ServeState` across socket
 I/O (`AxfrSnapshot` / `fetch_from_upstreams` + `apply_fetched_xfr`).
-Operator docs: [docs book](docs/src/SUMMARY.md) (inline path) and
-[README.md](README.md). Layout and test notes: [DEVELOPMENT.md](DEVELOPMENT.md)
-§ Inline daemon.
-
-ZONEMD is computed only at periodic publish (`signing.zonemd`; stream+zonemd
-refuses to start). Zone indexes use [`ZoneStore`](src/inline/store/):
-`MemoryStore` by default, or `RedbStore` with `--data-dir` / config `data_dir`
-(durable data / denial / RRSIGs / IXFR journal). `serve` is multi-zone:
-[`ServeState::zones`](src/inline/serve.rs) is a `BTreeMap` of
-`Arc<Mutex<ZoneRuntime>>` demuxed by QNAME (brief ServeState lock for map
-ops; long work holds only the per-zone mutex).
-RFC 9432 catalogs (`[[catalogs]]`) expand members via named `[[templates]]`
-(TSIG, transfer servers, denial/signing); group TXT selects alternate
-templates; multiple catalogs may use different defaults
-([`src/inline/catalog.rs`](src/inline/catalog.rs)). TOML via `--config`
-([`src/inline/config.rs`](src/inline/config.rs), example
-`examples/inline-multizone.toml`); single-zone CLI flags still work.
-TCP AXFR/IXFR, UPDATE (prereqs + CLASS ANY deletes), NOTIFY (TCP+UDP),
-optional upstream IXFR/AXFR, outbound NOTIFY (UDP/TCP/TLS via
-`egress.notify_transport` / `notify_wait_ack` / `notify_tls`) / DDNS, TSIG. Background
-signature refresh walks the RRSIG index with an expiry window and per-tick
-examine/resign budgets (`signing.refresh` / `budget` / `resign_limit`).
-Observability lives in [`src/inline/observe/`](src/inline/observe/): stdout
-wide JSON events (default), optional Prometheus scrape
-(`[daemon].metrics_listen`), optional OTLP/HTTP log export
-(`[daemon.otlp].endpoint`). Offline `sign` remains the bulk/RSS path.
+Operator docs: [docs book](docs/src/SUMMARY.md). Engineering layout and
+test notes: [DEVELOPMENT.md](DEVELOPMENT.md) § Inline daemon. Offline
+`sign` remains the bulk/RSS path.

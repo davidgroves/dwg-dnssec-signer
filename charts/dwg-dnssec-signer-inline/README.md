@@ -6,7 +6,8 @@ Kubernetes packaging for [`dwg-dnssec-signer-inline`](https://github.com/davidgr
 mount). DNSSEC / zone / catalog / ACL policy lives in an **`inline.toml` you
 mount** as a ConfigMap. The chart does not generate TOML from values.
 
-Full guide: project docs book → **Deploy → Helm (Kubernetes)**.
+Full operator guide (day-2, mental model, probes):
+[Helm (Kubernetes)](../../docs/src/deploy/helm.md).
 
 ## Prerequisites
 

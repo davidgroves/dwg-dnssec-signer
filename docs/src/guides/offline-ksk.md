@@ -15,9 +15,6 @@ DNSKEY set.
 Network HSMs reachable from the online host are **not** this model — the
 online process must never be able to invoke the KSK.
 
-Ceremony recipe with directory layout:
-[Air-gapped KSK example](../examples/offline-ksk.md).
-
 ## Opt-in checklist
 
 1. Generate the KSK on the **air gap** (`keygen --role ksk`).
@@ -31,56 +28,12 @@ Ceremony recipe with directory layout:
    Presence of `.dwg-skr.json` alone does **not** enable the mode.
 
 Without `--skr` / `enabled = true`, an `Engine: offline` stub is a hard error.
-
-## Ceremony commands
-
-```bash
-# Air gap — after keygen of the real KSK:
-dwg-dnssec-signer ksk export-public --key /air/Kexample.com.+015+… --out-dir /media/online-keys/
-
-# Online — build a KSR (ZSK DNSKEYs only):
-dwg-dnssec-signer ksk request \
-  --zone example.com. --key-dir /var/lib/signer/keys \
-  -o /media/req.ksr --from now --to now+90d
-
-# Air gap — review fingerprints, then sign:
-dwg-dnssec-signer ksk sign \
-  --ksr /media/req.ksr --key-dir /air/keys -o /media/resp.skr
-
-# Online — verify against stubs and store:
-dwg-dnssec-signer ksk import \
-  --skr /media/resp.skr --key-dir /var/lib/signer/keys --zone example.com.
-
-# Offline sign (opt-in):
-dwg-dnssec-signer sign … --key-dir /var/lib/signer/keys \
-  --skr /var/lib/signer/keys/<id>.skr --cds --cdnskey \
-  --dnskey-ttl 3600 --cds-ttl 3600
-```
-
 Use the same DNSKEY/CDS TTL as the ceremony policy (`--dnskey-ttl` on
-`ksk request`), or SKR matching will fail closed.
+`ksk request`), or SKR matching fails closed.
 
-## Inline daemon
-
-Strict opt-in in TOML:
-
-```toml
-[zones.offline_ksk]
-enabled = true
-# skr_path = "/var/lib/signer/keys/current.skr"  # optional; else .dwg-skr.json
-# warn_before_secs = 1814400
-# min_coverage_secs = 0
-```
-
-Import / inspect via control:
-
-```bash
-dwg-dnssec-signer-inline ctl skr-import example.com. --path /media/resp.skr
-dwg-dnssec-signer-inline ctl skr-show example.com.
-# REST: GET/POST /v1/zones/{apex}/skr
-```
-
-Host-local dry-run (no docker): `./demo/scripts/34-offline-ksk-ceremony.sh`.
+Runnable ceremony (directories, bash, inline TOML, `ctl skr-*`):
+[Air-gapped KSK example](../examples/offline-ksk.md). Host-local dry-run:
+`./demo/scripts/34-offline-ksk-ceremony.sh`.
 
 ## Rollover notes
 

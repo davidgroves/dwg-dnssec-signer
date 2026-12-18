@@ -91,20 +91,9 @@ configured baseline; `ctl rollover-strategy-set` writes a durable override in
 
 ### Auto ZSK, manual KSK, spare minting
 
-Intervals are independent of minting:
-
-```toml
-[zones.rollover]
-strategy = "automatic"
-zsk_interval_secs = 7776000
-ksk_interval_secs = 0
-mint_policy = "require_spare"   # or prefer_spare / always_mint
-min_spare_zsk = 4
-```
-
-Scheduled starts honour `mint_policy` (same for manual `rollover-start` without
-`--successor`). Pre-generate with `keygen --spare` / `ctl keys-mint --spare`.
-See [HSM backup cadence](hsm.md#hsm-backup-cadence-spare--for-later-keys).
+Set `ksk_interval_secs = 0` for auto ZSK with manual KSK. Spare / for-later
+minting (`mint_policy`, `min_spare_zsk`, `keygen --spare`):
+[HSM backup cadence](hsm.md#hsm-backup-cadence-spare--for-later-keys).
 
 ## Roll candidate (propose → AXFR → commit)
 

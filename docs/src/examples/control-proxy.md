@@ -1,34 +1,15 @@
 # Example: control UI behind a reverse proxy
 
-Bind control to loopback (or an internal network), terminate TLS and auth at
-the proxy, and enable `[daemon.proxy_auth]` so the daemon trusts rewritten
-identity headers. Full notes: [Control plane and reverse proxy](../deploy/reverse-proxy.md).
+Bind control to loopback, terminate TLS and auth at the proxy, and enable
+`[daemon.proxy_auth]`. Daemon TOML, auth order, and authz groups:
+[Control plane and reverse proxy](../deploy/reverse-proxy.md).
 oauth2-proxy / Authelia (and demo `40-oidc-up.sh`):
 [IdP in front of the control plane](idp-proxy.md).
 
-## Daemon
-
-```toml
-[daemon]
-control_listen = "127.0.0.1:9101"
-control_token_file = "secrets/control.token"
-
-[daemon.proxy_auth]
-enabled = true
-user_header = "X-Auth-Request-Email"
-name_header = "X-Auth-Request-Preferred-Username"
-groups_header = "X-Auth-Request-Groups"
-
-[daemon.authz]
-read_groups = ["dwg-signer-read"]
-operator_groups = ["dwg-signer-ops"]
-admin_groups = ["dwg-signer-admin"]
-```
-
-Never enable proxy auth if clients can reach `control_listen` while forging
-those headers.
-
 ## Caddy (lab-shaped)
+
+Assumes the daemon config from the deploy page (`control_listen` on
+loopback, `proxy_auth` + `authz` enabled):
 
 ```caddy
 :443 {

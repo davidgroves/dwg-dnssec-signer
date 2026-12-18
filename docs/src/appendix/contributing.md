@@ -1,20 +1,17 @@
 # Contributing
 
-This book and the repository README are both first-class operator
-documentation. Build, test, layout, and release gates live in:
+This book is the operator documentation. Build, test, layout, and release
+gates live in the repository:
 
 - [`DEVELOPMENT.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/DEVELOPMENT.md)
+  — build, tests, PR process on `main`, layout
 - [`RELEASE.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/RELEASE.md)
+  — Track A/B gates and how to cut a release
 
-## Pull requests on `main`
-
-As of **v0.6.0**, `main` is PR-driven: push a branch and open a pull
-request; do not push commits straight to `main`. Branch protection
-requires a green Track A CI check (`cargo test`, the aggregator over the
-parallel `ci.yml` jobs) before merge. Path
-owners for review routing live in
-[`.github/CODEOWNERS`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/.github/CODEOWNERS)
-(`src/`, `scripts/`, `.github/workflows/`).
+`main` is PR-driven as of **v0.6.0**. Branch protection, the Track A
+`cargo test` aggregator, and CODEOWNERS routing:
+[DEVELOPMENT.md](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/DEVELOPMENT.md)
+§ Pull requests on `main`.
 
 To preview the book locally:
 

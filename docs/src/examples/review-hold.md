@@ -1,7 +1,8 @@
 # Example: review hold before publish
 
 Park each signed periodic publish for human (or script) approval.
-Requires `publish_mode = "periodic"`. Guide: [Review hold](../guides/review.md).
+Requires `publish_mode = "periodic"`. Modes, env vars, and offline cousin:
+[Review hold](../guides/review.md).
 
 ## Hold mode (human)
 
@@ -40,15 +41,4 @@ timeout_ms = 60000
 on_reject = "discard"
 ```
 
-Exit 0 approves; non-zero discards. Env: `DWG_ZONE`, `DWG_SERIAL`,
-`DWG_STAGE=signed`, `DWG_ZONEFILE`. Stricter sample:
-`examples/review/require-rrsig.sh`.
-
-## Offline cousin
-
-```bash
-dwg-dnssec-signer sign … \
-  --review-unsigned examples/review/approve.sh \
-  --review-signed examples/review/approve.sh \
-  --review-timeout 60
-```
+Stricter sample: `examples/review/require-rrsig.sh`.
