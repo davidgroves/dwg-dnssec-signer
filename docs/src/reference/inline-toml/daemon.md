@@ -13,9 +13,10 @@ Controls global listeners, observability, control plane, and resource caps.
 | `log_level` | string | `info` | Wide-event level (`error` \| `warn` \| `info` \| `debug`) |
 | `log_format` | string | `json` | `json` or `text` (stdout) |
 | `metrics_listen` | string | `127.0.0.1:9100` | Prometheus scrape; `""` disables |
-| `control_listen` | string | `""` (off) | Control REST listen (recommend `127.0.0.1:9101`). Requires a token |
+| `control_listen` | string | `""` (off) | Control REST listen (recommend `127.0.0.1:9101`) |
 | `control_token` | string | `""` | Bearer token. Prefer `control_token_file` or env `DWG_CONTROL_TOKEN` |
-| `control_token_file` | path | — | File containing token (trimmed) |
+| `control_token_file` | path | — | File containing token (trimmed). Missing file is auto-created when auto-mint applies |
+| `control_token_auto` | bool? | unset | Auto-mint break-glass file when no token is found. Unset = loopback-only; `true` allows any bind; `false` disables |
 | `resign_interval_secs` | u64 | `60` | Default seconds between signature-refresh ticks |
 | `memory_limit` | string | `""` (uncapped) | Peak RSS (`auto`, `8G`, …). Requires redb `data_dir` for all zones; catalogs need `paths.data_root` |
 | `max_connections` | usize | `256` | Concurrent TCP DNS connections; `0` = unlimited |
@@ -36,8 +37,15 @@ log_format = "json"
 metrics_listen = "127.0.0.1:9100"
 # memory_limit = "8G"
 # control_listen = "127.0.0.1:9101"
-# control_token_file = "secrets/control.token"
+# control_token_file = "control/break-glass.token"  # or omit: auto-mint under paths.data_root
 ```
+
+Loopback `control_listen` with no token auto-mints
+`{paths.data_root}/control/break-glass.token` (or `{config_dir}/control/break-glass.token`
+when `data_root` is unset), mode `0600`. Explicit provisioning:
+`dwg-dnssec-signer-inline control-keygen -a`. `ctl` discovers the same default
+path (and `DWG_CONTROL_TOKEN_FILE`). Non-loopback binds need an explicit token
+or `control_token_auto = true`.
 
 <details>
 <summary>`[daemon.proxy_auth]` / `[daemon.authz]` / `[daemon.control_store]`</summary>

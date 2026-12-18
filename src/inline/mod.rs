@@ -18,6 +18,7 @@ pub mod client;
 pub mod config;
 pub mod config_dump;
 pub mod control;
+pub mod control_token;
 pub mod csync;
 pub mod diff;
 pub mod dnskey_evidence;

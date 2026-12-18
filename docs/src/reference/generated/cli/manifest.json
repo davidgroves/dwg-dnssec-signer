@@ -1,4 +1,10 @@
 {
+  "inline-control-keygen": [
+    "file",
+    "print-toml",
+    "listen",
+    "force"
+  ],
   "inline-ctl": [
     "url",
     "token",

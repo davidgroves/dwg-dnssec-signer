@@ -241,6 +241,11 @@ pub async fn ui_config(
         control_store_enabled: state.api_keys.is_some(),
         version: env!("DWG_DNSSEC_SIGNER_VERSION").to_string(),
         control_docs_url: "/docs".into(),
+        control_token_file: state
+            .control_token_path
+            .as_ref()
+            .map(|p| p.display().to_string()),
+        control_token_auto_minted: state.control_token_auto_minted,
         user: ui_user,
         privileges,
         features: UiFeatures {

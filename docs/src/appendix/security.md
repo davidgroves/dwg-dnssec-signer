@@ -11,7 +11,9 @@ Full reporting process, scope, and supported versions:
 Operator-relevant reminders:
 
 - Keep key directories private and separate from scratch/output.
-- Do not expose `control_listen` without a token; enable proxy auth only behind
+- Prefer loopback `control_listen`; break-glass tokens auto-mint to a `0600`
+  file there. Do not enable `control_token_auto` on non-loopback binds unless
+  you accept a world-reachable control plane. Enable proxy auth only behind
   a header-rewriting proxy ([reverse proxy](../deploy/reverse-proxy.md),
   [IdP recipe](../examples/idp-proxy.md)).
 - Do not paste real private keys, tokens, or production zone data into issues.

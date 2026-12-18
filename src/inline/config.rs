@@ -349,6 +349,11 @@ pub struct DaemonSection {
     /// Path to a file containing the control Bearer token (trimmed).
     #[serde(default)]
     pub control_token_file: Option<PathBuf>,
+    /// Auto-mint a break-glass token file when listen is set and no token is found.
+    /// `None` = allow only for loopback `control_listen`; `true` opts in for any bind;
+    /// `false` disables auto-mint (require an explicit token).
+    #[serde(default)]
+    pub control_token_auto: Option<bool>,
     /// Trust reverse-proxy identity headers (oauth2-proxy / Entra).
     #[serde(default)]
     pub proxy_auth: ProxyAuthSection,
@@ -464,6 +469,7 @@ impl Default for DaemonSection {
             control_listen: String::new(),
             control_token: String::new(),
             control_token_file: None,
+            control_token_auto: None,
             proxy_auth: ProxyAuthSection::default(),
             authz: AuthzSection::default(),
             control_store: ControlStoreSection::default(),
@@ -1382,6 +1388,12 @@ pub struct ResolvedConfig {
     pub control_listen: String,
     /// Required when `control_listen` is non-empty.
     pub control_token: String,
+    /// On-disk break-glass path when the token came from / was minted to a file.
+    pub control_token_path: Option<PathBuf>,
+    /// True when this process created `control_token_path`.
+    pub control_token_auto_minted: bool,
+    /// Operator policy for auto-mint (`None` = loopback-only default).
+    pub control_token_auto: Option<bool>,
     pub proxy_auth: ProxyAuthSection,
     pub authz: AuthzSection,
     /// Directory for `state.redb` (live state + API keys); None = disabled.
@@ -1572,18 +1584,29 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
             .filter(|s| !s.trim().is_empty())
     });
 
-    let control_token = resolve_control_token(
-        &raw.daemon.control_token,
-        raw.daemon.control_token_file.as_ref(),
-        base,
-    )?;
     let control_listen = raw.daemon.control_listen;
-    if !control_listen.trim().is_empty() && control_token.is_empty() {
-        bail!(
-            "daemon.control_listen is set but control token is empty \
-             (set daemon.control_token, daemon.control_token_file, or DWG_CONTROL_TOKEN)"
-        );
-    }
+    let control_token_auto = raw.daemon.control_token_auto;
+    let file_abs = raw
+        .daemon
+        .control_token_file
+        .as_ref()
+        .map(|p| abs(base, p.clone()));
+    let explicit = crate::inline::control_token::resolve_explicit_token(
+        &raw.daemon.control_token,
+        file_abs.as_deref(),
+        None,
+    )?;
+    let mint_path =
+        crate::inline::control_token::default_token_path(paths.data_root.as_deref(), base);
+    let resolved_token = crate::inline::control_token::ensure_control_token(
+        &control_listen,
+        control_token_auto,
+        explicit,
+        &mint_path,
+    )?;
+    let control_token = resolved_token.token;
+    let control_token_path = resolved_token.path;
+    let control_token_auto_minted = resolved_token.auto_minted;
 
     let control_store_dir = resolve_control_store_dir(
         raw.daemon.control_store.data_dir.as_ref(),
@@ -1620,6 +1643,9 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         metrics_listen: raw.daemon.metrics_listen,
         control_listen,
         control_token,
+        control_token_path,
+        control_token_auto_minted,
+        control_token_auto,
         proxy_auth: raw.daemon.proxy_auth,
         authz: raw.daemon.authz,
         control_store_dir,
@@ -1753,24 +1779,6 @@ fn resolve_control_store_dir(
     // Prefer data_root itself (`state.redb`); legacy control.redb was under
     // `{data_root}/control/` and is migrated on open.
     data_root.cloned()
-}
-
-fn resolve_control_token(inline: &str, file: Option<&PathBuf>, base: &Path) -> Result<String> {
-    if let Some(p) = file {
-        let path = abs(base, p.clone());
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("reading control_token_file {}", path.display()))?;
-        return Ok(text.trim().to_string());
-    }
-    let from_cfg = inline.trim().to_string();
-    if !from_cfg.is_empty() {
-        return Ok(from_cfg);
-    }
-    Ok(std::env::var("DWG_CONTROL_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default())
 }
 
 fn validate_tsig_refs(
@@ -3028,6 +3036,63 @@ notify = ["192.0.2.54:53"]
             r.zones[0].serial_policy,
             crate::serial::SerialPolicy::Increment
         );
+    }
+
+    #[test]
+    fn control_listen_loopback_auto_mints_token_file() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:5353"
+control_listen = "127.0.0.1:9101"
+[paths]
+data_root = "data"
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert!(!r.control_token.is_empty());
+        assert!(r.control_token_auto_minted);
+        let path = r.control_token_path.expect("token path");
+        assert!(path.ends_with("control/break-glass.token"));
+        assert!(path.is_file());
+        let again = load_file(&cfg_path).unwrap();
+        assert!(!again.control_token_auto_minted);
+        assert_eq!(again.control_token, r.control_token);
+    }
+
+    #[test]
+    fn control_listen_non_loopback_without_token_fails() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:5353"
+control_listen = "0.0.0.0:9101"
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+"#,
+        )
+        .unwrap();
+        let err = load_file(&cfg_path).unwrap_err();
+        assert!(err.to_string().contains("control token is empty"), "{err}");
     }
 
     #[test]

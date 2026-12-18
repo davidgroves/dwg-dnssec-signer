@@ -85,6 +85,10 @@ const INCLUDE_MAP: &[(&str, &str)] = &[
     ("inline-smoke", "docs/src/reference/inline-daemon-cli.md"),
     ("inline-load", "docs/src/reference/inline-daemon-cli.md"),
     ("inline-serve", "docs/src/reference/inline-daemon-cli.md"),
+    (
+        "inline-control-keygen",
+        "docs/src/reference/inline-daemon-cli.md",
+    ),
     ("inline-ctl", "docs/src/reference/ctl.md"),
     ("inline-ctl-subcommands", "docs/src/reference/ctl.md"),
     ("parent-agent", "docs/src/reference/generated/cli/README.md"),

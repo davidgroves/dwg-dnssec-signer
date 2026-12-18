@@ -21,7 +21,7 @@ use crate::inline::tsig::{TsigKey, TsigKeyStore};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// CLI flags that override TOML at boot and must be re-applied on every reload.
@@ -158,10 +158,23 @@ pub fn apply_cli_overrides(cfg: &mut ResolvedConfig, o: &CliOverrides) -> Result
         }
     }
     if !cfg.control_listen.trim().is_empty() && cfg.control_token.is_empty() {
-        bail!(
-            "control_listen is set but control token is empty \
-             (--control-token, --control-token-file, or DWG_CONTROL_TOKEN)"
+        let mint_path = crate::inline::control_token::default_token_path(
+            cfg.paths.data_root.as_deref(),
+            Path::new("."),
         );
+        let ensured = crate::inline::control_token::ensure_control_token(
+            &cfg.control_listen,
+            cfg.control_token_auto,
+            crate::inline::control_token::ResolvedControlToken {
+                token: String::new(),
+                path: cfg.control_token_path.clone(),
+                auto_minted: false,
+            },
+            &mint_path,
+        )?;
+        cfg.control_token = ensured.token;
+        cfg.control_token_path = ensured.path;
+        cfg.control_token_auto_minted = ensured.auto_minted;
     }
     Ok(())
 }
@@ -1137,6 +1150,9 @@ mod tests {
             metrics_listen: "127.0.0.1:9100".into(),
             control_listen: String::new(),
             control_token: String::new(),
+            control_token_path: None,
+            control_token_auto_minted: false,
+            control_token_auto: None,
             proxy_auth: Default::default(),
             authz: Default::default(),
             control_store_dir: None,

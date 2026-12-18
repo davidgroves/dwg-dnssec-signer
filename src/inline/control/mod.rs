@@ -34,6 +34,10 @@ use std::thread;
 pub struct ControlState {
     pub token: String,
     pub listen: String,
+    /// On-disk break-glass path for UI/ctl discovery hints (never the secret).
+    pub control_token_path: Option<PathBuf>,
+    /// True when this process auto-minted `control_token_path`.
+    pub control_token_auto_minted: bool,
     pub serve: Arc<Mutex<ServeState>>,
     /// Present when the daemon was started with `--config`.
     pub reload: Option<Arc<ReloadContext>>,
@@ -49,6 +53,8 @@ pub struct ServeControlOpts {
     pub auth: ControlAuthSettings,
     pub api_keys: Option<Arc<ControlStore>>,
     pub ui_dir: Option<PathBuf>,
+    pub control_token_path: Option<PathBuf>,
+    pub control_token_auto_minted: bool,
 }
 
 impl ControlState {
@@ -67,6 +73,8 @@ impl ControlState {
         Self {
             token: token.into(),
             listen: "127.0.0.1:5353".into(),
+            control_token_path: None,
+            control_token_auto_minted: false,
             serve: Arc::new(Mutex::new(ServeState::empty(TsigKeyStore::new()))),
             reload: None,
             auth: ControlAuthSettings::default(),
@@ -117,6 +125,8 @@ pub fn serve_control(
     let state = ControlState {
         token: token.to_string(),
         listen: dns_listen.to_string(),
+        control_token_path: opts.control_token_path,
+        control_token_auto_minted: opts.control_token_auto_minted,
         serve,
         reload,
         auth: opts.auth,

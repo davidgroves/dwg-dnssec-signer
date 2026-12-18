@@ -23,7 +23,8 @@ version = 1
 listen = "127.0.0.1:5353"
 metrics_listen = "127.0.0.1:9100"
 control_listen = "127.0.0.1:9101"
-control_token_file = "secrets/control.token"
+# Token auto-mints to data/control/break-glass.token on first start (loopback).
+# Or provision explicitly: dwg-dnssec-signer-inline control-keygen -a
 log_level = "info"
 log_format = "json"
 
@@ -45,16 +46,15 @@ publish_mode = "stream"
 ```
 
 ```bash
-mkdir -p secrets data keys/example.com zones
-umask 077
-openssl rand -hex 32 > secrets/control.token
+mkdir -p data keys/example.com zones
 # place keys and zone file in the paths above
 
-export DWG_CONTROL_TOKEN="$(cat secrets/control.token)"
 dwg-dnssec-signer-inline serve --config inline.toml
+# stderr notes the auto-minted token path on first start
 ```
 
-In another shell:
+In another shell (`ctl` discovers `data/control/break-glass.token` when run
+from the config directory):
 
 ```bash
 dwg-dnssec-signer-inline ctl status
@@ -62,8 +62,8 @@ dwg-dnssec-signer-inline ctl zones
 dig @127.0.0.1 -p 5353 example.com. SOA +norecurse
 ```
 
-Open the Web UI at `http://127.0.0.1:9101/` (Bearer / break-glass via UI
-config). Swagger: `http://127.0.0.1:9101/docs`.
+Open the Web UI at `http://127.0.0.1:9101/` — the login panel shows the
+token file path. Swagger: `http://127.0.0.1:9101/docs`.
 
 ## Upstream instead of a static file
 

@@ -12,6 +12,7 @@ dwg-dnssec-signer-inline <COMMAND>
 dwg-dnssec-signer-inline smoke [OPTIONS]
 dwg-dnssec-signer-inline load --zone <NAME> --input <FILE> --key-dir <DIR> [OPTIONS]
 dwg-dnssec-signer-inline serve [--config <FILE>] [OPTIONS]
+dwg-dnssec-signer-inline control-keygen [-a] [-f <FILE>] [OPTIONS]
 dwg-dnssec-signer-inline ctl [OPTIONS] <CTL-COMMAND> …
 ```
 
@@ -22,7 +23,7 @@ dwg-dnssec-signer-inline ctl [OPTIONS] <CTL-COMMAND> …
 | `-h`, `--help` | Print help |
 | `-V`, `--version` | Print version |
 
-Commands: `smoke`, `load`, `serve`, `ctl`, `help`.
+Commands: `smoke`, `load`, `serve`, `control-keygen`, `ctl`, `help`.
 
 `ctl` is documented separately: [ctl](ctl.md).
 
@@ -106,10 +107,12 @@ override TOML when set: `--listen`, `--no-udp`, `--metrics-listen`,
 **CLI-only mode**: requires `--zone`, `--input`, and `--key-dir` at runtime.
 Defaults include listen `127.0.0.1:5353`, metrics `127.0.0.1:9100`, log
 `info`/`json`, journal `64`, denial `nsec`. Control listen is off unless set;
-a listen address with an empty token is a startup error.
+loopback control without a token auto-mints a break-glass file.
 
 Control token resolution: `--control-token-file`, then `--control-token`, then
-env `DWG_CONTROL_TOKEN`.
+env `DWG_CONTROL_TOKEN` / `DWG_CONTROL_TOKEN_FILE`. Loopback
+`--control-listen` with no token auto-mints `control/break-glass.token`
+(under `--data-dir` when set).
 
 Inline `--denial` is `nsec` \| `nsec3`; opt-out is the separate
 `--nsec3-opt-out` flag (default on).
@@ -121,7 +124,7 @@ Inline `--denial` is `nsec` \| `nsec3`; opt-out is the separate
 ### Examples
 
 ```bash
-# Preferred: multi-zone TOML
+# Preferred: multi-zone TOML (loopback control auto-mints a token file)
 dwg-dnssec-signer-inline serve --config examples/inline-multizone.toml
 
 # Single-zone lab
@@ -131,6 +134,31 @@ dwg-dnssec-signer-inline serve \
   --key-dir keys/ \
   --listen 127.0.0.1:5353 \
   --denial nsec3 \
-  --control-listen 127.0.0.1:9101 \
-  --control-token-file /run/secrets/control.token
+  --control-listen 127.0.0.1:9101
+```
+
+---
+
+## `control-keygen`
+
+Mint a break-glass Bearer token file (BIND `rndc-confgen -a` analogue).
+
+### Synopsis
+
+```text
+dwg-dnssec-signer-inline control-keygen [-a] [-f <FILE>] [--listen <ADDR>] [--force]
+```
+
+### Options
+
+{{#include generated/cli/inline-control-keygen.md}}
+
+### Example
+
+```bash
+dwg-dnssec-signer-inline control-keygen -a
+# wrote control/break-glass.token (mode 0600, 64 bytes)
+# [daemon]
+# control_listen = "127.0.0.1:9101"
+# control_token_file = "control/break-glass.token"
 ```

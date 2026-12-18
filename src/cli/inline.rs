@@ -23,8 +23,29 @@ pub enum Commands {
     Load(LoadArgs),
     /// Load zonefile(s) and serve AXFR/IXFR / UPDATE / NOTIFY (optional TSIG)
     Serve(ServeArgs),
+    /// Generate a break-glass control Bearer token file (rndc-confgen-style)
+    ControlKeygen(ControlKeygenArgs),
     /// Talk to a running daemon's control REST API
     Ctl(CtlArgs),
+}
+
+#[derive(Debug, Parser)]
+pub struct ControlKeygenArgs {
+    /// Output path for the token file
+    #[arg(short = 'f', long, default_value = "control/break-glass.token")]
+    pub file: PathBuf,
+
+    /// Print a `[daemon]` TOML snippet after writing the file
+    #[arg(short = 'a', long = "print-toml", default_value_t = false)]
+    pub print_toml: bool,
+
+    /// `control_listen` value to include in the TOML snippet
+    #[arg(long, default_value = "127.0.0.1:9101")]
+    pub listen: String,
+
+    /// Overwrite an existing token file
+    #[arg(long, default_value_t = false)]
+    pub force: bool,
 }
 
 #[derive(Debug, Parser)]

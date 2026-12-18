@@ -289,6 +289,12 @@ pub struct UiConfigResponse {
     pub control_store_enabled: bool,
     pub version: String,
     pub control_docs_url: String,
+    /// Host path of the break-glass token file (hint only; never the secret).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_token_file: Option<String>,
+    /// True when the daemon auto-minted `control_token_file` at startup.
+    #[serde(default)]
+    pub control_token_auto_minted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<UiUser>,
     pub privileges: Vec<String>,
