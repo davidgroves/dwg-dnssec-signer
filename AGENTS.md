@@ -7,6 +7,8 @@ Prefer it over rediscovering design from chat history.
 
 ## Defaults
 
+- **`main` is locked.** Do all work on separate feature branches; land changes
+  only by raising and approving a PR (do not push commits directly to `main`).
 - Only commit when the user asks. Do not change git config, force-push, or skip hooks.
 - Keep diffs focused; no drive-by refactors or unsolicited markdown.
 - Do not invent features that were deliberately left out of v1.
