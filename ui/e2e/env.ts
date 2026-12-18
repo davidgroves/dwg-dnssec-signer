@@ -12,8 +12,13 @@ export const LAB = {
   pass: process.env.UI_PASS || 'demo',
   /** Direct control listener (break-glass Bearer token, no proxy identity). */
   controlURL: process.env.UI_CONTROL_URL || 'http://127.0.0.1:19101',
-  /** Mutating rollover drive on manual-zsk-roll. (set UI_E2E_MUTATE=0 to skip). */
-  mutate: process.env.UI_E2E_MUTATE !== '0',
+  /**
+   * Mutating UI ops (rollover drive, freeze, strategy override, review reject, …).
+   * Opt-in: set UI_E2E_MUTATE=1. Smoke runs leave lab state alone.
+   */
+  mutate: process.env.UI_E2E_MUTATE === '1',
+  /** Dual-signer0 UI via ui-proxy path prefix (Model 2). Trailing slash optional. */
+  dual0URL: process.env.UI_DUAL0_URL || 'http://127.0.0.1:19180/dual0/',
 };
 
 /** Zones provisioned by the lab for manual rollover work. */
@@ -22,6 +27,9 @@ export const MANUAL_ZONES = {
   ksk: 'manual-ksk-roll.',
   csk: 'manual-csk-roll.',
 } as const;
+
+/** Prefer this apex for reversible zone ops (freeze / settings side-effects). */
+export const OPS_ZONE = process.env.UI_E2E_OPS_ZONE || MANUAL_ZONES.csk;
 
 /** Break-glass control token: UI_CONTROL_TOKEN or demo/secrets/control.token. */
 export function controlToken(): string | null {

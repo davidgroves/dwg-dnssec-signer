@@ -5,9 +5,11 @@
   "description": "Playwright browser E2E for the embedded control UI (demo lab only; ui/dist ships as static assets)",
   "type": "module",
   "scripts": {
-    "test:e2e": "npm run test:e2e:check && playwright test",
-    "test:e2e:ui": "playwright test --ui",
-    "test:e2e:headed": "npm run test:e2e:check && playwright test --headed",
+    "test:e2e": "npm run test:e2e:check && playwright test --project=chromium",
+    "test:e2e:firefox": "npm run test:e2e:check && playwright test --project=firefox",
+    "test:e2e:all": "npm run test:e2e:check && playwright test",
+    "test:e2e:ui": "playwright test --ui --project=chromium",
+    "test:e2e:headed": "npm run test:e2e:check && playwright test --headed --project=chromium",
     "test:e2e:report": "playwright show-report ${PLAYWRIGHT_REPORT_DIR:-playwright-report}",
     "test:e2e:check": "node e2e/check-lab.mjs"
   },
