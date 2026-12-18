@@ -41,6 +41,22 @@ After start, the daemon resigns, emits phase-aware CDS, and can auto-advance
 timer/resign gates (`[zones.rollover]`). Parent DS still needs a human ack or
 `dwg-dnssec-parent-agent`. Web UI Key roll view drives the same surfaces.
 
+### Watching a roll in the Web UI
+
+Open the control UI → **Key roll** → pick a zone. The page streams live phase
+progress (same SSE as `ctl rollover-watch`). Leave Live on and watch the
+timeline advance through CDS / parent DS / drain as the strategy gates allow.
+
+<video controls width="100%" poster="../assets/ui-ksk-fastroll-poster.png">
+  <source src="../assets/ui-ksk-fastroll.webm" type="video/webm">
+  <source src="../assets/ui-ksk-fastroll.mp4" type="video/mp4">
+</video>
+
+Lab `child.veryfastroll.` KSK (`method=ksk_double_ds`, strategy `lab_fast`) with
+Live progress; parent-agent auto-acks DS. Clip is a 2× speed-up of a real run
+(~50s wall). Demo UI: `http://127.0.0.1:19180/` (`demo` / `demo`) — see
+[Demo lab walkthrough](../tutorials/demo-lab.md).
+
 ## Go insecure (`method=go_insecure`)
 
 Staged exit from DNSSEC (RFC 8078 §4 delete sentinel, RFC 6781 §4.4). No
