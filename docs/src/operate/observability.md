@@ -58,9 +58,12 @@ Bounded queue; failures show up as `inline_otlp_export_errors_total` and
 
 With control enabled:
 
-- `GET /v1/metrics/snapshot`
+- `GET /v1/metrics/snapshot` (tenant callers see only in-scope `per_zone` rows)
 - `GET /v1/events` / `GET /v1/zones/{apex}/events/{name}`
 - SSE: `/v1/zones/{apex}/stream`, `…/rollover/stream`, `/v1/rollover/stream`
+
+Prometheus `metrics_listen` stays an unauthenticated scrape of every zone.
+Keep it on a management network; tenant groups do not filter that socket.
 
 ## Lab example
 

@@ -18,7 +18,7 @@ Authoritative annotated example:
 
 | Page | Contents |
 |------|----------|
-| [daemon and paths](inline-toml/daemon.md) | `[daemon]` (TLS, ACME, QUIC, proxy_auth, authz, otlp, control_store), `[paths]` |
+| [daemon and paths](inline-toml/daemon.md) | `[daemon]` (TLS, ACME, QUIC, proxy_auth, authz, otlp, control_store), `[paths]`, `[[authz.groups]]` |
 | [TSIG, templates, catalogs](inline-toml/tsig-templates-catalogs.md) | `[[tsig.keys]]`, `[[templates]]`, `[[catalogs]]` |
 | [zones](inline-toml/zones.md) | `[[zones]]` denial, signing, listen, acl, ingress, egress, apex_txt |
 | [Rollover and key linkage](inline-toml/rollover-and-keys.md) | rollover, offline_ksk, multi_signer, parent_ds, dsync, dnskey_evidence |

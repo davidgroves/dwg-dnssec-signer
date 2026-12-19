@@ -79,6 +79,22 @@ Web UI is part of the default stack (basic auth **demo** / **demo**):
 
 Direct control ports (`:19101` / `:19104` / `:19105`) remain break-glass Bearer (`secrets/control.token`).
 
+**Tenant control scope (Experimental):** Alpha owns catalog `alpha.catalog.`
+(member `shop.alpha.`) plus static `legacy.alpha.`. Beta owns catalog
+`beta.catalog.` (member `shop.beta.`). Platform IdP groups stay unscoped.
+After bootstrap, restoring primary seeds, and a signer rebuilt from this tree:
+
+```bash
+./scripts/00-bootstrap.sh
+./scripts/reset-primary-zones.sh
+# recreate primary + signer (named.conf gained the tenant zones)
+./scripts/38-multi-tenant-authz.sh
+# OIDC UI: ./scripts/40-oidc-up.sh   # re-seed Entra after directory.json
+#   alphaops@dns-zone-manager.test / pass-alphaops
+#   alphaview@dns-zone-manager.test / pass-alphaview
+#   betaops@dns-zone-manager.test / pass-betaops
+```
+
 **Optional OIDC** (Entra emulator + oauth2-proxy, same pattern as
 dns-zone-manager-go):
 
@@ -177,6 +193,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `25-catalog-groups-nsec.sh` | Phase 5: catalog `group … TXT "nsec-group"` → NSEC template on `newmember.`; full NSEC3 vs opt-out and a deep ENT chain (`NSEC_SKIP_CATALOG=1` / `NSEC_SKIP_NSEC3=1`) |
 | `35-catalog-unsign.sh` | Catalog `group … TXT "unsign-group"` → `unsigned-secondary` (`ingress.dnssec=unsign`); no DNSKEY/RRSIG on AXFR; removal restores signed default |
 | `36-bindsigned-strip.sh` | BIND `dnssec-policy` on `bindsigned.` → signer `ingress.dnssec=unsign` → distribution remains unsigned |
+| `38-multi-tenant-authz.sh` | Alpha/Beta catalogs: scoped API keys and IdP groups; foreign apex 404; view cannot keyroll |
 | `27-restart-and-backup.sh` | Phase 5: `ctl backup` / restore + `docker compose restart signer` on `demo.`; serial stays monotonic, distribution (and Knot) converge |
 | `26-observability-assert.sh` | Prometheus `inline_*` series (via Grafana proxy) + Loki OTLP events; exits 1 if empty |
 | `smoke.sh` | Non-interactive fail-fast runner: 01 02 03 04 05 06 08 09 10 15 16 (`SMOKE_SKIP`, `SMOKE_EXTRAS="18 21 26"`) |

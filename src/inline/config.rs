@@ -152,6 +152,9 @@ pub struct FileConfig {
     pub catalogs: Vec<CatalogSection>,
     #[serde(default)]
     pub zones: Vec<ZoneSection>,
+    /// Tenant groups (`[[authz.groups]]`). Empty = daemon-wide `[daemon.authz]` only.
+    #[serde(default)]
+    pub authz: AuthzFileSection,
     /// Daemon-wide rollover / lifecycle hooks (inherited by zones unless overridden).
     #[serde(default)]
     pub hooks: Option<HookConfig>,
@@ -518,6 +521,13 @@ pub struct AuthzSection {
     pub operator_groups: Vec<String>,
     #[serde(default)]
     pub admin_groups: Vec<String>,
+}
+
+/// Top-level `[authz]` / `[[authz.groups]]` tenant bindings.
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+pub struct AuthzFileSection {
+    #[serde(default)]
+    pub groups: Vec<crate::inline::control::groups::AuthzGroup>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]
@@ -1407,6 +1417,8 @@ pub struct ResolvedConfig {
     pub control_token_auto: Option<bool>,
     pub proxy_auth: ProxyAuthSection,
     pub authz: AuthzSection,
+    /// Resolved `[[authz.groups]]` tenant bindings.
+    pub authz_groups: Vec<crate::inline::control::groups::AuthzGroup>,
     /// Directory for `state.redb` (live state + API keys); None = disabled.
     pub control_store_dir: Option<PathBuf>,
     pub resign_interval_secs: u64,
@@ -1659,6 +1671,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         control_token_auto,
         proxy_auth: raw.daemon.proxy_auth,
         authz: raw.daemon.authz,
+        authz_groups: resolve_authz_groups(&raw.authz.groups)?,
         control_store_dir,
         resign_interval_secs: raw.daemon.resign_interval_secs,
         memory_limit,
@@ -1680,6 +1693,24 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         catalogs,
         zones,
     })
+}
+
+fn resolve_authz_groups(
+    groups: &[crate::inline::control::groups::AuthzGroup],
+) -> Result<Vec<crate::inline::control::groups::AuthzGroup>> {
+    let mut seen = HashMap::new();
+    let mut out = Vec::new();
+    for g in groups {
+        let g = g.clone().normalize();
+        ensure!(!g.name.is_empty(), "authz.groups entry missing name");
+        ensure!(
+            seen.insert(g.name.to_ascii_lowercase(), ()).is_none(),
+            "duplicate authz group {}",
+            g.name
+        );
+        out.push(g);
+    }
+    Ok(out)
 }
 
 fn resolve_zone_acls(acl: &ZoneAclSection, ctx: &str) -> Result<(PeerAcl, PeerAcl, TransferAcl)> {

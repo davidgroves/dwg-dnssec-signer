@@ -29,6 +29,12 @@ use super::types::{
             Authenticate `/v1/*` with (1) reverse-proxy identity headers when \
             `[daemon.proxy_auth].enabled`, (2) minted `X-API-Key` / Bearer `dwg_…`, \
             or (3) shared break-glass Bearer (`[daemon].control_token`).\n\n\
+            Platform `[daemon.authz]` bits (`read` / `operator` / `admin`) are \
+            daemon-wide. When `[[authz.groups]]` (or API-created groups) exist, \
+            tenant identities are scoped to bound catalogs and zones with \
+            `view` / `operate` / `keyroll` / `keys` / `tenant_admin`. Out-of-scope \
+            zones return 404; a visible zone with insufficient privilege returns 403. \
+            DNS AXFR ACLs and Prometheus scrapes stay unscoped.\n\n\
             Interactive docs: `/docs` (Swagger UI), `/redoc` (ReDoc). Web UI: `/`.",
         version = "1.0.0"
     ),
@@ -96,6 +102,12 @@ use super::types::{
         routes::list_reviews,
         routes::review_approve,
         routes::review_reject,
+        routes::authz_me,
+        routes::list_authz_groups,
+        routes::get_authz_group,
+        routes::create_authz_group,
+        routes::put_authz_group,
+        routes::delete_authz_group,
     ),
     components(
         schemas(
@@ -157,6 +169,13 @@ use super::types::{
             ApiKeyView,
             MintedApiKey,
             ApiKeyListResponse,
+            super::groups::AuthzGroup,
+            super::groups::AuthzGrant,
+            super::groups::TenantGrant,
+            super::groups::TenantPrivs,
+            super::groups::ApiKeyGroupGrant,
+            routes::AuthzMeResponse,
+            routes::AuthzGroupListResponse,
         )
     ),
     modifiers(&SecurityAddon),
@@ -167,6 +186,7 @@ use super::types::{
         (name = "zones", description = "Per-zone operations"),
         (name = "events", description = "Manual operational events"),
         (name = "reviews", description = "Held signed-publish review (review.mode = hold)"),
+        (name = "authz", description = "Tenant groups and caller grants (Experimental control-plane scoping)"),
     ),
     security(("bearer_auth" = []))
 )]

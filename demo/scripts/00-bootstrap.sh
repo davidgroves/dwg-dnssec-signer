@@ -21,6 +21,11 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/catalog" \
   "$KEYS/member" \
   "$KEYS/newmember" \
+  "$KEYS/alpha.catalog" \
+  "$KEYS/shop.alpha" \
+  "$KEYS/legacy.alpha" \
+  "$KEYS/beta.catalog" \
+  "$KEYS/shop.beta" \
   "$KEYS/churn1" \
   "$KEYS/churn2" \
   "$KEYS/bench" \
@@ -124,8 +129,10 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo catalog member newmember churn1 churn2 bench ixfrstress ddnslab; do
+for zone in demo catalog member newmember churn1 churn2 bench ixfrstress ddnslab \
+  alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta; do
   dir="$KEYS/$zone"
+  mkdir -p "$dir"
   if compgen -G "$dir/K${zone}+*" >/dev/null 2>&1; then
     echo "    keep keys in $dir"
   else
@@ -513,6 +520,16 @@ $BENCH_DS
 ixfrstress.		NS	ns.ixfrstress.
 ns.ixfrstress.		A	${DIST_A}
 $IXFR_DS
+alpha.catalog.		NS	ns.alpha.catalog.
+ns.alpha.catalog.	A	${PRIM_A}
+shop.alpha.		NS	ns.shop.alpha.
+ns.shop.alpha.		A	${PRIM_A}
+legacy.alpha.		NS	ns.legacy.alpha.
+ns.legacy.alpha.		A	${PRIM_A}
+beta.catalog.		NS	ns.beta.catalog.
+ns.beta.catalog.	A	${PRIM_A}
+shop.beta.		NS	ns.shop.beta.
+ns.shop.beta.		A	${PRIM_A}
 ; Model 2 dual. — deliberate incomplete NS (CSYNC poll repairs to ns0/ns1).
 dual.			NS	ns-stale.dual.
 ns-stale.dual.		A	10.66.0.11

@@ -13,7 +13,7 @@ A live-state store must exist (`paths.data_root` or
 | Included | Excluded by design |
 |----------|--------------------|
 | TOML text (if started with `--config`; optional omit) | Per-zone `zone.redb` data / denial / RRSIGs / journal |
-| Live state from `state.redb`: publish gates, roll state/history/schedule, strategy overrides, hashed API keys, catalog member claim order | Scratch / candidate redb under `data_dir/candidate/` |
+| Live state from `state.redb`: publish gates, roll state/history/schedule, strategy overrides, hashed API keys, catalog member claim order, API-created tenant groups | Scratch / candidate redb under `data_dir/candidate/` |
 | Regular files in each zone `key_dir` (base64); skips `.dwg-*` sidecars | — |
 
 `--redact-secrets` drops `*.private` and `*.pem` from the dump.

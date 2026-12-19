@@ -43,6 +43,13 @@ metrics_listen = "127.0.0.1:9100"
 # [daemon.authz]
 # operator_groups = ["dwg-signer-ops"]
 # read_groups = ["dwg-signer-read"]
+# Optional tenant groups (Experimental control-plane scope):
+# [[authz.groups]]
+# name = "alpha"
+# catalogs = ["alpha.catalog."]
+# [[authz.groups.grants]]
+# idp_group = "alpha-ops"
+# privileges = ["view", "operate", "keyroll"]
 # API keys / live state live in {paths.data_root}/state.redb when data_root is set
 # (legacy control/control.redb is migrated on open).
 # Optional OTLP/HTTP logs (also OTEL_EXPORTER_OTLP_ENDPOINT)

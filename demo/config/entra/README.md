@@ -24,8 +24,11 @@ Redirect URIs target `http://127.0.0.1:19180` (default `SIGNER_UI_PORT`).
 | operator | `zonemgr@dns-zone-manager.test` | `pass-zonemgr` | `dns-zonemanager` | read + operator |
 | admin | `admin@dns-zone-manager.test` | `pass-admin` | `dns-globaladmin` | admin |
 | read | `auditor@dns-zone-manager.test` | `pass-auditor` | `dns-auditor` | read |
+| tenant view | `alphaview@dns-zone-manager.test` | `pass-alphaview` | `alpha-view` | Alpha `view` |
+| tenant ops | `alphaops@dns-zone-manager.test` | `pass-alphaops` | `alpha-ops` | Alpha `view`+`operate`+`keyroll` |
+| tenant ops | `betaops@dns-zone-manager.test` | `pass-betaops` | `beta-ops` | Beta `view`+`operate`+`keyroll` |
 
-Each role has a second user (`reader2`, `writer2`, …) with password `pass-<name>`.
+Each platform role has a second user (`reader2`, `writer2`, …) with password `pass-<name>`. Tenant users see only `alpha.catalog.` / `legacy.alpha.` or `beta.catalog.` ([script 38](../../scripts/38-multi-tenant-authz.sh)).
 
 Group object IDs are listed in `[daemon.authz]` on the signer / dual-signer
 TOML (oauth2-proxy forwards the `groups` claim as UUIDs).

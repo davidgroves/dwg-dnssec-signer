@@ -222,6 +222,10 @@ pub struct CtlArgs {
     #[arg(long)]
     pub token_file: Option<PathBuf>,
 
+    /// Minted API key (`dwg_…`). Sent as `X-API-Key` (env `DWG_CONTROL_API_KEY`).
+    #[arg(long, env = "DWG_CONTROL_API_KEY")]
+    pub api_key: Option<String>,
+
     /// Suppress JSON body on success
     #[arg(long, default_value_t = false)]
     pub quiet: bool,
@@ -637,6 +641,39 @@ pub enum CtlCommand {
     ConfigSummary,
     /// Show per-zone live config (gates / strategy / roll)
     LiveConfig { apex: String },
+    /// Show the caller's effective authz groups and privileges
+    AuthzMe,
+    /// List tenant authz groups (platform admin)
+    Groups,
+    /// Show one tenant authz group (platform admin)
+    Group { name: String },
+    /// List, mint, or revoke control API keys
+    ApiKeys {
+        #[command(subcommand)]
+        command: CtlApiKeyCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CtlApiKeyCommand {
+    /// List API keys visible to the caller
+    List {
+        /// Platform admin: list every key
+        #[arg(long, default_value_t = false)]
+        all: bool,
+    },
+    /// Mint an API key (proxy or break-glass; keys cannot mint keys)
+    Mint {
+        name: String,
+        /// Platform privilege names (`read`, `operator`, `admin`)
+        #[arg(long = "privilege")]
+        privileges: Vec<String>,
+        /// Tenant group binding `name:priv,priv` (repeatable)
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
+    /// Revoke an API key by id
+    Revoke { id: String },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

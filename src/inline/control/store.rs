@@ -5,6 +5,7 @@ use anyhow::Result;
 use std::path::Path;
 use std::sync::Arc;
 
+pub use crate::inline::control::groups::AuthzGroup;
 pub use crate::inline::live_state_store::ApiKeyRecord;
 
 /// API key store backed by `state.redb` (same file as zone live state).
@@ -55,6 +56,22 @@ impl ControlStore {
     pub fn revoke(&self, id: &str, now: i64) -> Result<bool> {
         self.inner.revoke_api_key(id, now)
     }
+
+    pub fn list_authz_groups(&self) -> Result<Vec<AuthzGroup>> {
+        self.inner.list_authz_groups()
+    }
+
+    pub fn get_authz_group(&self, name: &str) -> Result<Option<AuthzGroup>> {
+        self.inner.get_authz_group(name)
+    }
+
+    pub fn put_authz_group(&self, group: &AuthzGroup) -> Result<()> {
+        self.inner.insert_authz_group(group)
+    }
+
+    pub fn delete_authz_group(&self, name: &str) -> Result<bool> {
+        self.inner.delete_authz_group(name)
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +96,7 @@ mod tests {
                 operator: false,
                 admin: false,
             },
+            groups: Vec::new(),
             created_at: 1,
             revoked_at: None,
             retire_at: None,

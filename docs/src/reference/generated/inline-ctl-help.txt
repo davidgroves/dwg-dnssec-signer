@@ -62,11 +62,16 @@ Commands:
   config-effective         Dump effective TOML (CLI/boot overrides crystallised; secrets redacted)
   config-summary           Show shallow runtime config summary (zones / paths)
   live-config              Show per-zone live config (gates / strategy / roll)
+  authz-me                 Show the caller's effective authz groups and privileges
+  groups                   List tenant authz groups (platform admin)
+  group                    Show one tenant authz group (platform admin)
+  api-keys                 List, mint, or revoke control API keys
   help                     Print this message or the help of the given subcommand(s)
 
 Options:
       --url <URL>                Control API base URL [default: http://127.0.0.1:9101]
       --token <TOKEN>            Bearer token (env DWG_CONTROL_TOKEN) [env: DWG_CONTROL_TOKEN=]
       --token-file <TOKEN_FILE>  File containing the Bearer token
+      --api-key <API_KEY>        Minted API key (`dwg_…`). Sent as `X-API-Key` (env `DWG_CONTROL_API_KEY`) [env: DWG_CONTROL_API_KEY=]
       --quiet                    Suppress JSON body on success
   -h, --help                     Print help

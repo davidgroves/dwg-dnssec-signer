@@ -298,6 +298,10 @@ pub struct UiConfigResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<UiUser>,
     pub privileges: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tenant_groups: Vec<crate::inline::control::groups::TenantGrant>,
+    #[serde(default)]
+    pub tenant_mode: bool,
     pub features: UiFeatures,
 }
 

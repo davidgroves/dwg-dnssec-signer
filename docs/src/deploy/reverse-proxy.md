@@ -49,6 +49,10 @@ Group matching is case-insensitive; the groups header splits on `,`, space, or
 `[daemon.authz]` list empty, a proxy user gets read and operator. With any
 list set, a non-matching user still gets read — reject extras at the IdP.
 
+Optional `[[authz.groups]]` scopes customers to catalogs and zone lists.
+Once any tenant group exists, unmatched proxy users get no implicit read.
+Details: [Multi-tenant control authz](../guides/multi-tenant-authz.md).
+
 API keys are stored hashed in `{paths.data_root}/state.redb` (or
 `[daemon.control_store].data_dir`). Mint them from the UI or
 `POST /v1/api-keys` while proxy- or break-glass-authenticated. Minted keys

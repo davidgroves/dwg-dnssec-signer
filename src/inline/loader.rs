@@ -55,6 +55,21 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
             }
         }
     }
+    {
+        let mut live = state.live_auth.write().expect("live_auth");
+        live.proxy = crate::inline::control::ProxyAuthConfig {
+            enabled: cfg.proxy_auth.enabled,
+            user_header: cfg.proxy_auth.user_header.clone(),
+            name_header: cfg.proxy_auth.name_header.clone(),
+            groups_header: cfg.proxy_auth.groups_header.clone(),
+        };
+        live.platform = crate::inline::control::AuthzConfig {
+            read_groups: cfg.authz.read_groups.clone(),
+            operator_groups: cfg.authz.operator_groups.clone(),
+            admin_groups: cfg.authz.admin_groups.clone(),
+        };
+        live.toml_groups = cfg.authz_groups.clone();
+    }
 
     for z in &cfg.zones {
         let rt = load_zone_runtime(

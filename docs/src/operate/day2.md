@@ -39,7 +39,7 @@ Kill -9, OOM, or power loss:
 | **redb** published | Last successful periodic publish | Unpublished dirty window | Working SOA may lead published; loader marks dirty |
 | **IXFR journal** (redb) | Last `save_journal` | Unsaved journal window | Secondaries may need AXFR if gap |
 | **MemoryStore** | Nothing | Entire zone | Re-bootstrap from zonefile/upstream |
-| **state.redb** | Committed rows (gates, roll, strategy, API keys, catalog member claims) | Uncommitted mint | Reopen; migrate legacy `control.redb` once |
+| **state.redb** | Committed rows (gates, roll, strategy, API keys, catalog member claims, API-created tenant groups) | Uncommitted mint | Reopen; migrate legacy `control.redb` once |
 
 Do **not** rely on MemoryStore for anything you cannot rebuild. Prefer redb
 (`data_dir` / `paths.data_root`). Clean shutdown minimizes “working ahead of
