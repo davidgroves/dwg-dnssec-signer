@@ -7,5 +7,5 @@ $TTL 2
 			2          ; minimum
 			)
 		NS	ns.child.veryfastroll.
-ns.child.veryfastroll.	A	10.66.0.10
+ns.child.veryfastroll.	A	10.66.0.30
 www.child.veryfastroll.	A	192.0.2.82

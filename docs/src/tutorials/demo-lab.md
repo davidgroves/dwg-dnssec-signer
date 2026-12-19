@@ -25,6 +25,7 @@ Typical local URLs (ports overridable via `demo/.env`):
 - UI proxy: `http://127.0.0.1:19180/` (lab user `demo` / `demo`)
 - Model 2 peers: `http://127.0.0.1:19180/dual0/` and `/dual1/`
 - Grafana: `http://127.0.0.1:13000/`
+- DNSViz: `http://127.0.0.1:19170/`
 - Signer DNS / metrics / control: see `demo/README.md`
 
 **Watch a KSK roll:** Key roll → `child.veryfastroll.` (Live on). Prerecorded

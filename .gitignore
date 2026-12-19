@@ -28,6 +28,7 @@
 /demo/config/validator/trust-anchors/root.keys
 /demo/config/validator/trust-anchors/example.com.keys
 /demo/config/mtl-unbound/trust-anchors.conf
+/demo/config/dnsviz/root.dnskey
 /demo/zones/alg18.example.signed
 # Primary zonefiles are runtime (BIND/DDNS/changer mutate them). Committed
 # starters live in demo/zones/seeds/; restore via demo/scripts/reset-primary-zones.sh

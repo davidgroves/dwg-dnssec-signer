@@ -7,6 +7,6 @@ $TTL 3600
 			3600       ; minimum
 			)
 		NS	ns.bench.
-ns	A	192.0.2.53
+ns.bench.		A	10.66.0.30
 ; Stub for casual compose. Replace with ~100k owners via:
 ;   ./demo/scripts/bench-00-genzone.sh

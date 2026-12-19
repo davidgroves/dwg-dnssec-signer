@@ -82,7 +82,7 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-smoke`](inline-smoke.md) | `dwg-dnssec-signer-inline smoke` | 3 |
 | [`offline-completion`](offline-completion.md) | `dwg-dnssec-signer completion` | 0 |
 | [`offline-ds`](offline-ds.md) | `dwg-dnssec-signer ds` | 4 |
-| [`offline-genzone`](offline-genzone.md) | `dwg-dnssec-signer genzone` | 5 |
+| [`offline-genzone`](offline-genzone.md) | `dwg-dnssec-signer genzone` | 7 |
 | [`offline-keygen`](offline-keygen.md) | `dwg-dnssec-signer keygen` | 10 |
 | [`offline-keys-backup`](offline-keys-backup.md) | `dwg-dnssec-signer keys backup` | 12 |
 | [`offline-keys-export`](offline-keys-export.md) | `dwg-dnssec-signer keys export` | 7 |

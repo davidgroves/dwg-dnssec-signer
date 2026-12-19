@@ -38,6 +38,7 @@ echo "    Expect multi-GiB output at 25M+; ensure disk headroom."
   --owners "$OWNERS" \
   --secure-frac "$SECURE_FRAC" \
   --apex ixfrstress. \
+  --ns ns.ixfrstress.=10.66.0.30 \
   -o "$OUT" \
   --progress
 

@@ -340,6 +340,8 @@
     "owners",
     "secure-frac",
     "apex",
+    "ns",
+    "glue",
     "output",
     "progress"
   ],

@@ -356,6 +356,15 @@ pub struct GenzoneArgs {
     #[arg(long, default_value = "example.")]
     pub apex: String,
 
+    /// Apex nameserver (repeatable). Optional `NAME=ADDR` also writes glue.
+    /// Default: `ns1.<apex>` and `ns2.<apex>`.
+    #[arg(long = "ns", value_name = "NAME[=ADDR]")]
+    pub ns: Vec<String>,
+
+    /// Extra glue for an apex nameserver: `NAME=ADDR` (repeatable, A or AAAA)
+    #[arg(long = "glue", value_name = "NAME=ADDR")]
+    pub glue: Vec<String>,
+
     /// Output path for the unsigned zone file
     #[arg(short = 'o', long)]
     pub output: PathBuf,

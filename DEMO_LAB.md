@@ -11,6 +11,7 @@ flowchart TB
   subgraph Host["Host (published ports)"]
     UI["ui-proxy :19180<br/>/ · /dual0/ · /dual1/"]
     GRAF["lgtm Grafana :13000"]
+    VIZ["dnsviz :19170"]
   end
 
   subgraph Drivers["Lab drivers"]
@@ -65,6 +66,8 @@ flowchart TB
   SIG -->|DoQ / XoQ AXFR/IXFR<br/>UDP :853 ALPN doq| KDOQ
 
   SEC -->|QUERY / recursion path| VAL
+  ROOT -->|delegation walk| VIZ
+  SEC -->|signed TLD answers| VIZ
 
   SIG -->|parent_ds hooks HTTP| PA
   PA -->|UPDATE DS TSIG| ROOT
@@ -124,6 +127,7 @@ flowchart TB
 | `distribution-knot-xot` | Knot signed slave; master remote `tls: on` → signer `:853` |
 | `distribution-knot-doq` | Knot signed slave; master remote `quic: on` → signer `:853` |
 | `validator` | Validating resolver (trust-anchor → BIND distribution) |
+| `dnsviz` | Live DNSViz notices, legend, and graph; walks fake-root with the bootstrap lab KSK |
 | `parent-agent*` | Hook receivers → TSIG UPDATE of parent DS |
 | `algcycle-driver` | Sidecar: continuous algorithm rolls via control API |
 | `changer` | Continuous zone + catalog mutation load |
@@ -173,6 +177,7 @@ signer NOTIFY UDP   → all three slaves :53
 ## Observability
 
 - Grafana UI: http://127.0.0.1:13000 (anonymous Admin)
+- DNSViz: http://127.0.0.1:19170/ (live notices and graphs from the lab root; no history)
 - Prometheus scrapes `signer:9100` (`demo/config/lgtm/prometheus.yaml`)
 - Signer OTLP logs → `http://lgtm:4318/v1/logs`
 - Dashboards: **Inline signer** and **Inline signer (per zone)**

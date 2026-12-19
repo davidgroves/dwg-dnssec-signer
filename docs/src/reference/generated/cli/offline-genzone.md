@@ -6,5 +6,7 @@
 | `--owners` | `<OWNERS>` | `10000` | — | Number of delegation owners (excluding apex / glue) |
 | `--secure-frac` | `<SECURE_FRAC>` | `0.025` | — | Fraction of owners that receive a DS (secure); ~0.025 matches sampled .com |
 | `--apex` | `<APEX>` | `example.` | — | Zone apex (trailing dot optional) |
+| `--ns` | `<NAME[=ADDR]>` | — | — | Apex nameserver (repeatable). Optional `NAME=ADDR` also writes glue. Default: `ns1.<apex>` and `ns2.<apex>` |
+| `--glue` | `<NAME=ADDR>` | — | — | Extra glue for an apex nameserver: `NAME=ADDR` (repeatable, A or AAAA) |
 | `-o`, `--output` | `<OUTPUT>` | — | yes | Output path for the unsigned zone file |
 | `--progress` | flag | `off` | — | Print timing / secure count to stderr |

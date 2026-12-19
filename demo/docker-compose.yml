@@ -895,6 +895,29 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  # DNSViz web: live notices, legend, and graph from the lab fake-root + bootstrap KSK.
+  # Open http://127.0.0.1:19170/ (override DNSVIZ_PORT). No history.
+  dnsviz:
+    build:
+      context: .
+      dockerfile: Dockerfile.dnsviz
+    hostname: dnsviz
+    networks:
+      lab:
+        ipv4_address: 10.66.0.75
+    volumes:
+      - ./config/dnsviz/root.dnskey:/trust/root.dnskey:ro
+      - ./zones/seeds:/lab/seeds:ro
+      - ./config/primary/named.conf:/lab/primary.named.conf:ro
+    ports:
+      - "${DNSVIZ_PORT:-19170}:8080"
+    depends_on:
+      fake-root:
+        condition: service_healthy
+      distribution:
+        condition: service_healthy
+    restart: unless-stopped
+
   # Web UI auth front (Caddy basic auth → X-Auth-Request-* headers).
   # Open http://127.0.0.1:19180/ (demo / demo). Paths: /dual0/ /dual1/ for Model 2 peers.
   # Direct :19101 / :19104 / :19105 remain break-glass Bearer (control.token).
