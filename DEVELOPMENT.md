@@ -157,7 +157,7 @@ RSS accounting or performance. Run the commands above on each device.
 | Roll candidate E2E | `tests/inline_candidate.rs` (+ `inline::candidate` unit tests) | Propose → `review_listen` AXFR / GET / discard; UPDATE invalidates; re-propose → commit; wired into `release_integration.sh` |
 | KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs` | Hook → parent-agent UPDATE/confirm/auto-ack; double-DS + double-KSK + CSK; CDS phase asserts; JFDI; in-process parent; soft independent BIND `dnssec-verify` of child |
 | RFC / draft vectors | `tests/vectors.rs` (+ `crypto::ed448` KAT) | RFC 6605 ECDSA, RFC 8080/errata 4935 Ed25519+Ed448 RRSIG KATs, RFC 8032 Ed448 empty msg, NSEC3, ML-DSA-44, MTL-ML-DSA-44 |
-| Alg 19 MTL interop | `tests/mtl_interop.rs` | Independent Verisign `pqc_ldns` verify of MTL-ML-DSA-44 zones; soft-skip without image unless `DWG_REQUIRE_PQC_LDNS=1` (see RELEASE.md § Optional evidence) |
+| Alg 19 MTL interop | `tests/mtl_interop.rs` | Independent Verisign `pqc_ldns` verify of draft-07 MTL-ML-DSA-44 zones; soft-skip without image unless `DWG_REQUIRE_PQC_LDNS=1` (see RELEASE.md § Optional evidence). Image pins: [`scripts/interop/verisign/`](scripts/interop/verisign/) |
 | End-to-end sign | `tests/e2e_sign.rs` | Small zones through the full pipeline (in-tree) |
 | Input fidelity | `tests/master_file.rs` | Expected wire records, BIND normalization, presorted order and stats |
 | Signing and publication | `tests/signing_plan.rs`, `tests/publication.rs` | Lifecycle, roles, workspace safety, failed writes and preservation of existing output |

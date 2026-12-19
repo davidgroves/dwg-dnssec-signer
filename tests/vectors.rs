@@ -141,7 +141,9 @@ fn mldsa44_mtl_keyfile_roundtrip_sign() {
     let key = load_key_pair(&base).unwrap();
     assert_eq!(key.algorithm, Algorithm::Mtlmldsa44);
     let sig = key.signer.sign(b"hello").unwrap();
-    assert_eq!(sig[0], 0x01);
+    assert_eq!(&sig[..2], &[0, 0], "draft-07 condensed flags");
+    let parsed = dwg_dnssec_signer::crypto::mtl::parse_signature(&sig).unwrap();
+    assert!(parsed.is_full());
     assert!(sig.len() > 2420);
 }
 

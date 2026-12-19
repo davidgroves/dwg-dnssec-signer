@@ -15,7 +15,8 @@ RFCs and drafts, and the [RFC Editor](https://www.rfc-editor.org/) for errata.
 | Draft | Role in this project |
 |-------|----------------------|
 | [draft-westerbaan-dnssec-mldsa-04](https://datatracker.ietf.org/doc/html/draft-westerbaan-dnssec-mldsa-04) | DNSSEC algorithm **18** (ML-DSA-44 / `MLDSA44`) |
-| [draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05](https://datatracker.ietf.org/doc/html/draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05) | DNSSEC algorithm **19** (MTL-ML-DSA-44 / `MTLMLDSA44`) |
+| [draft-kaizer-dnsop-ml-dsa-mtl-dnssec-07](https://datatracker.ietf.org/doc/html/draft-kaizer-dnsop-ml-dsa-mtl-dnssec-07) | DNSSEC algorithm **19** (MTL-ML-DSA-44 / `MTLMLDSA44`) |
+| [draft-hdong-dnsop-ml-dsa-mtl-dnssec-sigtag-ext-02](https://datatracker.ietf.org/doc/html/draft-hdong-dnsop-ml-dsa-mtl-dnssec-sigtag-ext-02) | Lab / interop: EDNS SigTag so NSD can omit a cached MTL ladder |
 | [draft-aklpdw-dnsop-zonemd-incremental-00](https://datatracker.ietf.org/doc/html/draft-aklpdw-dnsop-zonemd-incremental-00) | Experimental ZONEMD **MERKLE3** collation (private-use scheme **240**) |
 | [draft-axu-dnsop-catalog-zone-xfr-properties-02](https://datatracker.ietf.org/doc/html/draft-axu-dnsop-catalog-zone-xfr-properties-02) | Catalog XFR properties (`primaries`, `notify`, `allow-transfer`, …) for the inline daemon |
 | [draft-ietf-dnsop-multi-alg-rules-00](https://datatracker.ietf.org/doc/html/draft-ietf-dnsop-multi-alg-rules-00) | Opt-in selective RRSIG coverage (`--multi-alg-policy multi-alg-rules` / `signing.multi_alg_policy`); see § Multi-algorithm coverage |
@@ -41,7 +42,7 @@ Underlying ML-DSA crypto for algs 18/19: [NIST FIPS 204](https://csrc.nist.gov/p
 | 15 | ED25519 | [RFC 8080](https://datatracker.ietf.org/doc/html/rfc8080); KATs use [Verified Errata 4935](https://www.rfc-editor.org/errata/eid4935) |
 | 16 | ED448 | [RFC 8080](https://datatracker.ietf.org/doc/html/rfc8080) + [RFC 8032](https://datatracker.ietf.org/doc/html/rfc8032) (Ed448 empty-message vector); same errata for examples |
 | 18 | MLDSA44 | [draft-westerbaan-dnssec-mldsa-04](https://datatracker.ietf.org/doc/html/draft-westerbaan-dnssec-mldsa-04) |
-| 19 | MTLMLDSA44 | [draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05](https://datatracker.ietf.org/doc/html/draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05) |
+| 19 | MTLMLDSA44 | [draft-kaizer-dnsop-ml-dsa-mtl-dnssec-07](https://datatracker.ietf.org/doc/html/draft-kaizer-dnsop-ml-dsa-mtl-dnssec-07) |
 
 Multi-algorithm signing (several algorithms in one zone) is supported.
 

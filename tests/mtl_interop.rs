@@ -1,4 +1,4 @@
-//! Env-gated interop with Verisign `pqc_ldns` (patched for draft cSHAKE + alg 19).
+//! Env-gated interop with Verisign `pqc_ldns` (draft-07 MTL-ML-DSA-44 / alg 19).
 //!
 //! Skips unless `docker` can run image `DWG_PQC_LDNS_IMAGE` (default `pqc_ldns:latest`).
 //! Force failure when missing with `DWG_REQUIRE_PQC_LDNS=1`.

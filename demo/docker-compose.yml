@@ -672,6 +672,60 @@ services:
       start_period: 15s
     restart: unless-stopped
 
+  # Alg 19 / SigTag: mtl-mode-nsd serves signed mtl. + sigtag.mtl.
+  # Start with: docker compose --profile mtl up -d
+  mtl-nsd:
+    image: ${MTL_NSD_IMAGE:-mtl-nsd:latest}
+    profiles: ["mtl"]
+    hostname: mtl-nsd
+    networks:
+      lab:
+        ipv4_address: 10.66.0.41
+    volumes:
+      - ./config/mtl-nsd:/config:ro
+      - ./secrets:/secrets:ro
+      - mtl-nsd-data:/var/nsd/data
+    entrypoint: ["/bin/bash", "/config/entrypoint.sh"]
+    ports:
+      - "${MTL_NSD_DNS_PORT:-15365}:53/tcp"
+      - "${MTL_NSD_DNS_PORT:-15365}:53/udp"
+    depends_on:
+      signer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; s=socket.create_connection(('127.0.0.1',53),2); s.close()\""]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+    restart: unless-stopped
+
+  mtl-unbound:
+    image: ${MTL_UNBOUND_IMAGE:-mtl-unbound:latest}
+    profiles: ["mtl"]
+    hostname: mtl-unbound
+    networks:
+      lab:
+        ipv4_address: 10.66.0.42
+    volumes:
+      - ./config/mtl-unbound:/config:ro
+    entrypoint: ["/usr/local/sbin/unbound", "-d", "-c", "/config/unbound.conf"]
+    ports:
+      - "${MTL_UNBOUND_DNS_PORT:-15366}:53/tcp"
+      - "${MTL_UNBOUND_DNS_PORT:-15366}:53/udp"
+    depends_on:
+      mtl-nsd:
+        condition: service_started
+      fake-root:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 mtl. SOA >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+    restart: unless-stopped
+
   validator:
     <<: *bind_image
     hostname: validator
@@ -870,5 +924,6 @@ volumes:
   distribution-knot-doq-data:
   distribution-knot-doq-rundir:
   validator-data:
+  mtl-nsd-data:
   lgtm-data:
   cosmian-data:

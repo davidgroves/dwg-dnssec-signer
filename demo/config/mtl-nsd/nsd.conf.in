@@ -1,0 +1,40 @@
+# Lab NSD: secondary of the inline signer for mtl. and sigtag.mtl.
+# TSIG secret is substituted at container start from /secrets/xfer.b64.
+
+server:
+	ip-address: 0.0.0.0
+	port: 53
+	do-ip4: yes
+	do-ip6: no
+	debug-mode: yes
+	username: nsd
+	zonesdir: "/var/nsd/data/zones"
+	database: ""
+	pidfile: "/var/nsd/nsd.pid"
+	xfrdfile: "/var/nsd/xfrd.state"
+	xfrdir: "/tmp"
+	hide-version: yes
+	verbosity: 2
+
+key:
+	name: "xfer.lab."
+	algorithm: hmac-sha512
+	secret: "__TSIG_SECRET__"
+
+pattern:
+	name: "signer-secondary"
+	request-xfr: AXFR 10.66.0.20@53 xfer.lab.
+	allow-notify: 10.66.0.20 xfer.lab.
+	allow-axfr-fallback: yes
+	provide-xfr: 10.66.0.0/24 NOKEY
+	provide-xfr: 127.0.0.0/8 NOKEY
+
+zone:
+	name: "mtl"
+	include-pattern: "signer-secondary"
+	zonefile: "mtl.zone"
+
+zone:
+	name: "sigtag.mtl"
+	include-pattern: "signer-secondary"
+	zonefile: "sigtag.mtl.zone"
