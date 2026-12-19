@@ -69,6 +69,7 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-ctl-unblock`](inline-ctl-unblock.md) | `dwg-dnssec-signer-inline ctl unblock` | 1 |
 | [`inline-ctl-unfreeze`](inline-ctl-unfreeze.md) | `dwg-dnssec-signer-inline ctl unfreeze` | 1 |
 | [`inline-ctl-zone`](inline-ctl-zone.md) | `dwg-dnssec-signer-inline ctl zone` | 1 |
+| [`inline-ctl-zonefile`](inline-ctl-zonefile.md) | `dwg-dnssec-signer-inline ctl zonefile` | 5 |
 | [`inline-ctl-zones`](inline-ctl-zones.md) | `dwg-dnssec-signer-inline ctl zones` | 0 |
 | [`inline-load`](inline-load.md) | `dwg-dnssec-signer-inline load` | 8 |
 | [`inline-serve`](inline-serve.md) | `dwg-dnssec-signer-inline serve` | 31 |

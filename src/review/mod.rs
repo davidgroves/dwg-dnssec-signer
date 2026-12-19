@@ -5,7 +5,7 @@
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -238,6 +238,39 @@ pub fn maybe_run(
     }
 }
 
+/// Format one signed RR as a presentation line (RFC 1035 / RRSIG-aware).
+pub fn presentation_line_for_rr(rr: &crate::inline::view::WireRr) -> Result<String> {
+    use crate::output::write_presentation_rr;
+    use crate::rr::types::T_RRSIG;
+    use crate::sign::rrsig::rrsig_to_presentation;
+
+    // RRSIG needs the dedicated formatter (signer name + times); generic
+    // write_presentation_rr deliberately refuses TYPE 46.
+    if rr.rtype == T_RRSIG {
+        rrsig_to_presentation(&rr.owner, rr.ttl, &rr.rdata)
+    } else {
+        write_presentation_rr(&rr.owner, rr.ttl, rr.rtype, &rr.rdata)
+    }
+}
+
+/// Stream a presentation dump of signed RRs to any [`Write`].
+pub fn write_signed_zonefile(
+    store: &dyn crate::inline::store::ZoneStore,
+    denial: crate::inline::state::DenialMode,
+    nsec3: Option<&crate::denial::nsec3::Nsec3Params>,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
+    use crate::inline::view::for_each_signed_rr;
+
+    for_each_signed_rr(store, denial, nsec3, &mut |rr| {
+        let line = presentation_line_for_rr(&rr)?;
+        writeln!(out, "{line}")?;
+        Ok(true)
+    })?;
+    out.flush()?;
+    Ok(())
+}
+
 /// Write a presentation dump of signed RRs for review scripts.
 pub fn dump_signed_zonefile(
     store: &dyn crate::inline::store::ZoneStore,
@@ -245,10 +278,6 @@ pub fn dump_signed_zonefile(
     nsec3: Option<&crate::denial::nsec3::Nsec3Params>,
     path: &Path,
 ) -> Result<()> {
-    use crate::inline::view::for_each_signed_rr;
-    use crate::output::write_presentation_rr;
-    use crate::rr::types::T_RRSIG;
-    use crate::sign::rrsig::rrsig_to_presentation;
     use std::fs::File;
 
     if let Some(parent) = path.parent() {
@@ -257,19 +286,7 @@ pub fn dump_signed_zonefile(
     }
     let mut f =
         File::create(path).with_context(|| format!("creating review dump {}", path.display()))?;
-    for_each_signed_rr(store, denial, nsec3, &mut |rr| {
-        // RRSIG needs the dedicated formatter (signer name + times); generic
-        // write_presentation_rr deliberately refuses TYPE 46.
-        let line = if rr.rtype == T_RRSIG {
-            rrsig_to_presentation(&rr.owner, rr.ttl, &rr.rdata)?
-        } else {
-            write_presentation_rr(&rr.owner, rr.ttl, rr.rtype, &rr.rdata)?
-        };
-        writeln!(f, "{line}")?;
-        Ok(true)
-    })?;
-    f.flush()?;
-    Ok(())
+    write_signed_zonefile(store, denial, nsec3, &mut f)
 }
 
 /// Replace `dst` contents with a deep copy of `src` (rollback after rejected review).

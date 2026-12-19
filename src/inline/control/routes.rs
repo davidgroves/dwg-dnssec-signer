@@ -2,7 +2,7 @@
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -68,6 +68,8 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/api-keys", get(list_api_keys).post(create_api_key))
         .route("/v1/api-keys/{id}", delete(revoke_api_key))
         .route("/v1/zones", get(list_zones))
+        .route("/v1/zonefiles", get(zonefiles_all))
+        .route("/v1/zones/{apex}/zonefile", get(zonefile_get))
         .route("/v1/zones/{apex}", get(get_zone))
         .route("/v1/zones/{apex}/refresh", post(refresh))
         .route("/v1/zones/{apex}/notify", post(notify))
@@ -2588,6 +2590,181 @@ fn internal(detail: &str) -> Response {
         }),
     )
         .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ZonefileQuery {
+    /// `published` (default) | `working` | `candidate`
+    pub view: Option<String>,
+    /// `none` (default) | `gzip` | `zstd`
+    pub compress: Option<String>,
+}
+
+fn parse_zonefile_query(
+    q: &ZonefileQuery,
+) -> Result<
+    (
+        crate::inline::zonefile_export::ZonefileView,
+        crate::inline::zonefile_export::ZonefileCompress,
+    ),
+    Response,
+> {
+    let view = match q.view.as_deref() {
+        None => crate::inline::zonefile_export::ZonefileView::Published,
+        Some(s) => s.parse().map_err(|e: anyhow::Error| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "bad_view".into(),
+                    event: None,
+                    detail: Some(e.to_string()),
+                }),
+            )
+                .into_response()
+        })?,
+    };
+    let compress = match q.compress.as_deref() {
+        None => crate::inline::zonefile_export::ZonefileCompress::None,
+        Some(s) => s.parse().map_err(|e: anyhow::Error| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "bad_compress".into(),
+                    event: None,
+                    detail: Some(e.to_string()),
+                }),
+            )
+                .into_response()
+        })?,
+    };
+    Ok((view, compress))
+}
+
+fn zonefile_response(bytes: crate::inline::zonefile_export::ZonefileBytes) -> Response {
+    let mut headers = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(bytes.content_type) {
+        headers.insert(header::CONTENT_TYPE, v);
+    }
+    let disp = format!("attachment; filename=\"{}\"", bytes.filename);
+    if let Ok(v) = HeaderValue::from_str(&disp) {
+        headers.insert(header::CONTENT_DISPOSITION, v);
+    }
+    (StatusCode::OK, headers, bytes.body).into_response()
+}
+
+fn map_zonefile_err(apex: Option<&str>, err: &anyhow::Error) -> Response {
+    let msg = err.to_string();
+    if msg.contains("zone_not_found") {
+        return not_found_zone(apex.unwrap_or(""));
+    }
+    if msg.contains("candidate_not_found") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "candidate_not_found".into(),
+                event: None,
+                detail: apex.map(|a| a.to_string()),
+            }),
+        )
+            .into_response();
+    }
+    if msg.contains("no_candidates") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "no_candidates".into(),
+                event: None,
+                detail: Some("no zones have a pending rollover candidate".into()),
+            }),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ErrorBody {
+            error: msg,
+            event: None,
+            detail: None,
+        }),
+    )
+        .into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/zonefile",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("apex" = String, Path, description = "Zone apex"),
+        ("view" = Option<String>, Query, description = "published | working | candidate"),
+        ("compress" = Option<String>, Query, description = "none | gzip | zstd")
+    ),
+    responses(
+        (status = 200, description = "RFC 1035 presentation zonefile (optionally compressed)"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone or missing candidate", body = ErrorBody)
+    )
+)]
+pub async fn zonefile_get(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    Query(q): Query<ZonefileQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let (view, compress) = match parse_zonefile_query(&q) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::zonefile_export(&serve, &apex_c, view, compress))
+        .await
+    {
+        Ok(Ok(bytes)) => zonefile_response(bytes),
+        Ok(Err(e)) => map_zonefile_err(Some(&apex), &e),
+        Err(e) => internal(&e.to_string()),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zonefiles",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("view" = Option<String>, Query, description = "published | working | candidate"),
+        ("compress" = Option<String>, Query, description = "none | gzip | zstd (wraps the tar)")
+    ),
+    responses(
+        (status = 200, description = "ustar of per-zone .zone members (optionally compressed)"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "No candidates when view=candidate", body = ErrorBody)
+    )
+)]
+pub async fn zonefiles_all(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Query(q): Query<ZonefileQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let (view, compress) = match parse_zonefile_query(&q) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || ops::zonefiles_export_all(&serve, view, compress))
+        .await
+    {
+        Ok(Ok(bytes)) => zonefile_response(bytes),
+        Ok(Err(e)) => map_zonefile_err(None, &e),
+        Err(e) => internal(&e.to_string()),
+    }
 }
 
 #[derive(Debug, Deserialize)]

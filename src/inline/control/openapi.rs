@@ -44,6 +44,8 @@ use super::types::{
         routes::config_summary,
         routes::list_zones,
         routes::get_zone,
+        routes::zonefile_get,
+        routes::zonefiles_all,
         routes::refresh,
         routes::notify,
         routes::publish,

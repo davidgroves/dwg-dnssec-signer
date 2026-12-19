@@ -481,6 +481,17 @@ _No options or arguments._
 |--------|-------|---------|----------|-------------|
 | `<APEX>` | `<APEX>` | — | yes |  |
 
+### `zonefile`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | — | Zone apex (omit with `--all`) |
+| `--all` | flag | `off` | — | Dump every loaded zone into a ustar archive |
+| `-o`, `--output` | `<OUTPUT>` | — | — | Output file (default: stdout); may append `.gz` / `.zst` / `.tar*` for compress |
+| `--compress` | `<COMPRESS>` | `none` | — | none \| gzip \| zstd (default none) |
+| `--view` | `<VIEW>` | `published` | — | published \| working \| candidate (default published) |
+
 ### `zones`
 
 

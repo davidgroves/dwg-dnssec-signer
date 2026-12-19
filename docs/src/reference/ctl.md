@@ -68,6 +68,18 @@ dwg-dnssec-signer-inline ctl zone <APEX>
 
 Zone detail.
 
+### `zonefile`
+
+```text
+dwg-dnssec-signer-inline ctl zonefile <APEX> [-o PATH] [--compress none|gzip|zstd] [--view published|working|candidate]
+dwg-dnssec-signer-inline ctl zonefile --all [-o PATH] [--compress none|gzip|zstd] [--view published|working|candidate]
+```
+
+Dump a zone as RFC 1035 presentation text (what AXFR serves by default:
+`view=published`). `--all` streams a ustar of `{apex}.zone` members; `compress`
+wraps the single file or the whole tar (`.gz` / `.zst` / `.tar.gz` / `.tar.zst`).
+`view=candidate` dumps a pending rollover propose snapshot (404 if none).
+
 ### `log-level`
 
 ```text

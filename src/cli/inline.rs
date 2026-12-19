@@ -581,6 +581,23 @@ pub enum CtlCommand {
     ReviewApprove { id: String },
     /// Reject a held publish (discard the candidate; changes stay dirty)
     ReviewReject { id: String },
+    /// Dump a zone (or all zones) as RFC 1035 presentation text
+    Zonefile {
+        /// Zone apex (omit with `--all`)
+        apex: Option<String>,
+        /// Dump every loaded zone into a ustar archive
+        #[arg(long, default_value_t = false)]
+        all: bool,
+        /// Output file (default: stdout); may append `.gz` / `.zst` / `.tar*` for compress
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// none | gzip | zstd (default none)
+        #[arg(long, default_value = "none")]
+        compress: String,
+        /// published | working | candidate (default published)
+        #[arg(long, default_value = "published")]
+        view: String,
+    },
     /// Download a signer backup dump (live state + keys; optional TOML)
     Backup {
         /// Output file (default: stdout)
