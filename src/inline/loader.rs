@@ -1575,6 +1575,7 @@ fn bootstrap_from_upstreams_with(
             empty: zone.store.backend_is_empty()?,
             local_serial: ingress::ingress_serial(zone),
             local_soa_rdata: Vec::new(),
+            spool_dir: z.data_dir.clone(),
         };
         match ingress::fetch_from_upstream(
             &plan,

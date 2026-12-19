@@ -9,7 +9,8 @@ resign_interval_secs = 30
 log_level = "info"
 log_format = "json"
 metrics_listen = "0.0.0.0:9100"
-# Cap RSS so the 100k bench zone uses redb + streaming AXFR (requires data_root).
+# Current-RSS serving bound so the 100k bench zone uses redb + streaming AXFR
+# (requires data_root). Over-limit logs and keeps serving; keep cgroup above this.
 memory_limit = "2G"
 # Control REST API for bench refresh / status (Bearer token in secrets).
 # (These keys must stay under [daemon]; below a [daemon.quic] header they are ignored.)

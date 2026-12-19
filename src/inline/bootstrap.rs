@@ -4,6 +4,7 @@ use crate::inline::keys::{sync_apex_dnssec, ApexDnssecPolicy};
 use crate::inline::nsec3_incr;
 use crate::inline::nsec_incr;
 use crate::inline::state::{InlineZone, OwnerData};
+use crate::inline::store::commit_redb_batch;
 use crate::rr::types;
 use crate::zonefile::{ZoneReader, ZoneReaderConfig};
 use anyhow::{bail, Context, Result};
@@ -39,6 +40,26 @@ pub fn bootstrap_from_zonefile_full(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
 ) -> Result<()> {
+    let result =
+        bootstrap_from_zonefile_inner(zone, path, now, dnskey_ttl, apex_txt, backend_version_rr);
+    if result.is_err() {
+        zone.abort_write();
+        let _ = zone.begin_write().and_then(|_| {
+            zone.store.clear_all()?;
+            zone.commit_write()
+        });
+    }
+    result
+}
+
+fn bootstrap_from_zonefile_inner(
+    zone: &mut InlineZone,
+    path: &Path,
+    now: i64,
+    dnskey_ttl: u32,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
+) -> Result<()> {
     zone.begin_write()?;
     zone.store.clear_all()?;
 
@@ -48,24 +69,27 @@ pub fn bootstrap_from_zonefile_full(
         chunk_size: 1 << 20,
         threads: 1,
     });
-    let records = reader
-        .parse_file(path)
+    let mut inserted = 0usize;
+    reader
+        .parse_into(path, &mut |rec| {
+            if rec.strip
+                || types::is_dnssec_meta(rec.rtype)
+                || rec.rtype == crate::rr::types::T_ZONEMD
+            {
+                return Ok(());
+            }
+            let owner = InlineZone::normalize_owner(&rec.owner);
+            let key = zone.owner_key(&owner)?;
+            let mut entry = zone.store.get_data(&key)?.unwrap_or_else(|| OwnerData {
+                owner: owner.clone(),
+                records: Vec::new(),
+            });
+            entry.upsert_rr(rec.rtype, rec.ttl, rec.rdata);
+            zone.store.insert_data(key, entry)?;
+            commit_redb_batch(zone.store.as_mut(), &mut inserted)?;
+            Ok(())
+        })
         .with_context(|| format!("parsing {}", path.display()))?;
-
-    for rec in records {
-        if rec.strip || types::is_dnssec_meta(rec.rtype) || rec.rtype == crate::rr::types::T_ZONEMD
-        {
-            continue;
-        }
-        let owner = InlineZone::normalize_owner(&rec.owner);
-        let key = zone.owner_key(&owner)?;
-        let mut entry = zone.store.get_data(&key)?.unwrap_or_else(|| OwnerData {
-            owner: owner.clone(),
-            records: Vec::new(),
-        });
-        entry.upsert_rr(rec.rtype, rec.ttl, rec.rdata);
-        zone.store.insert_data(key, entry)?;
-    }
 
     let _ = sync_apex_dnssec(
         zone,
@@ -88,6 +112,11 @@ pub fn bootstrap_from_zonefile_full(
     }
     zone.set_soa_serial(serial)?;
     zone.set_unsigned_soa_serial(serial)?;
+
+    // Flush bulk inserts so denial rebuild can stream redb instead of merging
+    // a full staging overlay into RAM.
+    zone.store.commit_write()?;
+    zone.store.begin_write()?;
 
     match zone.cfg.denial {
         crate::inline::state::DenialMode::Nsec => {

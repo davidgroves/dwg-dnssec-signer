@@ -27,6 +27,24 @@ www.example.com. 3600 IN A 192.0.2.2
     .unwrap();
 }
 
+fn zonefile_generate(path: &std::path::Path) {
+    fs::write(
+        path,
+        "\
+$ORIGIN example.com.
+$TTL 3600
+@ IN SOA ns.example.com. admin.example.com. 1 7200 3600 1209600 3600
+@ IN NS ns.example.com.
+ns IN A 192.0.2.1
+www IN A 192.0.2.2
+mail IN A 192.0.2.3
+leaf.special IN A 192.0.2.50
+$GENERATE 1-300 host$ IN A 192.0.2.1
+",
+    )
+    .unwrap();
+}
+
 fn cfg(now: i64) -> InlineConfig {
     InlineConfig {
         apex: "example.com.".into(),
@@ -625,3 +643,60 @@ fn durable_publish_diff_apply_matches_full_copy() {
     after_full.sort();
     assert_eq!(after_full, working_owners);
 }
+
+#[test]
+fn streamed_bootstrap_generate_matches_memory_and_redb() {
+    let dir = TempDir::new().unwrap();
+    let keys_dir = dir.path().join("keys");
+    fs::create_dir_all(&keys_dir).unwrap();
+    generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys_dir).unwrap();
+    let keys = crate::crypto::keyfile::load_keys_from_dir(&keys_dir, "example.com.").unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let zpath = dir.path().join("zone-generate");
+    zonefile_generate(&zpath);
+
+    let mut mem = InlineZone::new(cfg(now), keys.clone(), now).unwrap();
+    bootstrap_from_zonefile(&mut mem, &zpath, now, 3600).unwrap();
+
+    let db_path = dir.path().join("zone-generate.redb");
+    let mut disk = InlineZone::open_redb(cfg(now), keys, now, &db_path).unwrap();
+    bootstrap_from_zonefile(&mut disk, &zpath, now, 3600).unwrap();
+
+    verify_denial_chain(&mem).unwrap();
+    verify_denial_chain(&disk).unwrap();
+    assert_eq!(
+        denial_snapshot(&mem).unwrap(),
+        denial_snapshot(&disk).unwrap()
+    );
+    assert_eq!(
+        mem.store.data_len().unwrap(),
+        disk.store.data_len().unwrap()
+    );
+    assert!(
+        mem.store.data_len().unwrap() > STREAM_COPY_BATCH_MIN,
+        "fixture should exceed the redb bootstrap batch bound"
+    );
+
+    let mut mem_owners: Vec<_> = mem
+        .store
+        .iter_data()
+        .unwrap()
+        .into_iter()
+        .map(|(_, d)| d.owner)
+        .collect();
+    let mut disk_owners: Vec<_> = disk
+        .store
+        .iter_data()
+        .unwrap()
+        .into_iter()
+        .map(|(_, d)| d.owner)
+        .collect();
+    mem_owners.sort();
+    disk_owners.sort();
+    assert_eq!(mem_owners, disk_owners);
+    assert!(mem_owners.iter().any(|o| o == "host1.example.com."));
+    assert!(mem_owners.iter().any(|o| o == "host300.example.com."));
+    assert!(mem_owners.iter().any(|o| o == "leaf.special.example.com."));
+}
+
+const STREAM_COPY_BATCH_MIN: usize = crate::inline::store::STREAM_COPY_BATCH;
