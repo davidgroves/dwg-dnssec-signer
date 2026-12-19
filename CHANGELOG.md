@@ -16,6 +16,52 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Added
+
+- Inline `ctl zonefile` and control `GET /v1/zones/{apex}/zonefile` /
+  `GET /v1/zonefiles` dump signed zones as RFC 1035 presentation text
+  (`view=published|working|candidate`, optional gzip/zstd, `--all` ustar).
+- Algorithm 19 tracks `draft-kaizer-dnsop-ml-dsa-mtl-dnssec-07` (no MTL-Type
+  byte, condensed-first parse, full signatures in zone/AXFR). Optional lab
+  path `mtl.` / `sigtag.mtl.` with mtl-mode-nsd and mtl-mode-unbound.
+- Tunable alg 19 MTL ladder batch size: inline `[zones.signing] mtl_batch`
+  (default 512; soft reload) and offline `--sign-batch-tasks`.
+- Experimental multi-tenant control authz: `[[authz.groups]]` scopes IdP
+  logins and API keys to catalogs/zones; `ctl authz-me` / `groups` /
+  scoped `api-keys`. Alpha/Beta lab catalogs and
+  `demo/scripts/38-multi-tenant-authz.sh`.
+- Outbound inline and parent-agent peer fields accept DNS hostnames
+  (Hickory stub resolution, last-known-good on lookup failure). IP
+  literals remain recommended. Opt-in `[daemon].hostname_target_dnssec` /
+  `--hostname-target-dnssec`.
+- Offline `dwg-dnssec-signer-inline ctl config-fmt` pretty-prints inline
+  TOML (`--outfile` / `--inplace`).
+- Demo lab: live DNSViz UI on `:19170`; signed fake-root `.` with alg 8
+  trust-anchor; isolated `ddnslab.` DDNS path (DDNS remains
+  UNRECOMMENDED versus AXFR/IXFR).
+- Root [`THANKS.md`](THANKS.md) listing project dependencies.
+
+### Changed
+
+- Catalog member name clashes no longer fail boot, catalog sync, or soft
+  reload. The oldest catalog that advertised the member keeps ownership
+  (RFC 9432 §5.2); static `[[zones]]` still wins. Claims persist in
+  `state.redb`.
+- Inline full-zone ingest streams through an on-disk spool (zonefile
+  bootstrap, batched redb commits, bounded NSEC/NSEC3 rebuilds, upstream
+  AXFR). Offline `sign` / `verify` peak-RSS certification is unchanged.
+- Inline upstream XFR follows the unsigned primary serial so TLD child DS
+  updates keep flowing after the published serial runs ahead.
+- Operator docs: mdBook is the source of truth; README is a landing page.
+  Demo lab host RAM guidance: ~3.5 GiB idle, 8 GiB recommended.
+- Track A CI runs fmt, clippy, check, test, and inline-build in parallel;
+  the required branch-protection check remains the `cargo test` aggregator.
+
+### Fixed
+
+- Keep the inline daemon serving when current RSS exceeds `memory_limit`
+  instead of latching on peak RSS (`VmHWM`).
+
 ## [0.6.2] — 2026-12-19
 
 ### Added
