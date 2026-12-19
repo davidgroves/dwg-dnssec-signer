@@ -192,16 +192,17 @@ pub fn axfr_pull(addr: &str, zone: &str, tsig: Option<&TsigKey>) -> Result<Vec<W
     axfr_pull_opts(addr, zone, tsig, &ConnectOpts::default())
 }
 
-pub fn axfr_pull_opts(
+fn axfr_pull_each(
     addr: &str,
     zone: &str,
     tsig: Option<&TsigKey>,
     opts: &ConnectOpts,
-) -> Result<Vec<WireRr>> {
+    mut on_rr: impl FnMut(WireRr) -> Result<()>,
+) -> Result<usize> {
     let mut stream = connect(addr, opts)?;
     let mut prior = send_query(&mut stream, 2, zone, QTYPE_AXFR, tsig)?;
 
-    let mut out = Vec::new();
+    let mut n = 0usize;
     let mut saw_first_soa = false;
     let mut continued = false;
     loop {
@@ -216,18 +217,46 @@ pub fn axfr_pull_opts(
                 continue;
             }
             let is_soa = rr.rtype == types::T_SOA;
-            out.push(rr.to_wire_rr());
+            on_rr(rr.to_wire_rr())?;
+            n = n.saturating_add(1);
             if is_soa {
                 if saw_first_soa {
-                    return Ok(out);
+                    return Ok(n);
                 }
                 saw_first_soa = true;
             }
         }
-        if out.len() > 10_000_000 {
+        if n > 10_000_000 {
             bail!("AXFR too large");
         }
     }
+}
+
+pub fn axfr_pull_opts(
+    addr: &str,
+    zone: &str,
+    tsig: Option<&TsigKey>,
+    opts: &ConnectOpts,
+) -> Result<Vec<WireRr>> {
+    let mut out = Vec::new();
+    axfr_pull_each(addr, zone, tsig, opts, |rr| {
+        out.push(rr);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Stream a full AXFR onto disk. One DNS message is held in RAM at a time.
+pub fn axfr_pull_spool_opts(
+    addr: &str,
+    zone: &str,
+    tsig: Option<&TsigKey>,
+    opts: &ConnectOpts,
+    spool_dir: Option<&std::path::Path>,
+) -> Result<crate::inline::xfr_spool::AxfrSpool> {
+    let mut spool = crate::inline::xfr_spool::AxfrSpoolWriter::create(spool_dir)?;
+    axfr_pull_each(addr, zone, tsig, opts, |rr| spool.push(&rr))?;
+    spool.finish()
 }
 
 /// Result of an IXFR attempt.
@@ -397,6 +426,160 @@ pub fn ixfr_pull_opts(
         }
     }
     Ok(IxfrResult::Diffs(deltas))
+}
+
+/// Daemon IXFR/AXFR pull: incremental diffs stay in RAM; AXFR-shaped replies spool.
+pub enum IxfrSpoolResult {
+    UpToDate,
+    Diffs(Vec<crate::inline::apply::UnsignedDelta>),
+    Axfr(crate::inline::xfr_spool::AxfrSpool),
+}
+
+pub fn ixfr_pull_spool_opts(
+    addr: &str,
+    zone: &str,
+    client_serial: u32,
+    current_soa_rdata: &[u8],
+    tsig: Option<&TsigKey>,
+    opts: &ConnectOpts,
+    spool_dir: Option<&std::path::Path>,
+) -> Result<IxfrSpoolResult> {
+    use crate::inline::apply::UnsignedDelta;
+    use crate::inline::dnsmsg::QTYPE_IXFR;
+    use crate::inline::xfr_spool::{for_each_spool_rr, load_spool, AxfrSpoolWriter};
+
+    let mut stream = connect(addr, opts)?;
+    let q = Question {
+        name: zone.to_string(),
+        qtype: QTYPE_IXFR,
+        qclass: CLASS_IN,
+    };
+    let soa = WireRr {
+        owner: zone.to_string(),
+        rtype: types::T_SOA,
+        ttl: 3600,
+        rdata: patch_soa_serial(current_soa_rdata, client_serial)?,
+    };
+    let mut msg =
+        crate::inline::dnsmsg::build_response(3, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[])?;
+    msg[2] &= !0x80;
+    msg[8..10].copy_from_slice(&1u16.to_be_bytes());
+    msg.extend(crate::inline::dnsmsg::encode_rr(&soa)?);
+
+    let mut prior = if let Some(key) = tsig {
+        let (signed, mac) = tsig::sign_request(msg, key)?;
+        write_msg(&mut stream, &signed)?;
+        mac
+    } else {
+        write_msg(&mut stream, &msg)?;
+        Vec::new()
+    };
+
+    let mut spool = AxfrSpoolWriter::create(spool_dir)?;
+    let mut continued = false;
+    let mut n = 0usize;
+    let mut soa_count = 0usize;
+    let mut last_soa = false;
+    loop {
+        let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
+        ensure!(
+            p.flags & 0x0f == RCODE_NOERROR as u16,
+            "IXFR rcode {}",
+            p.flags & 0x0f
+        );
+        for rr in &p.answers {
+            if rr.rtype == tsig::T_TSIG {
+                continue;
+            }
+            last_soa = rr.rtype == types::T_SOA;
+            if last_soa {
+                soa_count += 1;
+            }
+            spool.push(&rr.to_wire_rr())?;
+            n = n.saturating_add(1);
+        }
+        if soa_count >= 2 && last_soa {
+            break;
+        }
+        if n == 1 && last_soa {
+            return Ok(IxfrSpoolResult::UpToDate);
+        }
+        if n > 10_000_000 {
+            bail!("IXFR too large");
+        }
+        if p.answers.is_empty() {
+            break;
+        }
+    }
+    let spool = spool.finish()?;
+    if n == 1 {
+        return Ok(IxfrSpoolResult::UpToDate);
+    }
+
+    let mut first_soa = false;
+    let mut last_is_soa = false;
+    let mut soas = 0usize;
+    let mut count = 0usize;
+    for_each_spool_rr(spool.path(), |rr| {
+        if count == 0 {
+            first_soa = rr.rtype == types::T_SOA;
+        }
+        last_is_soa = rr.rtype == types::T_SOA;
+        if last_is_soa {
+            soas += 1;
+        }
+        count += 1;
+        Ok(())
+    })?;
+    if soas == 1 {
+        return Ok(IxfrSpoolResult::UpToDate);
+    }
+    if soas == 2 && first_soa && last_is_soa {
+        return Ok(IxfrSpoolResult::Axfr(spool));
+    }
+
+    let all = load_spool(spool.path())?;
+    let mut deltas = Vec::new();
+    let mut i = 1;
+    while i < all.len() {
+        if all[i].rtype != types::T_SOA {
+            return Ok(IxfrSpoolResult::Axfr(spool));
+        }
+        i += 1;
+        while i < all.len() && all[i].rtype != types::T_SOA {
+            if !types::is_stripped_inbound(all[i].rtype)
+                && !types::is_apex_dnssec_material(all[i].rtype)
+            {
+                deltas.push(UnsignedDelta::delete_rr(
+                    all[i].owner.clone(),
+                    all[i].rtype,
+                    all[i].rdata.clone(),
+                ));
+            }
+            i += 1;
+        }
+        if i >= all.len() {
+            break;
+        }
+        i += 1;
+        while i < all.len() && all[i].rtype != types::T_SOA {
+            if !types::is_stripped_inbound(all[i].rtype)
+                && !types::is_apex_dnssec_material(all[i].rtype)
+            {
+                deltas.push(UnsignedDelta::add(
+                    all[i].owner.clone(),
+                    all[i].rtype,
+                    all[i].ttl,
+                    all[i].rdata.clone(),
+                ));
+            }
+            i += 1;
+        }
+        if i == all.len() - 1 && all[i].rtype == types::T_SOA {
+            break;
+        }
+    }
+    Ok(IxfrSpoolResult::Diffs(deltas))
 }
 
 pub fn soa_serial_from_rdata(rdata: &[u8]) -> Result<u32> {

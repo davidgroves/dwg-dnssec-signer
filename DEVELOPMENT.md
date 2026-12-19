@@ -469,7 +469,9 @@ Serial policies (`keep` / `increment` / `unixtime` / `yyyymmdd`) live in
 ingress all go through `ZoneRuntime::after_mutation`. With
 `[daemon].memory_limit`, zones must use redb; AXFR streams via store
 cursors; periodic publish uses durable published tables (`pdata`/…) instead
-of an in-RAM clone.
+of an in-RAM clone. The daemon samples **current** RSS (`inline_rss_bytes`);
+over-limit logs `memory.limit_exceeded` (`action=serving`) and keeps serving.
+Offline `sign` / `verify` still certify **peak** RSS (`VmHWM`).
 
 Shutdown: `SIGTERM`/`SIGINT` or `POST /v1/shutdown` / `ctl shutdown` clears
 `ServeState.running`, stops accept, drains TCP (`shutdown_drain`), flushes

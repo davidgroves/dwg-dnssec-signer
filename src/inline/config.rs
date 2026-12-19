@@ -369,7 +369,7 @@ pub struct DaemonSection {
     /// Default seconds between per-zone signature-refresh ticks.
     #[serde(default = "default_resign_interval")]
     pub resign_interval_secs: u64,
-    /// Peak RSS cap (`auto` / `8G` / …). Empty = uncapped. Requires redb `data_dir` for all zones.
+    /// Current-RSS serving bound (`auto` / `8G` / …). Empty = uncapped. Requires redb `data_dir` for all zones. Over-limit logs and keeps serving.
     #[serde(default)]
     pub memory_limit: String,
     /// Max concurrent TCP DNS connections (default 256). `0` = unlimited.
@@ -1429,7 +1429,7 @@ pub struct ResolvedConfig {
     /// Directory for `state.redb` (live state + API keys); None = disabled.
     pub control_store_dir: Option<PathBuf>,
     pub resign_interval_secs: u64,
-    /// Peak RSS bytes; `None` = uncapped.
+    /// Current-RSS serving bound in bytes; `None` = uncapped.
     pub memory_limit: Option<usize>,
     /// Max concurrent TCP DNS connections; `0` = unlimited.
     pub max_connections: usize,

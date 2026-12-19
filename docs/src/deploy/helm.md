@@ -129,9 +129,10 @@ keys_root = "/keys"
   (~`max(2 × tcp_idle, 60s)`) and flush dirty periodic publish — see
   [Reload, shutdown, recovery](../operate/day2.md).
 - Kubernetes `resources.limits.memory` is a **cgroup** limit (page cache
-  counts). Daemon `daemon.memory_limit` is peak **RSS**. Keep the cgroup limit
-  above `memory_limit`. With a daemon limit set, every zone must use redb
-  under `paths.data_root`.
+  counts). Daemon `daemon.memory_limit` is a current-**RSS** serving bound:
+  over-limit logs `memory.limit_exceeded` and the process keeps serving.
+  Keep the cgroup limit above `memory_limit`. With a daemon limit set, every
+  zone must use redb under `paths.data_root`.
 
 ## Single replica and backups
 

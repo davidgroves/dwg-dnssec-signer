@@ -102,6 +102,7 @@ pub struct DaemonBuilder {
     pub input: Option<PathBuf>,
     pub key_dir: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
+    pub memory_limit: Option<String>,
     pub config: Option<PathBuf>,
     pub upstream: Option<String>,
     pub refresh_secs: Option<u64>,
@@ -148,6 +149,11 @@ impl DaemonBuilder {
 
     pub fn data_dir(mut self, p: PathBuf) -> Self {
         self.data_dir = Some(p);
+        self
+    }
+
+    pub fn memory_limit(mut self, lim: &str) -> Self {
+        self.memory_limit = Some(lim.to_string());
         self
     }
 
@@ -468,6 +474,9 @@ refresh_secs = {refresh}
             if let Some(dd) = &self.data_dir {
                 fs::create_dir_all(dd).unwrap();
                 cmd.arg("--data-dir").arg(dd);
+            }
+            if let Some(lim) = &self.memory_limit {
+                cmd.args(["--memory-limit", lim]);
             }
         }
 

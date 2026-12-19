@@ -55,6 +55,7 @@ pub mod tls;
 pub mod tsig;
 pub mod verify_chain;
 pub mod view;
+pub mod xfr_spool;
 pub mod zonefile_export;
 pub mod zonemd;
 
