@@ -54,6 +54,46 @@ admin_groups = [
   "dns-globaladmin",
 ]
 
+# Tenant control-plane groups. RFC 9432 catalog `group` TXT still selects
+# templates; these bindings are IdP / API-key scope only. Platform
+# [daemon.authz] users stay unscoped. oauth2-proxy forwards group UUIDs.
+[[authz.groups]]
+name = "alpha"
+idp_groups = [
+  "alpha-ops",
+  "alpha-view",
+  "31cb7ae2-7d46-4839-a5ec-0125a8c32d92", # alpha-ops
+  "b9fb0e25-5a0e-464f-9e68-b5393ef6aa34", # alpha-view
+]
+catalogs = ["alpha.catalog."]
+zones = ["legacy.alpha."]
+[[authz.groups.grants]]
+idp_group = "alpha-view"
+privileges = ["view"]
+[[authz.groups.grants]]
+idp_group = "b9fb0e25-5a0e-464f-9e68-b5393ef6aa34"
+privileges = ["view"]
+[[authz.groups.grants]]
+idp_group = "alpha-ops"
+privileges = ["view", "operate", "keyroll"]
+[[authz.groups.grants]]
+idp_group = "31cb7ae2-7d46-4839-a5ec-0125a8c32d92"
+privileges = ["view", "operate", "keyroll"]
+
+[[authz.groups]]
+name = "beta"
+idp_groups = [
+  "beta-ops",
+  "b52d2c8e-56f3-4fae-aa36-6d18647c37f8", # beta-ops
+]
+catalogs = ["beta.catalog."]
+[[authz.groups.grants]]
+idp_group = "beta-ops"
+privileges = ["view", "operate", "keyroll"]
+[[authz.groups.grants]]
+idp_group = "b52d2c8e-56f3-4fae-aa36-6d18647c37f8"
+privileges = ["view", "operate", "keyroll"]
+
 [daemon.otlp]
 endpoint = "http://lgtm:4318"
 service_name = "dwg-dnssec-signer-inline"
@@ -210,6 +250,75 @@ refresh_secs = 15
 [catalogs.egress]
 notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
+
+# Tenant catalogs for the multi-tenant control-plane demo (script 38).
+# No distribution notify: these zones are for API/UI isolation, not the
+# signed-slave path used by demo. / catalog.
+[[templates]]
+name = "tenant-secondary"
+[templates.denial]
+mode = "nsec"
+[templates.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+[templates.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[templates.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[templates.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+
+[[catalogs]]
+name = "alpha.catalog."
+template = "tenant-secondary"
+[catalogs.denial]
+mode = "nsec"
+[catalogs.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[catalogs.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+
+[[catalogs]]
+name = "beta.catalog."
+template = "tenant-secondary"
+[catalogs.denial]
+mode = "nsec"
+[catalogs.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[catalogs.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+
+[[zones]]
+name = "legacy.alpha."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
 
 # ---------------------------------------------------------------------------
 # Static demo zone

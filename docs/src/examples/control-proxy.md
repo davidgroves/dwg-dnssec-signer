@@ -52,3 +52,5 @@ Demo compose fronts dual UIs at `:19180/dual0/` and `/dual1/` — see
   and direct API access — keep it secret.
 - Mint per-user API keys from the UI (or `POST /v1/api-keys`) while
   proxy-authenticated; they cannot mint further keys.
+- Optional tenant groups (`[[authz.groups]]`) scope those keys to catalogs
+  and zones: [Multi-tenant control authz](../guides/multi-tenant-authz.md).

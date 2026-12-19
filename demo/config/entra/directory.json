@@ -160,6 +160,54 @@
       "InviteRedirectURL": "",
       "CreatedAt": 1791401948,
       "UpdatedAt": 1791401948
+    },
+    {
+      "ID": "95bdd1a9-aaac-48f4-9b38-b5b051016886",
+      "TenantID": "6f89cf12-978b-4d23-ac18-9ef0c127cf87",
+      "UserPrincipalName": "alphaops@dns-zone-manager.test",
+      "DisplayName": "Alpha Ops",
+      "GivenName": "Alpha",
+      "Surname": "Ops",
+      "Mail": "alphaops@dns-zone-manager.test",
+      "PasswordHash": "scrypt$wZT5bAwqOedvLaNHwI3ZPA$pleyX3PtNpTz1c1poFPTH2tyl/h/duiY6IeDrw3HkfE",
+      "AccountEnabled": true,
+      "UserType": "Member",
+      "ExternalUserState": "",
+      "InviteRedirectURL": "",
+      "CreatedAt": 1791401948,
+      "UpdatedAt": 1791401948
+    },
+    {
+      "ID": "08c541ba-ead3-4d93-bdd7-92b279c840b1",
+      "TenantID": "6f89cf12-978b-4d23-ac18-9ef0c127cf87",
+      "UserPrincipalName": "alphaview@dns-zone-manager.test",
+      "DisplayName": "Alpha View",
+      "GivenName": "Alpha",
+      "Surname": "View",
+      "Mail": "alphaview@dns-zone-manager.test",
+      "PasswordHash": "scrypt$TLL0wDhVMrIngwTotw6V+w$6FsY1T8QBsQJW5G9DwRZZjtpRTpwXXVW2Zjj5usbMo8",
+      "AccountEnabled": true,
+      "UserType": "Member",
+      "ExternalUserState": "",
+      "InviteRedirectURL": "",
+      "CreatedAt": 1791401948,
+      "UpdatedAt": 1791401948
+    },
+    {
+      "ID": "d30d6012-8798-4f5c-a69f-17a80c0d3ff1",
+      "TenantID": "6f89cf12-978b-4d23-ac18-9ef0c127cf87",
+      "UserPrincipalName": "betaops@dns-zone-manager.test",
+      "DisplayName": "Beta Ops",
+      "GivenName": "Beta",
+      "Surname": "Ops",
+      "Mail": "betaops@dns-zone-manager.test",
+      "PasswordHash": "scrypt$gX2jdeqa8ZlWw0SVyK6ihQ$7aUCtTjJSvW+X3FLIg2iiaMHnp4YrhHHTbMwD5ckldw",
+      "AccountEnabled": true,
+      "UserType": "Member",
+      "ExternalUserState": "",
+      "InviteRedirectURL": "",
+      "CreatedAt": 1791401948,
+      "UpdatedAt": 1791401948
     }
   ],
   "groups": [
@@ -196,6 +244,27 @@
       "TenantID": "6f89cf12-978b-4d23-ac18-9ef0c127cf87",
       "DisplayName": "dns-auditor",
       "Description": "DNS Zone Manager auditor",
+      "CreatedAt": 1791401948
+    },
+    {
+      "ID": "31cb7ae2-7d46-4839-a5ec-0125a8c32d92",
+      "TenantID": "6f89cf12-978b-4d23-ac18-9ef0c127cf87",
+      "DisplayName": "alpha-ops",
+      "Description": "Alpha tenant operate/keyroll",
+      "CreatedAt": 1791401948
+    },
+    {
+      "ID": "b9fb0e25-5a0e-464f-9e68-b5393ef6aa34",
+      "TenantID": "6f89cf12-978b-4d23-ac18-9ef0c127cf87",
+      "DisplayName": "alpha-view",
+      "Description": "Alpha tenant view",
+      "CreatedAt": 1791401948
+    },
+    {
+      "ID": "b52d2c8e-56f3-4fae-aa36-6d18647c37f8",
+      "TenantID": "6f89cf12-978b-4d23-ac18-9ef0c127cf87",
+      "DisplayName": "beta-ops",
+      "Description": "Beta tenant operate/keyroll",
       "CreatedAt": 1791401948
     }
   ],
@@ -239,6 +308,18 @@
     {
       "groupId": "310be172-9ebf-47be-8ecc-19e6ee8c2bb1",
       "userId": "fa9c4373-d308-4a5d-a979-869bb6cacfeb"
+    },
+    {
+      "groupId": "31cb7ae2-7d46-4839-a5ec-0125a8c32d92",
+      "userId": "95bdd1a9-aaac-48f4-9b38-b5b051016886"
+    },
+    {
+      "groupId": "b9fb0e25-5a0e-464f-9e68-b5393ef6aa34",
+      "userId": "08c541ba-ead3-4d93-bdd7-92b279c840b1"
+    },
+    {
+      "groupId": "b52d2c8e-56f3-4fae-aa36-6d18647c37f8",
+      "userId": "d30d6012-8798-4f5c-a69f-17a80c0d3ff1"
     }
   ],
   "apps": [

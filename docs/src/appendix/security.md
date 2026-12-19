@@ -15,5 +15,7 @@ Operator-relevant reminders:
   file there. Do not enable `control_token_auto` on non-loopback binds unless
   you accept a world-reachable control plane. Enable proxy auth only behind
   a header-rewriting proxy ([reverse proxy](../deploy/reverse-proxy.md),
-  [IdP recipe](../examples/idp-proxy.md)).
+  [IdP recipe](../examples/idp-proxy.md)). Tenant control-plane groups
+  ([multi-tenant authz](../guides/multi-tenant-authz.md)) hide other
+  customers’ zones on the API/UI; they do not scope DNS AXFR or Prometheus.
 - Do not paste real private keys, tokens, or production zone data into issues.

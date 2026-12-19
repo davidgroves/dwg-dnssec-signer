@@ -9,7 +9,11 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | Id | Command | Args |
 |----|---------|------|
 | [`inline-control-keygen`](inline-control-keygen.md) | `dwg-dnssec-signer-inline control-keygen` | 4 |
-| [`inline-ctl`](inline-ctl.md) | `dwg-dnssec-signer-inline ctl` | 4 |
+| [`inline-ctl`](inline-ctl.md) | `dwg-dnssec-signer-inline ctl` | 5 |
+| [`inline-ctl-api-keys-list`](inline-ctl-api-keys-list.md) | `dwg-dnssec-signer-inline ctl api-keys list` | 1 |
+| [`inline-ctl-api-keys-mint`](inline-ctl-api-keys-mint.md) | `dwg-dnssec-signer-inline ctl api-keys mint` | 3 |
+| [`inline-ctl-api-keys-revoke`](inline-ctl-api-keys-revoke.md) | `dwg-dnssec-signer-inline ctl api-keys revoke` | 1 |
+| [`inline-ctl-authz-me`](inline-ctl-authz-me.md) | `dwg-dnssec-signer-inline ctl authz-me` | 0 |
 | [`inline-ctl-backup`](inline-ctl-backup.md) | `dwg-dnssec-signer-inline ctl backup` | 3 |
 | [`inline-ctl-block`](inline-ctl-block.md) | `dwg-dnssec-signer-inline ctl block` | 1 |
 | [`inline-ctl-config`](inline-ctl-config.md) | `dwg-dnssec-signer-inline ctl config` | 1 |
@@ -21,6 +25,8 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-ctl-event`](inline-ctl-event.md) | `dwg-dnssec-signer-inline ctl event` | 2 |
 | [`inline-ctl-events`](inline-ctl-events.md) | `dwg-dnssec-signer-inline ctl events` | 0 |
 | [`inline-ctl-freeze`](inline-ctl-freeze.md) | `dwg-dnssec-signer-inline ctl freeze` | 1 |
+| [`inline-ctl-group`](inline-ctl-group.md) | `dwg-dnssec-signer-inline ctl group` | 1 |
+| [`inline-ctl-groups`](inline-ctl-groups.md) | `dwg-dnssec-signer-inline ctl groups` | 0 |
 | [`inline-ctl-keys-backup`](inline-ctl-keys-backup.md) | `dwg-dnssec-signer-inline ctl keys-backup` | 7 |
 | [`inline-ctl-keys-export`](inline-ctl-keys-export.md) | `dwg-dnssec-signer-inline ctl keys-export` | 2 |
 | [`inline-ctl-keys-import`](inline-ctl-keys-import.md) | `dwg-dnssec-signer-inline ctl keys-import` | 3 |

@@ -1023,6 +1023,8 @@ pub struct ServeState {
     pub memory_limit: Option<usize>,
     /// Daemon-wide live state (`state.redb`); shared with control API keys.
     pub live_store: Option<Arc<crate::inline::live_state_store::LiveStateStore>>,
+    /// Live control authz (platform groups + TOML tenant groups). Updated on reload.
+    pub live_auth: Arc<std::sync::RwLock<crate::inline::control::LiveControlAuth>>,
     /// In-flight AXFR count (bounded under a memory limit).
     pub(crate) axfr_inflight: Arc<AtomicUsize>,
     /// Cleared when the TCP accept loop exits; used to stop refresh threads.
@@ -1045,6 +1047,9 @@ impl ServeState {
             paths: ResolvedPaths::default(),
             memory_limit: None,
             live_store: None,
+            live_auth: Arc::new(std::sync::RwLock::new(
+                crate::inline::control::LiveControlAuth::default(),
+            )),
             axfr_inflight: Arc::new(AtomicUsize::new(0)),
             running: None,
             conn_count: Arc::new(AtomicUsize::new(0)),

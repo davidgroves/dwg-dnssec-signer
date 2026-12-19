@@ -1,0 +1,11 @@
+$TTL 3600
+@	IN SOA	ns.shop.beta. admin.shop.beta. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.shop.beta.
+ns.shop.beta.	A	10.66.0.10
+www.shop.beta.	A	192.0.2.20

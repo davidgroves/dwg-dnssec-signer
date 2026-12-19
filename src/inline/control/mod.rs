@@ -6,6 +6,7 @@
 mod apikeys;
 mod auth;
 mod events;
+pub mod groups;
 mod openapi;
 mod ops;
 mod privs;
@@ -15,7 +16,9 @@ mod store;
 mod types;
 mod ui;
 
+pub use auth::LiveControlAuth;
 pub use auth::{AuthType, AuthUser, AuthzConfig, ControlAuthSettings, ProxyAuthConfig};
+pub use groups::{AuthzGroup, TenantGrant, TenantPrivs};
 pub use privs::Privs;
 pub use store::ControlStore;
 

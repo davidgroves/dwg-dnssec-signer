@@ -6,4 +6,5 @@
 | `--url` | `<URL>` | `http://127.0.0.1:9101` | — | Control API base URL |
 | `--token` | `<TOKEN>` | — | — | Bearer token (env DWG_CONTROL_TOKEN) |
 | `--token-file` | `<TOKEN_FILE>` | — | — | File containing the Bearer token |
+| `--api-key` | `<API_KEY>` | — | — | Minted API key (`dwg_…`). Sent as `X-API-Key` (env `DWG_CONTROL_API_KEY`) |
 | `--quiet` | flag | `off` | — | Suppress JSON body on success |

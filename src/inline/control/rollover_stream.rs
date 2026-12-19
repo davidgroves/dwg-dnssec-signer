@@ -145,19 +145,32 @@ pub fn zone_rollover_sse(
 fn index_change_stream(
     serve: Arc<Mutex<ServeState>>,
     interval_ms: u64,
+    user: Option<super::auth::AuthUser>,
 ) -> impl Stream<Item = Value> + Send {
     stream::unfold(
-        (serve, None::<String>, true),
-        move |(serve, mut last, first)| async move {
+        (serve, None::<String>, true, user),
+        move |(serve, mut last, first, user)| async move {
             if !first {
                 tokio::time::sleep(Duration::from_millis(interval_ms)).await;
             }
             loop {
-                let snap = ops::rollover_active_index(&serve);
+                let mut snap = ops::rollover_active_index(&serve);
+                if let Some(user) = &user {
+                    if !user.is_platform_read() {
+                        if let Some(zones) = snap.get_mut("zones").and_then(|z| z.as_array_mut()) {
+                            zones.retain(|z| {
+                                z.get("apex")
+                                    .and_then(|a| a.as_str())
+                                    .map(|a| user.can_see_zone(&serve, a))
+                                    .unwrap_or(false)
+                            });
+                        }
+                    }
+                }
                 let fp = index_fingerprint(&snap);
                 if last.as_ref() != Some(&fp) {
                     last = Some(fp);
-                    return Some((snap, (serve, last, false)));
+                    return Some((snap, (serve, last, false, user)));
                 }
                 tokio::time::sleep(Duration::from_millis(interval_ms)).await;
             }
@@ -166,12 +179,21 @@ fn index_change_stream(
 }
 
 /// Live `GET /v1/rollover/stream` (active non-terminal rolls).
+#[allow(dead_code)]
 pub fn index_rollover_sse(
     serve: Arc<Mutex<ServeState>>,
     interval_ms: u64,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>> + Send> {
+    index_rollover_sse_for(serve, interval_ms, None)
+}
+
+pub fn index_rollover_sse_for(
+    serve: Arc<Mutex<ServeState>>,
+    interval_ms: u64,
+    user: Option<super::auth::AuthUser>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>> + Send> {
     let stream =
-        index_change_stream(serve, interval_ms).map(|snap| sse_data("rollover_index", &snap));
+        index_change_stream(serve, interval_ms, user).map(|snap| sse_data("rollover_index", &snap));
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
@@ -343,7 +365,7 @@ mod tests {
             otlp_service_name: None,
         });
         let serve = Arc::new(Mutex::new(ServeState::empty(TsigKeyStore::new())));
-        let mut stream = Box::pin(index_change_stream(serve, 50));
+        let mut stream = Box::pin(index_change_stream(serve, 50, None));
         let snap = tokio::time::timeout(Duration::from_secs(2), stream.next())
             .await
             .expect("timeout waiting for index snapshot")

@@ -926,3 +926,337 @@ mode = "nsec"
     // CLI --listen override crystallised into effective TOML.
     assert!(toml.contains(&format!("listen = \"{}\"", d.addr)), "{toml}");
 }
+
+fn zone_apexes(body: &serde_json::Value) -> Vec<String> {
+    body["zones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|z| z["apex"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Two catalogs, two scoped API keys: list/get/roll isolation, 404 vs 403,
+/// break-glass still sees every zone. No-groups configs stay daemon-wide
+/// (covered by the other tests in this file).
+#[test]
+fn control_tenant_catalog_isolation() {
+    use inline_common::{keygen_under_root, write_catalog_zone, write_zone_file};
+
+    let dir = TempDir::new().unwrap();
+    let keys_root = dir.path().join("keys");
+    let zones_root = dir.path().join("zones");
+    fs::create_dir_all(&zones_root).unwrap();
+    for z in [
+        "alpha.catalog.",
+        "alpha.example.",
+        "beta.catalog.",
+        "beta.example.",
+    ] {
+        keygen_under_root(&keys_root, z);
+    }
+    write_catalog_zone(
+        &zones_root.join("alpha.catalog.zone"),
+        "alpha.catalog.",
+        1,
+        &[("m1", "alpha.example.", None)],
+    );
+    write_catalog_zone(
+        &zones_root.join("beta.catalog.zone"),
+        "beta.catalog.",
+        1,
+        &[("m1", "beta.example.", None)],
+    );
+    write_zone_file(&zones_root.join("alpha.example.zone"), "alpha.example.", 1);
+    write_zone_file(&zones_root.join("beta.example.zone"), "beta.example.", 1);
+
+    let cfg = dir.path().join("inline.toml");
+    fs::write(
+        &cfg,
+        r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = false
+log_level = "error"
+log_format = "text"
+metrics_listen = ""
+[daemon.proxy_auth]
+enabled = true
+[daemon.authz]
+admin_groups = ["platform-admin"]
+operator_groups = ["platform-ops"]
+read_groups = ["platform-read"]
+[paths]
+data_root = "data"
+keys_root = "keys"
+zones_root = "zones"
+[[templates]]
+name = "sec"
+[templates.denial]
+mode = "nsec"
+[[catalogs]]
+name = "alpha.catalog."
+template = "sec"
+bootstrap = "zones/alpha.catalog.zone"
+[catalogs.denial]
+mode = "nsec"
+[[catalogs]]
+name = "beta.catalog."
+template = "sec"
+bootstrap = "zones/beta.catalog.zone"
+[catalogs.denial]
+mode = "nsec"
+[[authz.groups]]
+name = "alpha"
+idp_groups = ["alpha-staff"]
+catalogs = ["alpha.catalog."]
+[[authz.groups.grants]]
+idp_group = "alpha-view"
+privileges = ["view"]
+[[authz.groups.grants]]
+idp_group = "alpha-ops"
+privileges = ["view", "operate", "keyroll"]
+[[authz.groups]]
+name = "beta"
+idp_groups = ["beta-ops"]
+catalogs = ["beta.catalog."]
+[[authz.groups.grants]]
+idp_group = "beta-ops"
+privileges = ["view", "operate", "keyroll"]
+"#,
+    )
+    .unwrap();
+
+    let d = DaemonBuilder::new()
+        .config(cfg)
+        .work_dir(dir)
+        .control("127.0.0.1:0", "tenant-token")
+        .start();
+    let url = d.control_url.as_ref().unwrap();
+    let bearer = format!("Bearer {}", d.control_token.as_ref().unwrap());
+    let agent = agent();
+
+    let mut all = agent
+        .get(&format!("{url}/v1/zones"))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    assert_eq!(all.status().as_u16(), 200);
+    let all_apex = zone_apexes(&read_json(&mut all));
+    for z in [
+        "alpha.catalog.",
+        "alpha.example.",
+        "beta.catalog.",
+        "beta.example.",
+    ] {
+        assert!(
+            all_apex.iter().any(|a| a == z),
+            "missing {z} in {all_apex:?}"
+        );
+    }
+
+    let mut minted_alpha = post_json(
+        &agent,
+        &format!("{url}/v1/api-keys"),
+        ("Authorization", &bearer),
+        r#"{"name":"alpha","groups":[{"name":"alpha","privileges":["view","operate","keyroll"]}]}"#,
+    );
+    assert_eq!(
+        minted_alpha.status().as_u16(),
+        200,
+        "{}",
+        read_json(&mut minted_alpha)
+    );
+    let alpha_secret = read_json(&mut minted_alpha)["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut minted_view = post_json(
+        &agent,
+        &format!("{url}/v1/api-keys"),
+        ("Authorization", &bearer),
+        r#"{"name":"alpha-view","groups":[{"name":"alpha","privileges":["view"]}]}"#,
+    );
+    assert_eq!(
+        minted_view.status().as_u16(),
+        200,
+        "{}",
+        read_json(&mut minted_view)
+    );
+    let view_secret = read_json(&mut minted_view)["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut minted_beta = post_json(
+        &agent,
+        &format!("{url}/v1/api-keys"),
+        ("Authorization", &bearer),
+        r#"{"name":"beta","groups":[{"name":"beta","privileges":["view","operate","keyroll"]}]}"#,
+    );
+    assert_eq!(
+        minted_beta.status().as_u16(),
+        200,
+        "{}",
+        read_json(&mut minted_beta)
+    );
+    let beta_secret = read_json(&mut minted_beta)["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut listed = agent
+        .get(&format!("{url}/v1/zones"))
+        .header("X-API-Key", &alpha_secret)
+        .call()
+        .unwrap();
+    assert_eq!(listed.status().as_u16(), 200);
+    let alpha_apex = zone_apexes(&read_json(&mut listed));
+    assert!(alpha_apex.iter().any(|a| a == "alpha.example."));
+    assert!(alpha_apex.iter().any(|a| a == "alpha.catalog."));
+    assert!(!alpha_apex.iter().any(|a| a.starts_with("beta.")));
+
+    let own = agent
+        .get(&format!("{url}/v1/zones/alpha.example."))
+        .header("X-API-Key", &alpha_secret)
+        .call()
+        .unwrap();
+    assert_eq!(own.status().as_u16(), 200);
+    let foreign = agent
+        .get(&format!("{url}/v1/zones/beta.example."))
+        .header("X-API-Key", &alpha_secret)
+        .call()
+        .unwrap();
+    assert_eq!(foreign.status().as_u16(), 404);
+
+    let refresh_own = post_json(
+        &agent,
+        &format!("{url}/v1/zones/alpha.example./refresh"),
+        ("X-API-Key", &alpha_secret),
+        r#"{"force":true}"#,
+    );
+    assert_ne!(refresh_own.status().as_u16(), 403);
+    assert_ne!(refresh_own.status().as_u16(), 404);
+    let refresh_foreign = post_json(
+        &agent,
+        &format!("{url}/v1/zones/beta.example./refresh"),
+        ("X-API-Key", &alpha_secret),
+        r#"{"force":true}"#,
+    );
+    assert_eq!(refresh_foreign.status().as_u16(), 404);
+
+    let view_refresh = post_json(
+        &agent,
+        &format!("{url}/v1/zones/alpha.example./refresh"),
+        ("X-API-Key", &view_secret),
+        r#"{"force":true}"#,
+    );
+    assert_eq!(view_refresh.status().as_u16(), 403);
+    let view_roll = post_json(
+        &agent,
+        &format!("{url}/v1/zones/alpha.example./rollover"),
+        ("X-API-Key", &view_secret),
+        r#"{"method":"zsk_pre_publication"}"#,
+    );
+    assert_eq!(view_roll.status().as_u16(), 403);
+    let foreign_roll = post_json(
+        &agent,
+        &format!("{url}/v1/zones/beta.example./rollover"),
+        ("X-API-Key", &alpha_secret),
+        r#"{"method":"zsk_pre_publication"}"#,
+    );
+    assert_eq!(foreign_roll.status().as_u16(), 404);
+    let own_roll = post_json(
+        &agent,
+        &format!("{url}/v1/zones/alpha.example./rollover"),
+        ("X-API-Key", &alpha_secret),
+        r#"{"method":"zsk_pre_publication"}"#,
+    );
+    assert_ne!(own_roll.status().as_u16(), 403);
+    assert_ne!(own_roll.status().as_u16(), 404);
+
+    let shutdown = post_json(
+        &agent,
+        &format!("{url}/v1/shutdown"),
+        ("X-API-Key", &alpha_secret),
+        "{}",
+    );
+    assert_eq!(shutdown.status().as_u16(), 403);
+
+    let mut beta_list = agent
+        .get(&format!("{url}/v1/zones"))
+        .header("X-API-Key", &beta_secret)
+        .call()
+        .unwrap();
+    let beta_apex = zone_apexes(&read_json(&mut beta_list));
+    assert!(beta_apex.iter().any(|a| a == "beta.example."));
+    assert!(!beta_apex.iter().any(|a| a.starts_with("alpha.")));
+
+    let mut me = agent
+        .get(&format!("{url}/v1/authz/me"))
+        .header("X-API-Key", &alpha_secret)
+        .call()
+        .unwrap();
+    assert_eq!(me.status().as_u16(), 200);
+    let me_body = read_json(&mut me);
+    assert_eq!(me_body["tenant_mode"], true);
+    assert_eq!(me_body["groups"][0]["group"], "alpha");
+
+    let groups_denied = agent
+        .get(&format!("{url}/v1/authz/groups"))
+        .header("X-API-Key", &alpha_secret)
+        .call()
+        .unwrap();
+    assert_eq!(groups_denied.status().as_u16(), 403);
+
+    // IdP tenant login: unmatched users get no implicit read; alpha-ops is scoped.
+    let unmatched = agent
+        .get(&format!("{url}/v1/zones"))
+        .header("X-Auth-Request-Email", "nobody@example.test")
+        .header("X-Auth-Request-Groups", "other")
+        .call()
+        .unwrap();
+    assert_eq!(unmatched.status().as_u16(), 403);
+    let mut idp = agent
+        .get(&format!("{url}/v1/zones"))
+        .header("X-Auth-Request-Email", "ops@alpha.test")
+        .header("X-Auth-Request-Groups", "alpha-ops")
+        .call()
+        .unwrap();
+    assert_eq!(idp.status().as_u16(), 200);
+    let idp_apex = zone_apexes(&read_json(&mut idp));
+    assert!(idp_apex.iter().any(|a| a == "alpha.example."));
+    assert!(!idp_apex.iter().any(|a| a.starts_with("beta.")));
+    let idp_foreign = agent
+        .get(&format!("{url}/v1/zones/beta.example."))
+        .header("X-Auth-Request-Email", "ops@alpha.test")
+        .header("X-Auth-Request-Groups", "alpha-ops")
+        .call()
+        .unwrap();
+    assert_eq!(idp_foreign.status().as_u16(), 404);
+
+    let still = agent
+        .get(&format!("{url}/v1/zones/beta.example."))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    assert_eq!(still.status().as_u16(), 200);
+
+    let bin = assert_cmd::cargo::cargo_bin("dwg-dnssec-signer-inline");
+    let ctl = Command::new(&bin)
+        .args(["ctl", "--url", url, "--api-key", &alpha_secret, "zones"])
+        .output()
+        .unwrap();
+    assert!(
+        ctl.status.success(),
+        "ctl --api-key zones: {} {}",
+        String::from_utf8_lossy(&ctl.stdout),
+        String::from_utf8_lossy(&ctl.stderr)
+    );
+    let ctl_json: serde_json::Value = serde_json::from_slice(&ctl.stdout).unwrap();
+    let ctl_apex = zone_apexes(&ctl_json);
+    assert!(ctl_apex.iter().any(|a| a == "alpha.example."));
+    assert!(!ctl_apex.iter().any(|a| a.starts_with("beta.")));
+}

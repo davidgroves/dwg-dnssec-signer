@@ -8,8 +8,8 @@
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use dwg_dnssec_signer::cli::inline::{
-    Cli, Commands, ControlKeygenArgs, CtlArgs, CtlCommand, DenialCli, LoadArgs, ServeArgs,
-    SmokeArgs,
+    Cli, Commands, ControlKeygenArgs, CtlApiKeyCommand, CtlArgs, CtlCommand, DenialCli, LoadArgs,
+    ServeArgs, SmokeArgs,
 };
 use dwg_dnssec_signer::crypto::algorithm::Algorithm;
 use dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir;
@@ -720,14 +720,31 @@ fn resolve_cli_control_token_override(args: &ServeArgs) -> Result<Option<String>
     Ok(None)
 }
 
+fn ctl_auth_header(token: &str) -> (&'static str, String) {
+    if let Some(key) = token.strip_prefix("\u{1}api:") {
+        ("X-API-Key", key.to_string())
+    } else {
+        ("Authorization", format!("Bearer {token}"))
+    }
+}
+
 fn run_ctl(args: CtlArgs) -> Result<()> {
     let (toml_token, toml_token_file) = load_ctl_config();
-    let token = dwg_dnssec_signer::inline::control_token::resolve_ctl_token(
-        args.token.as_deref(),
-        args.token_file.as_deref(),
-        toml_token.as_deref(),
-        toml_token_file.as_deref(),
-    )?;
+    let token = if let Some(k) = args
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        format!("\u{1}api:{k}")
+    } else {
+        dwg_dnssec_signer::inline::control_token::resolve_ctl_token(
+            args.token.as_deref(),
+            args.token_file.as_deref(),
+            toml_token.as_deref(),
+            toml_token_file.as_deref(),
+        )?
+    };
     let base = args.url.trim_end_matches('/').to_string();
     if let CtlCommand::RolloverWatch { zone, interval_ms } = &args.command {
         return run_ctl_rollover_watch(&base, &token, zone.as_deref(), *interval_ms, args.quiet);
@@ -1327,23 +1344,63 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             format!("/v1/zones/{}/live-config", enc_apex(apex)),
             None,
         ),
+        CtlCommand::AuthzMe => ("GET", "/v1/authz/me".to_string(), None),
+        CtlCommand::Groups => ("GET", "/v1/authz/groups".to_string(), None),
+        CtlCommand::Group { name } => ("GET", format!("/v1/authz/groups/{name}"), None),
+        CtlCommand::ApiKeys { command } => match command {
+            CtlApiKeyCommand::List { all } => (
+                "GET",
+                if *all {
+                    "/v1/api-keys?all=true".to_string()
+                } else {
+                    "/v1/api-keys".to_string()
+                },
+                None,
+            ),
+            CtlApiKeyCommand::Mint {
+                name,
+                privileges,
+                groups,
+            } => {
+                let mut binds = Vec::new();
+                for g in groups {
+                    let (gname, privs) = g.split_once(':').unwrap_or((g.as_str(), "view"));
+                    let privileges: Vec<&str> =
+                        privs.split(',').filter(|s| !s.is_empty()).collect();
+                    binds.push(json!({"name": gname, "privileges": privileges}));
+                }
+                (
+                    "POST",
+                    "/v1/api-keys".to_string(),
+                    Some(
+                        json!({
+                            "name": name,
+                            "privileges": privileges,
+                            "groups": binds,
+                        })
+                        .to_string(),
+                    ),
+                )
+            }
+            CtlApiKeyCommand::Revoke { id } => ("DELETE", format!("/v1/api-keys/{id}"), None),
+        },
     };
     let url = format!("{base}{path}");
-    let auth = format!("Bearer {token}");
+    let (hname, hval) = ctl_auth_header(&token);
     let result = match (method, body) {
-        ("GET", _) => ureq::get(&url).header("Authorization", &auth).call(),
-        ("DELETE", _) => ureq::delete(&url).header("Authorization", &auth).call(),
+        ("GET", _) => ureq::get(&url).header(hname, &hval).call(),
+        ("DELETE", _) => ureq::delete(&url).header(hname, &hval).call(),
         ("PUT", Some(b)) => ureq::put(&url)
-            .header("Authorization", &auth)
+            .header(hname, &hval)
             .header("Content-Type", "application/json")
             .send(b),
         ("PUT", None) => ureq::put(&url)
-            .header("Authorization", &auth)
+            .header(hname, &hval)
             .header("Content-Type", "application/json")
             .send("{}"),
         (_, b) => {
             let mut req = ureq::post(&url)
-                .header("Authorization", &auth)
+                .header(hname, &hval)
                 .header("Content-Type", "application/json");
             if let Some(j) = &jfdi_header {
                 req = req.header("X-DWG-JFDI", j);
@@ -1386,9 +1443,9 @@ fn run_ctl_config_toml(
     quiet: bool,
 ) -> Result<()> {
     let url = format!("{base}{path}");
-    let auth = format!("Bearer {token}");
+    let (hname, hval) = ctl_auth_header(token);
     let mut resp = ureq::get(&url)
-        .header("Authorization", &auth)
+        .header(hname, &hval)
         .call()
         .with_context(|| format!("GET {path}"))?;
     let status = resp.status();
@@ -1448,9 +1505,9 @@ fn run_ctl_zonefile(base: &str, token: &str, opts: ZonefileCtlOpts<'_>) -> Resul
             compress.as_str()
         )
     };
-    let auth = format!("Bearer {token}");
+    let (hname, hval) = ctl_auth_header(token);
     let mut resp = ureq::get(&path)
-        .header("Authorization", &auth)
+        .header(hname, &hval)
         .call()
         .with_context(|| {
             format!(
@@ -1499,9 +1556,9 @@ fn run_ctl_backup(
 ) -> Result<()> {
     let url =
         format!("{base}/v1/backup?include_toml={include_toml}&redact_secrets={redact_secrets}");
-    let auth = format!("Bearer {token}");
+    let (hname, hval) = ctl_auth_header(token);
     let mut resp = ureq::get(&url)
-        .header("Authorization", &auth)
+        .header(hname, &hval)
         .call()
         .context("GET /v1/backup")?;
     let status = resp.status();
@@ -1535,9 +1592,9 @@ fn run_ctl_restore(
     let body = std::fs::read_to_string(file)
         .with_context(|| format!("reading dump {}", file.display()))?;
     let url = format!("{base}/v1/restore?apply_toml={apply_toml}&force={force}");
-    let auth = format!("Bearer {token}");
+    let (hname, hval) = ctl_auth_header(token);
     let mut resp = ureq::post(&url)
-        .header("Authorization", &auth)
+        .header(hname, &hval)
         .header("Content-Type", "application/json")
         .send(&body)
         .context("POST /v1/restore")?;
@@ -1570,7 +1627,7 @@ fn run_ctl_rollover_watch(
         None => format!("/v1/rollover/stream?interval_ms={interval_ms}"),
     };
     let url = format!("{base}{path}");
-    let auth = format!("Bearer {token}");
+    let (hname, hval) = ctl_auth_header(token);
     // No global timeout — the stream stays open until the operator hits Ctrl-C.
     let agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -1579,7 +1636,7 @@ fn run_ctl_rollover_watch(
         .new_agent();
     let mut resp = agent
         .get(&url)
-        .header("Authorization", &auth)
+        .header(hname, &hval)
         .header("Accept", "text/event-stream")
         .call()
         .with_context(|| format!("GET {url}"))?;

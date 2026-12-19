@@ -21,6 +21,7 @@ these pages are the “how do I wire X” recipes. Flag and key detail lives in
 | [ACME for XoT certs](acme-tls.md) | Let's Encrypt HTTP-01 issue/renew |
 | [Control UI behind a proxy](control-proxy.md) | Loopback control + header auth |
 | [IdP in front of the control plane](idp-proxy.md) | oauth2-proxy / Authelia → `proxy_auth` |
+| [Multi-tenant control authz](../guides/multi-tenant-authz.md) | Catalog/zone-scoped tenant groups on the control plane |
 
 Working TOML in-tree: `examples/inline-multizone.toml`. Interactive compose lab:
 [Demo lab walkthrough](../tutorials/demo-lab.md).

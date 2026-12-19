@@ -293,6 +293,7 @@ mod tests {
             templates: vec![],
             catalogs: vec![],
             zones: vec![],
+            authz: Default::default(),
             hooks: None,
             review: None,
             hsm: HsmSection {

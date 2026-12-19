@@ -70,6 +70,9 @@ behind a header-rewriting proxy). Wiring:
 | `operator_groups` | Operator privilege |
 | `admin_groups` | Admin privilege |
 
+Tenant catalog/zone groups live in top-level `[[authz.groups]]`, not in
+`[daemon.authz]`. See [Multi-tenant control authz](../../guides/multi-tenant-authz.md).
+
 **`[daemon.control_store]`**:
 
 | Key | Description |

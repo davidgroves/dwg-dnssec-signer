@@ -10,6 +10,7 @@ use crate::crypto::rollover::{
     RollState, StrategyOverride, StrategyScheduleState, ZoneLiveState, ROLL_HISTORY_FILE,
     ROLL_HISTORY_MAX, STRATEGY_SCHEDULE_FILE,
 };
+use crate::inline::control::groups::{ApiKeyGroupGrant, AuthzGroup};
 use crate::inline::control::Privs;
 use anyhow::{bail, Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
@@ -28,6 +29,7 @@ const T_API_KEYS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("api_k
 const T_API_HASH: TableDefinition<'_, &str, &str> = TableDefinition::new("api_key_hash");
 const T_CATALOG_CLAIMS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("catalog_claims");
 const CATALOG_CLAIMS_KEY: &str = "ledger";
+const T_AUTHZ_GROUPS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("authz_groups");
 
 const META_SCHEMA: &str = "schema_version";
 const SCHEMA_VERSION: u32 = 1;
@@ -42,6 +44,9 @@ pub struct ApiKeyRecord {
     pub owner_id: String,
     pub owner_email: String,
     pub privs: Privs,
+    /// Tenant group bindings. Empty = daemon-wide `privs` (compat).
+    #[serde(default)]
+    pub groups: Vec<ApiKeyGroupGrant>,
     pub created_at: i64,
     pub revoked_at: Option<i64>,
     pub retire_at: Option<i64>,
@@ -95,6 +100,7 @@ impl LiveStateStore {
                 let _ = txn.open_table(T_API_KEYS)?;
                 let _ = txn.open_table(T_API_HASH)?;
                 let _ = txn.open_table(T_CATALOG_CLAIMS)?;
+                let _ = txn.open_table(T_AUTHZ_GROUPS)?;
             }
             txn.commit()?;
         }
@@ -424,6 +430,41 @@ impl LiveStateStore {
         Ok(changed)
     }
 
+    pub fn insert_authz_group(&self, group: &AuthzGroup) -> Result<()> {
+        put_json(
+            &self.db,
+            T_AUTHZ_GROUPS,
+            &group.name.to_ascii_lowercase(),
+            group,
+        )
+    }
+
+    pub fn get_authz_group(&self, name: &str) -> Result<Option<AuthzGroup>> {
+        get_json(&self.db, T_AUTHZ_GROUPS, &name.to_ascii_lowercase())
+    }
+
+    pub fn delete_authz_group(&self, name: &str) -> Result<bool> {
+        let key = name.to_ascii_lowercase();
+        let existed = self.get_authz_group(&key)?.is_some();
+        if existed {
+            delete_key(&self.db, T_AUTHZ_GROUPS, &key)?;
+        }
+        Ok(existed)
+    }
+
+    pub fn list_authz_groups(&self) -> Result<Vec<AuthzGroup>> {
+        let db = self.db.lock().expect("poison");
+        let txn = db.begin_read().context("authz group list txn")?;
+        let table = txn.open_table(T_AUTHZ_GROUPS)?;
+        let mut out: Vec<AuthzGroup> = Vec::new();
+        for item in table.iter()? {
+            let (_, v) = item?;
+            out.push(serde_json::from_slice(v.value()).context("decode authz group")?);
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
     pub fn export_live(&self) -> Result<LiveStateExport> {
         let db = self.db.lock().expect("poison");
         let txn = db.begin_read().context("export read")?;
@@ -445,6 +486,15 @@ impl LiveStateStore {
             };
             decoded
         };
+        let authz_groups = {
+            let table = txn.open_table(T_AUTHZ_GROUPS)?;
+            let mut out = Vec::new();
+            for item in table.iter()? {
+                let (_, v) = item?;
+                out.push(serde_json::from_slice(v.value())?);
+            }
+            out
+        };
         Ok(LiveStateExport {
             gates: dump_table(&txn, T_ZONE_GATES)?,
             rolls: dump_table(&txn, T_ZONE_ROLL)?,
@@ -453,6 +503,7 @@ impl LiveStateStore {
             schedules: dump_table(&txn, T_ZONE_SCHEDULE)?,
             api_keys,
             catalog_claims,
+            authz_groups,
         })
     }
 
@@ -497,6 +548,20 @@ impl LiveStateStore {
                     hashes.insert(rec.key_hash.as_str(), rec.id.as_str())?;
                 }
             }
+            {
+                let mut groups = txn.open_table(T_AUTHZ_GROUPS)?;
+                let old: Vec<String> = groups
+                    .iter()?
+                    .map(|r| r.map(|(k, _)| k.value().to_string()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for id in &old {
+                    groups.remove(id.as_str())?;
+                }
+                for g in &export.authz_groups {
+                    let bytes = serde_json::to_vec(g)?;
+                    groups.insert(g.name.to_ascii_lowercase().as_str(), bytes.as_slice())?;
+                }
+            }
         }
         txn.commit()?;
         Ok(())
@@ -515,6 +580,8 @@ pub struct LiveStateExport {
     /// Catalog member claim ledger (`null` when absent / legacy backup).
     #[serde(default)]
     pub catalog_claims: serde_json::Value,
+    #[serde(default)]
+    pub authz_groups: Vec<AuthzGroup>,
 }
 
 /// [`ZoneLiveState`] bound to one apex in a [`LiveStateStore`].
@@ -747,6 +814,7 @@ mod tests {
                 operator: false,
                 admin: false,
             },
+            groups: Vec::new(),
             created_at: 1,
             revoked_at: None,
             retire_at: None,
@@ -867,6 +935,7 @@ mod tests {
                         operator: true,
                         admin: false,
                     },
+                    groups: Vec::new(),
                     created_at: 42,
                     revoked_at: None,
                     retire_at: None,

@@ -201,6 +201,23 @@ fn apply_resolved(
     let mut report = ReloadReport::default();
     collect_daemon_skips(boot, &cfg, &mut report.skipped);
 
+    {
+        let st = lock_state(serve);
+        let mut live = st.live_auth.write().expect("live_auth");
+        live.proxy = crate::inline::control::ProxyAuthConfig {
+            enabled: cfg.proxy_auth.enabled,
+            user_header: cfg.proxy_auth.user_header.clone(),
+            name_header: cfg.proxy_auth.name_header.clone(),
+            groups_header: cfg.proxy_auth.groups_header.clone(),
+        };
+        live.platform = crate::inline::control::AuthzConfig {
+            read_groups: cfg.authz.read_groups.clone(),
+            operator_groups: cfg.authz.operator_groups.clone(),
+            admin_groups: cfg.authz.admin_groups.clone(),
+        };
+        live.toml_groups = cfg.authz_groups.clone();
+    }
+
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let memory_capped = boot.memory_limit.is_some();
 
@@ -1188,6 +1205,7 @@ mod tests {
             control_token_auto: None,
             proxy_auth: Default::default(),
             authz: Default::default(),
+            authz_groups: Vec::new(),
             control_store_dir: None,
             resign_interval_secs: 30,
             memory_limit: None,
@@ -1377,6 +1395,7 @@ mod tests {
             templates: vec![],
             catalogs: vec![],
             zones: vec![],
+            authz: Default::default(),
             hooks: None,
             review: None,
             hsm: Default::default(),

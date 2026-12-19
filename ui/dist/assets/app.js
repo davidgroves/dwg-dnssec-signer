@@ -76,7 +76,37 @@ function app() {
     newKeyOps: false,
     mintOpen: false,
     zoneMoreOpen: false,
-    get canOps() { return this.privileges.includes('operator') || this.privileges.includes('admin'); },
+    tenantGroups: [],
+    tenantMode: false,
+    get canOps() {
+      return this.privileges.includes('operator') || this.privileges.includes('admin')
+        || this.privileges.includes('operate');
+    },
+    get canKeyroll() {
+      return this.privileges.includes('operator') || this.privileges.includes('admin')
+        || this.privileges.includes('keyroll');
+    },
+    get canKeys() {
+      return this.privileges.includes('operator') || this.privileges.includes('admin')
+        || this.privileges.includes('keys');
+    },
+    get canPlatformOps() {
+      return this.privileges.includes('operator') || this.privileges.includes('admin');
+    },
+    get canAdmin() { return this.privileges.includes('admin'); },
+    get canTenantAdmin() {
+      return this.canAdmin || this.privileges.includes('tenant_admin');
+    },
+    get canMintKeys() {
+      if (this.tenantMode && !this.canAdmin && !this.canPlatformOps) {
+        return this.canTenantAdmin;
+      }
+      return this.canOps || this.privileges.includes('read') || this.canTenantAdmin || this.hasAnyView();
+    },
+    hasAnyView() {
+      return this.privileges.includes('read') || this.privileges.includes('view')
+        || this.privileges.includes('operator') || this.privileges.includes('admin');
+    },
     userLabel() {
       if (this.user) return this.user.email || this.user.id;
       if (this.token) return 'break-glass';
@@ -298,14 +328,31 @@ function app() {
         this.features = c.features || this.features;
         this.privileges = c.privileges || [];
         this.user = c.user || null;
+        this.tenantGroups = c.tenant_groups || [];
+        this.tenantMode = !!c.tenant_mode;
         if (c.user) {
           this.needLogin = false;
         } else if (this.token) {
           this.needLogin = false;
-          this.privileges = ['read', 'operator', 'admin'];
+          await this.refreshIdentity();
         } else {
           this.needLogin = !this.proxyAuthEnabled;
         }
+      } catch (e) {
+        this.error = String(e);
+      }
+    },
+    async refreshIdentity() {
+      try {
+        const r = await fetch(this.url('/ui/config'), {
+          credentials: 'include',
+          headers: this.headers(),
+        });
+        const c = await r.json();
+        this.privileges = c.privileges || [];
+        this.user = c.user || this.user;
+        this.tenantGroups = c.tenant_groups || [];
+        this.tenantMode = !!c.tenant_mode;
       } catch (e) {
         this.error = String(e);
       }
@@ -314,7 +361,7 @@ function app() {
       this.token = this.tokenInput.trim();
       sessionStorage.setItem('dwg_control_token', this.token);
       this.needLogin = false;
-      this.privileges = ['read', 'operator', 'admin'];
+      this.refreshIdentity();
       this.refreshDash();
       if (this.view === 'zones') this.loadZones();
       if (this.view === 'roll') this.loadZones().then(() => this.startRollIndexWatch());
@@ -1449,10 +1496,20 @@ function app() {
       const privileges = [];
       if (this.newKeyRead) privileges.push('read');
       if (this.newKeyOps) privileges.push('operator');
+      const body = { name: this.newKeyName, privileges };
+      if (this.tenantMode && !this.canAdmin && (this.tenantGroups || []).length) {
+        body.groups = this.tenantGroups.map((g) => ({
+          name: g.group,
+          privileges: (g.privileges && g.privileges.view !== undefined)
+            ? Object.keys(g.privileges).filter((k) => g.privileges[k] && k !== 'tenant_admin' && k !== 'keys')
+            : ['view'],
+        }));
+        body.privileges = [];
+      }
       await this.withBusy('apikey:mint', async () => {
         const r = await this.api('/v1/api-keys', {
           method: 'POST',
-          body: JSON.stringify({ name: this.newKeyName, privileges }),
+          body: JSON.stringify(body),
         });
         this.mintedSecret = r.secret;
         this.newKeyName = '';

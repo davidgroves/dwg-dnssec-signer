@@ -8,6 +8,7 @@ use std::sync::Arc;
 use utoipa::ToSchema;
 
 use super::auth::{AuthType, AuthUser};
+use super::groups::{find_group, union_grant_privs, ApiKeyGroupGrant, TenantPrivs};
 use super::privs::Privs;
 use super::store::{ApiKeyRecord, ControlStore};
 use super::types::ErrorBody;
@@ -20,6 +21,9 @@ pub struct CreateApiKeyBody {
     /// Privilege names ⊆ caller's privs. Empty = caller's privs (minus admin unless requested).
     #[serde(default)]
     pub privileges: Vec<String>,
+    /// Tenant group bindings. Empty = daemon-wide privileges (compat / platform keys).
+    #[serde(default)]
+    pub groups: Vec<ApiKeyGroupGrant>,
     #[serde(default)]
     pub retire_at: Option<i64>,
 }
@@ -32,6 +36,8 @@ pub struct ApiKeyView {
     pub owner_id: String,
     pub owner_email: String,
     pub privileges: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ApiKeyGroupGrant>,
     pub created_at: i64,
     pub revoked_at: Option<i64>,
     pub retire_at: Option<i64>,
@@ -79,6 +85,7 @@ fn view(rec: &ApiKeyRecord) -> ApiKeyView {
             .into_iter()
             .map(str::to_string)
             .collect(),
+        groups: rec.groups.clone(),
         created_at: rec.created_at,
         revoked_at: rec.revoked_at,
         retire_at: rec.retire_at,
@@ -121,8 +128,37 @@ pub fn mint(
     if name.is_empty() {
         bail!("name_required");
     }
-    let requested = if body.privileges.is_empty() {
-        // Default: caller's privs without admin (admin must be explicit).
+    let mut groups = body.groups.clone();
+    for g in &mut groups {
+        g.name = g.name.trim().to_string();
+    }
+    groups.retain(|g| !g.name.is_empty());
+
+    let tenant_caller = !user.privs.admin && !user.privs.operator && !user.tenant_grants.is_empty();
+    if tenant_caller && !union_grant_privs(&user.tenant_grants).tenant_admin {
+        bail!("forbidden");
+    }
+    if tenant_caller && groups.is_empty() {
+        // Default scoped mint: copy caller grants without keys/tenant_admin.
+        groups = user
+            .tenant_grants
+            .iter()
+            .map(|g| ApiKeyGroupGrant {
+                name: g.group.clone(),
+                privileges: g
+                    .privileges
+                    .without_sensitive_defaults()
+                    .as_strings()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            })
+            .collect();
+    }
+
+    let requested = if !groups.is_empty() {
+        Privs::empty()
+    } else if body.privileges.is_empty() {
         Privs {
             read: user.privs.read,
             operator: user.privs.operator,
@@ -131,11 +167,35 @@ pub fn mint(
     } else {
         Privs::from_names(&body.privileges)
     };
-    if !requested.is_subset_of(user.privs) {
-        bail!("privilege_escalation");
-    }
-    if !requested.read && !requested.operator && !requested.admin {
-        bail!("privileges_empty");
+    if groups.is_empty() {
+        if !requested.is_subset_of(user.privs) {
+            bail!("privilege_escalation");
+        }
+        if !requested.read && !requested.operator && !requested.admin {
+            bail!("privileges_empty");
+        }
+        if tenant_caller {
+            bail!("groups_required");
+        }
+    } else {
+        for g in &groups {
+            if find_group(&user.tenant_groups, &g.name).is_none() && !user.privs.admin {
+                bail!("unknown_group");
+            }
+            let want = TenantPrivs::from_names(&g.privileges);
+            if !want.any() {
+                bail!("privileges_empty");
+            }
+            if user.privs.admin {
+                continue;
+            }
+            let have = user
+                .grant_for_group(&g.name)
+                .unwrap_or_else(TenantPrivs::empty);
+            if !want.is_subset_of(have) {
+                bail!("privilege_escalation");
+            }
+        }
     }
     let secret = generate_secret()?;
     let prefix: String = secret.chars().take(12).collect();
@@ -154,6 +214,7 @@ pub fn mint(
         owner_id: user.id.clone(),
         owner_email: user.email.clone(),
         privs: requested,
+        groups,
         created_at: now_unix(),
         revoked_at: None,
         retire_at: body.retire_at,
@@ -171,8 +232,24 @@ pub fn list(store: &ControlStore, user: &AuthUser, all: bool) -> Result<ApiKeyLi
             bail!("admin_required");
         }
         store.list_all()?
-    } else {
+    } else if user.privs.admin || user.privs.read {
         store.list_for_owner(&user.id)?
+    } else {
+        let mine = union_grant_privs(&user.tenant_grants);
+        if !mine.tenant_admin && !mine.view {
+            bail!("forbidden");
+        }
+        store
+            .list_all()?
+            .into_iter()
+            .filter(|k| {
+                k.owner_id == user.id
+                    || (mine.tenant_admin
+                        && k.groups
+                            .iter()
+                            .any(|g| user.grant_for_group(&g.name).is_some()))
+            })
+            .collect()
     };
     Ok(ApiKeyListResponse {
         keys: keys.iter().map(view).collect(),
@@ -183,7 +260,13 @@ pub fn revoke(store: &ControlStore, user: &AuthUser, id: &str) -> Result<()> {
     let Some(rec) = store.get_by_id(id)? else {
         bail!("not_found");
     };
-    if rec.owner_id != user.id && !user.privs.admin {
+    let tenant_ok = union_grant_privs(&user.tenant_grants).tenant_admin
+        && rec.groups.iter().any(|g| {
+            user.grant_for_group(&g.name)
+                .map(|p| p.tenant_admin)
+                .unwrap_or(false)
+        });
+    if rec.owner_id != user.id && !user.privs.admin && !tenant_ok {
         bail!("forbidden");
     }
     if !store.revoke(id, now_unix())? {
@@ -199,7 +282,9 @@ pub fn err_status(err: &str) -> (axum::http::StatusCode, ErrorBody) {
         "forbidden" | "admin_required" => (StatusCode::FORBIDDEN, err),
         "api_key_cannot_mint" => (StatusCode::FORBIDDEN, "minted API keys cannot create keys"),
         "privilege_escalation" => (StatusCode::BAD_REQUEST, "privileges exceed caller"),
-        "name_required" | "privileges_empty" => (StatusCode::BAD_REQUEST, err),
+        "name_required" | "privileges_empty" | "groups_required" | "unknown_group" => {
+            (StatusCode::BAD_REQUEST, err)
+        }
         "control_store_unavailable" => (StatusCode::SERVICE_UNAVAILABLE, err),
         _ => (StatusCode::BAD_REQUEST, err),
     };
@@ -226,6 +311,9 @@ mod tests {
             email: "alice@example.com".into(),
             auth_type: AuthType::Proxy,
             privs,
+            tenant_mode: false,
+            tenant_grants: Vec::new(),
+            tenant_groups: Vec::new(),
         }
     }
 
@@ -243,6 +331,7 @@ mod tests {
             CreateApiKeyBody {
                 name: "ci".into(),
                 privileges: vec!["read".into()],
+                groups: Vec::new(),
                 retire_at: None,
             },
         )
@@ -270,6 +359,7 @@ mod tests {
             CreateApiKeyBody {
                 name: "x".into(),
                 privileges: vec!["operator".into()],
+                groups: Vec::new(),
                 retire_at: None,
             },
         )
