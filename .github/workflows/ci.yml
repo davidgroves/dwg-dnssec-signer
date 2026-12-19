@@ -1,6 +1,8 @@
 # Default PR / push gate. Soft-skips BIND container and local interop tools.
 # Tagged-release smoke (BIND-required, stress, .com, IXFR) stays manual —
 # see RELEASE.md (Track A = this workflow; Track B = capable-host prep-release).
+# Playwright UI E2E stays local/lab-only (see ui/README.md and RELEASE.md).
+# Not a Track A gate.
 name: CI
 
 on:
@@ -11,14 +13,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   # Never fail the default gate when Docker/BIND is absent.
   DWG_SKIP_BIND_CONTAINER: "1"
 
 jobs:
-  test:
-    name: cargo test
+  fmt:
+    name: Format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -27,7 +33,22 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100
-          components: rustfmt, clippy
+          components: rustfmt
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+          components: clippy
 
       - name: Install Linux build tools
         run: |
@@ -37,32 +58,144 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Format check
-        run: cargo fmt --all -- --check
-
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+
+  check:
+    name: cargo check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
 
       - name: Check all targets
         run: cargo check --all-targets --locked
 
+  check-hsm:
+    name: cargo check (hsm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
       - name: Check HSM feature compile
         run: cargo check --all-targets --locked --features hsm
+
+  test-scalar:
+    name: cargo test (force-scalar)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
 
       - name: Lib tests (force-scalar)
         run: cargo test --lib --features force-scalar --locked
 
+  test:
+    name: cargo test suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
       - name: Test (offline + inline; BIND soft-skipped)
         run: cargo test --locked
+
+  build-inline:
+    name: build inline daemon
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
 
       - name: Build inline daemon
         run: cargo build --locked --bin dwg-dnssec-signer-inline
 
-  playwright-note:
-    name: Playwright (lab only)
+  # Branch protection requires this check name. Keep it even if inner jobs rename.
+  track-a:
+    name: cargo test
+    if: always()
+    needs:
+      - fmt
+      - clippy
+      - check
+      - check-hsm
+      - test-scalar
+      - test
+      - build-inline
     runs-on: ubuntu-latest
     steps:
-      - name: Policy
+      - name: Require every Track A job
+        env:
+          RESULTS: ${{ join(needs.*.result, ',') }}
         run: |
-          echo "Playwright UI E2E stays local/lab-only (see ui/README.md and RELEASE.md)."
-          echo "Not a Track A gate."
+          set -euo pipefail
+          echo "Track A job results: $RESULTS"
+          IFS=',' read -r -a results <<<"$RESULTS"
+          for r in "${results[@]}"; do
+            if [[ "$r" != "success" ]]; then
+              echo "FAIL: a Track A job did not succeed"
+              exit 1
+            fi
+          done
+          echo "PASS: Track A"

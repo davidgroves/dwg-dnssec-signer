@@ -82,7 +82,9 @@ deploy DDNS topologies.
 
 ### What CI runs
 
-On every push to `main` and every pull request:
+On every push to `main` and every pull request, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+runs these commands as **parallel jobs**, then a required aggregator check
+named `cargo test`:
 
 ```text
 cargo fmt --all -- --check
@@ -401,8 +403,7 @@ the zip asset only.
 
 Middle tier between cargo tests and a human click-through: Playwright (Chromium)
 drives `ui/dist` through the lab `ui-proxy` (`:19180`, basic auth `demo`/`demo`).
-Needs the demo lab up; **not** a Track A / CI gate (`playwright-note` job only
-records that policy). Optional Track B: `RUN_UI_E2E=1` in
+Needs the demo lab up; **not** a Track A / CI gate. Optional Track B: `RUN_UI_E2E=1` in
 [`scripts/release_gates.sh`](scripts/release_gates.sh) or
 `./scripts/do-release.sh --ui-e2e` (enables mutating specs by default). Casual
 `npm run test:e2e` / `ui-e2e.sh` is smoke-only unless `UI_E2E_MUTATE=1`. Skips

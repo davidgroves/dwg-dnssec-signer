@@ -13,8 +13,8 @@ Auth and API contracts:
 
 Chromium tests drive `ui/dist` end to end against the **running demo lab**
 through `ui-proxy` (`http://127.0.0.1:19180/`, basic auth `demo` / `demo`). They
-are a lab-only middle tier: not part of `cargo test`, not a Track A / CI gate
-(the `playwright-note` CI job only records that policy). Optional Track B via
+are a lab-only middle tier: not part of `cargo test`, not a Track A / CI gate.
+Optional Track B via
 `RUN_UI_E2E=1` in [`scripts/release_gates.sh`](../scripts/release_gates.sh) or
 `./scripts/do-release.sh --ui-e2e` (not a default gate). See
 [RELEASE.md](../RELEASE.md) and [DEMO_LAB.md](../DEMO_LAB.md).
