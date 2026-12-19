@@ -17,6 +17,8 @@ listen_udp = true
 # tcp_idle_secs = 60
 # Default interval between per-zone signature-refresh ticks
 resign_interval_secs = 60
+# Hostname DNS targets: off (default) or require DNSSEC Secure answers.
+# hostname_target_dnssec = "off"
 # Wide events on stdout (json|text); DWG_LOG_LEVEL / RUST_LOG override level
 log_level = "info"
 log_format = "json"
@@ -247,11 +249,13 @@ tsig_required = true
 # allow_update = ["127.0.0.1", "::1", "192.0.2.0/24"]
 # allow_notify = ["192.0.2.53"]
 [zones.ingress]
-upstream = "192.0.2.53:53"
+upstream = "192.0.2.53:53"          # preferred; IP literal
+# upstream = "primary.example.net:53"  # accepted, not recommended (hostname warning)
 upstream_tsig = "xfer.example."
 refresh_secs = 60
 [zones.egress]
 notify = ["192.0.2.54:53"]
+# notify = ["secondary.example.net:53"]  # accepted, not recommended
 # Signer-owned apex TXT (separate RR). {serial} = last unsigned upstream SOA
 # (persisted; not advanced by resign). Soft reload re-applies rules; under
 # periodic publish dig sees it after ctl publish / publish timer.

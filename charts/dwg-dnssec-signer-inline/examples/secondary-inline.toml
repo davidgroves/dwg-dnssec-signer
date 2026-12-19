@@ -54,11 +54,13 @@ allow_transfer = ["10.0.0.0/8"]
 allow_notify = ["10.0.0.0/8"]
 
 [zones.ingress]
-# ClusterDNS name or IP:port of the unsigned primary.
+# IP:port is preferred. A ClusterDNS name is accepted with a warning
+# (not recommended; TTL refresh; all A/AAAA). See hostname-targets guide.
 upstream = "primary.dns.svc.cluster.local:53"
 upstream_tsig = "xfer.example."
 refresh_secs = 60
 
 [zones.egress]
+# Prefer IPs. Names are accepted with a warning and expand to every A/AAAA.
 notify = ["distribution.dns.svc.cluster.local:53"]
 notify_tsig = "xfer.example."

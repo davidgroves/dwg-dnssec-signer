@@ -21,6 +21,7 @@ pub mod control;
 pub mod control_token;
 pub mod csync;
 pub mod diff;
+pub mod dns_target;
 pub mod dnskey_evidence;
 pub mod dnsmsg;
 pub mod dnssec_mode;

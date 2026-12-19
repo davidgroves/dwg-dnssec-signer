@@ -30,7 +30,9 @@ release tarball / GHCR image (`--entrypoint dwg-dnssec-parent-agent`).
 `[zones.parent_ds]` can require content evidence from listed (or discovered)
 servers and a DS TTL soak before ack is accepted. Optional validating
 recursive check via `validation = "not_bogus"`. This is not a full internet
-vantage check.
+vantage check. `servers` / `bootstrap` / `resolvers` accept DNS names with a
+warning; IP addresses are recommended
+([Hostname DNS targets](hostname-targets.md)).
 
 ## Generalized NOTIFY (RFC 9859 / DSYNC)
 

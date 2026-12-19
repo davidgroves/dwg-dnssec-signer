@@ -16,7 +16,7 @@ use crate::rr::types::{self, RrType, T_A, T_AAAA, T_CDNSKEY, T_CDS, T_CSYNC, T_D
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 /// Scheme 1 — conventional DNS NOTIFY (RFC 9859 §2.3).
@@ -237,19 +237,28 @@ pub fn discover(child: &str, rrtype: RrType, cfg: &DsyncConfig) -> Result<Vec<Ds
         bail!("dsync: configure resolvers or endpoints");
     }
     let timeout = Duration::from_millis(cfg.timeout_ms.max(1));
+    let resolvers = if cfg.resolvers.is_empty() {
+        Vec::new()
+    } else {
+        crate::inline::dns_target::expand_specs_to_ip_strings(
+            &cfg.resolvers,
+            crate::inline::dns_target::DEFAULT_DNS_PORT,
+        )
+        .unwrap_or_else(|_| cfg.resolvers.clone())
+    };
     let mut lookup = initial_lookup_name(child)?;
     let mut tried = 0u8;
     loop {
         tried += 1;
         ensure!(tried <= 8, "DSYNC discovery loop");
-        match query_dsync_at(&cfg.resolvers, &lookup, timeout)? {
+        match query_dsync_at(&resolvers, &lookup, timeout)? {
             DsyncQuery::Records(recs) => {
                 let mut out = Vec::new();
                 for d in recs {
                     if d.rrtype != rrtype || !d.is_usable_notify() {
                         continue;
                     }
-                    let addrs = resolve_host_port(&d.target, d.port, &cfg.resolvers, timeout)?;
+                    let addrs = resolve_host_port(&d.target, d.port, &resolvers, timeout)?;
                     if !addrs.is_empty() {
                         out.push(DsyncEndpoint { rrtype, addrs });
                     }
@@ -372,14 +381,15 @@ fn resolve_host_port(
         }
     }
     if addrs.is_empty() {
-        // Fall back to system resolver.
+        // Fall back to the stub resolver used for hostname config targets.
         let name = format!("{}:{}", host.trim_end_matches('.'), port);
-        for a in name
-            .to_socket_addrs()
-            .with_context(|| format!("resolve {name}"))?
-        {
-            addrs.push(a);
-        }
+        addrs.extend(
+            crate::inline::dns_target::resolve_target(
+                &name,
+                crate::inline::dns_target::DEFAULT_DNS_PORT,
+            )
+            .with_context(|| format!("resolve {name}"))?,
+        );
     }
     Ok(addrs)
 }
@@ -404,13 +414,8 @@ fn tcp_query_rrs(
     qtype: u16,
     timeout: Duration,
 ) -> Result<crate::inline::dnsmsg::ParsedMessage> {
-    let addr: SocketAddr = server
-        .to_socket_addrs()
-        .with_context(|| format!("resolving {server}"))?
-        .next()
-        .with_context(|| format!("no address for {server}"))?;
-    let mut stream =
-        TcpStream::connect_timeout(&addr, timeout).with_context(|| format!("connect {server}"))?;
+    let mut stream = crate::inline::dns_target::connect_tcp(server, timeout)
+        .with_context(|| format!("connect {server}"))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let msg = build_query(qname, qtype)?;

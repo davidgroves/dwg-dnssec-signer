@@ -13,7 +13,7 @@ use crate::rr::types::RrType;
 use anyhow::{bail, ensure, Context, Result};
 use rustls::ClientConnection;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
 const NOTIFY_ID: u16 = 0x4e4f;
@@ -319,24 +319,10 @@ fn read_framed(stream: &mut impl Read) -> Result<Vec<u8>> {
 }
 
 /// Resolve notify/DDNS-style peer specs (`host:port`, `ipv4:port`, `[ipv6]:port`).
+///
+/// Hostnames expand to every current A/AAAA (TTL-cached). IP literals stay as-is.
 pub fn parse_peers(specs: &[String]) -> Result<Vec<SocketAddr>> {
-    let mut out = Vec::new();
-    for s in specs {
-        let mut addrs = s
-            .to_socket_addrs()
-            .with_context(|| format!("invalid notify peer {s}"))?
-            .collect::<Vec<_>>();
-        anyhow::ensure!(
-            !addrs.is_empty(),
-            "notify peer {s} resolved to no addresses"
-        );
-        addrs.sort_by_key(|a| match a {
-            SocketAddr::V6(_) => 0u8,
-            SocketAddr::V4(_) => 1u8,
-        });
-        out.extend(addrs);
-    }
-    Ok(out)
+    crate::inline::dns_target::resolve_targets(specs, crate::inline::dns_target::DEFAULT_DNS_PORT)
 }
 
 #[cfg(test)]
@@ -367,6 +353,34 @@ mod tests {
             NotifyTransport::parse("udp_then_tcp").unwrap(),
             NotifyTransport::UdpThenTcp
         );
+    }
+
+    #[test]
+    fn parse_hostname_expands_all_mock_addresses() {
+        use crate::inline::dns_target::{
+            clear_test_lookup, install_test_lookup, set_test_clock_ms, test_lock, HostLookup,
+            LookupAnswer, LookupFail,
+        };
+        struct Mock;
+        impl HostLookup for Mock {
+            fn lookup_a_aaaa(&self, _host: &str) -> Result<LookupAnswer, LookupFail> {
+                Ok(LookupAnswer {
+                    addrs: vec![
+                        "192.0.2.10".parse().unwrap(),
+                        "2001:db8::10".parse().unwrap(),
+                    ],
+                    ttl_secs: 30,
+                })
+            }
+        }
+        let _g = test_lock();
+        set_test_clock_ms(1);
+        install_test_lookup(std::sync::Arc::new(Mock));
+        let peers = parse_peers(&["notify.example.net:53".into()]).unwrap();
+        clear_test_lookup();
+        assert_eq!(peers.len(), 2);
+        assert!(peers.iter().any(|a| a.is_ipv4()));
+        assert!(peers.iter().any(|a| a.is_ipv6()));
     }
 
     #[test]

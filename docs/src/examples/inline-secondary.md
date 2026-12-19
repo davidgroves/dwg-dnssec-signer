@@ -73,7 +73,7 @@ allow_transfer = ["127.0.0.0/8", "::1/128"]
 allow_notify = ["192.0.2.53/32"]
 
 [zones.ingress]
-upstream = "192.0.2.53:53"
+upstream = "192.0.2.53:53"   # preferred; a DNS name is accepted with a warning
 upstream_tsig = "xfer.example."
 refresh_secs = 60
 # dnssec = "strip_resign"   # default: strip upstream DNSSEC, sign locally

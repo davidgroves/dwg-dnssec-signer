@@ -19,7 +19,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 /// Per-zone DNSKEY live observation (`[zones.dnskey_evidence]`).
@@ -222,12 +222,15 @@ fn evidence_targets(
     tsig: Option<&TsigKey>,
 ) -> Result<Vec<EvidenceTarget>> {
     if !cfg.servers.is_empty() {
-        return Ok(cfg
-            .servers
-            .iter()
-            .map(|s| EvidenceTarget {
+        let servers = crate::inline::dns_target::expand_specs_to_ip_strings(
+            &cfg.servers,
+            crate::inline::dns_target::DEFAULT_DNS_PORT,
+        )?;
+        return Ok(servers
+            .into_iter()
+            .map(|server| EvidenceTarget {
                 nameserver: None,
-                server: s.clone(),
+                server,
             })
             .collect());
     }
@@ -315,8 +318,11 @@ fn discover_via_bootstrap(
         }
         if addrs.is_empty() {
             let host_port = format!("{ns}:53");
-            if let Ok(iter) = host_port.to_socket_addrs() {
-                for a in iter {
+            if let Ok(resolved) = crate::inline::dns_target::resolve_target(
+                &host_port,
+                crate::inline::dns_target::DEFAULT_DNS_PORT,
+            ) {
+                for a in resolved {
                     addrs.insert(a);
                 }
             }
@@ -405,13 +411,8 @@ fn tcp_query(
     tsig: Option<&TsigKey>,
     dnssec_ok: bool,
 ) -> Result<Vec<u8>> {
-    let addr: SocketAddr = server
-        .to_socket_addrs()
-        .with_context(|| format!("resolving {server}"))?
-        .next()
-        .with_context(|| format!("no address for {server}"))?;
-    let mut stream =
-        TcpStream::connect_timeout(&addr, timeout).with_context(|| format!("connect {server}"))?;
+    let mut stream = crate::inline::dns_target::connect_tcp(server, timeout)
+        .with_context(|| format!("connect {server}"))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
 

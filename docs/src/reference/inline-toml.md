@@ -11,6 +11,10 @@ Authoritative annotated example:
 - `version = 1` is **required** (other values are rejected).
 - At least one `[[zones]]` or `[[catalogs]]` is required.
 - Relative paths resolve against the config file’s directory.
+- Outbound DNS peers (`upstream`, `notify`, `ddns`, parent DS / DSYNC /
+  DNSKEY evidence addresses) accept IP literals or DNS names. Names emit a
+  **non-fatal warning** and are **not recommended**. Runtime rules:
+  [Hostname DNS targets](../guides/hostname-targets.md).
 - Soft reload: [Soft reload](../configure/soft-reload.md). Layers:
   [Config layers](../configure/layers.md).
 

@@ -114,6 +114,7 @@ cshake = "0.2"
 regex = "1"
 futures-util = "0.3"
 http-body-util = "0.1.5"
+hickory-resolver = { version = "0.26.4", features = ["dnssec-aws-lc-rs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tikv-jemallocator = "0.8.0"

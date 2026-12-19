@@ -20,12 +20,41 @@ use std::time::Duration;
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let dnssec_mode = dwg_dnssec_signer::inline::dns_target::parse_hostname_target_dnssec(
+        &cli.hostname_target_dnssec,
+    )
+    .context("--hostname-target-dnssec")?;
+    dwg_dnssec_signer::inline::dns_target::configure_hostname_resolver(dnssec_mode);
     let tsig = cli
         .tsig
         .as_deref()
         .map(TsigKey::parse_cli)
         .transpose()
         .context("--tsig")?;
+    dwg_dnssec_signer::inline::dns_target::validate_target(
+        &cli.parent,
+        dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
+        "--parent",
+    )?;
+    if dwg_dnssec_signer::inline::dns_target::spec_is_hostname(
+        &cli.parent,
+        dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
+    ) {
+        dwg_dnssec_signer::inline::dns_target::warn_hostname_target("--parent", &cli.parent);
+    }
+    if let Some(server) = &cli.child_server {
+        dwg_dnssec_signer::inline::dns_target::validate_target(
+            server,
+            dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
+            "--child-server",
+        )?;
+        if dwg_dnssec_signer::inline::dns_target::spec_is_hostname(
+            server,
+            dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
+        ) {
+            dwg_dnssec_signer::inline::dns_target::warn_hostname_target("--child-server", server);
+        }
+    }
     let mut cfg = AgentConfig::new(
         &cli.parent,
         &cli.parent_zone,
