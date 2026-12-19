@@ -1,7 +1,8 @@
 use dwg_dnssec_signer::inline::client::{patch_soa_serial, soa_serial_from_rdata};
 use dwg_dnssec_signer::inline::dnsmsg::{
-    axfr_messages, build_error, build_response, encode_rr, parse_message, Question, OPCODE_QUERY,
-    QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_NOERROR, RCODE_NOTIMP, RCODE_REFUSED,
+    axfr_messages, build_error, build_response, encode_rr, parse_message, ParsedRr, Question,
+    OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR,
+    RCODE_NOTIMP, RCODE_REFUSED,
 };
 use dwg_dnssec_signer::inline::tsig::{self, TsigKey, TsigKeyStore, VerifyOutcome};
 use dwg_dnssec_signer::inline::view::WireRr;
@@ -389,4 +390,157 @@ fn write_msg(stream: &mut TcpStream, msg: &[u8]) -> std::io::Result<()> {
 #[allow(dead_code)]
 fn _encode(rr: &WireRr) -> Vec<u8> {
     encode_rr(rr).unwrap()
+}
+
+/// One RFC 2136 UPDATE captured by [`MockUpdatePeer`].
+#[derive(Clone, Debug)]
+pub struct RecordedUpdate {
+    pub zone: String,
+    pub opcode: u8,
+    pub prereq_count: usize,
+    pub updates: Vec<ParsedRr>,
+}
+
+struct MockUpdateState {
+    tsig: Option<TsigKey>,
+    tsig_required: bool,
+    recorded: Vec<RecordedUpdate>,
+}
+
+/// TCP peer that accepts RFC 2136 UPDATE, replies NOERROR, and records the body.
+pub struct MockUpdatePeer {
+    pub addr: String,
+    state: Arc<Mutex<MockUpdateState>>,
+    stop: Arc<Mutex<bool>>,
+    _join: Option<JoinHandle<()>>,
+}
+
+impl Drop for MockUpdatePeer {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.stop.lock() {
+            *s = true;
+        }
+        let _ = TcpStream::connect(&self.addr);
+        if let Some(j) = self._join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+impl MockUpdatePeer {
+    pub fn start() -> Self {
+        Self::start_with(None, false)
+    }
+
+    pub fn start_with_tsig(key: TsigKey) -> Self {
+        Self::start_with(Some(key), true)
+    }
+
+    pub fn start_with(tsig: Option<TsigKey>, tsig_required: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let state = Arc::new(Mutex::new(MockUpdateState {
+            tsig,
+            tsig_required,
+            recorded: Vec::new(),
+        }));
+        let stop = Arc::new(Mutex::new(false));
+        let state_c = Arc::clone(&state);
+        let stop_c = Arc::clone(&stop);
+        let join = thread::spawn(move || {
+            listener.set_nonblocking(true).ok();
+            loop {
+                if *stop_c.lock().unwrap() {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let st = Arc::clone(&state_c);
+                        thread::spawn(move || handle_update_client(stream, st));
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            state,
+            stop,
+            _join: Some(join),
+        }
+    }
+
+    pub fn updates(&self) -> Vec<RecordedUpdate> {
+        self.state.lock().unwrap().recorded.clone()
+    }
+}
+
+fn handle_update_client(mut stream: TcpStream, state: Arc<Mutex<MockUpdateState>>) {
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    loop {
+        let mut lenb = [0u8; 2];
+        if stream.read_exact(&mut lenb).is_err() {
+            break;
+        }
+        let mut body = vec![0u8; u16::from_be_bytes(lenb) as usize];
+        if stream.read_exact(&mut body).is_err() {
+            break;
+        }
+
+        let (tsig, tsig_required) = {
+            let st = state.lock().unwrap();
+            (st.tsig.clone(), st.tsig_required)
+        };
+        let mut store = TsigKeyStore::default();
+        if let Some(k) = &tsig {
+            store.insert(k.clone());
+        }
+        let (stripped, outcome) = match tsig::verify_inbound(&body, &store, tsig_required) {
+            Ok(v) => v,
+            Err(_) => break,
+        };
+        let ctx = match outcome {
+            VerifyOutcome::Failed(f) => {
+                let id = u16::from_be_bytes([body[0], body[1]]);
+                let reply = tsig::error_tsig(id, OPCODE_UPDATE, f, tsig.as_ref()).unwrap();
+                let _ = write_msg(&mut stream, &reply);
+                continue;
+            }
+            VerifyOutcome::Signed(c) => Some(c),
+            VerifyOutcome::Unsigned => None,
+        };
+
+        let parsed = match parse_message(&stripped) {
+            Ok(p) => p,
+            Err(_) => break,
+        };
+        let q = parsed.questions.first().cloned();
+        let reply = if parsed.opcode != OPCODE_UPDATE {
+            build_response(parsed.id, parsed.opcode, RCODE_REFUSED, q.as_ref(), &[]).unwrap()
+        } else if q.as_ref().map(|q| q.qtype) != Some(QTYPE_SOA) {
+            build_response(parsed.id, OPCODE_UPDATE, RCODE_FORMERR, q.as_ref(), &[]).unwrap()
+        } else {
+            let zone = q
+                .as_ref()
+                .map(|q| normalize_apex(&q.name))
+                .unwrap_or_default();
+            state.lock().unwrap().recorded.push(RecordedUpdate {
+                zone,
+                opcode: parsed.opcode,
+                prereq_count: parsed.answers.len(),
+                updates: parsed.authority.clone(),
+            });
+            build_response(parsed.id, OPCODE_UPDATE, RCODE_NOERROR, q.as_ref(), &[]).unwrap()
+        };
+        let replies = sign_replies(vec![reply], ctx.as_ref());
+        for m in replies {
+            if write_msg(&mut stream, &m).is_err() {
+                break;
+            }
+        }
+    }
 }

@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # TSIG UPDATE directly against the signer; watch serial and RRset appear (via AXFR).
+# UNRECOMMENDED ingest: prefer nsupdate on the unsigned primary, then NOTIFY/IXFR.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+
+echo
+echo "NOTE: inbound DDNS (UPDATE) to the signer is UNRECOMMENDED."
+echo "      Prefer AXFR/IXFR from the unsigned primary (scripts 03/04)."
+echo
 
 before="$(dig_at signer demo. SOA +short | awk '{print $3}')"
 header "UPDATE add smoke.demo A on signer (serial was $before)"

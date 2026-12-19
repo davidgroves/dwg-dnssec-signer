@@ -1,0 +1,148 @@
+name: "DDNS in + signed DDNS out"
+description: "nsupdate into inline, signed RFC 2136 UPDATE lands on Knot sink (UNRECOMMENDED topology; Track B still requires it)"
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -x {0}
+inputs:
+  log-level:
+    required: false
+    default: info
+runs:
+  using: "composite"
+  steps:
+    - name: DDNS forward
+      run: |
+        set -euo pipefail
+        ROOT="${GITHUB_WORKSPACE}"
+        SCRIPTS="$ROOT/scripts"
+        export DWG_WORKDIR="$ROOT/work/ddns-forward"
+        mkdir -p "$DWG_WORKDIR/keys" "$DWG_WORKDIR/data" "$DWG_WORKDIR/logs" \
+          "$DWG_WORKDIR/sink/zones" "$DWG_WORKDIR/sink/storage"
+        # shellcheck source=/dev/null
+        source "$SCRIPTS/common.sh"
+        require_systest_tools
+        require_cmd knotd
+        require_cmd nsupdate
+        require_cmd dig
+
+        SINK_PORT="${DWG_DDNS_SINK_PORT:-1056}"
+        TSIG_NAME="xfer.systest."
+        TSIG_SECRET="dGVzdC1zZWNyZXQtaG1hYy1zaGE1MTItZm9yLWludGVn"
+        SINK_DIR="$DWG_WORKDIR/sink"
+        # AF_UNIX sun_path is ~108 bytes; keep rundir short.
+        RUNDDIR="/tmp/dwg-ddns-sink-${SINK_PORT}"
+        rm -rf "$RUNDDIR"
+        mkdir -p "$RUNDDIR"
+
+        cleanup() {
+          "$SCRIPTS/stop_inline.sh" "$DWG_WORKDIR/inline.pid" || true
+          if [[ -f "$SINK_DIR/knot.pid" ]]; then
+            kill -TERM "$(cat "$SINK_DIR/knot.pid")" 2>/dev/null || true
+            rm -f "$SINK_DIR/knot.pid"
+          fi
+          if command -v knotc >/dev/null && [[ -f "$SINK_DIR/knot.conf" ]]; then
+            knotc -c "$SINK_DIR/knot.conf" stop 2>/dev/null || true
+          fi
+        }
+        trap cleanup EXIT
+
+        "$SCRIPTS/make_zone_keys.sh" example.test. 13 "$DWG_WORKDIR/keys"
+        cp "$ROOT/fixtures/zones/example.zone" "$SINK_DIR/zones/zone.db"
+
+        # BIND 9.21 REFUSES explicit NSEC updates in secure zones, so the
+        # independent DDNS-out peer is Knot (in-image).
+        cat > "$SINK_DIR/knot.conf" <<EOF
+        key:
+          - id: $TSIG_NAME
+            algorithm: hmac-sha512
+            secret: $TSIG_SECRET
+        server:
+          listen: 127.0.0.1@${SINK_PORT}
+          rundir: "$RUNDDIR"
+          user: root
+        log:
+          - target: "$DWG_WORKDIR/logs/ddns-sink.log"
+            any: info
+        database:
+          storage: "$SINK_DIR/storage"
+        acl:
+          - id: signer_update
+            address: 127.0.0.1
+            key: $TSIG_NAME
+            action: update
+          - id: local_xfer
+            address: 127.0.0.0/8
+            action: transfer
+        zone:
+          - domain: example.test.
+            file: "$SINK_DIR/zones/zone.db"
+            storage: "$SINK_DIR/storage"
+            zonefile-sync: 0
+            acl: [signer_update, local_xfer]
+        EOF
+
+        knotd -c "$SINK_DIR/knot.conf" >>"$DWG_WORKDIR/logs/ddns-sink.stdout" 2>&1 &
+        echo $! > "$SINK_DIR/knot.pid"
+        wait_tcp 127.0.0.1 "$SINK_PORT" 30
+        wait_soa "127.0.0.1:${SINK_PORT}" example.test. 30
+        SINK_S1="$(soa_serial "127.0.0.1:${SINK_PORT}" example.test.)"
+
+        LISTEN="127.0.0.1:${DWG_INLINE_PORT}"
+        "$SCRIPTS/start_inline.sh" \
+          --zone example.test. \
+          --input "$ROOT/fixtures/zones/example.zone" \
+          --key-dir "$DWG_WORKDIR/keys" \
+          --denial nsec \
+          --listen "$LISTEN" \
+          --data-dir "$DWG_WORKDIR/data" \
+          --pidfile "$DWG_WORKDIR/inline.pid" \
+          --logfile "$DWG_WORKDIR/logs/inline.log" \
+          -- \
+          --ddns-peer "127.0.0.1:${SINK_PORT}" \
+          --egress-tsig-key "${TSIG_NAME}:hmac-sha512:${TSIG_SECRET}"
+
+        S1="$(soa_serial "$LISTEN" example.test.)"
+
+        # DDNS in: UPDATE the signer (CLI serve allows UPDATE; no listen TSIG).
+        nsupdate -v <<EOF
+        server 127.0.0.1 ${DWG_INLINE_PORT}
+        zone example.test.
+        update add ddns-fwd.example.test. 300 A 192.0.2.77
+        send
+        EOF
+
+        for _ in $(seq 1 30); do
+          S2="$(soa_serial "$LISTEN" example.test. || true)"
+          [[ -n "${S2:-}" && "$S2" != "$S1" ]] && break
+          sleep 0.5
+        done
+        S2="$(soa_serial "$LISTEN" example.test.)"
+        [[ "$S2" != "$S1" ]] || die "DDNS in did not bump signer serial (still $S1)"
+
+        "$SCRIPTS/axfr_dump.sh" "$LISTEN" example.test. "$DWG_WORKDIR/axfr.zone"
+        grep -qi 'ddns-fwd' "$DWG_WORKDIR/axfr.zone" \
+          || die "DDNS in name missing from signer AXFR"
+        "$SCRIPTS/verify_zonefile.sh" example.test. "$DWG_WORKDIR/axfr.zone" "$DWG_WORKDIR/keys"
+
+        # DDNS out: Knot sink must see the owner and an advanced serial.
+        found=0
+        for _ in $(seq 1 30); do
+          if dig +tcp +short @"127.0.0.1" -p "$SINK_PORT" ddns-fwd.example.test. A \
+            | grep -q '192.0.2.77'; then
+            found=1
+            break
+          fi
+          sleep 0.5
+        done
+        [[ "$found" -eq 1 ]] || die "DDNS out: sink missing ddns-fwd.example.test. A"
+
+        SINK_S2="$(soa_serial "127.0.0.1:${SINK_PORT}" example.test.)"
+        [[ "$SINK_S2" != "$SINK_S1" ]] \
+          || die "DDNS out: sink SOA serial did not advance (still $SINK_S1)"
+
+        echo "PASS: ddns-forward (signer $S1->$S2 sink $SINK_S1->$SINK_S2)"
+    - name: Print log files on failure
+      uses: ./.github/actions/print-logfiles
+      if: failure()
+      with:
+        workdir: ${{ github.workspace }}/work/ddns-forward

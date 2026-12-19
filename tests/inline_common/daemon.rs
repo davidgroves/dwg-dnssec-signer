@@ -106,6 +106,7 @@ pub struct DaemonBuilder {
     pub upstream: Option<String>,
     pub refresh_secs: Option<u64>,
     pub notify: Vec<String>,
+    pub ddns: Vec<String>,
     pub journal: Option<usize>,
     pub denial: Option<DenialModeCli>,
     pub tsig: bool,
@@ -162,6 +163,11 @@ impl DaemonBuilder {
 
     pub fn notify_peer(mut self, peer: &str) -> Self {
         self.notify.push(peer.to_string());
+        self
+    }
+
+    pub fn ddns_peer(mut self, peer: &str) -> Self {
+        self.ddns.push(peer.to_string());
         self
     }
 
@@ -443,6 +449,9 @@ refresh_secs = {refresh}
             }
             for n in &self.notify {
                 cmd.args(["--notify", n]);
+            }
+            for n in &self.ddns {
+                cmd.args(["--ddns-peer", n]);
             }
             if self.tsig {
                 cmd.args(["--tsig-key", &tsig_cli_spec()]);

@@ -57,8 +57,51 @@ pub enum FetchedXfr {
 pub struct RefreshFetchPlan {
     pub apex: String,
     pub empty: bool,
+    /// Unsigned upstream serial (falls back to the published SOA serial).
     pub local_serial: u32,
     pub local_soa_rdata: Vec<u8>,
+}
+
+/// Serial used for IXFR/AXFR against the unsigned primary.
+///
+/// Published SOA serials may run ahead under `serial_policy=increment`; the
+/// primary still speaks the unsigned serial stored at the last successful XFR.
+pub fn ingress_serial(zone: &InlineZone) -> u32 {
+    let unsigned = zone.unsigned_soa_serial();
+    if unsigned > 0 {
+        unsigned
+    } else {
+        zone.soa_serial()
+    }
+}
+
+/// RFC 1982 serial `a` is strictly after `b`.
+fn serial_after(a: u32, b: u32) -> bool {
+    let delta = a.wrapping_sub(b);
+    delta != 0 && delta < 0x8000_0000
+}
+
+/// Keep the published serial moving forward when unsigned content changes.
+fn published_serial_after_upstream(published: u32, remote_unsigned: u32) -> u32 {
+    if published == 0 || serial_after(remote_unsigned, published) {
+        remote_unsigned
+    } else {
+        published.wrapping_add(1)
+    }
+}
+
+fn fetch_plan_for_zone(zone: &InlineZone) -> Result<RefreshFetchPlan> {
+    let local_serial = ingress_serial(zone);
+    Ok(RefreshFetchPlan {
+        apex: zone.cfg.apex.clone(),
+        empty: zone.store.backend_is_empty()?,
+        local_serial,
+        local_soa_rdata: if zone.soa_serial() > 0 {
+            soa_rr(zone)?.rdata
+        } else {
+            Vec::new()
+        },
+    })
 }
 
 /// One upstream candidate for multi-primary refresh.
@@ -154,7 +197,7 @@ pub fn apply_fetched_xfr_with(
             to_serial,
             deltas,
         } => {
-            let local = zone.soa_serial();
+            let local = ingress_serial(zone);
             if local != from_serial {
                 // Concurrent mutation while we were fetching — skip stale IXFR.
                 crate::inline::observe::emit_lifecycle(
@@ -217,16 +260,7 @@ pub fn refresh_from_upstreams(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
 ) -> Result<RefreshOutcome> {
-    let plan = RefreshFetchPlan {
-        apex: zone.cfg.apex.clone(),
-        empty: zone.store.backend_is_empty()?,
-        local_serial: zone.soa_serial(),
-        local_soa_rdata: if zone.soa_serial() > 0 {
-            soa_rr(zone)?.rdata
-        } else {
-            Vec::new()
-        },
-    };
+    let plan = fetch_plan_for_zone(zone)?;
     let fetched = fetch_from_upstreams(&plan, upstreams, force, force_axfr)?;
     apply_fetched_xfr(zone, fetched, now, apex_txt, backend_version_rr)
 }
@@ -351,16 +385,7 @@ pub fn refresh_from_upstream(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
 ) -> Result<RefreshOutcome> {
-    let plan = RefreshFetchPlan {
-        apex: zone.cfg.apex.clone(),
-        empty: zone.store.backend_is_empty()?,
-        local_serial: zone.soa_serial(),
-        local_soa_rdata: if zone.soa_serial() > 0 {
-            soa_rr(zone)?.rdata
-        } else {
-            Vec::new()
-        },
-    };
+    let plan = fetch_plan_for_zone(zone)?;
     let fetched = fetch_from_upstream(
         &plan,
         upstream,
@@ -401,6 +426,7 @@ pub fn apply_upstream_ixfr_with(
     dnssec: crate::inline::dnssec_mode::DnssecMode,
 ) -> Result<SignedDiff> {
     let from = zone.soa_serial();
+    let published_to = published_serial_after_upstream(from, remote_serial);
     // Drop deltas that would clobber ns_merge-owned apex NS / managed glue,
     // plus any residual apex DNSSEC material (parity with AXFR strip).
     let filtered: Vec<_> = deltas
@@ -425,7 +451,7 @@ pub fn apply_upstream_ixfr_with(
         },
     )?;
     zone.begin_write()?;
-    match bump_soa_serial(zone, &mut diff, remote_serial).and_then(|_| {
+    match bump_soa_serial(zone, &mut diff, published_to).and_then(|_| {
         zone.set_unsigned_soa_serial(remote_serial)?;
         crate::inline::apex_txt::sync_apex_txt(zone, &mut diff, apex_txt, remote_serial)?;
         crate::inline::backend_version::sync_backend_version(
@@ -445,7 +471,7 @@ pub fn apply_upstream_ixfr_with(
         if dnssec.signs() {
             crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
         }
-        zone.set_soa_serial(remote_serial)?;
+        zone.set_soa_serial(published_to)?;
         Ok(())
     }) {
         Ok(()) => zone.commit_write()?,
@@ -455,7 +481,7 @@ pub fn apply_upstream_ixfr_with(
         }
     }
     diff.from_serial = from;
-    diff.to_serial = remote_serial;
+    diff.to_serial = published_to;
     Ok(diff)
 }
 
@@ -485,6 +511,7 @@ pub fn load_axfr_into_zone_with(
     backend_version_rr: bool,
     dnssec: crate::inline::dnssec_mode::DnssecMode,
 ) -> Result<()> {
+    let published_before = zone.soa_serial();
     zone.begin_write()?;
     zone.store.clear_all()?;
 
@@ -523,6 +550,12 @@ pub fn load_axfr_into_zone_with(
         entry.upsert_rr(types::T_NSEC3PARAM, zone.cfg.nsec_ttl, p.nsec3param_rdata());
     }
     let serial = read_soa_serial(&entry)?;
+    let published_to = published_serial_after_upstream(published_before, serial);
+    if published_to != serial {
+        if let Some(soa) = entry.records.iter_mut().find(|r| r.rtype == types::T_SOA) {
+            soa.rdata = crate::inline::client::patch_soa_serial(&soa.rdata, published_to)?;
+        }
+    }
     crate::inline::apex_txt::inject_into_owner_data(&mut entry, apex_txt, serial)?;
     zone.store.insert_data(apex_key.clone(), entry)?;
     // ns_merge: seed local from apex if needed, then drop upstream apex NS
@@ -535,7 +568,7 @@ pub fn load_axfr_into_zone_with(
         crate::inline::backend_version::inject_into_zone(zone, serial)?;
     }
 
-    zone.set_soa_serial(serial)?;
+    zone.set_soa_serial(published_to)?;
     zone.set_unsigned_soa_serial(serial)?;
 
     if dnssec.signs() {
@@ -736,6 +769,25 @@ mod tests {
         zone.commit_write().unwrap();
         assert_eq!(zone.soa_serial(), 50);
         assert_eq!(zone.unsigned_soa_serial(), 5);
+        assert_eq!(ingress_serial(&zone), 5);
+
+        let diff = apply_upstream_ixfr(
+            &mut zone,
+            &[UnsignedDelta::add(
+                "more.example.com.",
+                T_A,
+                300,
+                vec![198, 51, 100, 2],
+            )],
+            6,
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(diff.from_serial, 50);
+        assert_eq!(diff.to_serial, 51);
+        assert_eq!(zone.soa_serial(), 51);
+        assert_eq!(zone.unsigned_soa_serial(), 6);
     }
 
     #[test]

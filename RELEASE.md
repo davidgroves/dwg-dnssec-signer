@@ -57,6 +57,8 @@ How those show up in the two tracks:
 | Track B **container system tests** | **In-image** BIND **9.21** (Debian experimental) + `ldns-verify-zone` (+ Knot/NSD from sid) | [`./act-wrapper`](act-wrapper) / [`scripts/run_system_tests.sh`](scripts/run_system_tests.sh); `debian:sid-slim` systest image; **small zones only** (≤ ~5k owners); never `.com` |
 | Track B `interop_bind` | Host `dnssec-verify` **and** `ldns-verify-zone` | Headline algs **8** and **13**; hard-required via `DWG_REQUIRE_BIND_TOOLS=1` |
 | Track B `inline_xfr_notify` (and AXFR validate helper) | Container `named-checkzone` + `dnssec-verify -z` | After in-tree verify; hard-required via `DWG_REQUIRE_BIND_CONTAINER=1` |
+| Track B `inline_ddns` | Mock UPDATE peer (in-process) | DDNS out wire + unreachable-peer resilience; inbound UPDATE depth in `inline_serve` / lib tests |
+| Track B **container** `ddns-forward` | In-image Knot + `nsupdate` | RFC 2136 UPDATE in, signed DDNS out to Knot sink (BIND 9.21 refuses explicit NSEC updates in secure zones). DDNS is **UNRECOMMENDED** operationally; this job is still required Track B evidence |
 | Track B `inline_parent_roll` | Container `dnssec-verify` of child | Hard-required via `DWG_REQUIRE_BIND_CONTAINER=1` |
 | Track B `delegation_matrix` | Container `dnssec-verify` (+ dnspython when present) | Included in `release_integration.sh` |
 | Demo ~100k `bench-03` | `dnssec-verify` in lab `tools` container | Not part of `release_gates.sh` |
@@ -68,6 +70,11 @@ When reading a green Track B run, treat the **container system tests** plus
 **interop_bind** / **inline_xfr_notify** as the independent acceptance evidence
 for signed output on small zones. In-tree verify alone is not that. Scale gates
 (`.com` / 6M stress) stay in-tree (+ samples) by design.
+
+**DDNS in and DDNS out are UNRECOMMENDED** for operators (prefer AXFR/IXFR).
+Track B still requires working DDNS: cargo `--test inline_ddns` plus the
+container job **ddns-forward**. That evidence is not a recommendation to
+deploy DDNS topologies.
 
 ---
 
@@ -341,6 +348,7 @@ log, then runs these suites:
 | `--test algorithm_roll_offline` | Offline algorithm CSK roll | No |
 | `--test delegation_matrix` | Cuts, glue, ENTs, DNAME across denial modes | **Yes — BIND container** (+ optional dnspython ZONEMD) |
 | `--test inline_serve` | SOA / AXFR / UPDATE / IXFR and redb serial persistence across restart | No |
+| `--test inline_ddns` | DDNS in helpers + DDNS out to a mock UPDATE peer (success, TSIG, unreachable peer) | No (in-process mock) |
 | `--test inline_xfr_notify` | Transfer / NOTIFY / TSIG / NSEC3 wire / catalogs / multi-zone; after in-tree verify, ISC container `named-checkzone` + `dnssec-verify -z` | **Yes — BIND container required** |
 | `--test inline_control` | Control REST API regressions | No |
 | `--test zsk_roll_offline` | Offline ZSK pre-publication roll failures | No (in-tree) |

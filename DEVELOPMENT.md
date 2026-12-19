@@ -29,6 +29,7 @@ cargo test --release --locked
 cargo test --lib inline::
 cargo test --test inline_serve
 cargo test --test inline_xfr_notify
+cargo test --test inline_ddns
 cargo test --test zsk_roll_offline
 cargo test --test inline_zsk_roll
 cargo test --test inline_parent_roll -- --test-threads=1
@@ -64,6 +65,7 @@ export DWG_REQUIRE_BIND_CONTAINER=1   # fail if docker/podman/image missing
 export DWG_SKIP_BIND_CONTAINER=1      # force skip
 docker pull "$DWG_BIND_IMAGE"
 cargo test --test inline_xfr_notify
+cargo test --test inline_ddns
 ```
 
 Release profile uses thin LTO, `codegen-units = 1`, and `opt-level = 3`.
@@ -153,6 +155,7 @@ RSS accounting or performance. Run the commands above on each device.
 | Inline daemon (unit) | `src/inline/**` (`cargo test --lib inline::`) | Store parity, NSEC incr, resign shards, catalog parse, TOML config, serve TCP UPDATE/AXFR/IXFR, observe smoke |
 | Inline serve (integration) | `tests/inline_serve.rs` | Spawns `dwg-dnssec-signer-inline serve`: SOA/AXFR/UPDATE/IXFR (memory); redb serial across restart |
 | Inline XFR/NOTIFY (integration) | `tests/inline_xfr_notify.rs` (+ `tests/inline_common/`) | Intensive AXFR/IXFR in/out, NOTIFY in/out, HMAC-SHA512 TSIG, NSEC3 wire, resign maintainer, catalogs, multi-zone, dual-daemon smoke; post-change validation via **in-tree** verify **and** independent ISC BIND 9.21 container (`named-checkzone` + `dnssec-verify -z`) when Docker/Podman is available |
+| Inline DDNS (integration) | `tests/inline_ddns.rs` | RFC 2136 UPDATE in (prereqs, deletes, ACL, TSIG) and DDNS out to a mock peer; Track B via `release_integration.sh`. Operationally **UNRECOMMENDED** versus AXFR/IXFR |
 | ZSK roll E2E | `tests/zsk_roll_offline.rs`, `tests/inline_zsk_roll.rs` | Full ZSK pre-publication via offline CLI and inline control (in-tree) |
 | Roll candidate E2E | `tests/inline_candidate.rs` (+ `inline::candidate` unit tests) | Propose → `review_listen` AXFR / GET / discard; UPDATE invalidates; re-propose → commit; wired into `release_integration.sh` |
 | KSK/CSK parent-roll E2E | `tests/inline_parent_roll.rs` | Hook → parent-agent UPDATE/confirm/auto-ack; double-DS + double-KSK + CSK; CDS phase asserts; JFDI; in-process parent; soft independent BIND `dnssec-verify` of child |

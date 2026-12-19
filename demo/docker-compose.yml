@@ -31,7 +31,7 @@ services:
       retries: 20
     restart: unless-stopped
 
-  # Fake root + parent of lab TLDs (writable . / fastroll. / veryfastroll. / algcycle.).
+  # Fake root (writable zone "."); BIND signs only this zone.
   fake-root:
     <<: *bind_image
     hostname: fake-root
@@ -41,12 +41,14 @@ services:
     volumes:
       - ./config/fake-root/named.conf:/etc/bind/named.conf:ro
       - ./zones/fake-root:/var/lib/bind/zones
+      - ./keys/fake-root:/var/lib/bind/keys
       - ./secrets:/etc/bind/secrets:ro
     healthcheck:
       test: ["CMD-SHELL", "dig +time=1 +tries=1 @127.0.0.1 . SOA >/dev/null"]
       interval: 3s
       timeout: 3s
-      retries: 20
+      retries: 30
+      start_period: 10s
     restart: unless-stopped
 
   lgtm:
@@ -129,6 +131,8 @@ services:
         condition: service_healthy
       fake-root:
         condition: service_healthy
+      ddns-sink:
+        condition: service_healthy
       lgtm:
         condition: service_started
       kms:
@@ -143,6 +147,28 @@ services:
       timeout: 5s
       retries: 30
       start_period: 20s
+    restart: unless-stopped
+
+  # Knot primary that accepts signed DDNS out for ddnslab. (UNRECOMMENDED path).
+  # Knot is used because BIND 9.21 REFUSES explicit NSEC updates in secure zones.
+  ddns-sink:
+    <<: *knot_image
+    hostname: ddns-sink
+    command: ["knotd", "-c", "/config/knot.conf"]
+    networks:
+      lab:
+        ipv4_address: 10.66.0.23
+    volumes:
+      - ./config/ddns-sink/knot.conf:/config/knot.conf:ro
+      - ./secrets:/secrets:ro
+      - ./zones/ddns-sink:/zones
+      - ddns-sink-data:/storage
+      - ddns-sink-rundir:/rundir
+    healthcheck:
+      test: ["CMD-SHELL", "kdig +timeout=2 +retry=2 @127.0.0.1 ddnslab SOA >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
     restart: unless-stopped
 
   # Receives signer [hooks] parent-DS events; UPDATEs DS in fake-root zone `.`.
@@ -251,7 +277,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Parent-agent for child.fastroll → DS UPDATEs in fake-root `fastroll.`.
+  # Parent-agent for child.fastroll → DS UPDATEs in primary `fastroll.` (signer re-signs).
   parent-agent-fastroll:
     build:
       context: ..
@@ -270,7 +296,7 @@ services:
         T=$$(tr -d '\n' </secrets/control.token)
         exec /usr/local/bin/dwg-dnssec-parent-agent \
           --listen 0.0.0.0:9200 \
-          --parent fake-root:53 \
+          --parent primary:53 \
           --parent-zone fastroll. \
           --child child.fastroll. \
           --signer-url http://signer:9101 \
@@ -280,13 +306,13 @@ services:
           --confirm-timeout-secs 90 \
           --ds-ttl 10
     depends_on:
-      fake-root:
+      primary:
         condition: service_healthy
       signer:
         condition: service_healthy
     restart: unless-stopped
 
-  # Parent-agent for child.veryfastroll → DS UPDATEs in fake-root `veryfastroll.`.
+  # Parent-agent for child.veryfastroll → DS UPDATEs in primary `veryfastroll.` (signer re-signs).
   parent-agent-veryfastroll:
     build:
       context: ..
@@ -305,7 +331,7 @@ services:
         T=$$(tr -d '\n' </secrets/control.token)
         exec /usr/local/bin/dwg-dnssec-parent-agent \
           --listen 0.0.0.0:9200 \
-          --parent fake-root:53 \
+          --parent primary:53 \
           --parent-zone veryfastroll. \
           --child child.veryfastroll. \
           --signer-url http://signer:9101 \
@@ -315,13 +341,13 @@ services:
           --confirm-timeout-secs 60 \
           --ds-ttl 2
     depends_on:
-      fake-root:
+      primary:
         condition: service_healthy
       signer:
         condition: service_healthy
     restart: unless-stopped
 
-  # Parent-agent for child.algcycle → DS UPDATEs in fake-root `algcycle.`.
+  # Parent-agent for child.algcycle → DS UPDATEs in primary `algcycle.` (signer re-signs).
   parent-agent-algcycle:
     build:
       context: ..
@@ -340,7 +366,7 @@ services:
         T=$$(tr -d '\n' </secrets/control.token)
         exec /usr/local/bin/dwg-dnssec-parent-agent \
           --listen 0.0.0.0:9200 \
-          --parent fake-root:53 \
+          --parent primary:53 \
           --parent-zone algcycle. \
           --child child.algcycle. \
           --signer-url http://signer:9101 \
@@ -350,7 +376,7 @@ services:
           --confirm-timeout-secs 60 \
           --ds-ttl 2
     depends_on:
-      fake-root:
+      primary:
         condition: service_healthy
       signer:
         condition: service_healthy
@@ -740,15 +766,17 @@ services:
       - "${VALIDATOR_DNS_PORT:-15356}:53/tcp"
       - "${VALIDATOR_DNS_PORT:-15356}:53/udp"
     depends_on:
+      fake-root:
+        condition: service_healthy
       distribution:
         condition: service_healthy
     healthcheck:
-      # No internet root in the lab; probe local named rather than ".".
+      # Walk the signed lab root; probe a TLD that chain-validates.
       test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 demo SOA >/dev/null"]
       interval: 5s
       timeout: 5s
       retries: 30
-      start_period: 15s
+      start_period: 20s
     restart: unless-stopped
 
   tools:
@@ -763,6 +791,7 @@ services:
       - ./scripts:/scripts:ro
       - ./zones:/zones:ro
       - ./keys:/keys:ro
+      - ./config/validator/trust-anchors:/trust:ro
     depends_on:
       - primary
       - signer
@@ -923,6 +952,8 @@ volumes:
   distribution-knot-xot-rundir:
   distribution-knot-doq-data:
   distribution-knot-doq-rundir:
+  ddns-sink-data:
+  ddns-sink-rundir:
   validator-data:
   mtl-nsd-data:
   lgtm-data:

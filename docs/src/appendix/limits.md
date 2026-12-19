@@ -7,6 +7,10 @@
 - Inline: SIMPLE ZONEMD needs periodic publish (MERKLE3 may use stream); use
   `--data-dir` and optional `--memory-limit` for large zones; not an
   OpenTelemetry SDK integration
+- Inline: DDNS in (`allow_update` / RFC 2136) and DDNS out (`[zones.egress].ddns`)
+  are **UNRECOMMENDED**. Prefer AXFR/IXFR plus NOTIFY: a peer that falls behind
+  recovers with a full AXFR; a missed DDNS push has no catch-up path. The
+  feature stays available and is Track B–gated.
 - RSA below 2048 bits rejected
 - No 32-bit ARM
 - `keygen` creates owner-only private files on Unix and will not overwrite a

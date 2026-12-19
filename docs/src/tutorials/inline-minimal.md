@@ -75,6 +75,10 @@ refresh_secs = 60
 
 Empty redb stores bootstrap from zonefile and/or upstream AXFR.
 
+Prefer AXFR/IXFR ingest and NOTIFY + XFR to secondaries. Inbound UPDATE and
+outbound `[zones.egress].ddns` are **UNRECOMMENDED**: XFR has a full-zone
+recovery path that DDNS does not.
+
 ## Next steps
 
 - Recipes: [Examples](../examples/index.md) — especially

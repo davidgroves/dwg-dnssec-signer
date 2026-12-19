@@ -44,6 +44,14 @@ content from `primary` and publish a union DNSKEY/CDS set. Continuous demos:
 Operator guide: [Multi-signer (Model 2)](../guides/multi-signer.md).
 Loopback recipe (no compose): [Multi-signer example](../examples/multi-signer.md).
 
+### DDNS lab path (`ddnslab.`)
+
+The lab includes an isolated **UNRECOMMENDED** DDNS path: TSIG UPDATE into
+the signer for `ddnslab.`, then signed UPDATE out to Knot `ddns-sink`
+(BIND 9.21 refuses explicit NSEC updates in secure zones).
+Script `demo/scripts/38-ddns-out.sh`. Prefer the `demo.` AXFR/IXFR + NOTIFY
+distribution path for real topologies.
+
 ## How this relates to the book
 
 Use the lab to **see** behaviours; use this book for **how to operate** them

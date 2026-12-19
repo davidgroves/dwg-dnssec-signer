@@ -31,7 +31,7 @@ while true; do
   roll="$("${CTL[@]}" rollover-status --zone "$CHILD" 2>/dev/null || true)"
   phase="$(echo "$roll" | python3 -c 'import sys,json; d=json.load(sys.stdin); r=d.get("roll") or {}; print(r.get("phase","idle"), r.get("method",""), r.get("resign_percent",""))' 2>/dev/null || echo "idle")"
   strat="$(echo "$status" | python3 -c 'import sys,json; d=json.load(sys.stdin); e=d.get("effective") or {}; print(e.get("preset","?"), "override="+str(d.get("overridden",False)))' 2>/dev/null || echo "?")"
-  ds="$(docker compose run --rm --no-deps tools dig +short +time=1 +tries=1 -y "$TSIG" @10.66.0.11 "$CHILD" DS 2>/dev/null | tr '\n' ' ' || true)"
+  ds="$(docker compose exec -T tools dig +short +time=1 +tries=1 -y "$TSIG" @"distribution" "$CHILD" DS 2>/dev/null | tr '\n' ' ' || true)"
   printf '%s  strategy=%-28s  roll=%-40s  parent_DS=%s\n' "$ts" "$strat" "$phase" "${ds:---}"
   sleep 2
 done

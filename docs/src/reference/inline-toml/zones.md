@@ -127,9 +127,15 @@ refresh_secs = 60
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `notify` | [`host:port`] | `[]` | NOTIFY peers |
-| `ddns` | [`host:port`] | `[]` | DDNS forwarding targets |
+| `ddns` | [`host:port`] | `[]` | DDNS forwarding targets (**UNRECOMMENDED**; prefer NOTIFY + AXFR/IXFR) |
 | `notify_tsig` | string | — | Default NOTIFY TSIG |
 | `ddns_tsig` | string | — | DDNS TSIG |
+
+**UNRECOMMENDED:** `[zones.egress].ddns` pushes signed RFC 2136 UPDATEs. Prefer
+NOTIFY plus AXFR/IXFR: a secondary that falls behind recovers with a full
+AXFR. DDNS egress here is fire-and-log (`src/inline/egress.rs`); a missed or
+failed push leaves the peer diverged with no catch-up path. The feature
+remains available and is covered by Track B tests.
 | `notify_transport` | enum | `udp` | `udp` \| `tcp` \| `udp_then_tcp` (aliases `udp-then-tcp`, `fallback`) |
 | `notify_wait_ack` | bool | `false` | Wait for NOTIFY response |
 | `notify_tls` | bool | `false` | TLS on TCP leg (ALPN `dot`); rejected with UDP-only transport |
@@ -146,7 +152,7 @@ Each value is a list of `any`, `*`, `none`, IPs, or CIDRs.
 
 | Key | Default when omitted | Description |
 |-----|----------------------|-------------|
-| `allow_update` | loopback (`127.0.0.1`, `::1`) | DDNS UPDATE peers |
+| `allow_update` | loopback (`127.0.0.1`, `::1`) | DDNS UPDATE peers (**UNRECOMMENDED** ingest; prefer upstream AXFR/IXFR) |
 | `allow_notify` | `any` | Inbound NOTIFY peers |
 | `allow_transfer` | unrestricted | Inbound AXFR/IXFR |
 
@@ -156,6 +162,11 @@ allow_update = ["127.0.0.1", "::1"]
 allow_notify = ["192.0.2.0/24"]
 allow_transfer = ["10.0.0.0/8"]
 ```
+
+**UNRECOMMENDED:** inbound DNS UPDATE (`allow_update`) is a supported ingest
+path, but AXFR/IXFR from an unsigned (or strip-and-resign) primary is the
+preferred recovery model. A secondary or restarted signer can re-pull the
+zone; DDNS has no equivalent catch-up if a mutation is missed.
 
 ---
 

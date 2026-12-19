@@ -116,6 +116,7 @@ run cargo test "${CARGO_PROFILE_ARGS[@]}" --test delegation_matrix
 
 # Inline
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_serve
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_ddns
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_xfr_notify
 # free_port() is TOCTOU under parallel DaemonBuilder binds.
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_control -- --test-threads=1

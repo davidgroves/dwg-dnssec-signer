@@ -1,7 +1,7 @@
 use dwg_dnssec_signer::inline::client::patch_soa_serial;
 use dwg_dnssec_signer::inline::dnsmsg::{
-    build_response, encode_name, encode_rr, parse_message, Question, CLASS_IN, OPCODE_NOTIFY,
-    OPCODE_QUERY, OPCODE_UPDATE, QTYPE_IXFR, QTYPE_SOA, RCODE_NOERROR,
+    build_response, encode_name, encode_rr, parse_message, ParsedRr, Question, CLASS_IN,
+    OPCODE_NOTIFY, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_IXFR, QTYPE_SOA, RCODE_NOERROR, TYPE_ANY,
 };
 use dwg_dnssec_signer::inline::tsig::{self, TsigKey};
 use dwg_dnssec_signer::inline::view::WireRr;
@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
-use super::CLASS_ANY;
+use super::{CLASS_ANY, CLASS_NONE};
 
 pub fn tcp_exchange(addr: &str, req: &[u8]) -> Vec<u8> {
     let mut s = TcpStream::connect(addr).unwrap();
@@ -110,26 +110,138 @@ pub fn update_delete_rrset(
     rtype: u16,
     tsig: Option<&TsigKey>,
 ) {
-    let mut del = Vec::new();
-    del.extend_from_slice(&5u16.to_be_bytes());
+    let rcode = update_delete_rrset_rcode(addr, zone, owner, rtype, tsig);
+    assert_eq!(
+        rcode, RCODE_NOERROR,
+        "UPDATE delete RRset failed rcode={rcode}"
+    );
+}
+
+pub fn update_add_a_rcode(
+    addr: &str,
+    zone: &str,
+    owner: &str,
+    ip: [u8; 4],
+    tsig: Option<&TsigKey>,
+) -> u8 {
+    let msg = build_update_msg(zone, &[], &[update_add_rr(owner, T_A, 300, ip.to_vec())]);
+    send_update_rcode(addr, msg, tsig)
+}
+
+pub fn update_delete_rrset_rcode(
+    addr: &str,
+    zone: &str,
+    owner: &str,
+    rtype: u16,
+    tsig: Option<&TsigKey>,
+) -> u8 {
+    let msg = build_update_msg(
+        zone,
+        &[],
+        &[ParsedRr {
+            owner: owner.to_string(),
+            rtype,
+            class: CLASS_ANY,
+            ttl: 0,
+            rdata: Vec::new(),
+        }],
+    );
+    send_update_rcode(addr, msg, tsig)
+}
+
+pub fn update_delete_rr(
+    addr: &str,
+    zone: &str,
+    owner: &str,
+    rtype: u16,
+    rdata: Vec<u8>,
+    tsig: Option<&TsigKey>,
+) {
+    let msg = build_update_msg(
+        zone,
+        &[],
+        &[ParsedRr {
+            owner: owner.to_string(),
+            rtype,
+            class: CLASS_NONE,
+            ttl: 0,
+            rdata,
+        }],
+    );
+    let rcode = send_update_rcode(addr, msg, tsig);
+    assert_eq!(
+        rcode, RCODE_NOERROR,
+        "UPDATE delete RR failed rcode={rcode}"
+    );
+}
+
+pub fn update_delete_name(addr: &str, zone: &str, owner: &str, tsig: Option<&TsigKey>) {
+    let msg = build_update_msg(
+        zone,
+        &[],
+        &[ParsedRr {
+            owner: owner.to_string(),
+            rtype: TYPE_ANY,
+            class: CLASS_ANY,
+            ttl: 0,
+            rdata: Vec::new(),
+        }],
+    );
+    let rcode = send_update_rcode(addr, msg, tsig);
+    assert_eq!(
+        rcode, RCODE_NOERROR,
+        "UPDATE delete name failed rcode={rcode}"
+    );
+}
+
+pub fn update_with_prereq_rcode(
+    addr: &str,
+    zone: &str,
+    prereqs: &[ParsedRr],
+    updates: &[ParsedRr],
+    tsig: Option<&TsigKey>,
+) -> u8 {
+    let msg = build_update_msg(zone, prereqs, updates);
+    send_update_rcode(addr, msg, tsig)
+}
+
+pub fn update_add_rr(owner: &str, rtype: u16, ttl: u32, rdata: Vec<u8>) -> ParsedRr {
+    ParsedRr {
+        owner: owner.to_string(),
+        rtype,
+        class: CLASS_IN,
+        ttl,
+        rdata,
+    }
+}
+
+fn send_update_rcode(addr: &str, msg: Vec<u8>, tsig: Option<&TsigKey>) -> u8 {
+    let (msg, _) = maybe_sign(msg, tsig);
+    let resp = tcp_exchange(addr, &msg);
+    rcode_of(&resp)
+}
+
+fn build_update_msg(zone: &str, prereqs: &[ParsedRr], updates: &[ParsedRr]) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&3u16.to_be_bytes());
     let flags = (u16::from(OPCODE_UPDATE) & 0x0f) << 11;
-    del.extend_from_slice(&flags.to_be_bytes());
-    del.extend_from_slice(&1u16.to_be_bytes());
-    del.extend_from_slice(&0u16.to_be_bytes());
-    del.extend_from_slice(&1u16.to_be_bytes());
-    del.extend_from_slice(&0u16.to_be_bytes());
-    del.extend(encode_name(zone).unwrap());
-    del.extend_from_slice(&QTYPE_SOA.to_be_bytes());
-    del.extend_from_slice(&CLASS_IN.to_be_bytes());
-    del.extend(to_wire_name(owner).unwrap());
-    del.extend_from_slice(&rtype.to_be_bytes());
-    del.extend_from_slice(&CLASS_ANY.to_be_bytes());
-    del.extend_from_slice(&0u32.to_be_bytes());
-    del.extend_from_slice(&0u16.to_be_bytes());
-    let (del, _) = maybe_sign(del, tsig);
-    let resp = tcp_exchange(addr, &del);
-    let p = parse_message(&resp).unwrap();
-    assert_eq!(p.flags & 0x0f, RCODE_NOERROR as u16);
+    msg.extend_from_slice(&flags.to_be_bytes());
+    msg.extend_from_slice(&1u16.to_be_bytes());
+    msg.extend_from_slice(&(prereqs.len() as u16).to_be_bytes());
+    msg.extend_from_slice(&(updates.len() as u16).to_be_bytes());
+    msg.extend_from_slice(&0u16.to_be_bytes());
+    msg.extend(encode_name(zone).unwrap());
+    msg.extend_from_slice(&QTYPE_SOA.to_be_bytes());
+    msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+    for rr in prereqs.iter().chain(updates.iter()) {
+        msg.extend(to_wire_name(&rr.owner).unwrap());
+        msg.extend_from_slice(&rr.rtype.to_be_bytes());
+        msg.extend_from_slice(&rr.class.to_be_bytes());
+        msg.extend_from_slice(&rr.ttl.to_be_bytes());
+        msg.extend_from_slice(&(rr.rdata.len() as u16).to_be_bytes());
+        msg.extend_from_slice(&rr.rdata);
+    }
+    msg
 }
 
 pub fn build_notify(zone: &str, soa: Option<&WireRr>, tsig: Option<&TsigKey>) -> Vec<u8> {

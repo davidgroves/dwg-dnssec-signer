@@ -25,8 +25,9 @@ container image entrypoint is the **offline** signer; override it for inline.
 
 - **Offline** — TLD-scale or any from-scratch resign under a hard RSS gate
   (headline: NSEC3 with opt-out, algorithm 13, `--memory-limit 8G` for `.com`).
-- **Inline** — small/medium zones with continuous ingest (UPDATE, upstream
-  XFR, catalog membership). It does not replace offline for bulk TLD work.
+- **Inline** — small/medium zones with continuous ingest (upstream AXFR/IXFR,
+  catalog membership; RFC 2136 UPDATE is present but **UNRECOMMENDED** versus
+  XFR). It does not replace offline for bulk TLD work.
 
 ## Maturity
 

@@ -165,7 +165,9 @@ notify = ["192.0.2.54:53"]
 # notify_tls = true                 # TLS on TCP leg (requires tcp / udp_then_tcp)
 # notify_tls_server_name = "ns2.example.net"
 # notify_tls_ca = "tls/peer-ca.pem"
-ddns = ["192.0.2.55:53"]
+# UNRECOMMENDED: DDNS out has no AXFR catch-up if a push is missed.
+# Prefer notify + AXFR/IXFR to secondaries.
+# ddns = ["192.0.2.55:53"]
 
 [[templates]]
 name = "unsigned-secondary"

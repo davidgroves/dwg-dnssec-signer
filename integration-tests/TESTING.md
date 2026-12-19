@@ -65,6 +65,7 @@ scale gates keep in-tree verify (+ samples).
 - **axfr-fallback** — unknown serial → AXFR; still verifies
 - **bind-primary-inbound** — real `named` upstream (not MockPrimary)
 - **knot-secondary-outbound** — Knot + NSD secondaries
+- **ddns-forward** — `nsupdate` into inline, signed DDNS out to Knot sink (**UNRECOMMENDED** topology; Track B still requires it; BIND refuses signed NSEC updates)
 - **restart-persist** — SIGKILL + redb; AXFR identical + verifies
 
 Soft-skip of verify tools is a **hard failure** in this suite.

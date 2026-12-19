@@ -1558,7 +1558,7 @@ fn bootstrap_from_upstreams_with(
         let plan = ingress::RefreshFetchPlan {
             apex: zone.cfg.apex.clone(),
             empty: zone.store.backend_is_empty()?,
-            local_serial: zone.soa_serial(),
+            local_serial: ingress::ingress_serial(zone),
             local_soa_rdata: Vec::new(),
         };
         match ingress::fetch_from_upstream(

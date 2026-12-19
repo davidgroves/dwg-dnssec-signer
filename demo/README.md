@@ -13,13 +13,20 @@ Alg 19 (`mtl.`, `sigtag.mtl.`) is a separate path: the signer AXFRs full RRSIGs 
                                       │                        ├── DoQ :853/udp ──► distribution-knot-doq
                                       │                        └── NOTIFY UDP :53 ──► both Knots
                                       │                        │
-                                      │   parent-agent ──UPDATE DS──► fake-root (zone . / fastroll. / algcycle.)
-                                      │                        │
-                                      │                   parent_ds evidence ◄── fake-root
+                                      │   parent-agent ──UPDATE DS──► fake-root (zone .)
+                                      │   child parent-agents ──UPDATE DS──► primary TLD zones
+                                      │                   parent_ds evidence ◄── distribution
                                       │                        ├── metrics + OTLP ──► lgtm (Grafana)
   tools ──delv────────────────────────┴────────────────────────┴──► validator (trust-anchor)
   algcycle-driver ──ctl algorithm rolls──► signer (child.algcycle.)
+  tools ──nsupdate──► signer (ddnslab.) ──DDNS out──► ddns-sink (Knot)
+        (UNRECOMMENDED path; prefer NOTIFY/XFR on demo.)
 ```
+
+**DDNS in / DDNS out are UNRECOMMENDED.** Prefer AXFR/IXFR plus NOTIFY: a
+secondary that falls behind recovers with a full AXFR; a missed DDNS push
+has no catch-up path. The lab still exercises both legs on isolated
+`ddnslab.` (`38-ddns-out.sh`).
 
 ## Prerequisites
 
@@ -103,8 +110,9 @@ cd demo && docker compose down -v
 | Service     | Role                                      | Host port (default) |
 |-------------|-------------------------------------------|---------------------|
 | `primary`   | Unsigned TLD / child content              | 15354 → 53        |
-| `fake-root` | Fake root + parent (writable `.` / `fastroll.` / `algcycle.`) | —            |
+| `fake-root` | BIND-signed root `.` only (alg 8 KSK+ZSK; writable DS) | —            |
 | `signer`    | Inline incremental signer                 | 15353 → 53, 15358 → 853/tcp (XoT) + 853/udp (DoQ), 19100 metrics, 19101 control |
+| `ddns-sink` | Knot primary that accepts signed DDNS out for `ddnslab.` (**UNRECOMMENDED**; Knot because BIND 9.21 refuses explicit NSEC updates) | — |
 | `dual-signer0` | Model 2 peer A (`dual.`) — continuous ZSK/KSK | 15361 → 53, 19102 metrics, 19104 control |
 | `dual-signer1` | Model 2 peer B (`dual.`) — auto-advance + peer imports | 15362 → 53, 19103 metrics, 19105 control |
 | `dual-driver` | Peer sync + coordinated algorithm rolls on `dual.` | — |
@@ -122,7 +130,7 @@ cd demo && docker compose down -v
 | `distribution` | Signed slave of `demo` (BIND)      | 15355 → 53          |
 | `distribution-knot-xot` | Knot slave via XoT (`tls: on`) | 15357 → 53     |
 | `distribution-knot-doq` | Knot slave via DoQ (`quic: on`) | 15359 → 53    |
-| `validator` | Validating resolver (DS trust-anchor)     | 15356 → 53          |
+| `validator` | Validating resolver (lab root trust-anchor) | 15356 → 53          |
 | `mtl-nsd` | Alg 19 authoritative for `mtl.` / `sigtag.mtl.` (`--profile mtl`) | 15365 → 53 |
 | `mtl-unbound` | Validating recursor with SigTag (`--profile mtl`) | 15366 → 53 |
 | `lgtm`      | Grafana LGTM (Prom/Loki/OTLP; anon Admin) | 13000 UI, 14318 OTLP/HTTP |
@@ -137,16 +145,17 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 
 | Script | What you learn |
 |--------|----------------|
-| `00-bootstrap.sh` | TSIG (HMAC-SHA512), Ed25519 CSKs, alg 19 CSKs for `mtl.` / `sigtag.mtl.`, validator `static-ds` |
+| `00-bootstrap.sh` | TSIG (HMAC-SHA512), Ed25519 CSKs, TLD KSK+ZSK for roll parents, alg 19 CSKs, lab root TA |
 | `01-soa-and-axfr.sh` | SOA at each hop; signed AXFR; `#Unsigned_Serial` apex TXT |
-| `02-update-via-nsupdate.sh` | TSIG UPDATE on the signer; confirm via AXFR |
+| `02-update-via-nsupdate.sh` | TSIG UPDATE on the signer (**UNRECOMMENDED** ingest); confirm via AXFR |
+| `38-ddns-out.sh` | DDNS in on `ddnslab.` then signed DDNS out to `ddns-sink` (**UNRECOMMENDED**; prefer AXFR/IXFR) |
 | `03-primary-notify-ixfr.sh` | Primary change → NOTIFY → IXFR → publish → TXT serial update |
 | `10-apex-txt-reload.sh` | Soft-reload apex TXT template; unsigned serial preserved; `ctl publish` |
 | `04-distribution-catchup.sh` | BIND distribution QUERY/AXFR matches signer after NOTIFY |
 | `15-knot-xot-catchup.sh` | Knot XoT distribution QUERY/AXFR matches signer |
 | `16-knot-doq-catchup.sh` | Knot DoQ distribution QUERY/AXFR matches signer |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
-| `06-delv-trust-anchor.sh` | `delv @validator` with a real DS trust-anchor |
+| `06-delv-trust-anchor.sh` | `delv @validator` from the lab root trust-anchor |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `30-multi-signer-csync.sh` | Model 2 `dual-signer0/1`: peer DNSKEY/CDS union, CSYNC publish, parental NS sync |
@@ -217,15 +226,16 @@ docker compose exec tools bash
 ## Trust-anchor vs AXFR self-check
 
 - Scripts **01–05** prove transfers/UPDATE/signing via dig/AXFR.
-- Script **06** uses a **DS trust-anchor** generated at bootstrap from the demo CSK, loaded by `validator`, so `delv` exercises a real authentication path (not only “zone is internally consistent”).
+- Script **06** uses the **lab root trust-anchor** generated at bootstrap from the fake-root KSK, loaded by `validator`, so `delv` walks `.` → TLD → demo.
 
 ## Configuration map
 
 | Path | Purpose |
 |------|---------|
-| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM `[hsm]` |
+| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM `[hsm]` and isolated `ddnslab.` DDNS-out |
 | `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG |
-| `config/fake-root/named.conf` | Fake root + `fastroll.` / `algcycle.` (writable parent DS) |
+| `config/ddns-sink/knot.conf` | Knot primary for `ddnslab.` (accepts signer DDNS out; **UNRECOMMENDED** topology) |
+| `config/fake-root/named.conf` | BIND-signed root `.` only (alg 8; writable TLD DS) |
 | `zones/fake-root/root.zone` | Root zone: TLD NS/glue/DS (rewritten by bootstrap) |
 | `config/distribution/named.conf` | Slave of signed `demo` + `pkcs11` + `kmip` |
 | `config/validator/named.conf` | Recursor + `static-stub` + trust-anchors include |

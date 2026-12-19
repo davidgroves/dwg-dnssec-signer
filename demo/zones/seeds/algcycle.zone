@@ -1,0 +1,14 @@
+$TTL 2
+@	IN SOA	ns.algcycle. admin.algcycle. (
+			1          ; serial
+			30         ; refresh
+			10         ; retry
+			300        ; expire
+			2          ; minimum
+			)
+		NS	ns.algcycle.
+ns.algcycle.		A	10.66.0.10
+; Child of algcycle.; public authoritative is distribution.
+child.algcycle.		NS	ns.child.algcycle.
+ns.child.algcycle.	A	10.66.0.30
+; DS for child.algcycle. is appended by demo/scripts/00-bootstrap.sh
