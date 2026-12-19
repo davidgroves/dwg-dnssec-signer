@@ -1,10 +1,9 @@
 //! Inline daemon ZSK pre-publication rollover E2E (control API + AXFR).
 
-mod inline_common;
-mod rollover_common;
-
-use inline_common::{assert_zone_valid, axfr_pull, wait_until, DaemonBuilder, DenialModeCli};
-use rollover_common::*;
+use dwg_dnssec_signer::test_support::inline_common::{
+    assert_zone_valid, axfr_pull, wait_until, DaemonBuilder, DenialModeCli,
+};
+use dwg_dnssec_signer::test_support::rollover_common::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;

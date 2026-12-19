@@ -1,14 +1,14 @@
 //! Pull AXFR and validate with our verifier plus BIND in a container.
 
-use dwg_dnssec_signer::denial::nsec3::base32hex_encode;
-use dwg_dnssec_signer::inline::tsig::TsigKey;
-use dwg_dnssec_signer::inline::view::WireRr;
-use dwg_dnssec_signer::name::wire::from_wire_name;
-use dwg_dnssec_signer::output::write_presentation_rr;
-use dwg_dnssec_signer::rr::types::{T_NSEC, T_NSEC3, T_RRSIG, T_SOA};
-use dwg_dnssec_signer::rr::TypeBitmap;
-use dwg_dnssec_signer::sign::rrsig::rrsig_to_presentation;
-use dwg_dnssec_signer::verify::{verify_with_policy, VerifyPolicy};
+use crate::denial::nsec3::base32hex_encode;
+use crate::inline::tsig::TsigKey;
+use crate::inline::view::WireRr;
+use crate::name::wire::from_wire_name;
+use crate::output::write_presentation_rr;
+use crate::rr::types::{T_NSEC, T_NSEC3, T_RRSIG, T_SOA};
+use crate::rr::TypeBitmap;
+use crate::sign::rrsig::rrsig_to_presentation;
+use crate::verify::{verify_with_policy, VerifyPolicy};
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
@@ -46,7 +46,7 @@ pub fn assert_axfr_verifies(zone: &str, rrs: &[WireRr]) {
         2,
         VerifyPolicy {
             now,
-            algorithm_coverage: dwg_dnssec_signer::verify::AlgorithmCoverage::Any,
+            algorithm_coverage: crate::verify::AlgorithmCoverage::Any,
             trust_anchor: None,
             // Inline denial TTL follows SOA minimum in fixtures; keep permissive
             // so catalog/member edge cases don't flake on RFC 9077 warnings.

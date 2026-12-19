@@ -1,8 +1,6 @@
 //! Offline ZSK pre-publication rollover E2E via `rollover` + `sign --now`.
 
-mod rollover_common;
-
-use rollover_common::*;
+use dwg_dnssec_signer::test_support::rollover_common::*;
 use std::fs;
 
 #[test]

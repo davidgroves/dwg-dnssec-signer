@@ -1,9 +1,6 @@
 //! Shared helpers for inline daemon integration tests.
 
-#![allow(dead_code)]
-#![allow(unused_imports)] // barrel re-exports; not every suite uses every helper
-
-mod bind_container;
+pub mod bind_container;
 mod daemon;
 mod mock;
 mod parent;
@@ -17,12 +14,10 @@ pub use parent::*;
 pub use validate::*;
 pub use wire::*;
 
-use dwg_dnssec_signer::inline::tsig::TsigKey;
-use dwg_dnssec_signer::inline::view::WireRr;
-use dwg_dnssec_signer::name::wire::to_wire_name;
-use dwg_dnssec_signer::rr::types::{
-    T_A, T_NS, T_NSEC, T_NSEC3, T_NSEC3PARAM, T_PTR, T_RRSIG, T_SOA, T_TXT,
-};
+use crate::inline::tsig::TsigKey;
+use crate::inline::view::WireRr;
+use crate::name::wire::to_wire_name;
+use crate::rr::types::{T_A, T_NS, T_NSEC, T_NSEC3, T_NSEC3PARAM, T_PTR, T_RRSIG, T_SOA, T_TXT};
 use std::fs;
 use std::path::Path;
 

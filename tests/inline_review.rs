@@ -1,9 +1,7 @@
 //! Integration: `[zones.review] mode = "hold"` on periodic publish, driven via
 //! the control API (`GET /v1/reviews`, approve / reject).
 
-mod inline_common;
-
-use inline_common::*;
+use dwg_dnssec_signer::test_support::inline_common::*;
 use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;

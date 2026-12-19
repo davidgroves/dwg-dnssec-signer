@@ -7,7 +7,6 @@
 //! only signatures are a query-time serving form.
 
 use crate::crypto::awslc::MlDsa44Key;
-use crate::crypto::keyfile::compute_key_tag;
 use crate::crypto::traits::Signer;
 use anyhow::{bail, ensure, Context, Result};
 use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_44};
@@ -619,12 +618,6 @@ impl Signer for MtlMlDsa44Key {
     fn sign_batch(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>> {
         sign_batch(&self.inner, messages)
     }
-}
-
-/// Silence unused import if key_tag helper is only used via awslc.
-#[allow(dead_code)]
-fn _tag_for_tests(flags: u16, pk: &[u8]) -> u16 {
-    compute_key_tag(flags, 3, ALG, pk)
 }
 
 #[cfg(test)]

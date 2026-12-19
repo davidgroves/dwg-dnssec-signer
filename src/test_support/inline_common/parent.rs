@@ -4,13 +4,13 @@
 //! UPDATE for DS (add = CLASS IN, delete specific RDATA = CLASS NONE,
 //! delete RRset = CLASS ANY). No BIND required.
 
-use dwg_dnssec_signer::inline::dnsmsg::{
+use crate::inline::dnsmsg::{
     build_response, parse_message, Question, CLASS_IN, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_SOA,
     RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_REFUSED,
 };
-use dwg_dnssec_signer::inline::view::WireRr;
-use dwg_dnssec_signer::name::wire::to_wire_name;
-use dwg_dnssec_signer::rr::types::{T_DS, T_NS, T_SOA};
+use crate::inline::view::WireRr;
+use crate::name::wire::to_wire_name;
+use crate::rr::types::{T_DS, T_NS, T_SOA};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -156,7 +156,7 @@ fn respond(req: &[u8], sh: &Shared) -> Option<Vec<u8>> {
     }
 }
 
-fn answer_query(p: &dwg_dnssec_signer::inline::dnsmsg::ParsedMessage, sh: &Shared) -> Vec<u8> {
+fn answer_query(p: &crate::inline::dnsmsg::ParsedMessage, sh: &Shared) -> Vec<u8> {
     let Some(q) = p.questions.first() else {
         return build_response(p.id, OPCODE_QUERY, RCODE_FORMERR, None, &[]).unwrap();
     };
@@ -199,7 +199,7 @@ fn answer_query(p: &dwg_dnssec_signer::inline::dnsmsg::ParsedMessage, sh: &Share
     build_response(p.id, OPCODE_QUERY, RCODE_NOERROR, Some(q), &answers).unwrap()
 }
 
-fn apply_update(p: &dwg_dnssec_signer::inline::dnsmsg::ParsedMessage, sh: &Shared) -> Vec<u8> {
+fn apply_update(p: &crate::inline::dnsmsg::ParsedMessage, sh: &Shared) -> Vec<u8> {
     let reply = |rcode: u8, q: Option<&Question>| {
         build_response(p.id, OPCODE_UPDATE, rcode, q, &[]).unwrap()
     };

@@ -8,6 +8,7 @@
 use anyhow::ensure;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -85,14 +86,17 @@ impl Default for HsmRegistry {
 
 impl HsmRegistry {
     pub fn from_config(cfg: &HsmConfigFile) -> Result<Self> {
-        // `mut` only needed when hsm-* features populate the maps below.
-        #[allow(unused_mut)]
+        #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
         let mut reg = Self {
             destroy_on_remove: cfg.destroy_on_remove,
             #[cfg(feature = "hsm-pkcs11")]
             pkcs11: HashMap::new(),
             #[cfg(feature = "hsm-kmip")]
             kmip: HashMap::new(),
+        };
+        #[cfg(not(any(feature = "hsm-pkcs11", feature = "hsm-kmip")))]
+        let reg = Self {
+            destroy_on_remove: cfg.destroy_on_remove,
         };
         #[cfg(feature = "hsm-pkcs11")]
         for s in &cfg.pkcs11 {
@@ -128,7 +132,7 @@ impl HsmRegistry {
     }
 }
 
-#[allow(dead_code)] // kept for backends that register ids
+#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
 fn ensure_unique<T>(map: &mut HashMap<String, T>, id: &str, val: T) -> Result<()> {
     if map.insert(id.to_owned(), val).is_some() {
         bail!("duplicate HSM id {id}");
@@ -357,8 +361,7 @@ pub fn generate_hsm_successor(
 ) -> Result<PathBuf> {
     let old = EngineFields::read_from_base(old_base)?
         .context("old key is not HSM-backed (missing Engine:)")?;
-    // Consumed in cfg(hsm-pkcs11|hsm-kmip) arms; unused when those features are off.
-    #[allow(unused_variables)]
+    #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
     let flags: u16 = if sep { 257 } else { 256 };
     match old.engine.as_str() {
         "pkcs11" => {
@@ -536,7 +539,7 @@ pub fn generate_hsm_key_spare(
     server: &str,
     spare: bool,
 ) -> Result<PathBuf> {
-    #[allow(unused_variables)] // consumed in cfg(hsm-*) arms
+    #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
     let flags: u16 = if sep { 257 } else { 256 };
     let engine = engine.to_ascii_lowercase();
     match engine.as_str() {

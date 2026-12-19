@@ -380,7 +380,6 @@ pub fn start_rollover(
                 vec![SuccessorPick {
                     base,
                     created_by_roll: false,
-                    claimed_spare: false,
                 }],
                 RolloverPhase::Revoking,
             )
@@ -600,8 +599,6 @@ fn push_advance_undo_frame(
 struct SuccessorPick {
     base: PathBuf,
     created_by_roll: bool,
-    #[allow(dead_code)]
-    claimed_spare: bool,
 }
 
 fn ensure_successor(
@@ -638,8 +635,7 @@ fn ensure_successor(
                 alg
             );
         }
-        let claimed_spare = k.spare;
-        if claimed_spare {
+        if k.spare {
             emit_key_lifecycle_hook(
                 hooks,
                 HookEvent::KeyClaimedSpare,
@@ -652,7 +648,6 @@ fn ensure_successor(
         return Ok(SuccessorPick {
             base: base.clone(),
             created_by_roll: false,
-            claimed_spare,
         });
     }
 
@@ -683,7 +678,6 @@ fn ensure_successor(
             return Ok(SuccessorPick {
                 base,
                 created_by_roll: false,
-                claimed_spare: true,
             });
         }
         (MintPolicy::AlwaysMint, Some(_))
@@ -731,7 +725,6 @@ fn ensure_successor(
     Ok(SuccessorPick {
         base,
         created_by_roll: true,
-        claimed_spare: false,
     })
 }
 

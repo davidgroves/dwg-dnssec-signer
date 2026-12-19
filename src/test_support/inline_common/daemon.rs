@@ -45,8 +45,7 @@ pub fn keygen(keys: &Path, zone: &str) {
 
 pub fn keygen_alg(keys: &Path, zone: &str, algorithm: &str) {
     let zone = normalize_apex(zone);
-    assert_cmd::Command::cargo_bin("dwg-dnssec-signer")
-        .unwrap()
+    let status = std::process::Command::new(crate::test_support::cargo_bin("dwg-dnssec-signer"))
         .args([
             "keygen",
             "--zone",
@@ -58,8 +57,9 @@ pub fn keygen_alg(keys: &Path, zone: &str, algorithm: &str) {
             "--out-dir",
         ])
         .arg(keys)
-        .assert()
-        .success();
+        .status()
+        .expect("spawn dwg-dnssec-signer keygen");
+    assert!(status.success(), "keygen failed: {status}");
 }
 
 pub fn wait_ready(addr: &str, child: &mut Child) {
@@ -445,7 +445,7 @@ refresh_secs = {refresh}
             .take()
             .unwrap_or_else(|| TempDir::new().unwrap());
         let addr = "127.0.0.1:0".to_string();
-        let bin = assert_cmd::cargo::cargo_bin("dwg-dnssec-signer-inline");
+        let bin = crate::test_support::cargo_bin("dwg-dnssec-signer-inline");
         let mut cmd = Command::new(&bin);
         cmd.arg("serve");
 

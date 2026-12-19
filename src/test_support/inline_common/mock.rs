@@ -1,12 +1,12 @@
-use dwg_dnssec_signer::inline::client::{patch_soa_serial, soa_serial_from_rdata};
-use dwg_dnssec_signer::inline::dnsmsg::{
-    axfr_messages, build_error, build_response, encode_rr, parse_message, ParsedRr, Question,
-    OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR,
-    RCODE_NOTIMP, RCODE_REFUSED,
+use crate::inline::client::{patch_soa_serial, soa_serial_from_rdata};
+use crate::inline::dnsmsg::{
+    axfr_messages, build_error, build_response, parse_message, ParsedRr, Question, OPCODE_QUERY,
+    OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTIMP,
+    RCODE_REFUSED,
 };
-use dwg_dnssec_signer::inline::tsig::{self, TsigKey, TsigKeyStore, VerifyOutcome};
-use dwg_dnssec_signer::inline::view::WireRr;
-use dwg_dnssec_signer::rr::types::T_SOA;
+use crate::inline::tsig::{self, TsigKey, TsigKeyStore, VerifyOutcome};
+use crate::inline::view::WireRr;
+use crate::rr::types::T_SOA;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -298,7 +298,7 @@ fn build_ixfr(
     id: u16,
     q: &Question,
     zone: &ZoneData,
-    parsed: &dwg_dnssec_signer::inline::dnsmsg::ParsedMessage,
+    parsed: &crate::inline::dnsmsg::ParsedMessage,
     mode: &IxfrMode,
 ) -> Vec<Vec<u8>> {
     match mode {
@@ -384,12 +384,6 @@ fn write_msg(stream: &mut TcpStream, msg: &[u8]) -> std::io::Result<()> {
     stream.write_all(msg)?;
     stream.flush()?;
     Ok(())
-}
-
-// Silence unused encode_rr warning in some builds.
-#[allow(dead_code)]
-fn _encode(rr: &WireRr) -> Vec<u8> {
-    encode_rr(rr).unwrap()
 }
 
 /// One RFC 2136 UPDATE captured by [`MockUpdatePeer`].

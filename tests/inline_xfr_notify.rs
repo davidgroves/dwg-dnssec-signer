@@ -3,15 +3,13 @@
 //! Covers outbound/inbound transfers, NOTIFY in/out, NSEC3 wire, resign,
 //! catalogs, multi-zone demux, and a dual-daemon smoke.
 
-mod inline_common;
-
 use dwg_dnssec_signer::inline::client::{self, IxfrResult};
 use dwg_dnssec_signer::inline::dnsmsg::{
     Question, CLASS_IN, OPCODE_QUERY, QTYPE_AXFR, QTYPE_SOA, RCODE_NOERROR, RCODE_NOTAUTH,
     RCODE_REFUSED,
 };
 use dwg_dnssec_signer::rr::types::{T_A, T_RRSIG};
-use inline_common::*;
+use dwg_dnssec_signer::test_support::inline_common::*;
 use std::fs;
 use std::time::Duration;
 use tempfile::TempDir;

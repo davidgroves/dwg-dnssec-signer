@@ -3,15 +3,13 @@
 //! DDNS is operationally UNRECOMMENDED versus AXFR/IXFR; these tests still
 //! gate the path for Track B.
 
-mod inline_common;
-
 use dwg_dnssec_signer::inline::client::soa_serial_from_rdata;
 use dwg_dnssec_signer::inline::dnsmsg::{
     parse_message, ParsedRr, CLASS_IN, OPCODE_UPDATE, QTYPE_SOA, RCODE_NOERROR, RCODE_NXRRSET,
     RCODE_REFUSED, RCODE_YXRRSET,
 };
 use dwg_dnssec_signer::rr::types::{T_A, T_NSEC, T_RRSIG, T_SOA};
-use inline_common::*;
+use dwg_dnssec_signer::test_support::inline_common::*;
 use std::fs;
 
 fn axfr_has_a(

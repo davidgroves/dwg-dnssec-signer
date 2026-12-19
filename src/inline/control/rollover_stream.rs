@@ -179,14 +179,6 @@ fn index_change_stream(
 }
 
 /// Live `GET /v1/rollover/stream` (active non-terminal rolls).
-#[allow(dead_code)]
-pub fn index_rollover_sse(
-    serve: Arc<Mutex<ServeState>>,
-    interval_ms: u64,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>> + Send> {
-    index_rollover_sse_for(serve, interval_ms, None)
-}
-
 pub fn index_rollover_sse_for(
     serve: Arc<Mutex<ServeState>>,
     interval_ms: u64,

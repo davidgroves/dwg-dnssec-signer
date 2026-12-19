@@ -1,12 +1,12 @@
 //! Integration tests for the control REST API and `ctl` subcommand.
 
-mod inline_common;
-
 use dwg_dnssec_signer::inline::dnsmsg::{
     parse_ede, parse_message, Question, CLASS_IN, EDE_PROHIBITED, EDE_ZONE_BLOCKED_TEXT,
     OPCODE_QUERY, QTYPE_AXFR, RCODE_NOERROR, RCODE_REFUSED, TYPE_OPT,
 };
-use inline_common::{axfr_pull, query_soa, rcode_of, tcp_exchange, DaemonBuilder};
+use dwg_dnssec_signer::test_support::inline_common::{
+    axfr_pull, query_soa, rcode_of, tcp_exchange, DaemonBuilder,
+};
 use std::fs;
 use std::process::Command;
 use std::time::Duration;
@@ -840,16 +840,20 @@ fn control_config_dump_cli_only_unavailable() {
 
 #[test]
 fn control_config_dump_with_toml() {
-    use inline_common::keygen_under_root;
+    use dwg_dnssec_signer::test_support::inline_common::keygen_under_root;
 
     let dir = TempDir::new().unwrap();
     let keys_root = dir.path().join("keys");
     let zones_root = dir.path().join("zones");
     fs::create_dir_all(&zones_root).unwrap();
     keygen_under_root(&keys_root, "example.com.");
-    inline_common::write_zone_file(&zones_root.join("example.com.zone"), "example.com.", 1);
+    dwg_dnssec_signer::test_support::inline_common::write_zone_file(
+        &zones_root.join("example.com.zone"),
+        "example.com.",
+        1,
+    );
     let secret = dir.path().join("secrets/xfer.b64");
-    inline_common::write_tsig_secret(&secret);
+    dwg_dnssec_signer::test_support::inline_common::write_tsig_secret(&secret);
 
     let cfg = dir.path().join("inline.toml");
     fs::write(
@@ -946,7 +950,9 @@ fn zone_apexes(body: &serde_json::Value) -> Vec<String> {
 /// (covered by the other tests in this file).
 #[test]
 fn control_tenant_catalog_isolation() {
-    use inline_common::{keygen_under_root, write_catalog_zone, write_zone_file};
+    use dwg_dnssec_signer::test_support::inline_common::{
+        keygen_under_root, write_catalog_zone, write_zone_file,
+    };
 
     let dir = TempDir::new().unwrap();
     let keys_root = dir.path().join("keys");

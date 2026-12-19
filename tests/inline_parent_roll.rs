@@ -6,9 +6,6 @@
 //! used for the final `dnssec-verify` of the child zone (hard-required when
 //! `DWG_REQUIRE_BIND_CONTAINER=1`, as in `release_integration.sh`).
 
-mod inline_common;
-mod rollover_common;
-
 use dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir;
 use dwg_dnssec_signer::crypto::rollover::{load_roll_state, save_roll_state};
 use dwg_dnssec_signer::crypto::DnssecKey;
@@ -17,11 +14,11 @@ use dwg_dnssec_signer::inline::parent_agent::{
 };
 use dwg_dnssec_signer::inline::view::WireRr;
 use dwg_dnssec_signer::rr::types::{T_A, T_DNSKEY, T_RRSIG};
-use inline_common::{
+use dwg_dnssec_signer::test_support::inline_common::{
     assert_zone_valid, axfr_pull, wait_until, Daemon, DaemonBuilder, DenialModeCli,
     ParentUpdateKind, TestParent,
 };
-use rollover_common::*;
+use dwg_dnssec_signer::test_support::rollover_common::*;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;

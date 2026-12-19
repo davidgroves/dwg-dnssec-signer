@@ -5,16 +5,12 @@ use super::types::EventInfo;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventStatus {
     Implemented,
-    /// Reserved for events registered before their handler lands.
-    #[allow(dead_code)]
-    Stub,
 }
 
 impl EventStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Implemented => "implemented",
-            Self::Stub => "stub",
         }
     }
 }

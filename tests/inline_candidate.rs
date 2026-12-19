@@ -3,15 +3,12 @@
 //!
 //! Requires `signing.publish_mode = "periodic"` (control refuses otherwise).
 
-mod inline_common;
-mod rollover_common;
-
 use dwg_dnssec_signer::inline::client::soa_serial_from_rdata;
 use dwg_dnssec_signer::rr::types::T_SOA;
-use inline_common::{
+use dwg_dnssec_signer::test_support::inline_common::{
     axfr_pull, update_add_a, wait_review_addr, wait_until, DaemonBuilder, DenialModeCli,
 };
-use rollover_common::*;
+use dwg_dnssec_signer::test_support::rollover_common::*;
 use std::fs;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};

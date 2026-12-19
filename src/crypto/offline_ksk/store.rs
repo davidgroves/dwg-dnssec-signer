@@ -1,7 +1,7 @@
 //! Online SKR store and public stub export.
 
 use super::skr::{parse_skr, Skr};
-use crate::crypto::keyfile::{load_key_pair, with_suffix, DnssecKey};
+use crate::crypto::keyfile::{load_key_pair, with_suffix};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -145,10 +145,4 @@ pub fn coverage_remaining(skr: &Skr, now: i64) -> i64 {
         .map(|b| b.expiration - now)
         .max()
         .unwrap_or(0)
-}
-
-/// Convenience: load offline stubs from a key dir (public keys only semantics).
-#[allow(dead_code)] // public API helper
-pub fn offline_keys_in_ring(keys: &[DnssecKey]) -> Vec<&DnssecKey> {
-    keys.iter().filter(|k| k.signer.is_offline()).collect()
 }

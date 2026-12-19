@@ -813,20 +813,6 @@ impl ZoneRuntime {
         Ok((true, egress))
     }
 
-    /// Guard used when a caller incorrectly stream-publishes under periodic mode.
-    #[allow(dead_code)]
-    fn warn_stream_while_periodic(&self, what: &str) {
-        let mut ev = WideEvent::new("publish.stream_while_periodic");
-        ev.set_str("zone", self.apex());
-        ev.set_str("action", what);
-        ev.warn(format!(
-            "stream {what} attempted while publish_mode=periodic; deferred to publish timer"
-        ));
-        if let Some(m) = observe_metrics() {
-            m.record_publish_guard_warning(self.apex());
-        }
-    }
-
     fn plan_notify_only(&self, pol: EgressPolicy) -> EgressPlan {
         if pol.suppress(self) || self.notify_peers.is_empty() {
             return EgressPlan::none();

@@ -20,9 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use tempfile::tempdir;
 
-#[path = "inline_common/bind_container.rs"]
-#[allow(dead_code)] // shared helper; this suite only needs verify
-mod bind_container;
+use dwg_dnssec_signer::test_support::inline_common::bind_container;
 
 const ZONE: &str = "example.com.";
 const DS_A: &str = "DS 12345 13 2 AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899";

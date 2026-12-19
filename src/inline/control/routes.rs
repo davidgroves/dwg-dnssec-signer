@@ -997,15 +997,6 @@ pub async fn trigger_event(
             }),
         )
             .into_response(),
-        Some(EventStatus::Stub) => (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(ErrorBody {
-                error: "not_implemented".into(),
-                event: Some(name),
-                detail: None,
-            }),
-        )
-            .into_response(),
         Some(EventStatus::Implemented) if name == "key-rollover" => {
             let serve = state.serve.clone();
             let apex_c = apex.clone();
