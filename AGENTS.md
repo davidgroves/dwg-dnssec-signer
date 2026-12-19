@@ -185,8 +185,10 @@ Settled product decisions (do not reopen without the user asking):
 
 ## Testing gotchas
 
-- GitHub Actions CI runs `cargo check` / `cargo test --locked` with
-  `DWG_SKIP_BIND_CONTAINER=1`. Prep-release still uses
+- GitHub Actions CI (`ci.yml`) runs fmt, clippy, `cargo check`, and
+  `cargo test --locked` as parallel jobs with `DWG_SKIP_BIND_CONTAINER=1`;
+  branch protection requires the aggregator check named `cargo test`.
+  Prep-release still uses
   `scripts/release_gates.sh` then `scripts/ixfr_e2e_stress.py` (see
   [RELEASE.md](RELEASE.md) Track B; Track A is CI).
 - Interop tests need local BIND `dnssec-verify` / `ldns-verify-zone` (tools we
