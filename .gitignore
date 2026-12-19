@@ -25,6 +25,7 @@
 **/__pycache__/
 *.pyc
 /demo/config/validator/trust-anchors/demo.keys
+/demo/config/validator/trust-anchors/root.keys
 /demo/config/validator/trust-anchors/example.com.keys
 /demo/config/mtl-unbound/trust-anchors.conf
 /demo/zones/alg18.example.signed
@@ -36,6 +37,12 @@
 # Fake-root zones are rewritten by bootstrap (DS/serial); journals are BIND runtime.
 /demo/zones/fake-root/**
 !/demo/zones/fake-root/.gitkeep
+# DDNS-sink runtime zone + BIND journals (restored from seeds by bootstrap).
+/demo/zones/ddns-sink/**
+!/demo/zones/ddns-sink/.gitkeep
+# Signer local bootstrap copies (ddnslab. and any future static inputs).
+/demo/zones/signer-bootstrap/**
+!/demo/zones/signer-bootstrap/.gitkeep
 *.profraw
 *.profdata
 .cargo-ok

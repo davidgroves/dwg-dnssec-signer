@@ -38,8 +38,8 @@ except Exception:
 ' 2>/dev/null || echo "idle")"
   dnskey="$(docker compose exec -T tools dig +short +time=1 +tries=1 -y "$TSIG" @"distribution" "$CHILD" DNSKEY 2>/dev/null \
     | awk '$1==257 {print $3}' | sort -u | tr '\n' ',' | sed 's/,$//' || true)"
-  # DS lives in parent zone algcycle. on fake-root (not on the child primary).
-  ds="$(docker compose exec -T tools dig +short +time=1 +tries=1 -y "$TSIG" @"fake-root" "$CHILD" DS 2>/dev/null \
+  # DS lives in signer-signed parent zone algcycle. on distribution.
+  ds="$(docker compose exec -T tools dig +short +time=1 +tries=1 -y "$TSIG" @"distribution" "$CHILD" DS 2>/dev/null \
     | awk '{print $2}' | sort -u | tr '\n' ',' | sed 's/,$//' || true)"
   printf '%s  roll=%-42s  SEP_algs=%-12s  parent_DS_algs=%s\n' \
     "$ts" "$phase" "${dnskey:---}" "${ds:---}"

@@ -261,6 +261,29 @@ servers = ["distribution:53"]
 tsig = "xfer.lab."
 require_dnskey_evidence = true
 
+# Isolated DDNS-out lab zone (UNRECOMMENDED topology). Stream publish so each
+# UPDATE pushes immediately to Knot ddns-sink. Prefer demo. AXFR/IXFR + NOTIFY.
+[[zones]]
+name = "ddnslab."
+bootstrap = "/zones/ddnslab.zone"
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+publish_mode = "stream"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.egress]
+ddns = ["ddns-sink:53"]
+ddns_tsig = "xfer.lab."
+
 # Alg 19 MTL / SigTag lab. Public authoritative is mtl-mode-nsd (10.66.0.41),
 # not BIND distribution. Keys: /keys/mtl and /keys/sigtag.mtl (bootstrap).
 [[zones]]
@@ -323,6 +346,125 @@ servers = ["mtl-nsd:53"]
 parent_zone = "mtl."
 timeout_ms = 5000
 require_parent_evidence = false
+
+# TLD parents of the roll children. Unsigned on primary; this signer signs them.
+# Parent-agents UPDATE child DS on primary; DS is published here after re-sign.
+[[zones]]
+name = "fastroll."
+[zones.denial]
+mode = "nsec3optout"
+ttl = 2
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+45s"
+refresh = "20s"
+resign_interval_secs = 5
+budget = 200
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "5s"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 2
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+[[zones]]
+name = "veryfastroll."
+[zones.denial]
+mode = "nsec3optout"
+ttl = 2
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+20s"
+refresh = "8s"
+resign_interval_secs = 2
+budget = 200
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "5s"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 2
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+[[zones]]
+name = "algcycle."
+[zones.denial]
+mode = "nsec3optout"
+ttl = 2
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+20s"
+refresh = "8s"
+resign_interval_secs = 2
+budget = 200
+resign_limit = 50
+publish_mode = "periodic"
+publish_interval = "5s"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 2
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
 
 # Continuous lab rolls tuned for UI review: ~30s per timing step (ipublish/ids),
 # ZSK every ~4m then occasional KSK. parent-agent-fastroll --ds-ttl must match ttl_ds.
@@ -390,7 +532,7 @@ events = [
   "rollover.completed",
 ]
 [zones.parent_ds]
-servers = ["fake-root:53"]
+servers = ["distribution:53"]
 parent_zone = "fastroll."
 tsig = "xfer.lab."
 timeout_ms = 5000
@@ -463,7 +605,7 @@ events = [
   "rollover.completed",
 ]
 [zones.parent_ds]
-servers = ["fake-root:53"]
+servers = ["distribution:53"]
 parent_zone = "veryfastroll."
 tsig = "xfer.lab."
 timeout_ms = 5000
@@ -537,7 +679,7 @@ events = [
   "rollover.completed",
 ]
 [zones.parent_ds]
-servers = ["fake-root:53"]
+servers = ["distribution:53"]
 parent_zone = "algcycle."
 tsig = "xfer.lab."
 timeout_ms = 5000

@@ -29,6 +29,7 @@ use std::path::Path;
 pub const TSIG_NAME: &str = "xfer.example.com.";
 pub const TSIG_SECRET_B64: &str = "dGVzdC1zZWNyZXQtaG1hYy1zaGE1MTItZm9yLWludGVn"; // 32+ bytes as b64
 pub const CLASS_ANY: u16 = 255;
+pub const CLASS_NONE: u16 = 254;
 
 /// Default HMAC-SHA512 key used across the intensive suite.
 pub fn test_tsig_key() -> TsigKey {

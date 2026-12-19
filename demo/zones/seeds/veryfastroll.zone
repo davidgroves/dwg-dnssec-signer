@@ -1,0 +1,14 @@
+$TTL 2
+@	IN SOA	ns.veryfastroll. admin.veryfastroll. (
+			1          ; serial
+			30         ; refresh
+			10         ; retry
+			300        ; expire
+			2          ; minimum
+			)
+		NS	ns.veryfastroll.
+ns.veryfastroll.		A	10.66.0.10
+; Child of veryfastroll.; public authoritative is distribution.
+child.veryfastroll.	NS	ns.child.veryfastroll.
+ns.child.veryfastroll.	A	10.66.0.30
+; DS for child.veryfastroll. is appended by demo/scripts/00-bootstrap.sh

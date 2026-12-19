@@ -2,7 +2,8 @@
 
 Pull an unsigned or already-signed zone from a primary over AXFR/IXFR, strip
 upstream DNSSEC, re-sign locally (or serve unsigned), and NOTIFY a distribution
-secondary.
+secondary. This XFR path is preferred. Inbound UPDATE and outbound DDNS are
+**UNRECOMMENDED** (no catch-up if a push is missed).
 
 Ingress DNSSEC policy (`[zones.ingress] dnssec`):
 

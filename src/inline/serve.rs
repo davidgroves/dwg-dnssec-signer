@@ -2069,12 +2069,12 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
             .map(|u| u.addr.as_str())
             .collect::<Vec<_>>()
             .join(",");
-        let local_serial = rt.zone.soa_serial();
+        let local_serial = ingress::ingress_serial(&rt.zone);
         let plan = ingress::RefreshFetchPlan {
             apex: rt.apex().to_string(),
             empty: rt.zone.store.backend_is_empty()?,
             local_serial,
-            local_soa_rdata: if local_serial > 0 {
+            local_soa_rdata: if rt.zone.soa_serial() > 0 {
                 soa_rr(&rt.zone)?.rdata
             } else {
                 Vec::new()
@@ -3742,6 +3742,93 @@ ns.example.com. 3600 IN A 192.0.2.1
             rdata: Vec::new(),
         };
         assert_eq!(check_prerequisites(zone, &[prereq_ok]), None);
+    }
+
+    #[test]
+    fn update_prereq_yxdomain_yxrrset_and_value() {
+        let (_dir, state) = setup();
+        let st = state.lock().unwrap();
+        let arc = st.get("example.com.").unwrap();
+        let rt = lock_zone(&arc);
+        let zone = &rt.zone;
+
+        let yxdomain = crate::inline::dnsmsg::ParsedRr {
+            owner: "ns.example.com.".into(),
+            rtype: TYPE_ANY,
+            class: CLASS_NONE,
+            ttl: 0,
+            rdata: Vec::new(),
+        };
+        assert_eq!(check_prerequisites(zone, &[yxdomain]), Some(RCODE_YXDOMAIN));
+
+        let nxdomain_ok = crate::inline::dnsmsg::ParsedRr {
+            owner: "nosuch.example.com.".into(),
+            rtype: TYPE_ANY,
+            class: CLASS_NONE,
+            ttl: 0,
+            rdata: Vec::new(),
+        };
+        assert_eq!(check_prerequisites(zone, &[nxdomain_ok]), None);
+
+        let yxrrset = crate::inline::dnsmsg::ParsedRr {
+            owner: "ns.example.com.".into(),
+            rtype: T_A,
+            class: CLASS_NONE,
+            ttl: 0,
+            rdata: Vec::new(),
+        };
+        assert_eq!(check_prerequisites(zone, &[yxrrset]), Some(RCODE_YXRRSET));
+
+        let nxrrset_ok = crate::inline::dnsmsg::ParsedRr {
+            owner: "nosuch.example.com.".into(),
+            rtype: T_A,
+            class: CLASS_NONE,
+            ttl: 0,
+            rdata: Vec::new(),
+        };
+        assert_eq!(check_prerequisites(zone, &[nxrrset_ok]), None);
+
+        let value_miss = crate::inline::dnsmsg::ParsedRr {
+            owner: "ns.example.com.".into(),
+            rtype: T_A,
+            class: CLASS_IN,
+            ttl: 0,
+            rdata: vec![198, 51, 100, 1],
+        };
+        assert_eq!(
+            check_prerequisites(zone, &[value_miss]),
+            Some(RCODE_NXRRSET)
+        );
+
+        let value_ok = crate::inline::dnsmsg::ParsedRr {
+            owner: "ns.example.com.".into(),
+            rtype: T_A,
+            class: CLASS_IN,
+            ttl: 0,
+            rdata: vec![192, 0, 2, 1],
+        };
+        assert_eq!(check_prerequisites(zone, &[value_ok]), None);
+
+        let name_exists = crate::inline::dnsmsg::ParsedRr {
+            owner: "ns.example.com.".into(),
+            rtype: TYPE_ANY,
+            class: CLASS_ANY,
+            ttl: 0,
+            rdata: Vec::new(),
+        };
+        assert_eq!(check_prerequisites(zone, &[name_exists]), None);
+
+        let name_missing = crate::inline::dnsmsg::ParsedRr {
+            owner: "nosuch.example.com.".into(),
+            rtype: TYPE_ANY,
+            class: CLASS_ANY,
+            ttl: 0,
+            rdata: Vec::new(),
+        };
+        assert_eq!(
+            check_prerequisites(zone, &[name_missing]),
+            Some(RCODE_NXDOMAIN)
+        );
     }
 
     #[test]

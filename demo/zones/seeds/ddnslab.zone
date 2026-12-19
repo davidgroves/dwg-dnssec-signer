@@ -1,0 +1,11 @@
+$TTL 3600
+@	IN SOA	ns.ddnslab. admin.ddnslab. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.ddnslab.
+ns.ddnslab.		A	10.66.0.23
+www.ddnslab.	A	192.0.2.83

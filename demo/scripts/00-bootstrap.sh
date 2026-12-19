@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate TSIG secret, DNSSEC keys, BIND/Knot key includes, fake-root DS, validator trust-anchor.
+# Generate TSIG secret, DNSSEC keys, BIND/Knot key includes, signed fake-root, root trust-anchor.
 # Run from repo root or demo/:
 #   ./demo/scripts/00-bootstrap.sh
 set -euo pipefail
@@ -11,7 +11,10 @@ SECRETS="$DEMO/secrets"
 TA="$DEMO/config/validator/trust-anchors"
 FAKE_ROOT="$DEMO/zones/fake-root"
 
-mkdir -p "$KEYS" "$SECRETS" "$TA" "$FAKE_ROOT" \
+BIND_IMAGE="${BIND_IMAGE:-internetsystemsconsortium/bind9:9.21}"
+FAKE_ROOT_KEYS="$KEYS/fake-root"
+
+mkdir -p "$KEYS" "$SECRETS" "$TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/demo" \
   "$KEYS/pkcs11" \
   "$KEYS/kmip" \
@@ -25,6 +28,9 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$FAKE_ROOT" \
   "$KEYS/manual-zsk-roll" \
   "$KEYS/manual-ksk-roll" \
   "$KEYS/manual-csk-roll" \
+  "$KEYS/fastroll" \
+  "$KEYS/veryfastroll" \
+  "$KEYS/algcycle" \
   "$KEYS/child.fastroll" \
   "$KEYS/child.veryfastroll" \
   "$KEYS/child.algcycle" \
@@ -33,7 +39,8 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$FAKE_ROOT" \
   "$KEYS/dual-signer1/dual" \
   "$KEYS/dual-signer1/peers" \
   "$KEYS/mtl" \
-  "$KEYS/sigtag.mtl"
+  "$KEYS/sigtag.mtl" \
+  "$KEYS/ddnslab"
 
 echo "==> Lab secrets (committed under demo/secrets/ — not for production)"
 if [[ ! -f "$SECRETS/xfer.b64" ]]; then
@@ -117,13 +124,29 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo catalog member newmember churn1 churn2 bench ixfrstress; do
+for zone in demo catalog member newmember churn1 churn2 bench ixfrstress ddnslab; do
   dir="$KEYS/$zone"
   if compgen -G "$dir/K${zone}+*" >/dev/null 2>&1; then
     echo "    keep keys in $dir"
   else
     "$BIN" keygen --zone "${zone}." --algorithm ed25519 --role csk --out-dir "$dir"
     echo "    generated CSK in $dir"
+  fi
+done
+
+# TLD parents of the roll children: KSK + ZSK (root DS tracks the KSK).
+for zone in fastroll veryfastroll algcycle; do
+  dir="$KEYS/$zone"
+  mkdir -p "$dir"
+  have_ksk="$(grep -lE 'DNSKEY[[:space:]]+257[[:space:]]' "$dir"/K${zone}+*.key 2>/dev/null | head -1 || true)"
+  have_zsk="$(grep -lE 'DNSKEY[[:space:]]+256[[:space:]]' "$dir"/K${zone}+*.key 2>/dev/null | head -1 || true)"
+  if [[ -n "$have_ksk" && -n "$have_zsk" ]]; then
+    echo "    keep KSK+ZSK in $dir"
+  else
+    rm -f "$dir"/K${zone}+*.key "$dir"/K${zone}+*.private
+    "$BIN" keygen --zone "${zone}." --algorithm ed25519 --role ksk --out-dir "$dir"
+    "$BIN" keygen --zone "${zone}." --algorithm ed25519 --role zsk --out-dir "$dir"
+    echo "    generated KSK+ZSK in $dir"
   fi
 done
 
@@ -214,6 +237,93 @@ key_tag_from_path() {
   echo "${base##*+}"
 }
 
+bind_fix_key_perms() {
+  local dir="$1"
+  docker run --rm --user 0 --entrypoint chmod \
+    -v "$dir:/keys" "$BIND_IMAGE" -R a+rX /keys
+}
+
+# BIND dnssec-policy keys for a fake-root parent zone (alg 8 RSA-2048 KSK+ZSK).
+ensure_bind_alg8_ksk_zsk() {
+  local dir="$1" zone="$2"
+  local have_ksk have_zsk
+  mkdir -p "$dir"
+  have_ksk="$(grep -lE 'DNSKEY[[:space:]]+257[[:space:]]' "$dir"/K*.key 2>/dev/null | head -1 || true)"
+  have_zsk="$(grep -lE 'DNSKEY[[:space:]]+256[[:space:]]' "$dir"/K*.key 2>/dev/null | head -1 || true)"
+  if [[ -n "$have_ksk" && -n "$have_zsk" ]]; then
+    echo "    keep alg 8 KSK+ZSK in $dir"
+  else
+    echo "    generating alg 8 RSA-2048 KSK+ZSK for ${zone}"
+    rm -f "$dir"/K*.key "$dir"/K*.private "$dir"/K*.state
+    docker run --rm --entrypoint dnssec-keygen -v "$dir:/keys" -w /keys "$BIND_IMAGE" \
+      -a RSASHA256 -b 2048 -f KSK "$zone" >/dev/null
+    docker run --rm --entrypoint dnssec-keygen -v "$dir:/keys" -w /keys "$BIND_IMAGE" \
+      -a RSASHA256 -b 2048 "$zone" >/dev/null
+  fi
+  bind_fix_key_perms "$dir"
+  # named runs as bind and must write .state / rewritten key files.
+  docker run --rm --user 0 --entrypoint chmod \
+    -v "$dir:/keys" "$BIND_IMAGE" -R a+rwX /keys
+}
+
+bind_ksk_file() {
+  local dir="$1"
+  local k
+  k="$(grep -lE 'DNSKEY[[:space:]]+257[[:space:]]' "$dir"/K*.key 2>/dev/null | head -1 || true)"
+  [[ -n "$k" ]] || {
+    echo "missing alg 8 KSK in $dir" >&2
+    exit 1
+  }
+  echo "$k"
+}
+
+bind_ds() {
+  local keyfile="$1"
+  local dir base
+  dir="$(dirname "$keyfile")"
+  base="$(basename "$keyfile")"
+  docker run --rm --entrypoint dnssec-dsfromkey -v "$dir:/keys:ro" "$BIND_IMAGE" \
+    -2 "/keys/$base"
+}
+
+# Emit "FLAGS PROTO ALG BASE64" from a BIND .key file (DNSKEY RDATA).
+bind_dnskey_rdata() {
+  python3 - "$1" <<'PY'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+parts = []
+seen = False
+for raw in text.splitlines():
+    line = raw.split(";", 1)[0].strip()
+    if not line:
+        continue
+    toks = line.split()
+    if not seen:
+        if "DNSKEY" not in toks:
+            continue
+        i = toks.index("DNSKEY")
+        parts.extend(toks[i + 1 :])
+        seen = True
+    else:
+        parts.extend(toks)
+if len(parts) < 4:
+    raise SystemExit(f"no DNSKEY in {sys.argv[1]}")
+print(parts[0], parts[1], parts[2], "".join(parts[3:]))
+PY
+}
+
+ds_line_for_keydir() {
+  local dir="$1" zone="$2"
+  local key
+  key="$(pick_sep_key "$dir" "$zone")"
+  [[ -n "$key" ]] || {
+    echo "missing SEP key for $zone in $dir" >&2
+    exit 1
+  }
+  # Public .key only: HSM Engine pointers have no software private half.
+  bind_ds "$key"
+}
+
 echo "==> Model 2 dual-signer keys (alg 13 KSK+ZSK per peer)"
 for peer in dual-signer0 dual-signer1; do
   dir="$KEYS/$peer/dual"
@@ -245,7 +355,21 @@ echo "==> SoftHSM CSK for pkcs11 (PKCS#11)"
 echo "==> Cosmian CSK for kmip (KMIP; starts compose kms)"
 "$DEMO/scripts/12-hsm-kmip.sh"
 
-echo "==> Validator trust-anchor (static-ds SHA-256)"
+echo "==> BIND alg 8 RSA-2048 keys for fake-root zone ."
+ensure_bind_alg8_ksk_zsk "$FAKE_ROOT_KEYS/root" "."
+
+echo "==> Lab root trust-anchor (KSK DNSKEY, alg 8)"
+ROOT_KSK="$(bind_ksk_file "$FAKE_ROOT_KEYS/root")"
+read -r ROOT_FLAGS ROOT_PROTO ROOT_ALG ROOT_B64 <<<"$(bind_dnskey_rdata "$ROOT_KSK")"
+cat >"$TA/root.keys" <<EOF
+trust-anchors {
+    . static-key $ROOT_FLAGS $ROOT_PROTO $ROOT_ALG "$ROOT_B64";
+};
+EOF
+echo "    wrote $TA/root.keys"
+echo "    $ROOT_KSK"
+
+# Keep TLD DS files for operators / old island checks; validators use the root TA.
 KEYFILE="$(pick_sep_key "$KEYS/demo" demo)"
 BASE="${KEYFILE%.key}"
 DS="$("$BIN" ds --key "$BASE" --digest sha256)"
@@ -258,10 +382,9 @@ trust-anchors {
     demo. static-ds $tag $alg $dtype "$digest";
 };
 EOF
-echo "    wrote $TA/demo.keys"
+echo "    wrote $TA/demo.keys (TLD DS; validator uses root.keys)"
 echo "    $DS"
 
-echo "==> Validator trust-anchor for dual. (both Model 2 SEPs)"
 D0_SEP="$(pick_sep_key "$KEYS/dual-signer0/dual" dual)"
 D1_SEP="$(pick_sep_key "$KEYS/dual-signer1/dual" dual)"
 D0_DS="$("$BIN" ds --key "${D0_SEP%.key}" --digest sha256)"
@@ -280,12 +403,20 @@ trust-anchors {
     dual. static-ds $D1_tag $D1_alg $D1_dtype "$D1_digest";
 };
 EOF
-echo "    wrote $TA/dual.keys"
+echo "    wrote $TA/dual.keys (TLD DS; validator uses root.keys)"
 echo "    $D0_DS"
 echo "    $D1_DS"
 
 echo "==> Restore primary zones from committed seeds (runtime dir is gitignored)"
 "$DEMO/scripts/reset-primary-zones.sh"
+
+echo "==> Restore ddnslab. bootstrap + DDNS-sink zone from seeds"
+mkdir -p "$DEMO/zones/signer-bootstrap" "$DEMO/zones/ddns-sink"
+cp -f -- "$DEMO/zones/seeds/ddnslab.zone" "$DEMO/zones/signer-bootstrap/ddnslab.zone"
+cp -f -- "$DEMO/zones/seeds/ddnslab.zone" "$DEMO/zones/ddns-sink/ddnslab.zone"
+rm -f -- "$DEMO/zones/ddns-sink"/*.jnl 2>/dev/null || true
+chmod a+rwX "$DEMO/zones/ddns-sink" "$DEMO/zones/ddns-sink/ddnslab.zone" 2>/dev/null || true
+echo "    ddnslab.zone → signer-bootstrap + ddns-sink"
 
 echo "==> Child DS for sigtag.mtl. in unsigned mtl. (signer will sign the parent)"
 SIGTAG_KEY="$(pick_sep_key "$KEYS/sigtag.mtl" sigtag.mtl)"
@@ -302,22 +433,32 @@ MTL_DS="$("$BIN" ds --key "${MTL_KEY%.key}" --digest sha256)"
 MTL_TA="$DEMO/config/mtl-unbound/trust-anchors.conf"
 {
   # Unbound zonefile comments use ';'; a '#' line is parsed as an RR.
-  echo "; Generated by 00-bootstrap.sh - Unbound trust anchors for the MTL lab."
-  echo "mtl. IN DS $(echo "$MTL_DS" | awk '{print $5, $6, $7, $8}')"
-  echo "sigtag.mtl. IN DS $(echo "$SIGTAG_DS" | awk '{print $5, $6, $7, $8}')"
+  echo "; Generated by 00-bootstrap.sh - lab root KSK for Unbound (chain via fake-root)."
+  echo ". IN DNSKEY $ROOT_FLAGS $ROOT_PROTO $ROOT_ALG $ROOT_B64"
 } >"$MTL_TA"
 echo "    wrote $MTL_TA"
 echo "    $MTL_DS"
 
 ROOT_SERIAL="$(date +%s)"
-KSK_KEY="$(pick_sep_key "$KEYS/manual-ksk-roll" manual-ksk-roll)"
-CSK_KEY="$(pick_sep_key "$KEYS/manual-csk-roll" manual-csk-roll)"
-KSK_DS="$("$BIN" ds --key "${KSK_KEY%.key}" --digest sha256)"
-CSK_DS="$("$BIN" ds --key "${CSK_KEY%.key}" --digest sha256)"
+KSK_DS="$(ds_line_for_keydir "$KEYS/manual-ksk-roll" manual-ksk-roll)"
+CSK_DS="$(ds_line_for_keydir "$KEYS/manual-csk-roll" manual-csk-roll)"
+ZSKROLL_DS="$(ds_line_for_keydir "$KEYS/manual-zsk-roll" manual-zsk-roll)"
+PKCS11_DS="$(ds_line_for_keydir "$KEYS/pkcs11" pkcs11)"
+KMIP_DS="$(ds_line_for_keydir "$KEYS/kmip" kmip)"
+BENCH_DS="$(ds_line_for_keydir "$KEYS/bench" bench)"
+IXFR_DS="$(ds_line_for_keydir "$KEYS/ixfrstress" ixfrstress)"
+FASTROLL_DS="$(ds_line_for_keydir "$KEYS/fastroll" fastroll)"
+VFROLL_DS="$(ds_line_for_keydir "$KEYS/veryfastroll" veryfastroll)"
+ALGCYCLE_DS="$(ds_line_for_keydir "$KEYS/algcycle" algcycle)"
 
-echo "==> Seed fake-root zone . (TLD NS/glue/DS)"
+# Signed TLD answers come from BIND distribution; unsigned catalog/churn stay on primary.
+DIST_A=10.66.0.30
+PRIM_A=10.66.0.10
+
+echo "==> Seed fake-root zone . (TLD NS/glue/DS; BIND signs with alg 8)"
 cat >"$FAKE_ROOT/root.zone" <<EOF
 ; Fake root + parent of lab TLDs (writable; parent-agents UPDATE DS here).
+; BIND dnssec-policy lab-root-alg8 signs this zone (RSA-2048 KSK+ZSK).
 \$TTL 60
 .	IN SOA	ns.root.lab. admin.root.lab. (
 		${ROOT_SERIAL} ; serial
@@ -328,42 +469,50 @@ cat >"$FAKE_ROOT/root.zone" <<EOF
 		)
 	NS	ns.root.lab.
 ns.root.lab.	A	10.66.0.11
-; Lab TLDs → primary content; DS for rolls that use parent-zone .
+; Signed lab TLDs → distribution (validator walks this chain from the root TA).
 demo.			NS	ns.demo.
-ns.demo.		A	10.66.0.10
+ns.demo.		A	${DIST_A}
 $DS
 ; Alg 19 MTL TLD → mtl-mode-nsd (not BIND distribution).
 mtl.			NS	ns.mtl.
 ns.mtl.			A	10.66.0.41
 $MTL_DS
 manual-zsk-roll.	NS	ns.manual-zsk-roll.
-ns.manual-zsk-roll.	A	10.66.0.10
+ns.manual-zsk-roll.	A	${DIST_A}
+$ZSKROLL_DS
 manual-ksk-roll.	NS	ns.manual-ksk-roll.
-ns.manual-ksk-roll.	A	10.66.0.10
+ns.manual-ksk-roll.	A	${DIST_A}
 $KSK_DS
 manual-csk-roll.	NS	ns.manual-csk-roll.
-ns.manual-csk-roll.	A	10.66.0.10
+ns.manual-csk-roll.	A	${DIST_A}
 $CSK_DS
 pkcs11.			NS	ns.pkcs11.
-ns.pkcs11.		A	10.66.0.10
+ns.pkcs11.		A	${DIST_A}
+$PKCS11_DS
 kmip.			NS	ns.kmip.
-ns.kmip.		A	10.66.0.10
+ns.kmip.		A	${DIST_A}
+$KMIP_DS
+; Catalog / churn stay on unsigned primary (signer listen is TSIG-only).
+; No DS: publishing DS while the child is unsigned would be bogus.
 catalog.		NS	ns.catalog.
-ns.catalog.		A	10.66.0.10
+ns.catalog.		A	${PRIM_A}
 member.			NS	ns.member.
-ns.member.		A	10.66.0.10
+ns.member.		A	${PRIM_A}
 newmember.		NS	ns.newmember.
-ns.newmember.		A	10.66.0.10
+ns.newmember.		A	${PRIM_A}
+; bindsigned is stripped to unsigned on distribution — insecure delegation.
 bindsigned.		NS	ns.bindsigned.
-ns.bindsigned.		A	10.66.0.10
+ns.bindsigned.		A	${DIST_A}
 churn1.			NS	ns.churn1.
-ns.churn1.		A	10.66.0.10
+ns.churn1.		A	${PRIM_A}
 churn2.			NS	ns.churn2.
-ns.churn2.		A	10.66.0.10
+ns.churn2.		A	${PRIM_A}
 bench.			NS	ns.bench.
-ns.bench.		A	10.66.0.10
+ns.bench.		A	${DIST_A}
+$BENCH_DS
 ixfrstress.		NS	ns.ixfrstress.
-ns.ixfrstress.		A	10.66.0.10
+ns.ixfrstress.		A	${DIST_A}
+$IXFR_DS
 ; Model 2 dual. — deliberate incomplete NS (CSYNC poll repairs to ns0/ns1).
 dual.			NS	ns-stale.dual.
 ns-stale.dual.		A	10.66.0.11
@@ -379,93 +528,44 @@ dual._dsync.		TYPE66	\# 27 003b0114ef0b6473796e632d6475616c3004726f6f74036c61620
 dual._dsync.		TYPE66	\# 27 003e0114ef0b6473796e632d6475616c3004726f6f74036c616200
 *._dsync.		TYPE66	\# 27 003b0114ef0b6473796e632d6475616c3004726f6f74036c616200
 *._dsync.		TYPE66	\# 27 003e0114ef0b6473796e632d6475616c3004726f6f74036c616200
-; Parent TLD for child.fastroll (DS lives in zone fastroll. on this host).
+; TLD parents signed by the inline signer; public authoritative is distribution.
 fastroll.		NS	ns.fastroll.
-ns.fastroll.		A	10.66.0.11
-; Parent TLD for child.veryfastroll (DS lives in zone veryfastroll. on this host).
+ns.fastroll.		A	${DIST_A}
+$FASTROLL_DS
 veryfastroll.		NS	ns.veryfastroll.
-ns.veryfastroll.		A	10.66.0.11
-; Parent TLD for child.algcycle (DS lives in zone algcycle. on this host).
+ns.veryfastroll.		A	${DIST_A}
+$VFROLL_DS
 algcycle.		NS	ns.algcycle.
-ns.algcycle.		A	10.66.0.11
+ns.algcycle.		A	${DIST_A}
+$ALGCYCLE_DS
 EOF
 echo "    wrote $FAKE_ROOT/root.zone (serial $ROOT_SERIAL)"
 chmod a+rw "$FAKE_ROOT/root.zone" || true
 
-echo "==> Seed fake-root zone fastroll. (DS for child.fastroll)"
-FAST_KSK="$(pick_sep_key "$FAST_DIR" "$FAST_CHILD")"
-FAST_BASE="${FAST_KSK%.key}"
-FAST_DS="$("$BIN" ds --key "$FAST_BASE" --digest sha256)"
-FAST_SERIAL="$(date +%s)"
-cat >"$FAKE_ROOT/fastroll.zone" <<EOF
-\$TTL 2
-fastroll.		IN SOA	ns.fastroll. admin.fastroll. (
-				${FAST_SERIAL} ; serial
-				30         ; refresh
-				10         ; retry
-				300        ; expire
-				2          ; minimum
-				)
-			NS	ns.fastroll.
-ns.fastroll.		A	10.66.0.11
-child.fastroll.		NS	ns.child.fastroll.
-ns.child.fastroll.	A	10.66.0.10
-$FAST_DS
-EOF
-echo "    wrote $FAKE_ROOT/fastroll.zone (serial $FAST_SERIAL)"
-echo "    $FAST_DS"
-chmod a+rw "$FAKE_ROOT/fastroll.zone" || true
+append_child_ds() {
+  local parent_file="$1" child="$2" keydir="$3"
+  local key base ds
+  key="$(pick_sep_key "$keydir" "$child")"
+  base="${key%.key}"
+  ds="$("$BIN" ds --key "$base" --digest sha256)"
+  awk -v c="${child}." 'tolower($1)==c && toupper($0) ~ /[[:space:]]DS[[:space:]]/ {next} {print}' \
+    "$parent_file" >"${parent_file}.tmp"
+  mv "${parent_file}.tmp" "$parent_file"
+  printf '%s\n' "$ds" >>"$parent_file"
+  echo "    $ds"
+}
 
-echo "==> Seed fake-root zone veryfastroll. (DS for child.veryfastroll)"
-VF_KSK="$(pick_sep_key "$VF_DIR" "$VF_CHILD")"
-VF_BASE="${VF_KSK%.key}"
-VF_DS="$("$BIN" ds --key "$VF_BASE" --digest sha256)"
-VF_SERIAL="$(date +%s)"
-cat >"$FAKE_ROOT/veryfastroll.zone" <<EOF
-\$TTL 2
-veryfastroll.		IN SOA	ns.veryfastroll. admin.veryfastroll. (
-				${VF_SERIAL} ; serial
-				30         ; refresh
-				10         ; retry
-				300        ; expire
-				2          ; minimum
-				)
-			NS	ns.veryfastroll.
-ns.veryfastroll.		A	10.66.0.11
-child.veryfastroll.		NS	ns.child.veryfastroll.
-ns.child.veryfastroll.	A	10.66.0.10
-$VF_DS
-EOF
-echo "    wrote $FAKE_ROOT/veryfastroll.zone (serial $VF_SERIAL)"
-echo "    $VF_DS"
-chmod a+rw "$FAKE_ROOT/veryfastroll.zone" || true
-
-echo "==> Seed fake-root zone algcycle. (DS for child.algcycle)"
-ALG_CSK="$(pick_sep_key "$ALG_DIR" "$ALG_CHILD")"
-ALG_BASE="${ALG_CSK%.key}"
-ALG_DS="$("$BIN" ds --key "$ALG_BASE" --digest sha256)"
-ALG_SERIAL="$(date +%s)"
-cat >"$FAKE_ROOT/algcycle.zone" <<EOF
-\$TTL 2
-algcycle.		IN SOA	ns.algcycle. admin.algcycle. (
-				${ALG_SERIAL} ; serial
-				30         ; refresh
-				10         ; retry
-				300        ; expire
-				2          ; minimum
-				)
-			NS	ns.algcycle.
-ns.algcycle.		A	10.66.0.11
-child.algcycle.		NS	ns.child.algcycle.
-ns.child.algcycle.	A	10.66.0.10
-$ALG_DS
-EOF
-echo "    wrote $FAKE_ROOT/algcycle.zone (serial $ALG_SERIAL)"
-echo "    $ALG_DS"
-chmod a+rw "$FAKE_ROOT/algcycle.zone" || true
-# Drop journals so BIND reloads clean zone text.
-rm -f "$FAKE_ROOT"/*.jnl 2>/dev/null || true
+echo "==> Child DS in unsigned TLD parents (signer will sign the parents)"
+append_child_ds "$DEMO/zones/primary/fastroll.zone" "child.fastroll" "$FAST_DIR"
+append_child_ds "$DEMO/zones/primary/veryfastroll.zone" "child.veryfastroll" "$VF_DIR"
+append_child_ds "$DEMO/zones/primary/algcycle.zone" "child.algcycle" "$ALG_DIR"
+# Drop journals / signed working files so BIND reloads clean zone text.
+# Named may own these as uid bind; ignore rm failures and chmod the tree.
+rm -f "$FAKE_ROOT"/*.jnl "$FAKE_ROOT"/*.jbk "$FAKE_ROOT"/*.signed \
+  "$FAKE_ROOT"/*.signed.jnl 2>/dev/null || true
 chmod -R a+rwX "$FAKE_ROOT" 2>/dev/null || true
+docker run --rm --user 0 --entrypoint chmod \
+  -v "$FAKE_ROOT:/zones" "$BIND_IMAGE" -R a+rwX /zones >/dev/null
 
 # Copy .env if missing
 if [[ ! -f "$DEMO/.env" && -f "$DEMO/.env.example" ]]; then
