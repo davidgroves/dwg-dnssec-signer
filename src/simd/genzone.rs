@@ -4,6 +4,16 @@
 //! opt-out benches match a .com-like secure/insecure mix.
 
 use std::io::{self, Write};
+use std::net::IpAddr;
+
+/// Apex nameserver plus optional in-zone glue addresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApexNs {
+    /// Absolute nameserver name with trailing dot.
+    pub name: String,
+    /// Glue addresses written as A / AAAA when the name is in-bailiwick.
+    pub addrs: Vec<IpAddr>,
+}
 
 /// Options for [`emit_com_like_zone`].
 #[derive(Debug, Clone)]
@@ -15,6 +25,8 @@ pub struct GenZoneOpts {
     pub secure_frac: f64,
     /// Absolute apex with trailing dot (e.g. `example.` / `com.`).
     pub apex: String,
+    /// Apex NS set. Empty keeps the historical `ns1.` / `ns2.` default.
+    pub nameservers: Vec<ApexNs>,
 }
 
 impl Default for GenZoneOpts {
@@ -23,18 +35,37 @@ impl Default for GenZoneOpts {
             owners: 10_000,
             secure_frac: 0.025,
             apex: "example.".into(),
+            nameservers: Vec::new(),
         }
     }
 }
 
 impl GenZoneOpts {
-    /// Normalize apex to lowercase absolute form (trailing `.`).
+    /// Normalize apex and nameserver names to lowercase absolute form.
     pub fn normalized(mut self) -> Self {
-        if !self.apex.ends_with('.') {
-            self.apex.push('.');
+        self.apex = absolute_name(&self.apex);
+        for ns in &mut self.nameservers {
+            ns.name = absolute_name(&ns.name);
         }
-        self.apex.make_ascii_lowercase();
         self
+    }
+
+    /// Apex nameservers to emit. Empty input uses `ns1.` / `ns2.` under the apex.
+    pub fn apex_nameservers(&self) -> Vec<ApexNs> {
+        if self.nameservers.is_empty() {
+            vec![
+                ApexNs {
+                    name: format!("ns1.{}", self.apex),
+                    addrs: vec!["192.0.2.1".parse().expect("default glue")],
+                },
+                ApexNs {
+                    name: format!("ns2.{}", self.apex),
+                    addrs: vec!["192.0.2.2".parse().expect("default glue")],
+                },
+            ]
+        } else {
+            self.nameservers.clone()
+        }
     }
 
     pub fn secure_count(&self) -> u64 {
@@ -56,7 +87,7 @@ pub fn emit_com_like_zone<W: Write>(w: W, opts: &GenZoneOpts) -> io::Result<u64>
     let opts = opts.clone().normalized();
     anyhow_to_io(validate_opts(&opts))?;
     let mut out = BufEmit::new(w);
-    write_apex(&mut out, &opts.apex)?;
+    write_apex(&mut out, &opts)?;
     let secure_n = opts.secure_count();
     for i in 0..opts.owners {
         write_owner(&mut out, i, i < secure_n, &opts.apex)?;
@@ -83,7 +114,38 @@ fn validate_opts(opts: &GenZoneOpts) -> Result<(), String> {
     if opts.apex.len() > 200 {
         return Err("apex too long".into());
     }
+    let nameservers = opts.apex_nameservers();
+    if nameservers.is_empty() {
+        return Err("at least one apex nameserver is required".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for ns in &nameservers {
+        if ns.name.is_empty() || ns.name == "." {
+            return Err("nameserver name must be a non-root name".into());
+        }
+        if !ns.name.is_ascii() {
+            return Err(format!("nameserver {} must be ASCII", ns.name));
+        }
+        if ns.name.len() > 254 {
+            return Err(format!("nameserver {} is too long", ns.name));
+        }
+        if !seen.insert(ns.name.clone()) {
+            return Err(format!("duplicate nameserver {}", ns.name));
+        }
+    }
     Ok(())
+}
+
+fn absolute_name(name: &str) -> String {
+    let mut out = name.trim().to_ascii_lowercase();
+    if !out.ends_with('.') {
+        out.push('.');
+    }
+    out
+}
+
+fn in_bailiwick(name: &str, apex: &str) -> bool {
+    name == apex || name.ends_with(&format!(".{apex}"))
 }
 
 struct BufEmit<W: Write> {
@@ -120,32 +182,38 @@ impl<W: Write> BufEmit<W> {
     }
 }
 
-fn write_apex<W: Write>(out: &mut BufEmit<W>, apex: &str) -> io::Result<()> {
-    // Match scripts/gen_synthetic_zone.py presentation.
-    out.push_str(apex)?;
-    out.push_str("\t900\tin\tsoa\tns1.")?;
-    out.push_str(apex)?;
+fn write_apex<W: Write>(out: &mut BufEmit<W>, opts: &GenZoneOpts) -> io::Result<()> {
+    let nameservers = opts.apex_nameservers();
+    let mname = &nameservers[0].name;
+    // Match scripts/gen_synthetic_zone.py presentation unless NS/glue is overridden.
+    out.push_str(&opts.apex)?;
+    out.push_str("\t900\tin\tsoa\t")?;
+    out.push_str(mname)?;
     out.push_str("\thostmaster.")?;
-    out.push_str(apex)?;
+    out.push_str(&opts.apex)?;
     out.push_str("\t1\t1800\t900\t604800\t900\n")?;
 
-    out.push_str(apex)?;
-    out.push_str("\t172800\tin\tns\tns1.")?;
-    out.push_str(apex)?;
-    out.push_str("\n")?;
+    for ns in &nameservers {
+        out.push_str(&opts.apex)?;
+        out.push_str("\t172800\tin\tns\t")?;
+        out.push_str(&ns.name)?;
+        out.push_str("\n")?;
+    }
 
-    out.push_str(apex)?;
-    out.push_str("\t172800\tin\tns\tns2.")?;
-    out.push_str(apex)?;
-    out.push_str("\n")?;
-
-    out.push_str("ns1.")?;
-    out.push_str(apex)?;
-    out.push_str("\t172800\tin\ta\t192.0.2.1\n")?;
-
-    out.push_str("ns2.")?;
-    out.push_str(apex)?;
-    out.push_str("\t172800\tin\ta\t192.0.2.2\n")?;
+    for ns in &nameservers {
+        if !in_bailiwick(&ns.name, &opts.apex) {
+            continue;
+        }
+        for addr in &ns.addrs {
+            out.push_str(&ns.name)?;
+            match addr {
+                IpAddr::V4(_) => out.push_str("\t172800\tin\ta\t")?,
+                IpAddr::V6(_) => out.push_str("\t172800\tin\taaaa\t")?,
+            }
+            out.push_str(&addr.to_string())?;
+            out.push_str("\n")?;
+        }
+    }
     Ok(())
 }
 
@@ -340,6 +408,7 @@ mod tests {
             owners: 100,
             secure_frac: 0.025,
             apex: "x.".into(),
+            nameservers: Vec::new(),
         };
         assert_eq!(o.secure_count(), 3);
     }
@@ -350,6 +419,7 @@ mod tests {
             owners: 10,
             secure_frac: 0.2,
             apex: "bench.example".into(),
+            nameservers: Vec::new(),
         };
         let mut buf = Vec::new();
         let n = emit_com_like_zone(&mut buf, &opts).unwrap();
@@ -361,5 +431,50 @@ mod tests {
         // 20% of 10 → 2 secure
         assert_eq!(s.matches("\tin\tds\t").count(), 2);
         assert!(s.contains("n00000009.bench.example."));
+        assert!(s.contains("bench.example.\t172800\tin\tns\tns1.bench.example."));
+        assert!(s.contains("ns1.bench.example.\t172800\tin\ta\t192.0.2.1"));
+    }
+
+    #[test]
+    fn emit_custom_apex_ns_and_glue() {
+        let opts = GenZoneOpts {
+            owners: 1,
+            secure_frac: 0.0,
+            apex: "bench.".into(),
+            nameservers: vec![ApexNs {
+                name: "ns.bench.".into(),
+                addrs: vec![
+                    "10.66.0.30".parse().unwrap(),
+                    "2001:db8::30".parse().unwrap(),
+                ],
+            }],
+        };
+        let mut buf = Vec::new();
+        emit_com_like_zone(&mut buf, &opts).unwrap();
+        let s = String::from_utf8(buf).unwrap();
+        assert!(s.starts_with("bench.\t900\tin\tsoa\tns.bench.\thostmaster.bench."));
+        assert!(s.contains("bench.\t172800\tin\tns\tns.bench.\n"));
+        assert!(s.contains("ns.bench.\t172800\tin\ta\t10.66.0.30\n"));
+        assert!(s.contains("ns.bench.\t172800\tin\taaaa\t2001:db8::30\n"));
+        assert!(!s.contains("ns1.bench."));
+        assert!(!s.contains("192.0.2.1"));
+    }
+
+    #[test]
+    fn emit_out_of_bailiwick_ns_skips_glue() {
+        let opts = GenZoneOpts {
+            owners: 0,
+            secure_frac: 0.0,
+            apex: "bench.".into(),
+            nameservers: vec![ApexNs {
+                name: "ns.demo.".into(),
+                addrs: vec!["10.66.0.30".parse().unwrap()],
+            }],
+        };
+        let mut buf = Vec::new();
+        emit_com_like_zone(&mut buf, &opts).unwrap();
+        let s = String::from_utf8(buf).unwrap();
+        assert!(s.contains("bench.\t172800\tin\tns\tns.demo.\n"));
+        assert!(!s.contains("ns.demo.\t172800\tin\ta\t"));
     }
 }

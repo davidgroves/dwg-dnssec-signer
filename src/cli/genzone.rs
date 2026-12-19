@@ -1,8 +1,10 @@
 use crate::cli::GenzoneArgs;
-use crate::simd::genzone::{emit_com_like_zone, GenZoneOpts};
+use crate::simd::genzone::{emit_com_like_zone, ApexNs, GenZoneOpts};
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::net::IpAddr;
 use std::time::Instant;
 
 pub fn run(args: GenzoneArgs) -> Result<()> {
@@ -16,10 +18,12 @@ pub fn run(args: GenzoneArgs) -> Result<()> {
         }
     }
 
+    let nameservers = parse_nameservers(&args.ns, &args.glue)?;
     let opts = GenZoneOpts {
         owners: args.owners,
         secure_frac: args.secure_frac,
         apex: args.apex.clone(),
+        nameservers,
     }
     .normalized();
 
@@ -50,4 +54,80 @@ pub fn run(args: GenzoneArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn parse_nameservers(ns_flags: &[String], glue_flags: &[String]) -> Result<Vec<ApexNs>> {
+    if ns_flags.is_empty() && glue_flags.is_empty() {
+        return Ok(Vec::new());
+    }
+    if ns_flags.is_empty() {
+        bail!("--glue requires at least one --ns");
+    }
+
+    let mut order = Vec::new();
+    let mut by_name: BTreeMap<String, Vec<IpAddr>> = BTreeMap::new();
+    for raw in ns_flags {
+        let (name, addr) = split_name_addr(raw, "--ns")?;
+        let name = absolute_cli_name(&name);
+        if by_name.contains_key(&name) {
+            bail!("duplicate --ns {name}");
+        }
+        order.push(name.clone());
+        let mut addrs = Vec::new();
+        if let Some(addr) = addr {
+            addrs.push(addr);
+        }
+        by_name.insert(name, addrs);
+    }
+    for raw in glue_flags {
+        let (name, addr) = split_name_addr(raw, "--glue")?;
+        let name = absolute_cli_name(&name);
+        let Some(addr) = addr else {
+            bail!("--glue expects NAME=ADDR, got {raw}");
+        };
+        let Some(addrs) = by_name.get_mut(&name) else {
+            bail!("--glue {name} does not match any --ns");
+        };
+        if !addrs.contains(&addr) {
+            addrs.push(addr);
+        }
+    }
+
+    Ok(order
+        .into_iter()
+        .map(|name| ApexNs {
+            addrs: by_name.remove(&name).unwrap_or_default(),
+            name,
+        })
+        .collect())
+}
+
+fn split_name_addr(raw: &str, flag: &str) -> Result<(String, Option<IpAddr>)> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        bail!("{flag} value must not be empty");
+    }
+    if let Some((name, addr)) = raw.split_once('=') {
+        let name = name.trim();
+        let addr = addr.trim();
+        if name.is_empty() || addr.is_empty() {
+            bail!("{flag} expects NAME or NAME=ADDR, got {raw}");
+        }
+        let ip: IpAddr = addr
+            .parse()
+            .with_context(|| format!("{flag} glue address {addr}"))?;
+        Ok((name.to_string(), Some(ip)))
+    } else if flag == "--glue" {
+        bail!("--glue expects NAME=ADDR, got {raw}");
+    } else {
+        Ok((raw.to_string(), None))
+    }
+}
+
+fn absolute_cli_name(name: &str) -> String {
+    let mut out = name.trim().to_ascii_lowercase();
+    if !out.ends_with('.') {
+        out.push('.');
+    }
+    out
 }

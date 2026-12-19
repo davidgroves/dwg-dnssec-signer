@@ -7,5 +7,5 @@ $TTL 3600
 			3600       ; minimum
 			)
 		NS	ns.kmip.
-ns.kmip.		A	10.66.0.10
+ns.kmip.		A	10.66.0.30
 www.kmip.	A	192.0.2.82

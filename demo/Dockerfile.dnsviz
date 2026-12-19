@@ -1,0 +1,34 @@
+# Lab DNSViz web UI: probe the fake-root chain and serve interactive HTML graphs.
+# Build context = demo/:
+#   docker compose -f demo/docker-compose.yml build dnsviz
+#
+# dnsviz 0.11.2 setup.py uses distutils `requires=` (not install_requires), so
+# pip does not pull dnspython / cryptography unless they are named explicitly.
+
+FROM python:3.12-slim-bookworm
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        gcc \
+        graphviz \
+        libgraphviz-dev \
+        pkg-config \
+        python3-dev \
+    && pip install --no-cache-dir 'dnsviz==0.11.2' dnspython cryptography pygraphviz \
+    && apt-get purge -y --auto-remove gcc libgraphviz-dev pkg-config python3-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY dnsviz/app.py /opt/dnsviz-web/app.py
+
+ENV DNSVIZ_LISTEN=0.0.0.0:8080 \
+    DNSVIZ_TRUST_FILE=/trust/root.dnskey \
+    DNSVIZ_SHARE_PATH=/usr/local/share/dnsviz \
+    DNSVIZ_SEEDS_DIR=/lab/seeds \
+    DNSVIZ_PRIMARY_NAMED=/lab/primary.named.conf
+
+EXPOSE 8080
+HEALTHCHECK --interval=5s --timeout=3s --retries=12 --start-period=10s \
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"
+
+CMD ["python3", "/opt/dnsviz-web/app.py"]

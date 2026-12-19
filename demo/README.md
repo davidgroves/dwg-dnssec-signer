@@ -77,6 +77,8 @@ Web UI is part of the default stack (basic auth **demo** / **demo**):
 - Model 2 peer A (`dual-signer0`): http://127.0.0.1:19180/dual0/
 - Model 2 peer B (`dual-signer1`): http://127.0.0.1:19180/dual1/
 
+DNSViz is also on the default stack. Open http://127.0.0.1:19170/, pick a lab zone from the dropdown, or choose Custom and type a name such as `www.demo`. The dropdown is read from `zones/seeds/*.zone` and `config/primary/named.conf`, so a newly added lab zone appears on the next page load. Each analysis walks the fake-root with the bootstrap root KSK and draws a live page with notices, a DNSKEY legend, and the interactive authentication graph. Nothing is stored.
+
 Direct control ports (`:19101` / `:19104` / `:19105`) remain break-glass Bearer (`secrets/control.token`).
 
 **Optional OIDC** (Entra emulator + oauth2-proxy, same pattern as
@@ -131,6 +133,7 @@ cd demo && docker compose down -v
 | `distribution-knot-xot` | Knot slave via XoT (`tls: on`) | 15357 → 53     |
 | `distribution-knot-doq` | Knot slave via DoQ (`quic: on`) | 15359 → 53    |
 | `validator` | Validating resolver (lab root trust-anchor) | 15356 → 53          |
+| `dnsviz` | Live DNSViz notices, legend, and graph from the fake-root | 19170 → 8080 |
 | `mtl-nsd` | Alg 19 authoritative for `mtl.` / `sigtag.mtl.` (`--profile mtl`) | 15365 → 53 |
 | `mtl-unbound` | Validating recursor with SigTag (`--profile mtl`) | 15366 → 53 |
 | `lgtm`      | Grafana LGTM (Prom/Loki/OTLP; anon Admin) | 13000 UI, 14318 OTLP/HTTP |
@@ -156,6 +159,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `16-knot-doq-catchup.sh` | Knot DoQ distribution QUERY/AXFR matches signer |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
 | `06-delv-trust-anchor.sh` | `delv @validator` from the lab root trust-anchor |
+| `41-dnsviz.sh` | DNSViz UI analyzes `www.demo` from the lab root (optional; not in default smoke) |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `30-multi-signer-csync.sh` | Model 2 `dual-signer0/1`: peer DNSKEY/CDS union, CSYNC publish, parental NS sync |
@@ -239,6 +243,8 @@ docker compose exec tools bash
 | `zones/fake-root/root.zone` | Root zone: TLD NS/glue/DS (rewritten by bootstrap) |
 | `config/distribution/named.conf` | Slave of signed `demo` + `pkcs11` + `kmip` |
 | `config/validator/named.conf` | Recursor + `static-stub` + trust-anchors include |
+| `config/dnsviz/root.dnskey` | Lab root KSK for DNSViz (`-t`); rewritten by bootstrap |
+| DNSViz zone dropdown | Built live from `zones/seeds/*.zone` + `config/primary/named.conf` |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
 | `config/hsm/` | SoftHSM / Cosmian lab notes |
 | `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `mtl` / `sigtag.mtl` = alg 19) |
@@ -260,6 +266,9 @@ Re-run `04-distribution-catchup.sh`, or `docker compose restart distribution`. C
 
 **delv does not validate**  
 Ensure `06` runs after distribution has current data (`04`). Re-run `00-bootstrap.sh` only if you rotated the demo CSK (then recreate the trust-anchor and restart validator).
+
+**DNSViz UI missing or analysis fails**  
+Run `00-bootstrap.sh` so `config/dnsviz/root.dnskey` exists, then `docker compose up -d dnsviz`. Open http://127.0.0.1:19170/ (override `DNSVIZ_PORT`).
 
 **Catalog member missing**  
 Confirm primary catalog UPDATE succeeded (`dig @primary m2.zones.catalog PTR`). Signer refresh is 15s; script 05 waits and nudges.

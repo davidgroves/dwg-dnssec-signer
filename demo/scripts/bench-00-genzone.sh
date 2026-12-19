@@ -35,6 +35,7 @@ echo "==> genzone --owners $OWNERS --secure-frac $SECURE_FRAC -> $OUT"
   --owners "$OWNERS" \
   --secure-frac "$SECURE_FRAC" \
   --apex bench. \
+  --ns ns.bench.=10.66.0.30 \
   -o "$OUT" \
   --progress
 

@@ -7,7 +7,7 @@ $TTL 2
 			2          ; minimum
 			)
 		NS	ns.fastroll.
-ns.fastroll.		A	10.66.0.10
+ns.fastroll.		A	10.66.0.30
 ; Child of fastroll.; public authoritative is distribution.
 child.fastroll.		NS	ns.child.fastroll.
 ns.child.fastroll.	A	10.66.0.30

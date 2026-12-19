@@ -7,5 +7,5 @@ $TTL 60
 			60         ; minimum
 			)
 		NS	ns.manual-ksk-roll.
-ns.manual-ksk-roll.	A	10.66.0.10
+ns.manual-ksk-roll.	A	10.66.0.30
 www.manual-ksk-roll.	A	192.0.2.92

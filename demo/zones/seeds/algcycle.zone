@@ -7,7 +7,7 @@ $TTL 2
 			2          ; minimum
 			)
 		NS	ns.algcycle.
-ns.algcycle.		A	10.66.0.10
+ns.algcycle.		A	10.66.0.30
 ; Child of algcycle.; public authoritative is distribution.
 child.algcycle.		NS	ns.child.algcycle.
 ns.child.algcycle.	A	10.66.0.30

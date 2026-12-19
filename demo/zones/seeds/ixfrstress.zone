@@ -7,7 +7,7 @@ $TTL 3600
 			3600       ; minimum
 			)
 		NS	ns.ixfrstress.
-ns	A	192.0.2.54
+ns.ixfrstress.		A	10.66.0.30
 ; Stub for casual compose. Replace with a large com-like zone via:
 ;   ./demo/scripts/ixfr-stress-00-genzone.sh
 ; Release default aims high (tens of millions of owners); override with
