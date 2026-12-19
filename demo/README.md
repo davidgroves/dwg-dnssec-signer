@@ -31,6 +31,12 @@ has no catch-up path. The lab still exercises both legs on isolated
 ## Prerequisites
 
 - Docker with Compose v2 (`docker compose`)
+- Host RAM: **8 GiB** recommended. The idle default stack uses about **3.5 GiB**
+  working memory (Grafana LGTM ~1.3 GiB, six BIND processes ~1.4 GiB, main
+  signer ~0.3 GiB; parent-agents and drivers are a few MiB each). Optional
+  `--profile mtl` and the OIDC front (`40-oidc-up.sh`) add well under 100 MiB.
+  Loading the ~100k `bench.` zone grows the signer toward its lab
+  `memory_limit = "2G"`. Compose sets no container memory limits.
 - Rust toolchain (bootstrap builds `dwg-dnssec-signer` if no binary is on `PATH`)
 - SoftHSM2 on the host (`softhsm2-util` + `libsofthsm2.so`) for `pkcs11`
 - Docker image pull for Cosmian KMS (`kmip`; bootstrap runs `12-hsm-kmip.sh`)
