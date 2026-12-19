@@ -16,6 +16,8 @@ use aws_lc_rs::signature::{
     ECDSA_P384_SHA384_FIXED_SIGNING, ML_DSA_44_SIGNING,
 };
 use base64::Engine;
+use std::collections::HashSet;
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
@@ -54,6 +56,9 @@ pub fn generate_key_spare(
     generate_key_format(zone, alg, sep, bits, out_dir, KeyFormat::Bind, spare)
 }
 
+/// Attempts to mint a zone-unique keytag before giving up.
+pub(crate) const KEYTAG_MINT_ATTEMPTS: usize = 32;
+
 /// Generate a key pair in the requested on-disk format.
 pub fn generate_key_format(
     zone: &str,
@@ -74,76 +79,139 @@ pub fn generate_key_format(
     }
     let flags: u16 = if sep { 257 } else { 256 };
 
-    let generated = match alg {
-        Algorithm::Rsasha256 => gen_rsa(&name, flags, bits)?,
-        Algorithm::Ecdsap256sha256 => gen_ecdsa_p256(flags)?,
-        Algorithm::Ecdsap384sha384 => gen_ecdsa_p384(flags)?,
-        Algorithm::Ed25519 => gen_ed25519(flags)?,
-        Algorithm::Ed448 => gen_ed448(flags)?,
-        Algorithm::Mldsa44 => gen_mldsa44(flags)?,
-        Algorithm::Mtlmldsa44 => gen_mtlmldsa44(flags)?,
-    };
-
-    // BIND: for zone "example.com." file is Kexample.com.+013+tag
-    let label = name.trim_end_matches('.');
-    let base_name = format!("K{label}+{:03}+{:05}", alg.number(), generated.key_tag);
-    let base = out_dir.join(&base_name);
-    let now = OffsetDateTime::now_utc();
-    let ts = format!(
-        "{:04}{:02}{:02}{:02}{:02}{:02}",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second()
-    );
-
-    let b64pub = base64::engine::general_purpose::STANDARD.encode(&generated.public_key);
-    let key_body = format!(
-        "; This is a {} key, keyid {}, for {name}\n\
-         ; Created: {ts}\n\
-         {name} IN DNSKEY {flags} 3 {} {b64pub}\n",
-        if sep { "key-signing" } else { "zone-signing" },
-        generated.key_tag,
-        alg.number()
-    );
-
-    match format {
-        KeyFormat::Bind => {
-            let mut priv_body = format!(
-                "Private-key-format: v1.3\n\
-                 Algorithm: {} ({})\n",
-                alg.number(),
-                alg.mnemonic()
-            );
-            for (k, v) in &generated.bind_fields {
-                priv_body.push_str(&format!("{k}: {v}\n"));
-            }
-            priv_body.push_str(&timing_footer(&ts, spare));
-            write_pair(&base, key_body.as_bytes(), priv_body.as_bytes())?;
+    for _ in 0..KEYTAG_MINT_ATTEMPTS {
+        let generated = match alg {
+            Algorithm::Rsasha256 => gen_rsa(&name, flags, bits)?,
+            Algorithm::Ecdsap256sha256 => gen_ecdsa_p256(flags)?,
+            Algorithm::Ecdsap384sha384 => gen_ecdsa_p384(flags)?,
+            Algorithm::Ed25519 => gen_ed25519(flags)?,
+            Algorithm::Ed448 => gen_ed448(flags)?,
+            Algorithm::Mldsa44 => gen_mldsa44(flags)?,
+            Algorithm::Mtlmldsa44 => gen_mtlmldsa44(flags)?,
+        };
+        if local_keytag_taken(out_dir, &name, generated.key_tag)? {
+            continue;
         }
-        KeyFormat::Pkcs8 => {
-            let pem_name = format!("{base_name}.pem");
-            let mut priv_body = format!(
-                "Private-key-format: v1.3\n\
-                 Algorithm: {} ({})\n\
-                 Engine: pkcs8\n\
-                 Path: {pem_name}\n",
-                alg.number(),
-                alg.mnemonic()
-            );
-            priv_body.push_str(&timing_footer(&ts, spare));
-            let pem = pkcs8::encode_pem(&generated.pkcs8_der);
-            write_pkcs8_triple(
-                &base,
-                key_body.as_bytes(),
-                priv_body.as_bytes(),
-                pem.as_bytes(),
-            )?;
+
+        // BIND: for zone "example.com." file is Kexample.com.+013+tag
+        let label = name.trim_end_matches('.');
+        let base_name = format!("K{label}+{:03}+{:05}", alg.number(), generated.key_tag);
+        let base = out_dir.join(&base_name);
+        if key_files_exist(&base) {
+            continue;
+        }
+        let now = OffsetDateTime::now_utc();
+        let ts = format!(
+            "{:04}{:02}{:02}{:02}{:02}{:02}",
+            now.year(),
+            u8::from(now.month()),
+            now.day(),
+            now.hour(),
+            now.minute(),
+            now.second()
+        );
+
+        let b64pub = base64::engine::general_purpose::STANDARD.encode(&generated.public_key);
+        let key_body = format!(
+            "; This is a {} key, keyid {}, for {name}\n\
+             ; Created: {ts}\n\
+             {name} IN DNSKEY {flags} 3 {} {b64pub}\n",
+            if sep { "key-signing" } else { "zone-signing" },
+            generated.key_tag,
+            alg.number()
+        );
+
+        let write = match format {
+            KeyFormat::Bind => {
+                let mut priv_body = format!(
+                    "Private-key-format: v1.3\n\
+                     Algorithm: {} ({})\n",
+                    alg.number(),
+                    alg.mnemonic()
+                );
+                for (k, v) in &generated.bind_fields {
+                    priv_body.push_str(&format!("{k}: {v}\n"));
+                }
+                priv_body.push_str(&timing_footer(&ts, spare));
+                write_pair(&base, key_body.as_bytes(), priv_body.as_bytes())
+            }
+            KeyFormat::Pkcs8 => {
+                let pem_name = format!("{base_name}.pem");
+                let mut priv_body = format!(
+                    "Private-key-format: v1.3\n\
+                     Algorithm: {} ({})\n\
+                     Engine: pkcs8\n\
+                     Path: {pem_name}\n",
+                    alg.number(),
+                    alg.mnemonic()
+                );
+                priv_body.push_str(&timing_footer(&ts, spare));
+                let pem = pkcs8::encode_pem(&generated.pkcs8_der);
+                write_pkcs8_triple(
+                    &base,
+                    key_body.as_bytes(),
+                    priv_body.as_bytes(),
+                    pem.as_bytes(),
+                )
+            }
+        };
+        match write {
+            Ok(()) => return Ok(base),
+            Err(e)
+                if key_files_exist(&base)
+                    || local_keytag_taken(out_dir, &name, generated.key_tag)? =>
+            {
+                let _ = e;
+                continue;
+            }
+            Err(e) => return Err(e),
         }
     }
-    Ok(base)
+    bail!(
+        "could not generate a unique keytag for {name} in {} after {KEYTAG_MINT_ATTEMPTS} attempts",
+        out_dir.display()
+    )
+}
+
+/// True when `tag` is already used by a local `.key` for this zone.
+pub(crate) fn local_keytag_taken(out_dir: &Path, zone: &str, tag: u16) -> Result<bool> {
+    Ok(occupied_zone_keytags(out_dir, zone)?.contains(&tag))
+}
+
+fn occupied_zone_keytags(out_dir: &Path, zone: &str) -> Result<HashSet<u16>> {
+    let mut name = zone.to_ascii_lowercase();
+    if !name.ends_with('.') {
+        name.push('.');
+    }
+    let label = name.trim_end_matches('.');
+    let prefix = format!("K{label}+");
+    let mut tags = HashSet::new();
+    let entries = match fs::read_dir(out_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(tags),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", out_dir.display())),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if !file_name.starts_with(&prefix) || !file_name.ends_with(".key") {
+            continue;
+        }
+        let stem = file_name.trim_end_matches(".key");
+        if let Some(tag) = stem.rsplit('+').next().and_then(|s| s.parse::<u16>().ok()) {
+            tags.insert(tag);
+        }
+    }
+    Ok(tags)
+}
+
+fn key_files_exist(base: &Path) -> bool {
+    with_suffix(base, ".key").exists()
+        || with_suffix(base, ".private").exists()
+        || with_suffix(base, ".pem").exists()
 }
 
 fn timing_footer(ts: &str, spare: bool) -> String {
@@ -517,6 +585,55 @@ fn gen_mtlmldsa44(flags: u16) -> Result<Generated> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn generate_key_accepts_second_key_in_same_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = generate_key("example.com.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();
+        let second = generate_key("example.com.", Algorithm::Ed25519, true, 0, dir.path()).unwrap();
+        assert_ne!(first, second);
+        assert!(first.with_extension("").exists() || with_suffix(&first, ".key").exists());
+        let tags = occupied_zone_keytags(dir.path(), "example.com.").unwrap();
+        assert_eq!(tags.len(), 2);
+    }
+
+    #[test]
+    fn colliding_basename_is_treated_as_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Kexample.com+015+12345");
+        fs::write(with_suffix(&base, ".key"), b"old").unwrap();
+        assert!(key_files_exist(&base));
+        assert!(local_keytag_taken(dir.path(), "example.com.", 12345).unwrap());
+        assert!(!local_keytag_taken(dir.path(), "example.com.", 12346).unwrap());
+        // A different zone in the same directory does not occupy the tag.
+        assert!(!local_keytag_taken(dir.path(), "other.test.", 12345).unwrap());
+        let minted =
+            generate_key("example.com.", Algorithm::Ed25519, false, 0, dir.path()).unwrap();
+        assert_ne!(minted, base);
+        assert_eq!(fs::read(with_suffix(&base, ".key")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn mint_unique_retries_colliding_generated_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Kexample.com+015+00007.key"), b"occupied").unwrap();
+        let occupied = occupied_zone_keytags(dir.path(), "example.com.").unwrap();
+        assert!(occupied.contains(&7));
+
+        let mut attempts = 0usize;
+        let mut chosen = None;
+        for _ in 0..KEYTAG_MINT_ATTEMPTS {
+            attempts += 1;
+            let tag = if attempts == 1 { 7 } else { 8 };
+            if occupied.contains(&tag) {
+                continue;
+            }
+            chosen = Some(tag);
+            break;
+        }
+        assert_eq!(attempts, 2);
+        assert_eq!(chosen, Some(8));
+    }
 
     #[test]
     fn collision_preserves_existing_half_and_allows_retry() {

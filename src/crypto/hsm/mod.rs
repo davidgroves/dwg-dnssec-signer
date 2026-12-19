@@ -40,6 +40,26 @@ pub fn global_hsm() -> Option<Arc<HsmRegistry>> {
     GLOBAL.read().expect("hsm registry lock").clone()
 }
 
+#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
+fn retry_hsm_keytag(
+    zone: &str,
+    out_dir: &Path,
+    mut mint: impl FnMut() -> Result<PathBuf>,
+) -> Result<PathBuf> {
+    for _ in 0..crate::crypto::keygen::KEYTAG_MINT_ATTEMPTS {
+        match mint() {
+            Ok(base) => return Ok(base),
+            Err(e) if format!("{e:#}").contains("local keytag collision") => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    bail!(
+        "could not generate a unique HSM keytag for {zone} in {} after {} attempts",
+        out_dir.display(),
+        crate::crypto::keygen::KEYTAG_MINT_ATTEMPTS
+    )
+}
+
 /// Named PKCS#11 modules and KMIP servers available to key loaders.
 #[derive(Debug)]
 pub struct HsmRegistry {
@@ -340,7 +360,6 @@ pub fn generate_hsm_successor(
     // Consumed in cfg(hsm-pkcs11|hsm-kmip) arms; unused when those features are off.
     #[allow(unused_variables)]
     let flags: u16 = if sep { 257 } else { 256 };
-    let label = successor_label(zone, alg, sep);
     match old.engine.as_str() {
         "pkcs11" => {
             #[cfg(feature = "hsm-pkcs11")]
@@ -355,31 +374,34 @@ pub fn generate_hsm_successor(
                     .get(server)
                     .with_context(|| format!("unknown PKCS#11 server {server}"))?
                     .clone();
-                let gen = pkcs11::generate_dnssec_keypair(&pool, alg, &label, bits)?;
-                let mut fields = EngineFields {
-                    engine: "pkcs11".into(),
-                    server: Some(server.to_owned()),
-                    label: Some(gen.label),
-                    id_hex: if gen.cka_id.is_empty() {
-                        None
-                    } else {
-                        Some(hex::encode(&gen.cka_id))
-                    },
-                    private_id: None,
-                    public_id: None,
-                    module: None,
-                    token_label: None,
-                    slot: None,
-                };
-                // Preserve module/token hints from the old key for operators.
-                fields.module = old.module.clone();
-                fields.token_label = old.token_label.clone();
-                fields.slot = old.slot;
-                write_engine_key_pair(out_dir, zone, alg, flags, &gen.public_key, &fields)
+                retry_hsm_keytag(zone, out_dir, || {
+                    let label = successor_label(zone, alg, sep);
+                    let gen = pkcs11::generate_dnssec_keypair(&pool, alg, &label, bits)?;
+                    let mut fields = EngineFields {
+                        engine: "pkcs11".into(),
+                        server: Some(server.to_owned()),
+                        label: Some(gen.label),
+                        id_hex: if gen.cka_id.is_empty() {
+                            None
+                        } else {
+                            Some(hex::encode(&gen.cka_id))
+                        },
+                        private_id: None,
+                        public_id: None,
+                        module: None,
+                        token_label: None,
+                        slot: None,
+                    };
+                    // Preserve module/token hints from the old key for operators.
+                    fields.module = old.module.clone();
+                    fields.token_label = old.token_label.clone();
+                    fields.slot = old.slot;
+                    write_engine_key_pair(out_dir, zone, alg, flags, &gen.public_key, &fields)
+                })
             }
             #[cfg(not(feature = "hsm-pkcs11"))]
             {
-                let _ = (zone, alg, sep, bits, out_dir, label);
+                let _ = (zone, alg, sep, bits, out_dir);
                 bail!("Engine: pkcs11 requires --features hsm-pkcs11");
             }
         }
@@ -396,25 +418,28 @@ pub fn generate_hsm_successor(
                     .get(server)
                     .with_context(|| format!("unknown KMIP server {server}"))?
                     .clone();
-                let pub_name = format!("{label}_pub");
-                let pri_name = format!("{label}_pri");
-                let gen = pool.generate_dnssec_keypair(alg, &pub_name, &pri_name, bits)?;
-                let fields = EngineFields {
-                    engine: "kmip".into(),
-                    server: Some(server.to_owned()),
-                    label: None,
-                    id_hex: None,
-                    private_id: Some(gen.private_id),
-                    public_id: Some(gen.public_id),
-                    module: None,
-                    token_label: None,
-                    slot: None,
-                };
-                write_engine_key_pair(out_dir, zone, alg, flags, &gen.public_key, &fields)
+                retry_hsm_keytag(zone, out_dir, || {
+                    let label = successor_label(zone, alg, sep);
+                    let pub_name = format!("{label}_pub");
+                    let pri_name = format!("{label}_pri");
+                    let gen = pool.generate_dnssec_keypair(alg, &pub_name, &pri_name, bits)?;
+                    let fields = EngineFields {
+                        engine: "kmip".into(),
+                        server: Some(server.to_owned()),
+                        label: None,
+                        id_hex: None,
+                        private_id: Some(gen.private_id),
+                        public_id: Some(gen.public_id),
+                        module: None,
+                        token_label: None,
+                        slot: None,
+                    };
+                    write_engine_key_pair(out_dir, zone, alg, flags, &gen.public_key, &fields)
+                })
             }
             #[cfg(not(feature = "hsm-kmip"))]
             {
-                let _ = (zone, alg, sep, bits, out_dir, label);
+                let _ = (zone, alg, sep, bits, out_dir);
                 bail!("Engine: kmip requires --features hsm-kmip");
             }
         }
@@ -513,7 +538,6 @@ pub fn generate_hsm_key_spare(
 ) -> Result<PathBuf> {
     #[allow(unused_variables)] // consumed in cfg(hsm-*) arms
     let flags: u16 = if sep { 257 } else { 256 };
-    let label = successor_label(zone, alg, sep);
     let engine = engine.to_ascii_lowercase();
     match engine.as_str() {
         "pkcs11" => {
@@ -525,35 +549,38 @@ pub fn generate_hsm_key_spare(
                     .get(server)
                     .with_context(|| format!("unknown PKCS#11 server {server}"))?
                     .clone();
-                let gen = pkcs11::generate_dnssec_keypair(&pool, alg, &label, bits)?;
-                let fields = EngineFields {
-                    engine: "pkcs11".into(),
-                    server: Some(server.to_owned()),
-                    label: Some(gen.label),
-                    id_hex: if gen.cka_id.is_empty() {
-                        None
-                    } else {
-                        Some(hex::encode(&gen.cka_id))
-                    },
-                    private_id: None,
-                    public_id: None,
-                    module: None,
-                    token_label: None,
-                    slot: None,
-                };
-                write_engine_key_pair_spare(
-                    out_dir,
-                    zone,
-                    alg,
-                    flags,
-                    &gen.public_key,
-                    &fields,
-                    spare,
-                )
+                retry_hsm_keytag(zone, out_dir, || {
+                    let label = successor_label(zone, alg, sep);
+                    let gen = pkcs11::generate_dnssec_keypair(&pool, alg, &label, bits)?;
+                    let fields = EngineFields {
+                        engine: "pkcs11".into(),
+                        server: Some(server.to_owned()),
+                        label: Some(gen.label),
+                        id_hex: if gen.cka_id.is_empty() {
+                            None
+                        } else {
+                            Some(hex::encode(&gen.cka_id))
+                        },
+                        private_id: None,
+                        public_id: None,
+                        module: None,
+                        token_label: None,
+                        slot: None,
+                    };
+                    write_engine_key_pair_spare(
+                        out_dir,
+                        zone,
+                        alg,
+                        flags,
+                        &gen.public_key,
+                        &fields,
+                        spare,
+                    )
+                })
             }
             #[cfg(not(feature = "hsm-pkcs11"))]
             {
-                let _ = (zone, alg, sep, bits, out_dir, server, label, spare);
+                let _ = (zone, alg, sep, bits, out_dir, server, spare);
                 bail!("Engine: pkcs11 requires --features hsm-pkcs11");
             }
         }
@@ -566,33 +593,36 @@ pub fn generate_hsm_key_spare(
                     .get(server)
                     .with_context(|| format!("unknown KMIP server {server}"))?
                     .clone();
-                let pub_name = format!("{label}_pub");
-                let pri_name = format!("{label}_pri");
-                let gen = pool.generate_dnssec_keypair(alg, &pub_name, &pri_name, bits)?;
-                let fields = EngineFields {
-                    engine: "kmip".into(),
-                    server: Some(server.to_owned()),
-                    label: None,
-                    id_hex: None,
-                    private_id: Some(gen.private_id),
-                    public_id: Some(gen.public_id),
-                    module: None,
-                    token_label: None,
-                    slot: None,
-                };
-                write_engine_key_pair_spare(
-                    out_dir,
-                    zone,
-                    alg,
-                    flags,
-                    &gen.public_key,
-                    &fields,
-                    spare,
-                )
+                retry_hsm_keytag(zone, out_dir, || {
+                    let label = successor_label(zone, alg, sep);
+                    let pub_name = format!("{label}_pub");
+                    let pri_name = format!("{label}_pri");
+                    let gen = pool.generate_dnssec_keypair(alg, &pub_name, &pri_name, bits)?;
+                    let fields = EngineFields {
+                        engine: "kmip".into(),
+                        server: Some(server.to_owned()),
+                        label: None,
+                        id_hex: None,
+                        private_id: Some(gen.private_id),
+                        public_id: Some(gen.public_id),
+                        module: None,
+                        token_label: None,
+                        slot: None,
+                    };
+                    write_engine_key_pair_spare(
+                        out_dir,
+                        zone,
+                        alg,
+                        flags,
+                        &gen.public_key,
+                        &fields,
+                        spare,
+                    )
+                })
             }
             #[cfg(not(feature = "hsm-kmip"))]
             {
-                let _ = (zone, alg, sep, bits, out_dir, server, label, spare);
+                let _ = (zone, alg, sep, bits, out_dir, server, spare);
                 bail!("Engine: kmip requires --features hsm-kmip");
             }
         }

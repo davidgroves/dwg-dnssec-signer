@@ -1,9 +1,10 @@
 use super::{normalize_apex, tsig_cli_spec, write_zone_file, TSIG_NAME, TSIG_SECRET_B64};
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -15,9 +16,12 @@ pub struct Daemon {
     pub control_token: Option<String>,
     /// `host:port` of the Prometheus scrape listener when enabled via [`DaemonBuilder::metrics`].
     pub metrics_addr: Option<String>,
+    /// Bound `[daemon].review_listen` address when the config enables it.
+    pub review_addr: Option<String>,
     pub dir: TempDir,
     /// Keep external data_dir alive when owned by the test.
     _data_dir_keep: Option<PathBuf>,
+    logs: Arc<Mutex<String>>,
 }
 
 impl Drop for Daemon {
@@ -62,14 +66,9 @@ pub fn wait_ready(addr: &str, child: &mut Child) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait().unwrap() {
-            let err = child.stderr.take().map(|mut s| {
-                let mut buf = String::new();
-                let _ = s.read_to_string(&mut buf);
-                buf
-            });
             panic!(
                 "inline serve exited early: {status}; stderr={}",
-                err.unwrap_or_default()
+                take_stderr(child)
             );
         }
         if TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_millis(50)).is_ok() {
@@ -79,6 +78,81 @@ pub fn wait_ready(addr: &str, child: &mut Child) {
     }
     let _ = child.kill();
     panic!("timeout waiting for inline serve on {addr}");
+}
+
+fn take_stderr(child: &mut Child) -> String {
+    child
+        .stderr
+        .take()
+        .map(|mut s| {
+            let mut buf = String::new();
+            let _ = s.read_to_string(&mut buf);
+            buf
+        })
+        .unwrap_or_default()
+}
+
+fn drain_stdout(stdout: impl Read + Send + 'static, logs: Arc<Mutex<String>>) {
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            let mut buf = logs.lock().expect("daemon log lock");
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+    });
+}
+
+fn parse_event_listen(logs: &str, event: &str) -> Option<String> {
+    for line in logs.lines() {
+        if !line.contains(event) {
+            continue;
+        }
+        let Some(rest) = line.split("listen=").nth(1) else {
+            continue;
+        };
+        let token = rest.split_whitespace().next().unwrap_or(rest);
+        let addr = token.trim_matches('"');
+        if !addr.is_empty() && !addr.ends_with(":0") {
+            return Some(addr.to_string());
+        }
+    }
+    None
+}
+
+fn wait_for_event_listen(child: &mut Child, logs: &Arc<Mutex<String>>, event: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if let Some(addr) = parse_event_listen(&logs.lock().expect("daemon log lock"), event) {
+            return addr;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!(
+                "inline serve exited early while waiting for {event}: {status}; stderr={}; logs={}",
+                take_stderr(child),
+                logs.lock().expect("daemon log lock")
+            );
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    let _ = child.kill();
+    panic!(
+        "timeout waiting for {event}; logs={}",
+        logs.lock().expect("daemon log lock")
+    );
+}
+
+/// Wait until the daemon logs its bound review listener address.
+pub fn wait_review_addr(daemon: &mut Daemon) -> String {
+    if let Some(addr) = &daemon.review_addr {
+        return addr.clone();
+    }
+    let addr = wait_for_event_listen(&mut daemon.child, &daemon.logs, "daemon.review_listen");
+    daemon.review_addr = Some(addr.clone());
+    addr
 }
 
 #[derive(Clone, Debug)]
@@ -349,9 +423,9 @@ refresh_secs = {refresh}
         self
     }
 
-    /// Enable the Prometheus scrape endpoint on a free loopback port.
+    /// Enable the Prometheus scrape endpoint on an ephemeral loopback port.
     pub fn metrics(mut self) -> Self {
-        self.metrics_listen = Some(format!("127.0.0.1:{}", free_port()));
+        self.metrics_listen = Some("127.0.0.1:0".into());
         self
     }
 
@@ -370,8 +444,7 @@ refresh_secs = {refresh}
             .work_dir
             .take()
             .unwrap_or_else(|| TempDir::new().unwrap());
-        let port = free_port();
-        let addr = format!("127.0.0.1:{port}");
+        let addr = "127.0.0.1:0".to_string();
         let bin = assert_cmd::cargo::cargo_bin("dwg-dnssec-signer-inline");
         let mut cmd = Command::new(&bin);
         cmd.arg("serve");
@@ -393,7 +466,7 @@ refresh_secs = {refresh}
                 "--metrics-listen",
                 self.metrics_listen.as_deref().unwrap_or(""),
                 "--log-level",
-                "error",
+                "info",
                 "--log-format",
                 "text",
             ]);
@@ -433,7 +506,7 @@ refresh_secs = {refresh}
                 "--metrics-listen",
                 self.metrics_listen.as_deref().unwrap_or(""),
                 "--log-level",
-                "error",
+                "info",
                 "--log-format",
                 "text",
             ]);
@@ -480,45 +553,61 @@ refresh_secs = {refresh}
             }
         }
 
-        let control_url =
-            if let (Some(listen), Some(token)) = (&self.control_listen, &self.control_token) {
-                let port = if listen.ends_with(":0") {
-                    free_port()
-                } else {
-                    // Use as-is when caller picked a concrete port.
-                    listen
-                        .rsplit_once(':')
-                        .and_then(|(_, p)| p.parse().ok())
-                        .unwrap_or_else(free_port)
-                };
-                let bind = format!("127.0.0.1:{port}");
-                cmd.args(["--control-listen", &bind, "--control-token", token]);
-                Some(format!("http://{bind}"))
+        let want_control = self.control_listen.is_some() && self.control_token.is_some();
+        if let (Some(listen), Some(token)) = (&self.control_listen, &self.control_token) {
+            let bind = if listen.ends_with(":0") {
+                "127.0.0.1:0".to_string()
             } else {
-                None
+                listen.clone()
             };
+            cmd.args(["--control-listen", &bind, "--control-token", token]);
+        }
 
         cmd.env_remove("DWG_LOG_LEVEL")
             .env_remove("RUST_LOG")
             .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let child = cmd.spawn().expect("spawn inline serve");
-        let mut daemon = Daemon {
+        let mut child = cmd.spawn().expect("spawn inline serve");
+        let logs = Arc::new(Mutex::new(String::new()));
+        if let Some(stdout) = child.stdout.take() {
+            drain_stdout(stdout, Arc::clone(&logs));
+        }
+        let addr = wait_for_event_listen(&mut child, &logs, "daemon.tcp_listen");
+        wait_ready(&addr, &mut child);
+        let control_url = if want_control {
+            let bind = wait_for_event_listen(&mut child, &logs, "daemon.control_listen");
+            let url = format!("http://{bind}");
+            wait_control_ready(&url, &mut child);
+            Some(url)
+        } else {
+            None
+        };
+        let metrics_addr = if self.metrics_listen.is_some() {
+            Some(wait_for_event_listen(
+                &mut child,
+                &logs,
+                "daemon.metrics_listen",
+            ))
+        } else {
+            None
+        };
+        let review_addr = parse_event_listen(
+            &logs.lock().expect("daemon log lock"),
+            "daemon.review_listen",
+        );
+        Daemon {
             child,
-            addr: addr.clone(),
-            control_url: control_url.clone(),
+            addr,
+            control_url,
             control_token: self.control_token.clone(),
-            metrics_addr: self.metrics_listen.clone(),
+            metrics_addr,
+            review_addr,
             dir,
             _data_dir_keep: self.data_dir.clone(),
-        };
-        wait_ready(&daemon.addr, &mut daemon.child);
-        if let Some(url) = &control_url {
-            wait_control_ready(url, &mut daemon.child);
+            logs,
         }
-        daemon
     }
 }
 
@@ -527,7 +616,10 @@ fn wait_control_ready(url: &str, child: &mut Child) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait().unwrap() {
-            panic!("inline serve exited early while waiting for control: {status}");
+            panic!(
+                "inline serve exited early while waiting for control: {status}; stderr={}",
+                take_stderr(child)
+            );
         }
         if ureq::get(&health).call().is_ok() {
             return;

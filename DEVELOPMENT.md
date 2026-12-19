@@ -31,7 +31,7 @@ cargo test --test inline_xfr_notify
 cargo test --test inline_ddns
 cargo test --test zsk_roll_offline
 cargo test --test inline_zsk_roll
-cargo test --test inline_parent_roll -- --test-threads=1
+cargo test --test inline_parent_roll
 # Or the prep-release cargo suite (sets DWG_REQUIRE_BIND_CONTAINER=1):
 # ./scripts/release_integration.sh
 cargo bench --locked --bench sort_bench

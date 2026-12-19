@@ -108,7 +108,7 @@ pub enum HookDisposition {
 
 pub struct ParentAgent {
     pub cfg: AgentConfig,
-    pub signer: SignerClient,
+    pub signer: Mutex<SignerClient>,
     inflight: Mutex<HashSet<String>>,
     outcomes: Mutex<Vec<TaskOutcome>>,
     pub(crate) next_id: AtomicU16,
@@ -127,11 +127,22 @@ impl ParentAgent {
         let signer = SignerClient::new(&cfg.signer_url, &cfg.signer_token);
         Arc::new(Self {
             cfg,
-            signer,
+            signer: Mutex::new(signer),
             inflight: Mutex::new(HashSet::new()),
             outcomes: Mutex::new(Vec::new()),
             next_id: AtomicU16::new(0x2100),
         })
+    }
+
+    /// Point ACK / CDS-poll traffic at a newly discovered control URL.
+    pub fn set_signer_url(&self, url: &str) {
+        let mut signer = self.signer.lock().expect("poison");
+        signer.base_url = url.trim_end_matches('/').to_string();
+    }
+
+    pub(crate) fn with_signer<R>(&self, f: impl FnOnce(&SignerClient) -> R) -> R {
+        let signer = self.signer.lock().expect("poison");
+        f(&signer)
     }
 
     pub fn outcomes(&self) -> Vec<TaskOutcome> {
@@ -226,8 +237,7 @@ impl ParentAgent {
     pub fn run_task(&self, task: &ParentTask) -> Result<()> {
         // Authoritative expected DS set comes from the signer, not the hook body.
         let expected = self
-            .signer
-            .rollover_ds(&task.zone)
+            .with_signer(|signer| signer.rollover_ds(&task.zone))
             .context("GET signer /rollover/ds")?;
         task::verify_task_against_signer(task, &expected)?;
 
@@ -278,7 +288,7 @@ impl ParentAgent {
         // 3. Ack the signer (never implied by the hook's HTTP 200).
         let kind = task.action.ack_kind();
         loop {
-            match self.signer.ack(&task.zone, kind) {
+            match self.with_signer(|signer| signer.ack(&task.zone, kind)) {
                 Ok(_) => return Ok(()),
                 Err(e) => {
                     if Instant::now() >= deadline {

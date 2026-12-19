@@ -1374,26 +1374,6 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         }
     }
 
-    if opts.listen_udp {
-        let st = Arc::clone(&state);
-        let listen = opts.listen.clone();
-        let run = Arc::clone(&running);
-        thread::spawn(move || {
-            // Restart after unexpected recv errors so a single EINTR / IO fault
-            // cannot leave the daemon TCP-only (compose dig healthchecks use UDP).
-            while run.load(Ordering::Relaxed) {
-                match serve_udp(&listen, Arc::clone(&st), Arc::clone(&run)) {
-                    Ok(()) => break,
-                    Err(e) => {
-                        let mut ev = WideEvent::new("daemon.udp_stop");
-                        ev.error(format!("{e:#}"));
-                        thread::sleep(Duration::from_secs(1));
-                    }
-                }
-            }
-        });
-    }
-
     if !opts.review_listen.trim().is_empty() {
         let st = Arc::clone(&state);
         let listen = opts.review_listen.clone();
@@ -1481,6 +1461,32 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
     listener
         .set_nonblocking(true)
         .context("set TCP listener nonblocking")?;
+    let bound = listener
+        .local_addr()
+        .context("TCP listener local_addr")?
+        .to_string();
+    emit_lifecycle("daemon.tcp_listen", &[("listen", json!(bound))]);
+    // UDP must share the TCP port. Binding both sockets to `:0` would pick
+    // independent ephemeral ports and break UDP NOTIFY/QUERY to the TCP addr.
+    if opts.listen_udp {
+        let st = Arc::clone(&state);
+        let listen = bound.clone();
+        let run = Arc::clone(&running);
+        thread::spawn(move || {
+            // Restart after unexpected recv errors so a single EINTR / IO fault
+            // cannot leave the daemon TCP-only (compose dig healthchecks use UDP).
+            while run.load(Ordering::Relaxed) {
+                match serve_udp(&listen, Arc::clone(&st), Arc::clone(&run)) {
+                    Ok(()) => break,
+                    Err(e) => {
+                        let mut ev = WideEvent::new("daemon.udp_stop");
+                        ev.error(format!("{e:#}"));
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            }
+        });
+    }
     while running.load(Ordering::Relaxed) {
         let mut stream = match listener.accept() {
             Ok((s, _)) => s,

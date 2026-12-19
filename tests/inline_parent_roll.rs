@@ -18,7 +18,7 @@ use dwg_dnssec_signer::inline::parent_agent::{
 use dwg_dnssec_signer::inline::view::WireRr;
 use dwg_dnssec_signer::rr::types::{T_A, T_DNSKEY, T_RRSIG};
 use inline_common::{
-    assert_zone_valid, axfr_pull, free_port, wait_until, Daemon, DaemonBuilder, DenialModeCli,
+    assert_zone_valid, axfr_pull, wait_until, Daemon, DaemonBuilder, DenialModeCli,
     ParentUpdateKind, TestParent,
 };
 use rollover_common::*;
@@ -222,7 +222,6 @@ fn start_lab(
     kind: Kind,
     hook_url: Option<&str>,
     parent_addr: Option<&str>,
-    ctl_port: u16,
     resign_interval_secs: u64,
 ) -> Lab {
     let (work, _keys, old_sep, zsk) = lab_keys(kind);
@@ -246,7 +245,7 @@ fn start_lab(
         .denial(DenialModeCli::Nsec)
         .config(cfg)
         .work_dir(work)
-        .control(&format!("127.0.0.1:{ctl_port}"), TOKEN)
+        .control("127.0.0.1:0", TOKEN)
         .start();
     let url = daemon.control_url.clone().unwrap();
     Lab {
@@ -293,13 +292,10 @@ struct Agent {
     server: HookServer,
 }
 
-fn start_agent(parent: &TestParent, ctl_port: u16) -> Agent {
-    let mut cfg = AgentConfig::new(
-        &parent.addr,
-        PARENT_ZONE,
-        &format!("http://127.0.0.1:{ctl_port}"),
-        TOKEN,
-    );
+fn start_agent(parent: &TestParent) -> Agent {
+    // Hook server must exist before the daemon starts. The control URL is
+    // filled in after the daemon binds `--control-listen 127.0.0.1:0`.
+    let mut cfg = AgentConfig::new(&parent.addr, PARENT_ZONE, "http://127.0.0.1:0", TOKEN);
     cfg.child = Some(ZONE.to_string());
     cfg.confirm_timeout = Duration::from_secs(60);
     cfg.poll_interval = Duration::from_millis(100);
@@ -320,12 +316,12 @@ fn sorted(mut v: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
 
 fn parent_roll_e2e(kind: Kind) {
     let parent = TestParent::start(PARENT_ZONE);
-    let ctl_port = free_port();
-    // Agent first so the hook URL is known; it only needs the control URL string.
-    let agent = start_agent(&parent, ctl_port);
+    // Agent first so the hook URL is known; control URL is set after bind.
+    let agent = start_agent(&parent);
     let hook_url = agent.server.url();
 
-    let lab = start_lab(kind, Some(&hook_url), Some(&parent.addr), ctl_port, 1);
+    let lab = start_lab(kind, Some(&hook_url), Some(&parent.addr), 1);
+    agent.agent.set_signer_url(&lab.url);
     let old = lab.old_sep.clone();
     let old_ds = ds_rdata_for_key(&old);
     parent.set_ds(ZONE, vec![old_ds.clone()]);
@@ -566,7 +562,7 @@ fn csk_parent_agent_auto_ack() {
 
 fn jfdi_past_parent_wait(kind: Kind) {
     // No hooks, no agent: only the break-glass moves the roll.
-    let lab = start_lab(kind, None, None, free_port(), 3600);
+    let lab = start_lab(kind, None, None, 3600);
     let start = lab.start_roll();
     assert_eq!(start["phase"], kind.start_phase());
     if kind != Kind::KskDoubleKsk {
@@ -648,7 +644,7 @@ fn load_state_edit(
 #[test]
 fn cds_delete_all_from_roll_state() {
     // Long resign interval: no background sweep rewriting the state file.
-    let lab = start_lab(Kind::KskDoubleDs, None, None, free_port(), 3600);
+    let lab = start_lab(Kind::KskDoubleDs, None, None, 3600);
     let old = lab.old_sep.clone();
     let start = lab.start_roll();
     let new_tag = start["new_key_tags"][0].as_u64().unwrap() as u16;

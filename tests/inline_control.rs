@@ -923,8 +923,13 @@ mode = "nsec"
     assert!(toml.contains("<redacted>"), "{toml}");
     assert!(!toml.contains("file-token-should-not-leak"), "{toml}");
     assert!(!toml.contains("dGVzdHNlY3JldHRlc3RzZWNyZXQ="), "{toml}");
-    // CLI --listen override crystallised into effective TOML.
-    assert!(toml.contains(&format!("listen = \"{}\"", d.addr)), "{toml}");
+    // CLI --listen override crystallised into effective TOML (ephemeral bind).
+    assert!(toml.contains("listen = \"127.0.0.1:0\""), "{toml}");
+    assert!(
+        !d.addr.ends_with(":0"),
+        "daemon should report the bound DNS address, got {}",
+        d.addr
+    );
 }
 
 fn zone_apexes(body: &serde_json::Value) -> Vec<String> {
