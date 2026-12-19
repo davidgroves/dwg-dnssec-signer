@@ -252,6 +252,18 @@ pub fn snapshot_memory(store: &dyn ZoneStore) -> Result<MemoryStore> {
 /// Default insert batch size for [`stream_copy_zone`] under a memory cap.
 pub const STREAM_COPY_BATCH: usize = 256;
 
+/// Commit and reopen a redb write every [`STREAM_COPY_BATCH`] inserts.
+/// MemoryStore keeps a single open write.
+pub fn commit_redb_batch(store: &mut dyn ZoneStore, inserted: &mut usize) -> anyhow::Result<()> {
+    *inserted = inserted.saturating_add(1);
+    if store.as_redb().is_some() && *inserted >= STREAM_COPY_BATCH {
+        store.commit_write()?;
+        store.begin_write()?;
+        *inserted = 0;
+    }
+    Ok(())
+}
+
 /// Stream-copy all working tables from `src` into `dst`, committing every
 /// `batch` inserts so redb staging stays bounded (required under `memory_limit`).
 pub fn stream_copy_zone(src: &dyn ZoneStore, dst: &mut dyn ZoneStore, batch: usize) -> Result<()> {

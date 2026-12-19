@@ -236,12 +236,14 @@ fn inbound_bootstrap_axfr_then_notify_ixfr() {
     mock.load_zone("example.com.", basic_zone_rrs("example.com.", 1));
 
     let sink = NotifySink::bind();
+    let data = TempDir::new().unwrap();
     let d = DaemonBuilder::new()
         .zone("example.com.")
         .no_input()
         .upstream(&mock.addr)
         .refresh_secs(3600)
         .notify_peer(&sink.addr)
+        .data_dir(data.path().to_path_buf())
         .udp()
         .start();
 
@@ -249,6 +251,15 @@ fn inbound_bootstrap_axfr_then_notify_ixfr() {
     assert_eq!(serial, 1);
     let rrs = assert_zone_valid(&d.addr, "example.com.", None);
     assert_nsec_denial(&rrs);
+    let leftovers: Vec<_> = std::fs::read_dir(data.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("dwg-axfr-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "AXFR spool files should be removed after ingest: {leftovers:?}"
+    );
 
     sink.drain();
     mock.bump(

@@ -187,7 +187,7 @@ pub struct ServeArgs {
     #[arg(long)]
     pub otlp_endpoint: Option<String>,
 
-    /// Peak RSS cap (`auto` / `8G` / …). Requires --data-dir (or config data_dir). Overrides [daemon].memory_limit
+    /// Current-RSS serving bound (`auto` / `8G` / …). Requires --data-dir (or config data_dir). Overrides [daemon].memory_limit. Exceeding the cap logs memory.limit_exceeded and keeps serving.
     #[arg(long)]
     pub memory_limit: Option<String>,
 
