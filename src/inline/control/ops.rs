@@ -2057,21 +2057,21 @@ pub fn key_rollover_event(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<
     }))
 }
 
-pub fn zonefile_export(
+pub fn zonefile_capture(
     state: &Arc<Mutex<ServeState>>,
     apex: &str,
     view: crate::inline::zonefile_export::ZonefileView,
     compress: crate::inline::zonefile_export::ZonefileCompress,
-) -> Result<crate::inline::zonefile_export::ZonefileBytes> {
-    crate::inline::zonefile_export::export_zone(state, apex, view, compress)
+) -> Result<crate::inline::zonefile_export::ZonefileExport> {
+    crate::inline::zonefile_export::capture_zone(state, apex, view, compress)
 }
 
-pub fn zonefiles_export_all(
+pub fn zonefiles_capture_all(
     state: &Arc<Mutex<ServeState>>,
     view: crate::inline::zonefile_export::ZonefileView,
     compress: crate::inline::zonefile_export::ZonefileCompress,
-) -> Result<crate::inline::zonefile_export::ZonefileBytes> {
-    crate::inline::zonefile_export::export_all_zones(state, view, compress)
+) -> Result<crate::inline::zonefile_export::ZonefileExport> {
+    crate::inline::zonefile_export::capture_all_zones(state, view, compress)
 }
 
 pub fn backup_create(

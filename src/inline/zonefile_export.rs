@@ -1,7 +1,9 @@
 //! RFC 1035 presentation export of inline zones (ctl / control API).
 //!
-//! Walks an [`AxfrSnapshot`] and writes presentation lines, optionally wrapping
-//! the body in gzip/zstd, or packing many zones into a ustar archive.
+//! Walks an [`AxfrSnapshot`] and writes presentation lines, wrapping the sink
+//! in gzip/zstd when requested, or packing many zones into a ustar archive.
+//! Callers stream the body; this module never materializes a full zone as a
+//! `String`.
 
 use crate::inline::axfr_snap::AxfrSnapshot;
 use crate::inline::serve::{
@@ -10,7 +12,7 @@ use crate::inline::serve::{
 };
 use crate::review::presentation_line_for_rr;
 use anyhow::{bail, Context, Result};
-use std::io::Write;
+use std::io::{self, Write};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
@@ -114,12 +116,30 @@ impl ZonefileCompress {
     }
 }
 
-/// Result of a zonefile export ready for an HTTP response body.
+/// HTTP metadata for a zonefile or all-zones archive response.
 #[derive(Clone, Debug)]
-pub struct ZonefileBytes {
-    pub body: Vec<u8>,
+pub struct ZonefileMeta {
     pub content_type: &'static str,
     pub filename: String,
+}
+
+/// Snapshots captured under brief zone locks, ready to stream without ServeState.
+pub struct ZonefileExport {
+    pub meta: ZonefileMeta,
+    snaps: Vec<(String, AxfrSnapshot)>,
+    compress: ZonefileCompress,
+    tar: bool,
+}
+
+struct WriteRef<'a>(&'a mut dyn Write);
+
+impl Write for WriteRef<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 fn snapshot_for_view(rt: &ZoneRuntime, view: ZonefileView) -> Result<AxfrSnapshot> {
@@ -147,36 +167,74 @@ pub fn write_snapshot_zonefile(snap: &AxfrSnapshot, out: &mut dyn Write) -> Resu
     Ok(())
 }
 
-fn compress_bytes(raw: &[u8], compress: ZonefileCompress) -> Result<Vec<u8>> {
+fn write_compressed<F>(compress: ZonefileCompress, out: &mut dyn Write, write_raw: F) -> Result<()>
+where
+    F: FnOnce(&mut dyn Write) -> Result<()>,
+{
     match compress {
-        ZonefileCompress::None => Ok(raw.to_vec()),
+        ZonefileCompress::None => write_raw(out),
         ZonefileCompress::Gzip => {
-            let mut out = Vec::new();
-            {
-                let mut enc =
-                    flate2::write::GzEncoder::new(&mut out, flate2::Compression::default());
-                enc.write_all(raw)?;
-                enc.finish()?;
-            }
-            Ok(out)
+            let mut enc =
+                flate2::write::GzEncoder::new(WriteRef(out), flate2::Compression::default());
+            write_raw(&mut enc)?;
+            enc.finish().context("gzip finish")?;
+            Ok(())
         }
-        ZonefileCompress::Zstd => zstd::stream::encode_all(raw, 3).context("zstd compress"),
+        ZonefileCompress::Zstd => {
+            let mut enc =
+                zstd::stream::write::Encoder::new(WriteRef(out), 3).context("zstd encoder")?;
+            write_raw(&mut enc)?;
+            enc.finish().context("zstd finish")?;
+            Ok(())
+        }
     }
 }
 
-fn encode_zonefile(snap: &AxfrSnapshot, compress: ZonefileCompress) -> Result<Vec<u8>> {
-    let mut raw = Vec::new();
-    write_snapshot_zonefile(snap, &mut raw)?;
-    compress_bytes(&raw, compress)
+fn write_ustar_members(snaps: &[(String, AxfrSnapshot)], out: &mut dyn Write) -> Result<()> {
+    let mut builder = tar::Builder::new(WriteRef(out));
+    for (apex, snap) in snaps {
+        // Tar headers need a known member size; spill the presentation to disk
+        // rather than holding the whole zone in RAM.
+        let mut tmp = tempfile::NamedTempFile::new().context("zonefile tar tempfile")?;
+        write_snapshot_zonefile(snap, tmp.as_file_mut())?;
+        tmp.as_file_mut().flush()?;
+        let size = tmp.as_file().metadata()?.len();
+        let mut file = tmp.reopen().context("reopen zonefile tar member")?;
+        let name = format!("{}.zone", apex.trim_end_matches('.'));
+        let mut header = tar::Header::new_ustar();
+        header.set_size(size);
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, name, &mut file)
+            .context("tar append")?;
+    }
+    builder.finish().context("tar finish")?;
+    Ok(())
 }
 
-/// Export one zone as presentation bytes (optionally compressed).
-pub fn export_zone(
+impl ZonefileExport {
+    /// Stream the captured view(s) to `out` (optionally compressed).
+    pub fn write_to(&self, out: &mut dyn Write) -> Result<()> {
+        write_compressed(self.compress, out, |sink| {
+            if self.tar {
+                write_ustar_members(&self.snaps, sink)
+            } else {
+                let snap = &self.snaps.first().context("zonefile snapshot missing")?.1;
+                write_snapshot_zonefile(snap, sink)
+            }
+        })
+    }
+}
+
+/// Capture one zone for a later streamed dump (fail-fast on missing zone/candidate).
+pub fn capture_zone(
     state: &Arc<Mutex<ServeState>>,
     apex: &str,
     view: ZonefileView,
     compress: ZonefileCompress,
-) -> Result<ZonefileBytes> {
+) -> Result<ZonefileExport> {
     let apex = crate::inline::state::InlineZone::normalize_owner(apex);
     let snap = {
         let st = lock_state(state);
@@ -185,21 +243,23 @@ pub fn export_zone(
         let rt = lock_zone(&arc);
         snapshot_for_view(&rt, view)?
     };
-
-    let body = encode_zonefile(&snap, compress)?;
-    Ok(ZonefileBytes {
-        body,
-        content_type: compress.content_type_zonefile(),
-        filename: compress.filename_zonefile(&apex),
+    Ok(ZonefileExport {
+        meta: ZonefileMeta {
+            content_type: compress.content_type_zonefile(),
+            filename: compress.filename_zonefile(&apex),
+        },
+        snaps: vec![(apex, snap)],
+        compress,
+        tar: false,
     })
 }
 
-/// Export all (or candidate-bearing) zones as a ustar archive, optionally compressed.
-pub fn export_all_zones(
+/// Capture all (or candidate-bearing) zones for a streamed ustar dump.
+pub fn capture_all_zones(
     state: &Arc<Mutex<ServeState>>,
     view: ZonefileView,
     compress: ZonefileCompress,
-) -> Result<ZonefileBytes> {
+) -> Result<ZonefileExport> {
     let snaps: Vec<(String, AxfrSnapshot)> = {
         let st = lock_state(state);
         let arcs: Vec<_> = st
@@ -231,30 +291,45 @@ pub fn export_all_zones(
         bail!("no_candidates");
     }
 
-    let mut tar_buf = Vec::new();
-    {
-        let mut builder = tar::Builder::new(&mut tar_buf);
-        for (apex, snap) in &snaps {
-            let mut zone_text = Vec::new();
-            write_snapshot_zonefile(snap, &mut zone_text)?;
-            let name = format!("{}.zone", apex.trim_end_matches('.'));
-            let mut header = tar::Header::new_gnu();
-            header.set_size(zone_text.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, name, zone_text.as_slice())
-                .context("tar append")?;
-        }
-        builder.finish().context("tar finish")?;
-    }
-
-    let body = compress_bytes(&tar_buf, compress)?;
-    Ok(ZonefileBytes {
-        body,
-        content_type: compress.content_type_tar(),
-        filename: compress.filename_tar().to_string(),
+    Ok(ZonefileExport {
+        meta: ZonefileMeta {
+            content_type: compress.content_type_tar(),
+            filename: compress.filename_tar().to_string(),
+        },
+        snaps,
+        compress,
+        tar: true,
     })
+}
+
+/// Collect a captured export into bytes (tests / tiny dumps only).
+pub fn export_to_vec(export: &ZonefileExport) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    export.write_to(&mut buf)?;
+    Ok(buf)
+}
+
+/// Export one zone as presentation bytes (optionally compressed).
+pub fn export_zone(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    view: ZonefileView,
+    compress: ZonefileCompress,
+) -> Result<(ZonefileMeta, Vec<u8>)> {
+    let cap = capture_zone(state, apex, view, compress)?;
+    let body = export_to_vec(&cap)?;
+    Ok((cap.meta, body))
+}
+
+/// Export all (or candidate-bearing) zones as a ustar archive, optionally compressed.
+pub fn export_all_zones(
+    state: &Arc<Mutex<ServeState>>,
+    view: ZonefileView,
+    compress: ZonefileCompress,
+) -> Result<(ZonefileMeta, Vec<u8>)> {
+    let cap = capture_all_zones(state, view, compress)?;
+    let body = export_to_vec(&cap)?;
+    Ok((cap.meta, body))
 }
 
 /// Append a compression suffix to an output path when the operator omitted one.
@@ -311,16 +386,88 @@ mod tests {
     use crate::crypto::algorithm::Algorithm;
     use crate::crypto::keyfile::load_keys_from_dir;
     use crate::crypto::keygen::generate_key;
+    use crate::crypto::rollover::{ProposedAdvance, RollState, RolloverMethod, RolloverPhase};
     use crate::inline::bootstrap::bootstrap_from_zonefile;
+    use crate::inline::candidate::{CandidateFingerprint, RollCandidate};
     use crate::inline::publish::{PendingPublish, PublishPolicy};
     use crate::inline::resign::ResignPolicy;
-    use crate::inline::serve::{ServeState, ZoneRole, ZoneRuntime};
+    use crate::inline::serve::{lock_zone, ServeState, ZoneRole, ZoneRuntime};
     use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
+    use crate::inline::store::snapshot_memory;
     use crate::inline::tsig::TsigKeyStore;
+    use crate::inline::view::soa_rr;
     use crate::inline::DiffJournal;
     use std::io::Read;
     use std::path::PathBuf;
     use tempfile::TempDir;
+
+    fn dummy_roll_state(now: i64) -> RollState {
+        RollState {
+            id: "roll-test".into(),
+            zone: "example.com.".into(),
+            method: RolloverMethod::ZskPrePublication,
+            phase: RolloverPhase::Planned,
+            phase_since: now,
+            old_key_tags: vec![],
+            new_key_tags: vec![],
+            old_key_bases: vec![],
+            new_key_bases: vec![],
+            timing: crate::crypto::rollover::TimingPolicy::default(),
+            next_eligible_at: None,
+            blocker: None,
+            parent_ds_acked: false,
+            parent_ds_remove_acked: false,
+            trust_anchor_acked: false,
+            resign_percent: 0,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+            cds_delete_all: false,
+            jfdi_used: false,
+            jfdi_reason: None,
+            jfdi_at: None,
+            hook_last_error: None,
+            purge_deleted_keys: true,
+            undo_stack: vec![],
+            parent_ds_rollback_acked: false,
+            parent_ds_remove_rollback_acked: false,
+            parent_evidence_seen_at: None,
+        }
+    }
+
+    fn install_memory_candidate(rt: &mut ZoneRuntime) {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let mem = snapshot_memory(rt.zone.store.as_ref()).unwrap();
+        let soa = soa_rr(&rt.zone).unwrap();
+        let proposed_state = dummy_roll_state(now);
+        rt.pending_candidate = Some(RollCandidate {
+            id: "cand-test".into(),
+            proposed: ProposedAdvance {
+                from: RolloverPhase::Planned,
+                next: RolloverPhase::Prepublish,
+                proposed_state,
+                timing_updates: vec![],
+                destroy_old_keys: false,
+                strip_dnssec: false,
+                now,
+            },
+            fingerprint: CandidateFingerprint {
+                roll_id: "roll-test".into(),
+                from_phase: "planned".into(),
+                base_serial: 1,
+                working_gen: rt.working_gen,
+            },
+            created_at: now,
+            serial: 1,
+            unsigned_soa_serial: 1,
+            redb_path: None,
+            redb: None,
+            memory: Some(Arc::new(mem)),
+            denial: DenialMode::Nsec,
+            nsec3: None,
+            soa,
+        });
+    }
 
     fn minimal_rt(apex: &str, dir: &TempDir) -> ZoneRuntime {
         let key_dir = dir.path().join("keys");
@@ -416,17 +563,17 @@ mod tests {
     fn export_raw_contains_soa() {
         let dir = TempDir::new().unwrap();
         let state = tiny_state(&dir);
-        let out = export_zone(
+        let (meta, body) = export_zone(
             &state,
             "example.com",
             ZonefileView::Published,
             ZonefileCompress::None,
         )
         .unwrap();
-        let text = String::from_utf8(out.body).unwrap();
+        let text = String::from_utf8(body).unwrap();
         assert!(text.contains("SOA"), "{text}");
-        assert_eq!(out.filename, "example.com.zone");
-        assert!(out.content_type.starts_with("text/plain"));
+        assert_eq!(meta.filename, "example.com.zone");
+        assert!(meta.content_type.starts_with("text/plain"));
     }
 
     #[test]
@@ -440,47 +587,54 @@ mod tests {
             ZonefileCompress::None,
         )
         .unwrap()
-        .body;
+        .1;
 
-        let gz = export_zone(
+        let (meta, gz) = export_zone(
             &state,
             "example.com.",
             ZonefileView::Working,
             ZonefileCompress::Gzip,
         )
         .unwrap();
-        let mut dec = flate2::read::GzDecoder::new(gz.body.as_slice());
+        let mut dec = flate2::read::GzDecoder::new(gz.as_slice());
         let mut got = Vec::new();
         dec.read_to_end(&mut got).unwrap();
         assert_eq!(got, raw);
-        assert!(gz.filename.ends_with(".zone.gz"));
+        assert!(meta.filename.ends_with(".zone.gz"));
 
-        let z = export_zone(
+        let (meta, z) = export_zone(
             &state,
             "example.com.",
             ZonefileView::Working,
             ZonefileCompress::Zstd,
         )
         .unwrap();
-        let got = zstd::stream::decode_all(z.body.as_slice()).unwrap();
+        let got = zstd::stream::decode_all(z.as_slice()).unwrap();
         assert_eq!(got, raw);
-        assert!(z.filename.ends_with(".zone.zst"));
+        assert!(meta.filename.ends_with(".zone.zst"));
     }
 
     #[test]
     fn export_all_tar_lists_member() {
         let dir = TempDir::new().unwrap();
         let state = tiny_state(&dir);
-        let out =
+        let (meta, body) =
             export_all_zones(&state, ZonefileView::Published, ZonefileCompress::None).unwrap();
-        assert_eq!(out.filename, "zonefiles.tar");
-        let mut archive = tar::Archive::new(out.body.as_slice());
-        let names: Vec<_> = archive
-            .entries()
-            .unwrap()
-            .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
-            .collect();
+        assert_eq!(meta.filename, "zonefiles.tar");
+        let mut archive = tar::Archive::new(body.as_slice());
+        let mut names = Vec::new();
+        let mut saw_soa = false;
+        for entry in archive.entries().unwrap() {
+            let mut e = entry.unwrap();
+            names.push(e.path().unwrap().to_string_lossy().into_owned());
+            let mut text = String::new();
+            e.read_to_string(&mut text).unwrap();
+            if text.contains("SOA") {
+                saw_soa = true;
+            }
+        }
         assert_eq!(names, vec!["example.com.zone"]);
+        assert!(saw_soa);
     }
 
     #[test]
@@ -498,6 +652,36 @@ mod tests {
         let err =
             export_all_zones(&state, ZonefileView::Candidate, ZonefileCompress::None).unwrap_err();
         assert!(err.to_string().contains("no_candidates"), "{err}");
+    }
+
+    #[test]
+    fn candidate_view_dumps_when_pending() {
+        let dir = TempDir::new().unwrap();
+        let state = tiny_state(&dir);
+        {
+            let arc = state.lock().unwrap().zone_arc("example.com.").unwrap();
+            let mut rt = lock_zone(&arc);
+            install_memory_candidate(&mut rt);
+        }
+        let (_, body) = export_zone(
+            &state,
+            "example.com.",
+            ZonefileView::Candidate,
+            ZonefileCompress::None,
+        )
+        .unwrap();
+        let text = String::from_utf8(body).unwrap();
+        assert!(text.contains("SOA"), "{text}");
+
+        let (_, tar) =
+            export_all_zones(&state, ZonefileView::Candidate, ZonefileCompress::None).unwrap();
+        let mut archive = tar::Archive::new(tar.as_slice());
+        let names: Vec<_> = archive
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["example.com.zone"]);
     }
 
     #[test]

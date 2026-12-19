@@ -328,6 +328,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn zonefile_requires_bearer_and_missing_zone() {
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/zones/example.com./zonefile")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/zones/example.com./zonefile")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        let app = routes::router(test_state("secret"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/zonefiles?view=candidate")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn openapi_and_docs_no_auth() {
         let app = routes::router(test_state("secret"));
         let res = app

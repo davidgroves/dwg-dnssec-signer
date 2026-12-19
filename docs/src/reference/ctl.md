@@ -76,9 +76,13 @@ dwg-dnssec-signer-inline ctl zonefile --all [-o PATH] [--compress none|gzip|zstd
 ```
 
 Dump a zone as RFC 1035 presentation text (what AXFR serves by default:
-`view=published`). `--all` streams a ustar of `{apex}.zone` members; `compress`
+`view=published`). The control API streams the body so large zones are not
+buffered as JSON. `--all` streams a ustar of `{apex}.zone` members; `compress`
 wraps the single file or the whole tar (`.gz` / `.zst` / `.tar.gz` / `.tar.zst`).
 `view=candidate` dumps a pending rollover propose snapshot (404 if none).
+Full-zone dumps (especially `--all`) can take a long time and a lot of disk for
+`-o`; wall time is an operator concern. A mid-stream failure truncates the
+client body rather than inventing an error member inside the archive.
 
 ### `log-level`
 

@@ -1463,27 +1463,28 @@ fn run_ctl_zonefile(base: &str, token: &str, opts: ZonefileCtlOpts<'_>) -> Resul
             )
         })?;
     let status = resp.status();
-    let mut body = Vec::new();
-    resp.body_mut()
-        .as_reader()
-        .read_to_end(&mut body)
-        .context("read zonefile body")?;
     if status.as_u16() >= 400 {
-        let text = String::from_utf8_lossy(&body);
+        let mut text = String::new();
+        resp.body_mut()
+            .as_reader()
+            .read_to_string(&mut text)
+            .unwrap_or_default();
         eprintln!("{text}");
         bail!("zonefile failed: HTTP {}", status.as_u16());
     }
+    let mut reader = resp.body_mut().as_reader();
     if let Some(out) = opts.output {
         let out = ensure_output_suffix(out, opts.all, compress);
-        std::fs::write(&out, &body).with_context(|| format!("write {}", out.display()))?;
+        let mut file =
+            std::fs::File::create(&out).with_context(|| format!("create {}", out.display()))?;
+        std::io::copy(&mut reader, &mut file)
+            .with_context(|| format!("write {}", out.display()))?;
         if !opts.quiet {
             eprintln!("wrote {}", out.display());
         }
     } else {
-        use std::io::Write;
-        std::io::stdout()
-            .write_all(&body)
-            .context("write zonefile to stdout")?;
+        let mut stdout = std::io::stdout();
+        std::io::copy(&mut reader, &mut stdout).context("write zonefile to stdout")?;
     }
     Ok(())
 }

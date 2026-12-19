@@ -1,6 +1,6 @@
 //! Axum route handlers + OpenAPI path annotations.
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -2640,16 +2640,73 @@ fn parse_zonefile_query(
     Ok((view, compress))
 }
 
-fn zonefile_response(bytes: crate::inline::zonefile_export::ZonefileBytes) -> Response {
+const ZONEFILE_CHUNK: usize = 64 * 1024;
+
+struct ZonefileChunkSink {
+    tx: tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    buf: Vec<u8>,
+}
+
+impl ZonefileChunkSink {
+    fn new(tx: tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>) -> Self {
+        Self {
+            tx,
+            buf: Vec::with_capacity(ZONEFILE_CHUNK),
+        }
+    }
+
+    fn flush_chunk(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let chunk = Bytes::from(std::mem::take(&mut self.buf));
+        self.tx
+            .blocking_send(Ok(chunk))
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client gone"))
+    }
+}
+
+impl std::io::Write for ZonefileChunkSink {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        if self.buf.len() >= ZONEFILE_CHUNK {
+            self.flush_chunk()?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_chunk()
+    }
+}
+
+fn zonefile_stream_response(
+    meta: crate::inline::zonefile_export::ZonefileMeta,
+    export: crate::inline::zonefile_export::ZonefileExport,
+) -> Response {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    tokio::task::spawn_blocking(move || {
+        let mut sink = ZonefileChunkSink::new(tx.clone());
+        let result = export.write_to(&mut sink).and_then(|_| {
+            use std::io::Write;
+            sink.flush().map_err(Into::into)
+        });
+        if let Err(e) = result {
+            let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
     let mut headers = HeaderMap::new();
-    if let Ok(v) = HeaderValue::from_str(bytes.content_type) {
+    if let Ok(v) = HeaderValue::from_str(meta.content_type) {
         headers.insert(header::CONTENT_TYPE, v);
     }
-    let disp = format!("attachment; filename=\"{}\"", bytes.filename);
+    let disp = format!("attachment; filename=\"{}\"", meta.filename);
     if let Ok(v) = HeaderValue::from_str(&disp) {
         headers.insert(header::CONTENT_DISPOSITION, v);
     }
-    (StatusCode::OK, headers, bytes.body).into_response()
+    (StatusCode::OK, headers, Body::from_stream(stream)).into_response()
 }
 
 fn map_zonefile_err(apex: Option<&str>, err: &anyhow::Error) -> Response {
@@ -2721,10 +2778,12 @@ pub async fn zonefile_get(
     };
     let serve = state.serve.clone();
     let apex_c = apex.clone();
-    match tokio::task::spawn_blocking(move || ops::zonefile_export(&serve, &apex_c, view, compress))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        ops::zonefile_capture(&serve, &apex_c, view, compress)
+    })
+    .await
     {
-        Ok(Ok(bytes)) => zonefile_response(bytes),
+        Ok(Ok(export)) => zonefile_stream_response(export.meta.clone(), export),
         Ok(Err(e)) => map_zonefile_err(Some(&apex), &e),
         Err(e) => internal(&e.to_string()),
     }
@@ -2758,10 +2817,10 @@ pub async fn zonefiles_all(
         Err(r) => return r,
     };
     let serve = state.serve.clone();
-    match tokio::task::spawn_blocking(move || ops::zonefiles_export_all(&serve, view, compress))
+    match tokio::task::spawn_blocking(move || ops::zonefiles_capture_all(&serve, view, compress))
         .await
     {
-        Ok(Ok(bytes)) => zonefile_response(bytes),
+        Ok(Ok(export)) => zonefile_stream_response(export.meta.clone(), export),
         Ok(Err(e)) => map_zonefile_err(None, &e),
         Err(e) => internal(&e.to_string()),
     }
