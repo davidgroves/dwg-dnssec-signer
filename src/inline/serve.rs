@@ -84,7 +84,14 @@ pub struct MemberInfo {
 pub struct CatalogRuntime {
     pub default_template: String,
     pub groups: HashMap<String, String>,
+    /// Members this catalog currently owns (after clash arbitration).
     pub members: HashMap<String, MemberInfo>,
+    /// Last successful member parse, including names owned by another catalog.
+    pub advertised: HashMap<String, crate::inline::catalog::CatalogMember>,
+    /// Last successful XFR-property parse (empty when the feature is off).
+    pub xfr_bundle: crate::inline::catalog::CatalogXfrBundle,
+    /// False until the catalog zone has been parsed successfully at least once.
+    pub parse_ok: bool,
     pub xfr_properties: bool,
     pub allow_xfr_override: bool,
 }
@@ -1009,6 +1016,8 @@ pub struct ServeState {
     pub tsig_required: bool,
     pub templates: HashMap<String, ResolvedTemplate>,
     pub catalogs: BTreeMap<String, CatalogRuntime>,
+    /// First-advertised catalog claims; persisted in `state.redb` when present.
+    pub catalog_claims: crate::inline::catalog::CatalogClaimLedger,
     pub paths: ResolvedPaths,
     /// Peak RSS cap when set.
     pub memory_limit: Option<usize>,
@@ -1032,6 +1041,7 @@ impl ServeState {
             tsig_required: false,
             templates: HashMap::new(),
             catalogs: BTreeMap::new(),
+            catalog_claims: crate::inline::catalog::CatalogClaimLedger::default(),
             paths: ResolvedPaths::default(),
             memory_limit: None,
             live_store: None,

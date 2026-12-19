@@ -8,7 +8,7 @@ use crate::inline::config::{
     load_file_with_raw, FileConfig, PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedZone,
 };
 use crate::inline::diff::SignedDiff;
-use crate::inline::loader::{load_zone_runtime, sync_catalog_members};
+use crate::inline::loader::{load_zone_runtime, reload_catalog_members};
 use crate::inline::observe::{emit_lifecycle, set_log_level, LogLevel, WideEvent};
 use crate::inline::publish::{MutationKind, PublishPolicy};
 use crate::inline::resign::ResignPolicy;
@@ -319,12 +319,7 @@ fn apply_resolved(
             .collect();
         for (apex, role) in to_remove {
             if matches!(role, ZoneRole::Catalog) {
-                if let Some(cat) = st.catalogs.remove(&apex) {
-                    for member in cat.members.keys() {
-                        st.remove_zone(member);
-                        report.removed.push(member.clone());
-                    }
-                }
+                st.catalogs.remove(&apex);
             }
             st.remove_zone(&apex);
             report.removed.push(apex);
@@ -403,6 +398,17 @@ fn apply_resolved(
 
         // Insert prefetched new static zones.
         for (apex, rt) in new_static {
+            if st.zone_arc(&apex).is_some() {
+                report.skipped.push(SkippedChange {
+                    class: SkipClass::ZoneDisruptive,
+                    setting: "role".into(),
+                    zone: Some(apex.clone()),
+                    action: format!(
+                        "zone {apex} is already loaded; static insert skipped to keep the existing instance"
+                    ),
+                });
+                continue;
+            }
             let needs_arm = rt.has_upstream();
             st.insert_zone(rt)
                 .with_context(|| format!("inserting zone {apex}"))?;
@@ -412,8 +418,12 @@ fn apply_resolved(
             }
         }
 
-        // Insert new catalog apexes and sync members already present in the store.
-        for (apex, (cat, rt)) in new_catalog_apex {
+        // Insert new catalog apexes in TOML order; membership is reconciled below.
+        for cat_cfg in &cfg.catalogs {
+            let apex = InlineZone::normalize_owner(&cat_cfg.zone.name);
+            let Some((cat, rt)) = new_catalog_apex.remove(&apex) else {
+                continue;
+            };
             let needs_arm = rt.has_upstream();
             st.insert_zone(rt)
                 .with_context(|| format!("inserting catalog {apex}"))?;
@@ -423,28 +433,47 @@ fn apply_resolved(
                     default_template: cat.default_template.clone(),
                     groups: cat.groups.clone(),
                     members: HashMap::new(),
+                    advertised: HashMap::new(),
+                    xfr_bundle: Default::default(),
+                    parse_ok: false,
                     xfr_properties: cat.xfr_properties,
                     allow_xfr_override: cat.allow_xfr_override,
                 },
             );
             report.added.push(apex.clone());
             if needs_arm {
-                arm_after.push(apex.clone());
+                arm_after.push(apex);
             }
-            let members = sync_catalog_members(&mut st, &apex, now)
-                .with_context(|| format!("reload_invalid: syncing catalog {apex}"))?;
-            for m in members {
+        }
+
+        let before_members: Vec<String> = st
+            .zones
+            .iter()
+            .filter_map(|(apex, rt)| match &lock_zone(rt).role {
+                ZoneRole::CatalogMember { .. } => Some(apex.clone()),
+                _ => None,
+            })
+            .collect();
+        let added_members = reload_catalog_members(&mut st, now)
+            .with_context(|| "reload_invalid: reconciling catalog members")?;
+        for apex in &before_members {
+            if st.zone_arc(apex).is_none() && !report.removed.iter().any(|r| r == apex) {
+                report.removed.push(apex.clone());
+            }
+        }
+        for m in added_members {
+            if !report.added.iter().any(|a| a == &m) {
                 report.added.push(m.clone());
-                if st
-                    .zone_arc(&m)
-                    .map(|z| {
-                        let z = lock_zone(&z);
-                        z.has_upstream() && z.refresh_tx.is_none()
-                    })
-                    .unwrap_or(false)
-                {
-                    arm_after.push(m);
-                }
+            }
+            if st
+                .zone_arc(&m)
+                .map(|z| {
+                    let z = lock_zone(&z);
+                    z.has_upstream() && z.refresh_tx.is_none()
+                })
+                .unwrap_or(false)
+            {
+                arm_after.push(m);
             }
         }
     }
@@ -1592,5 +1621,119 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(apex.rrset(types::T_TXT).is_empty());
+    }
+
+    #[test]
+    fn catalog_clash_reload_keeps_oldest_advertiser() {
+        init_log();
+        use crate::crypto::algorithm::Algorithm;
+        use crate::crypto::keygen::generate_key;
+        use crate::inline::config::{load_file, load_file_with_raw};
+        use crate::inline::loader::serve_state_from_config;
+
+        let dir = TempDir::new().unwrap();
+        let keys = dir.path().join("keys");
+        let zones = dir.path().join("zones");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::create_dir_all(&zones).unwrap();
+        std::fs::create_dir_all(dir.path().join("data")).unwrap();
+        for apex in ["cat-a.example.", "cat-b.example.", "member.example."] {
+            let kd = keys.join(apex.trim_end_matches('.'));
+            std::fs::create_dir_all(&kd).unwrap();
+            generate_key(apex, Algorithm::Ed25519, true, 0, &kd).unwrap();
+        }
+        let write_catalog = |apex: &str, members: &[(&str, &str)]| {
+            let mut body = format!(
+                "{apex} 3600 IN SOA ns.{apex} admin.{apex} 1 7200 3600 1209600 3600\n\
+                 {apex} 3600 IN NS ns.{apex}\n\
+                 ns.{apex} 3600 IN A 192.0.2.1\n\
+                 version.{apex} 3600 IN TXT \"2\"\n"
+            );
+            for (label, member) in members {
+                body.push_str(&format!("{label}.zones.{apex} 3600 IN PTR {member}\n"));
+            }
+            std::fs::write(zones.join(format!("{apex}zone")), body).unwrap();
+        };
+        write_catalog("cat-a.example.", &[("m1", "member.example.")]);
+        write_catalog("cat-b.example.", &[("m9", "member.example.")]);
+        std::fs::write(
+            zones.join("member.example.zone"),
+            "member.example. 3600 IN SOA ns.member.example. admin.member.example. 1 7200 3600 1209600 3600\n\
+             member.example. 3600 IN NS ns.member.example.\n\
+             ns.member.example. 3600 IN A 192.0.2.1\n",
+        )
+        .unwrap();
+
+        let write_toml = |first: &str, second: &str| {
+            let cfg = dir.path().join("inline.toml");
+            std::fs::write(
+                &cfg,
+                format!(
+                    r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = false
+log_level = "error"
+metrics_listen = ""
+[paths]
+keys_root = "keys"
+zones_root = "zones"
+data_root = "data"
+[[templates]]
+name = "sec"
+[templates.denial]
+mode = "nsec"
+[[catalogs]]
+name = "{first}"
+template = "sec"
+bootstrap = "zones/{first}zone"
+[catalogs.denial]
+mode = "nsec"
+[[catalogs]]
+name = "{second}"
+template = "sec"
+bootstrap = "zones/{second}zone"
+[catalogs.denial]
+mode = "nsec"
+"#
+                ),
+            )
+            .unwrap();
+            cfg
+        };
+
+        let cfg_path = write_toml("cat-b.example.", "cat-a.example.");
+        let cfg = load_file(&cfg_path).unwrap();
+        let state = serve_state_from_config(&cfg).unwrap();
+        let owner = {
+            let arc = state.zone_arc("member.example.").unwrap();
+            let rt = lock_zone(&arc);
+            match &rt.role {
+                ZoneRole::CatalogMember { catalog } => catalog.clone(),
+                other => panic!("unexpected role {other:?}"),
+            }
+        };
+        assert_eq!(owner, "cat-b.example.");
+
+        let serve = Arc::new(Mutex::new(state));
+        let cfg_path = write_toml("cat-a.example.", "cat-b.example.");
+        let (raw, _) = load_file_with_raw(&cfg_path).unwrap();
+        let ctx = ReloadContext::new(
+            cfg_path,
+            CliOverrides::default(),
+            empty_boot("127.0.0.1:0"),
+            raw,
+        );
+        reload_from_context(&ctx, &serve).unwrap();
+        let st = serve.lock().unwrap();
+        let arc = st.zone_arc("member.example.").unwrap();
+        let rt = lock_zone(&arc);
+        match &rt.role {
+            ZoneRole::CatalogMember { catalog } => {
+                assert_eq!(catalog, "cat-b.example.");
+            }
+            other => panic!("unexpected role {other:?}"),
+        }
     }
 }

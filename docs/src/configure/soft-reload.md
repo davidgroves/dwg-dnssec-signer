@@ -17,3 +17,9 @@ Skipped settings appear in the reload JSON (`skipped[].class` / `setting` /
 
 Strategy **overrides** in `state.redb` are kept across soft reload; configured
 TOML strategy is refreshed underneath them.
+
+Catalog member ownership is also kept: reordering `[[catalogs]]` does not
+move a member to a catalog that advertised it later. Duplicate advertisements
+stay WARNING `catalog.member_clash`. When `state.redb` is on disk
+(`paths.data_root` or `[daemon.control_store].data_dir`), that ownership
+also survives a process restart.
