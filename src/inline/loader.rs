@@ -272,6 +272,10 @@ fn add_catalog_member(
         props,
         runtime.xfr_properties && runtime.allow_xfr_override,
     )?;
+    crate::inline::config::warn_zone_hostname_targets(
+        &format!("catalog member {}", member.apex),
+        &rz,
+    );
     let props_fingerprint = rz.props_fingerprint;
     let memory_capped = state.memory_limit.is_some();
     let rt = load_zone_runtime(
@@ -1575,6 +1579,7 @@ fn bootstrap_from_upstreams_with(
             empty: zone.store.backend_is_empty()?,
             local_serial: ingress::ingress_serial(zone),
             local_soa_rdata: Vec::new(),
+            spool_dir: z.data_dir.clone(),
         };
         match ingress::fetch_from_upstream(
             &plan,

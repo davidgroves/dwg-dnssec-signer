@@ -20,7 +20,9 @@ not an HA topology.
 
 The chart does **not** generate TOML from values, does **not** accept zone
 policy as `--set`, and will **fail install** if `config.existingConfigMap` is
-unset. That is intentional: the daemon’s config language is the same on bare
+unset. ClusterDNS names in that TOML (`upstream`, `notify`) are accepted
+with a warning; prefer Pod/Service IPs
+([Hostname DNS targets](../guides/hostname-targets.md)). That is intentional: the daemon’s config language is the same on bare
 metal, compose, and Kubernetes ([GitOps TOML](../configure/toml-gitops.md)).
 
 ## What operators should expect
@@ -127,9 +129,10 @@ keys_root = "/keys"
   (~`max(2 × tcp_idle, 60s)`) and flush dirty periodic publish — see
   [Reload, shutdown, recovery](../operate/day2.md).
 - Kubernetes `resources.limits.memory` is a **cgroup** limit (page cache
-  counts). Daemon `daemon.memory_limit` is peak **RSS**. Keep the cgroup limit
-  above `memory_limit`. With a daemon limit set, every zone must use redb
-  under `paths.data_root`.
+  counts). Daemon `daemon.memory_limit` is a current-**RSS** serving bound:
+  over-limit logs `memory.limit_exceeded` and the process keeps serving.
+  Keep the cgroup limit above `memory_limit`. With a daemon limit set, every
+  zone must use redb under `paths.data_root`.
 
 ## Single replica and backups
 

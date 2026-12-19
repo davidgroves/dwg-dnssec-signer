@@ -469,7 +469,9 @@ Serial policies (`keep` / `increment` / `unixtime` / `yyyymmdd`) live in
 ingress all go through `ZoneRuntime::after_mutation`. With
 `[daemon].memory_limit`, zones must use redb; AXFR streams via store
 cursors; periodic publish uses durable published tables (`pdata`/…) instead
-of an in-RAM clone.
+of an in-RAM clone. The daemon samples **current** RSS (`inline_rss_bytes`);
+over-limit logs `memory.limit_exceeded` (`action=serving`) and keeps serving.
+Offline `sign` / `verify` still certify **peak** RSS (`VmHWM`).
 
 Shutdown: `SIGTERM`/`SIGINT` or `POST /v1/shutdown` / `ctl shutdown` clears
 `ServeState.running`, stops accept, drains TCP (`shutdown_drain`), flushes
@@ -502,11 +504,16 @@ is the sole tokio/axum island (`[daemon].control_listen` + Bearer token;
 `dwg-dnssec-signer-inline ctl`). OTLP export uses `ureq` (sync) with a
 bounded channel; no OpenTelemetry SDK.
 
-Addresses: listen/metrics/upstream/peers accept IPv4, bracketed IPv6
-(`[addr]:port`), or hostnames via `ToSocketAddrs`. Dual-stack listen is a
-single `[::]:port` bind (OS IPv4-mapped / `bindv6only`); there is no dual
-`0.0.0.0`+`::` listen list. Outbound NOTIFY binds a UDP socket per address
-family so IPv6 peers work. See README § Addressing.
+Listen/metrics addresses accept IPv4, bracketed IPv6 (`[addr]:port`), or
+hostnames via `ToSocketAddrs`. Outbound DNS peers (upstream, NOTIFY, DDNS,
+parent DS / DSYNC / evidence, parent-agent `--parent` / `--child-server`)
+accept IP literals or DNS names; names warn and are not recommended. Lookup
+uses the Hickory stub resolver against `/etc/resolv.conf` (TTL-aware cache;
+optional `[daemon].hostname_target_dnssec=require`). See
+[Hostname DNS targets](docs/src/guides/hostname-targets.md). Dual-stack
+listen is a single `[::]:port` bind (OS IPv4-mapped / `bindv6only`); there
+is no dual `0.0.0.0`+`::` listen list. Outbound NOTIFY binds a UDP socket
+per address family so IPv6 peers work.
 
 ## Layout
 

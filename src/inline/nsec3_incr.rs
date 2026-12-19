@@ -10,6 +10,11 @@ use crate::rr::types;
 use crate::rr::TypeBitmap;
 use crate::zone::{bitmap_for_block, sign_types_for, OwnerClass};
 use anyhow::{bail, Context, Result};
+use std::cmp::Ordering as CmpOrdering;
+use std::collections::BinaryHeap;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
 
 fn params(zone: &InlineZone) -> Result<&Nsec3Params> {
     zone.cfg.nsec3.as_ref().context("NSEC3 params missing")
@@ -323,6 +328,165 @@ fn nsec3_remove_hash(zone: &mut InlineZone, diff: &mut SignedDiff, hash: &[u8; 2
     Ok(())
 }
 
+const NSEC3_SORT_RUN: usize = 4096;
+
+#[derive(Clone)]
+struct Nsec3Tuple {
+    hash: [u8; 20],
+    ent: bool,
+    bitmap: TypeBitmap,
+    owner: String,
+}
+
+fn write_nsec3_tuple(w: &mut impl Write, t: &Nsec3Tuple) -> Result<()> {
+    w.write_all(&t.hash)?;
+    w.write_all(&[u8::from(t.ent)])?;
+    let bm = &t.bitmap.0;
+    if bm.len() > u16::MAX as usize {
+        bail!("NSEC3 bitmap too long");
+    }
+    w.write_all(&(bm.len() as u16).to_be_bytes())?;
+    w.write_all(bm)?;
+    let owner = t.owner.as_bytes();
+    if owner.len() > u16::MAX as usize {
+        bail!("NSEC3 owner too long");
+    }
+    w.write_all(&(owner.len() as u16).to_be_bytes())?;
+    w.write_all(owner)?;
+    Ok(())
+}
+
+fn read_nsec3_tuple(r: &mut impl Read) -> Result<Option<Nsec3Tuple>> {
+    let mut hash = [0u8; 20];
+    match r.read_exact(&mut hash) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let mut ent = [0u8; 1];
+    r.read_exact(&mut ent)?;
+    let mut lb = [0u8; 2];
+    r.read_exact(&mut lb)?;
+    let blen = u16::from_be_bytes(lb) as usize;
+    let mut bm = vec![0u8; blen];
+    r.read_exact(&mut bm)?;
+    r.read_exact(&mut lb)?;
+    let olen = u16::from_be_bytes(lb) as usize;
+    let mut owner = vec![0u8; olen];
+    r.read_exact(&mut owner)?;
+    Ok(Some(Nsec3Tuple {
+        hash,
+        ent: ent[0] != 0,
+        bitmap: TypeBitmap(bm),
+        owner: String::from_utf8(owner).context("NSEC3 spill owner utf-8")?,
+    }))
+}
+
+fn write_tuple_file(path: &Path, tuples: &[Nsec3Tuple]) -> Result<()> {
+    let mut w = BufWriter::new(File::create(path)?);
+    for t in tuples {
+        write_nsec3_tuple(&mut w, t)?;
+    }
+    w.flush()?;
+    Ok(())
+}
+
+struct RunHead {
+    tuple: Nsec3Tuple,
+    run: usize,
+}
+
+impl PartialEq for RunHead {
+    fn eq(&self, other: &Self) -> bool {
+        self.tuple.hash == other.tuple.hash && self.run == other.run
+    }
+}
+impl Eq for RunHead {}
+impl PartialOrd for RunHead {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for RunHead {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        // Reverse so BinaryHeap is a min-heap on hash.
+        other
+            .tuple
+            .hash
+            .cmp(&self.tuple.hash)
+            .then_with(|| other.tuple.ent.cmp(&self.tuple.ent))
+            .then_with(|| other.run.cmp(&self.run))
+    }
+}
+
+fn sort_nsec3_spill(unsorted: &Path, sorted: &Path) -> Result<usize> {
+    let mut reader = BufReader::new(File::open(unsorted)?);
+    let mut runs: Vec<PathBuf> = Vec::new();
+    let mut buf: Vec<Nsec3Tuple> = Vec::with_capacity(NSEC3_SORT_RUN);
+    loop {
+        buf.clear();
+        while buf.len() < NSEC3_SORT_RUN {
+            match read_nsec3_tuple(&mut reader)? {
+                Some(t) => buf.push(t),
+                None => break,
+            }
+        }
+        if buf.is_empty() {
+            break;
+        }
+        buf.sort_by(|a, b| a.hash.cmp(&b.hash).then_with(|| a.ent.cmp(&b.ent)));
+        let run_path = unsorted.with_extension(format!("run{}", runs.len()));
+        write_tuple_file(&run_path, &buf)?;
+        runs.push(run_path);
+        if buf.len() < NSEC3_SORT_RUN {
+            break;
+        }
+    }
+
+    let mut readers: Vec<BufReader<File>> = Vec::new();
+    let mut heap = BinaryHeap::new();
+    for (i, path) in runs.iter().enumerate() {
+        let mut r = BufReader::new(File::open(path)?);
+        if let Some(tuple) = read_nsec3_tuple(&mut r)? {
+            heap.push(RunHead { tuple, run: i });
+        }
+        readers.push(r);
+    }
+
+    let mut out = BufWriter::new(File::create(sorted)?);
+    let mut n = 0usize;
+    let mut last_hash: Option<[u8; 20]> = None;
+    while let Some(head) = heap.pop() {
+        if last_hash != Some(head.tuple.hash) {
+            write_nsec3_tuple(&mut out, &head.tuple)?;
+            last_hash = Some(head.tuple.hash);
+            n += 1;
+        }
+        if let Some(tuple) = read_nsec3_tuple(&mut readers[head.run])? {
+            heap.push(RunHead {
+                tuple,
+                run: head.run,
+            });
+        }
+    }
+    out.flush()?;
+    for path in runs {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(n)
+}
+
+fn rebuild_redb_batch(zone: &mut InlineZone, diff: &mut SignedDiff, n: &mut usize) -> Result<()> {
+    *n = n.saturating_add(1);
+    if zone.store.as_redb().is_some() && *n >= crate::inline::store::STREAM_COPY_BATCH {
+        sign_queue::flush_signatures(zone, diff)?;
+        zone.store.commit_write()?;
+        zone.store.begin_write()?;
+        *n = 0;
+    }
+    Ok(())
+}
+
 /// Rebuild the entire NSEC3 chain from `data` (cold start).
 pub fn nsec3_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
     let serial = zone.soa_serial();
@@ -338,78 +502,140 @@ pub fn nsec3_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
 
     let p = params(zone)?.clone();
     let oo = opt_out(zone);
-    let mut hashes: Vec<([u8; 20], String, TypeBitmap, bool)> = Vec::new();
+    let apex_key = zone.apex_key()?;
 
-    for (_key, data) in zone.store.iter_data()? {
+    let unsorted = tempfile::Builder::new()
+        .prefix("dwg-nsec3-")
+        .suffix(".unsorted")
+        .tempfile()
+        .context("NSEC3 rebuild spill")?;
+    let unsorted_path = unsorted.path().to_path_buf();
+    let mut writer = BufWriter::new(unsorted.as_file().try_clone()?);
+
+    let mut prev_included: Option<(String, crate::name::SortKey)> = None;
+    let mut after: Option<crate::name::SortKey> = None;
+    loop {
+        let Some(key) = zone.store.next_data_key(after.as_ref())? else {
+            break;
+        };
+        after = Some(key.clone());
+        let data = zone
+            .store
+            .get_data(&key)?
+            .with_context(|| format!("missing owner data for {key:?}"))?;
         let class = classify_owner(zone, &data);
         if !in_nsec3_chain(class, oo) {
             continue;
         }
-        let hash = nsec3_hash_owner(&data.owner, &p.salt, p.iterations)?;
-        let bitmap = bitmap_for(zone, &data, class)?;
-        hashes.push((hash, data.owner.clone(), bitmap, false));
-    }
-    let mut included: Vec<_> = hashes.iter().map(|(_, o, _, _)| o.clone()).collect();
-    included.sort_by(|a, b| {
-        let ka = zone.owner_key(a).unwrap();
-        let kb = zone.owner_key(b).unwrap();
-        ka.cmp(&kb)
-    });
-    for w in included.windows(2) {
-        let prev = &w[0];
-        let cur = &w[1];
-        let pk = zone.owner_key(prev)?;
-        let ck = zone.owner_key(cur)?;
-        for (ent_owner, _) in crate::zone::scan::ents_between(
-            prev,
-            &pk,
-            cur,
-            &ck,
-            &zone.cfg.apex,
-            &zone.apex_key()?,
-            oo,
-            false,
-        ) {
-            let hash = nsec3_hash_owner(&ent_owner, &p.salt, p.iterations)?;
-            if !hashes.iter().any(|(h, _, _, _)| h == &hash) {
-                hashes.push((hash, ent_owner, empty_bitmap(), true));
+        if let Some((prev, pk)) = prev_included.as_ref() {
+            for (ent_owner, _) in crate::zone::scan::ents_between(
+                prev,
+                pk,
+                &data.owner,
+                &key,
+                &zone.cfg.apex,
+                &apex_key,
+                oo,
+                false,
+            ) {
+                let hash = nsec3_hash_owner(&ent_owner, &p.salt, p.iterations)?;
+                write_nsec3_tuple(
+                    &mut writer,
+                    &Nsec3Tuple {
+                        hash,
+                        ent: true,
+                        bitmap: empty_bitmap(),
+                        owner: ent_owner,
+                    },
+                )?;
             }
         }
+        let hash = nsec3_hash_owner(&data.owner, &p.salt, p.iterations)?;
+        let bitmap = bitmap_for(zone, &data, class)?;
+        write_nsec3_tuple(
+            &mut writer,
+            &Nsec3Tuple {
+                hash,
+                ent: false,
+                bitmap,
+                owner: data.owner.clone(),
+            },
+        )?;
+        prev_included = Some((data.owner.clone(), key));
     }
+    writer.flush()?;
+    drop(writer);
 
-    hashes.sort_by_key(|a| a.0);
-    hashes.dedup_by(|a, b| a.0 == b.0);
-    if hashes.is_empty() {
+    let sorted = tempfile::Builder::new()
+        .prefix("dwg-nsec3-")
+        .suffix(".sorted")
+        .tempfile()
+        .context("NSEC3 rebuild sorted spill")?;
+    let n = sort_nsec3_spill(&unsorted_path, sorted.path())?;
+    if n == 0 {
         bail!("no NSEC3 owners");
     }
-    let n = hashes.len();
-    for i in 0..n {
-        let (hash, _name, bitmap, ent) = &hashes[i];
-        let next = hashes[(i + 1) % n].0;
-        let owner = hashed_owner(&p, hash);
-        let node = Nsec3Node {
-            hash: *hash,
-            owner: owner.clone(),
-            next_hash: next,
-            bitmap: bitmap.clone(),
-            ttl: zone.cfg.nsec_ttl,
-            ent: *ent,
+
+    let mut first_hash: Option<[u8; 20]> = None;
+    let mut pending: Option<Nsec3Tuple> = None;
+    let mut reader = BufReader::new(File::open(sorted.path())?);
+    let mut inserted = 0usize;
+    while let Some(tuple) = read_nsec3_tuple(&mut reader)? {
+        if first_hash.is_none() {
+            first_hash = Some(tuple.hash);
+        }
+        if let Some(prev) = pending.take() {
+            let owner = hashed_owner(&p, &prev.hash);
+            let node = Nsec3Node {
+                hash: prev.hash,
+                owner: owner.clone(),
+                next_hash: tuple.hash,
+                bitmap: prev.bitmap,
+                ttl: zone.cfg.nsec_ttl,
+                ent: prev.ent,
+            };
+            diff.push_add(owner, types::T_NSEC3, node.ttl, nsec3_rdata(&p, &node));
+            zone.store.insert_nsec3(prev.hash, node)?;
+            rebuild_redb_batch(zone, &mut diff, &mut inserted)?;
+        }
+        pending = Some(tuple);
+    }
+    let last = pending.context("no NSEC3 owners")?;
+    let wrap = first_hash.context("no NSEC3 owners")?;
+    let owner = hashed_owner(&p, &last.hash);
+    let node = Nsec3Node {
+        hash: last.hash,
+        owner: owner.clone(),
+        next_hash: wrap,
+        bitmap: last.bitmap,
+        ttl: zone.cfg.nsec_ttl,
+        ent: last.ent,
+    };
+    diff.push_add(owner, types::T_NSEC3, node.ttl, nsec3_rdata(&p, &node));
+    zone.store.insert_nsec3(last.hash, node)?;
+
+    let mut hash_after: Option<[u8; 20]> = None;
+    loop {
+        let Some(h) = zone.store.next_nsec3_hash(hash_after.as_ref())? else {
+            break;
         };
-        diff.push_add(owner, types::T_NSEC3, node.ttl, nsec3_rdata(&p, &node));
-        zone.store.insert_nsec3(*hash, node)?;
-    }
-    let all = zone.store.nsec3_keys()?;
-    for h in all {
+        hash_after = Some(h);
         resign_nsec3(zone, &mut diff, &h)?;
+        rebuild_redb_batch(zone, &mut diff, &mut inserted)?;
     }
-    let owners: Vec<_> = zone
-        .store
-        .iter_data()?
-        .into_iter()
-        .map(|(_, d)| d.owner)
-        .collect();
-    for o in owners {
-        crate::inline::nsec_incr::resign_owner_data(zone, &mut diff, &o)?;
+    let mut data_after: Option<crate::name::SortKey> = None;
+    loop {
+        let Some(key) = zone.store.next_data_key(data_after.as_ref())? else {
+            break;
+        };
+        data_after = Some(key.clone());
+        let owner = zone
+            .store
+            .get_data(&key)?
+            .map(|d| d.owner)
+            .with_context(|| format!("missing owner data for {key:?}"))?;
+        crate::inline::nsec_incr::resign_owner_data(zone, &mut diff, &owner)?;
+        rebuild_redb_batch(zone, &mut diff, &mut inserted)?;
     }
     sign_queue::flush_signatures(zone, &mut diff)?;
     let _ = sign_types_for;

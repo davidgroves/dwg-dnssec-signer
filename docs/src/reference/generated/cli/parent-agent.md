@@ -4,7 +4,7 @@
 | Option | Value | Default | Required | Description |
 |--------|-------|---------|----------|-------------|
 | `--listen` | `<LISTEN>` | `127.0.0.1:9053` | — | Hook HTTP listen address (signer `[hooks]` endpoint: http://HOST:PORT/hook) |
-| `--parent` | `<PARENT>` | — | yes | Parent authoritative HOST:PORT (TCP UPDATE + DS queries) |
+| `--parent` | `<PARENT>` | — | yes | Parent authoritative HOST:PORT (TCP UPDATE + DS queries). DNS names accepted, not recommended |
 | `--parent-zone` | `<PARENT_ZONE>` | — | yes | Parent zone apex for the UPDATE zone section (e.g. com.) |
 | `--child`, `--zone` | `<CHILD>` | — | — | Child zone this agent manages (hooks for other zones are rejected) |
 | `--signer-url` | `<SIGNER_URL>` | — | yes | Signer control API base URL (e.g. http://127.0.0.1:8081) |
@@ -12,7 +12,7 @@
 | `--tsig` | `<TSIG>` | — | — | Optional TSIG for parent UPDATE (and child AXFR in CDS poll): name:alg:base64secret |
 | `--tsig-ds-queries` | flag | `off` | — | Also sign/verify parent DS queries with --tsig (off: many parents answer unsigned) |
 | `--cds-poll` | flag | `off` | — | Also poll the child's CDS and reconcile parent DS (off by default) |
-| `--child-server` | `<CHILD_SERVER>` | — | — | Child server HOST:PORT for CDS/CSYNC AXFR (required with --cds-poll / --csync-poll) |
+| `--child-server` | `<CHILD_SERVER>` | — | — | Child server HOST:PORT for CDS/CSYNC AXFR (required with --cds-poll / --csync-poll). DNS names accepted, not recommended |
 | `--cds-poll-interval-secs` | `<CDS_POLL_INTERVAL_SECS>` | `30` | — |  |
 | `--cds-owned-tags` | `<CDS_OWNED_TAGS>` | — | — | Multi-signer: only remove parent DS for these key tags (comma-separated). Leave empty for legacy exact-match CDS→DS. Required for Model 2 peers |
 | `--csync-poll` | flag | `off` | — | Also poll child CSYNC and sync parent NS + in-bailiwick A/AAAA (RFC 7477) |
@@ -23,3 +23,4 @@
 | `--ds-ttl` | `<DS_TTL>` | `3600` | — | TTL written on parent DS ADD updates (default 3600; use a low value for lab/fastroll) |
 | `--hook-secret-file` | `<HOOK_SECRET_FILE>` | — | — | HMAC secret file for verifying `X-DWG-Signature` on hooks (required for non-loopback listen) |
 | `--hook-secret` | `<HOOK_SECRET>` | — | — | Inline HMAC secret (prefer --hook-secret-file); also `DWG_HOOK_SECRET` |
+| `--hostname-target-dnssec` | `<HOSTNAME_TARGET_DNSSEC>` | `off` | — | Hostname DNS-target DNSSEC policy: off (default) or require |

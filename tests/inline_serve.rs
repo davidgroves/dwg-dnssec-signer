@@ -210,3 +210,50 @@ fn serve_redb_kill9_restart_is_consistent() {
     assert_eq!(query_soa(&second.addr, "example.com.", None).1, acked + 1);
     assert_zone_valid(&second.addr, "example.com.", None);
 }
+
+#[test]
+fn serve_memory_limit_redb_axfr() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    let daemon = DaemonBuilder::new()
+        .zone("example.com.")
+        .data_dir(data)
+        .memory_limit("512M")
+        .start();
+    let (_, serial) = query_soa(&daemon.addr, "example.com.", None);
+    assert_eq!(serial, 1);
+    assert_zone_valid(&daemon.addr, "example.com.", None);
+}
+
+#[test]
+fn serve_tiny_memory_limit_still_serves_axfr() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    let daemon = DaemonBuilder::new()
+        .zone("example.com.")
+        .data_dir(data)
+        .memory_limit("1M")
+        .start();
+    let rss = daemon_rss_bytes(&daemon);
+    assert!(
+        rss > 1024 * 1024,
+        "fixture daemon RSS {rss} should exceed the 1M cap"
+    );
+    let (_, serial) = query_soa(&daemon.addr, "example.com.", None);
+    assert_eq!(serial, 1);
+    let rrs = axfr_pull(&daemon.addr, "example.com.", None);
+    assert!(
+        !rrs.is_empty(),
+        "AXFR must succeed even when current RSS exceeds the cap"
+    );
+}
+
+fn daemon_rss_bytes(daemon: &Daemon) -> usize {
+    let status = fs::read_to_string(format!("/proc/{}/status", daemon.child.id())).unwrap();
+    let line = status
+        .lines()
+        .find(|l| l.starts_with("VmRSS:"))
+        .expect("VmRSS");
+    let kib: usize = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    kib.saturating_mul(1024)
+}

@@ -104,7 +104,7 @@ Upstream XFR pull.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `upstream` | `host:port` | — | Primary |
+| `upstream` | `host:port` | — | Primary. `host` may be a DNS name (**not recommended**; warning; see [Hostname DNS targets](../../guides/hostname-targets.md)) |
 | `upstream_tsig` | string | — | TSIG key name |
 | `refresh_secs` | u64 | `0` | SOA poll interval; `0` = NOTIFY-driven |
 | `upstream_tls` | bool | `false` | XoT (RFC 9103) |
@@ -115,7 +115,8 @@ Upstream XFR pull.
 
 ```toml
 [zones.ingress]
-upstream = "192.0.2.53:53"
+upstream = "192.0.2.53:53"          # preferred; IP literal
+# upstream = "primary.example.net:53"  # accepted, not recommended
 upstream_tsig = "xfer.example."
 refresh_secs = 60
 ```
@@ -126,8 +127,8 @@ refresh_secs = 60
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `notify` | [`host:port`] | `[]` | NOTIFY peers |
-| `ddns` | [`host:port`] | `[]` | DDNS forwarding targets (**UNRECOMMENDED**; prefer NOTIFY + AXFR/IXFR) |
+| `notify` | [`host:port`] | `[]` | NOTIFY peers. Names allowed, **not recommended** ([hostname targets](../../guides/hostname-targets.md)); all A/AAAA are notified |
+| `ddns` | [`host:port`] | `[]` | DDNS forwarding targets (**UNRECOMMENDED**; prefer NOTIFY + AXFR/IXFR). Names allowed, **not recommended** |
 | `notify_tsig` | string | — | Default NOTIFY TSIG |
 | `ddns_tsig` | string | — | DDNS TSIG |
 
@@ -148,7 +149,8 @@ remains available and is covered by Track B tests.
 
 ## `[zones.acl]`
 
-Each value is a list of `any`, `*`, `none`, IPs, or CIDRs.
+Each value is a list of `any`, `*`, `none`, IPs, or CIDRs. ACL entries stay
+IP/CIDR-only (inbound peers).
 
 | Key | Default when omitted | Description |
 |-----|----------------------|-------------|

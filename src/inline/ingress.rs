@@ -2,18 +2,20 @@
 
 use crate::inline::apply::{apply_rr_delta_with, bump_soa_serial, ApplyOpts};
 use crate::inline::bootstrap::read_soa_serial;
-use crate::inline::client::{self, ConnectOpts, IxfrResult};
+use crate::inline::client::{self, ConnectOpts, IxfrSpoolResult};
 use crate::inline::diff::SignedDiff;
 use crate::inline::keys::{sync_apex_dnssec, ApexDnssecPolicy};
 use crate::inline::nsec3_incr;
 use crate::inline::nsec_incr;
 use crate::inline::state::{DenialMode, InlineZone, OwnerData};
+use crate::inline::store::commit_redb_batch;
 use crate::inline::tls::ClientTlsOpts;
 use crate::inline::tsig::TsigKey;
 use crate::inline::view::{soa_rr, WireRr};
+use crate::inline::xfr_spool::{for_each_spool_rr, AxfrSpool};
 use crate::rr::types;
 use anyhow::{bail, ensure, Context, Result};
-use std::net::ToSocketAddrs;
+use std::path::PathBuf;
 
 /// Result of an upstream refresh for journal / publish routing.
 #[derive(Debug)]
@@ -48,7 +50,7 @@ pub enum FetchedXfr {
     Axfr {
         peer: String,
         reason: &'static str,
-        rrs: Vec<WireRr>,
+        spool: AxfrSpool,
     },
 }
 
@@ -60,6 +62,8 @@ pub struct RefreshFetchPlan {
     /// Unsigned upstream serial (falls back to the published SOA serial).
     pub local_serial: u32,
     pub local_soa_rdata: Vec<u8>,
+    /// Directory for AXFR spool files; `None` uses the process temp dir.
+    pub spool_dir: Option<PathBuf>,
 }
 
 /// Serial used for IXFR/AXFR against the unsigned primary.
@@ -101,6 +105,7 @@ fn fetch_plan_for_zone(zone: &InlineZone) -> Result<RefreshFetchPlan> {
         } else {
             Vec::new()
         },
+        spool_dir: None,
     })
 }
 
@@ -233,7 +238,11 @@ pub fn apply_fetched_xfr_with(
             )?;
             Ok(RefreshOutcome::Incremental(diff))
         }
-        FetchedXfr::Axfr { peer, reason, rrs } => {
+        FetchedXfr::Axfr {
+            peer,
+            reason,
+            spool,
+        } => {
             crate::inline::observe::emit_lifecycle(
                 "zone.xfr_in",
                 &[
@@ -244,7 +253,7 @@ pub fn apply_fetched_xfr_with(
                     ("dnssec", serde_json::json!(dnssec.as_str())),
                 ],
             );
-            load_axfr_into_zone_with(zone, &rrs, now, apex_txt, backend_version_rr, dnssec)?;
+            load_axfr_from_spool_with(zone, &spool, now, apex_txt, backend_version_rr, dnssec)?;
             Ok(RefreshOutcome::Replaced)
         }
     }
@@ -275,30 +284,33 @@ pub fn fetch_from_upstream(
     connect: &ConnectOpts,
 ) -> Result<FetchedXfr> {
     let apex = plan.apex.as_str();
-    // Preserve hostname for SNI; still verify it resolves.
-    let mut addrs = upstream
-        .to_socket_addrs()
-        .with_context(|| format!("resolve upstream {upstream}"))?;
+    // Preserve hostname for SNI; still verify it resolves to at least one address.
+    let addrs = crate::inline::dns_target::resolve_target(
+        upstream,
+        crate::inline::dns_target::DEFAULT_DNS_PORT,
+    )
+    .with_context(|| format!("resolve upstream {upstream}"))?;
     ensure!(
-        addrs.next().is_some(),
+        !addrs.is_empty(),
         "upstream {upstream} resolved to no addresses"
     );
     let peer = upstream.to_string();
     let (remote_serial, _) = client::query_soa_serial_opts(upstream, apex, tsig, connect)?;
+    let spool_dir = plan.spool_dir.as_deref();
     if plan.empty || plan.local_serial == 0 {
-        let rrs = client::axfr_pull_opts(upstream, apex, tsig, connect)?;
+        let spool = client::axfr_pull_spool_opts(upstream, apex, tsig, connect, spool_dir)?;
         return Ok(FetchedXfr::Axfr {
             peer,
             reason: "empty",
-            rrs,
+            spool,
         });
     }
     if force_axfr {
-        let rrs = client::axfr_pull_opts(upstream, apex, tsig, connect)?;
+        let spool = client::axfr_pull_spool_opts(upstream, apex, tsig, connect, spool_dir)?;
         return Ok(FetchedXfr::Axfr {
             peer,
             reason: "force_axfr",
-            rrs,
+            spool,
         });
     }
     if !force && remote_serial == plan.local_serial {
@@ -320,19 +332,20 @@ pub fn fetch_from_upstream(
         );
     }
 
-    match client::ixfr_pull_opts(
+    match client::ixfr_pull_spool_opts(
         upstream,
         apex,
         plan.local_serial,
         &plan.local_soa_rdata,
         tsig,
         connect,
+        spool_dir,
     ) {
-        Ok(IxfrResult::UpToDate) => Ok(FetchedXfr::Unchanged {
+        Ok(IxfrSpoolResult::UpToDate) => Ok(FetchedXfr::Unchanged {
             peer,
             remote_serial,
         }),
-        Ok(IxfrResult::Diffs(deltas)) => {
+        Ok(IxfrSpoolResult::Diffs(deltas)) => {
             // Empty after stripping DNSSEC meta / apex key material means the
             // upstream only re-signed — bump serial to match, do not AXFR.
             if deltas.is_empty() && remote_serial == plan.local_serial {
@@ -348,10 +361,10 @@ pub fn fetch_from_upstream(
                 deltas,
             })
         }
-        Ok(IxfrResult::Axfr(rrs)) => Ok(FetchedXfr::Axfr {
+        Ok(IxfrSpoolResult::Axfr(spool)) => Ok(FetchedXfr::Axfr {
             peer,
             reason: "upstream_axfr",
-            rrs,
+            spool,
         }),
         Err(e) => {
             crate::inline::observe::emit_lifecycle(
@@ -364,11 +377,11 @@ pub fn fetch_from_upstream(
                     ("error.message", serde_json::json!(format!("{e:#}"))),
                 ],
             );
-            let rrs = client::axfr_pull_opts(upstream, apex, tsig, connect)?;
+            let spool = client::axfr_pull_spool_opts(upstream, apex, tsig, connect, spool_dir)?;
             Ok(FetchedXfr::Axfr {
                 peer,
                 reason: "ixfr_fallback",
-                rrs,
+                spool,
             })
         }
     }
@@ -502,10 +515,51 @@ pub fn load_axfr_into_zone(
     )
 }
 
+fn load_axfr_from_spool_with(
+    zone: &mut InlineZone,
+    spool: &AxfrSpool,
+    now: i64,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
+    dnssec: crate::inline::dnssec_mode::DnssecMode,
+) -> Result<()> {
+    load_axfr_with_source(
+        zone,
+        |sink| for_each_spool_rr(spool.path(), sink),
+        now,
+        apex_txt,
+        backend_version_rr,
+        dnssec,
+    )
+}
+
 /// Load AXFR under an explicit DNSSEC serving mode (`strip_resign` or `unsign`).
 pub fn load_axfr_into_zone_with(
     zone: &mut InlineZone,
     rrs: &[WireRr],
+    now: i64,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
+    dnssec: crate::inline::dnssec_mode::DnssecMode,
+) -> Result<()> {
+    load_axfr_with_source(
+        zone,
+        |sink| {
+            for rr in rrs {
+                sink(rr.clone())?;
+            }
+            Ok(())
+        },
+        now,
+        apex_txt,
+        backend_version_rr,
+        dnssec,
+    )
+}
+
+fn load_axfr_with_source(
+    zone: &mut InlineZone,
+    source: impl FnOnce(&mut dyn FnMut(WireRr) -> Result<()>) -> Result<()>,
     now: i64,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
@@ -516,10 +570,11 @@ pub fn load_axfr_into_zone_with(
     zone.store.clear_all()?;
 
     let mut stripped = 0u64;
-    for rr in rrs {
+    let mut inserted = 0usize;
+    source(&mut |rr| {
         if types::is_stripped_inbound(rr.rtype) || types::is_apex_dnssec_material(rr.rtype) {
             stripped += 1;
-            continue;
+            return Ok(());
         }
         let owner = InlineZone::normalize_owner(&rr.owner);
         let key = zone.owner_key(&owner)?;
@@ -529,7 +584,9 @@ pub fn load_axfr_into_zone_with(
         });
         entry.upsert_rr(rr.rtype, rr.ttl, rr.rdata.clone());
         zone.store.insert_data(key, entry)?;
-    }
+        commit_redb_batch(zone.store.as_mut(), &mut inserted)?;
+        Ok(())
+    })?;
 
     let apex_key = zone.apex_key()?;
     let mut entry = zone
@@ -570,6 +627,9 @@ pub fn load_axfr_into_zone_with(
 
     zone.set_soa_serial(published_to)?;
     zone.set_unsigned_soa_serial(serial)?;
+
+    zone.store.commit_write()?;
+    zone.store.begin_write()?;
 
     if dnssec.signs() {
         // Default policy: CdsMode::None; sync_apex promotes to SepKeys when peer

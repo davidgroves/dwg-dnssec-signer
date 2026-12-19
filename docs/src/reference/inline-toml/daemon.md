@@ -18,13 +18,14 @@ Controls global listeners, observability, control plane, and resource caps.
 | `control_token_file` | path | — | File containing token (trimmed). Missing file is auto-created when auto-mint applies |
 | `control_token_auto` | bool? | unset | Auto-mint break-glass file when no token is found. Unset = loopback-only; `true` allows any bind; `false` disables |
 | `resign_interval_secs` | u64 | `60` | Default seconds between signature-refresh ticks |
-| `memory_limit` | string | `""` (uncapped) | Peak RSS (`auto`, `8G`, …). Requires redb `data_dir` for all zones; catalogs need `paths.data_root` |
+| `memory_limit` | string | `""` (uncapped) | Current-RSS serving bound (`auto`, `8G`, …). Requires redb `data_dir` for all zones; catalogs need `paths.data_root`. Exceeding the cap logs `memory.limit_exceeded` (`action=serving`) and keeps answering SOA / IXFR / AXFR. This is not a peak-RSS kill switch; the cgroup / container limit must stay above `memory_limit`. |
 | `max_connections` | usize | `256` | Concurrent TCP DNS connections; `0` = unlimited |
 | `tcp_idle_secs` | u64 | `60` | TCP idle timeout (clamped ≥ 1) |
 | `review_listen` | string | `""` | TCP listener for roll-candidate AXFR |
 | `review_allow_transfer` | [string] | `[]` → loopback | CIDR ACL for candidate AXFR |
 | `review_tls` | bool | `false` | Wrap review listener in TLS (needs `[daemon.tls]`) |
 | `review_tls_names` | [string] | `[]` | mTLS SAN/CN allowlist for review listener |
+| `hostname_target_dnssec` | string | `off` | Hostname DNS-target lookups: `off` or `require` (DNSSEC Secure only). See [Hostname DNS targets](../../guides/hostname-targets.md) |
 
 Related CLI overrides: see [Inline daemon CLI](../inline-daemon-cli.md) (`serve`).
 

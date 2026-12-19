@@ -127,15 +127,15 @@ Signer-side parent DS observation. Enabled when any of `servers`, `bootstrap`,
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `servers` | [`host:port`] | `[]` | Parent authoritative addresses (skips NS discovery when set) |
+| `servers` | [`host:port`] | `[]` | Parent authoritative addresses (skips NS discovery when set). Names allowed, **not recommended** ([hostname targets](../../guides/hostname-targets.md)) |
 | `tsig` | string | — | TSIG for parent queries |
 | `timeout_ms` | u64 | `5000` | Query timeout |
 | `require_parent_evidence` | bool | `false` | Reject control `ack` unless parent DS matches (needs `servers` or `bootstrap`) |
 | `parent_zone` | string | — | Apex whose NS set is walked when `servers` is empty |
-| `bootstrap` | [`host:port`] | `[]` | Where to ask for parent NS/glue |
+| `bootstrap` | [`host:port`] | `[]` | Where to ask for parent NS/glue. Names allowed, **not recommended** |
 | `require_aa` | bool | `false` | Reject DS answers without AA |
 | `validation` | `off` \| `not_bogus` | `off` | `not_bogus` requires `resolvers` |
-| `resolvers` | [`host:port`] | `[]` | Validating recursives for `not_bogus` |
+| `resolvers` | [`host:port`] | `[]` | Validating recursives for `not_bogus`. Names allowed, **not recommended** |
 
 ---
 
@@ -145,11 +145,11 @@ Always resolved; defaults on.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `servers` | [`host:port`] | `[]` | Authoritative addresses; empty skips NS discovery |
+| `servers` | [`host:port`] | `[]` | Authoritative addresses; empty skips NS discovery. Names allowed, **not recommended** ([hostname targets](../../guides/hostname-targets.md)) |
 | `tsig` | string | — | TSIG name |
 | `timeout_ms` | u64 | `5000` | Query timeout |
 | `require_dnskey_evidence` | bool | `true` | Publish-phase advance waits for live DNSKEY evidence |
-| `bootstrap` | [`host:port`] | `[]` | Where to ask for NS/glue |
+| `bootstrap` | [`host:port`] | `[]` | Where to ask for NS/glue. Names allowed, **not recommended** |
 | `require_aa` | bool | `false` | Require AA bit |
 
 ---
@@ -162,8 +162,8 @@ RFC 9859 generalized NOTIFY. Enabled when `notify`, `resolvers`, or
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `notify` | bool | `false` | Send NOTIFY(CDS) / NOTIFY(CSYNC) after apex changes |
-| `resolvers` | [`host:port`] | `[]` | Used for DSYNC lookup |
+| `resolvers` | [`host:port`] | `[]` | Used for DSYNC lookup. Names allowed, **not recommended** ([hostname targets](../../guides/hostname-targets.md)) |
 | `parent_zone` | string | — | Parent apex hint |
 | `timeout_ms` | u64 | `5000` | Timeout |
 | `delay_ms` | u64 | `0` | Delay before sending |
-| `endpoints` | [`host:port`] | `[]` | Static targets; skips DSYNC discovery |
+| `endpoints` | [`host:port`] | `[]` | Static targets; skips DSYNC discovery. Names allowed, **not recommended**; NOTIFY goes to every A/AAAA |

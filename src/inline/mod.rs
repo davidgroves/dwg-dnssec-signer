@@ -22,6 +22,7 @@ pub mod control;
 pub mod control_token;
 pub mod csync;
 pub mod diff;
+pub mod dns_target;
 pub mod dnskey_evidence;
 pub mod dnsmsg;
 pub mod dnssec_mode;
@@ -55,6 +56,7 @@ pub mod tls;
 pub mod tsig;
 pub mod verify_chain;
 pub mod view;
+pub mod xfr_spool;
 pub mod zonefile_export;
 pub mod zonemd;
 

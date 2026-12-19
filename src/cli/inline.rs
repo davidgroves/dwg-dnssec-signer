@@ -108,7 +108,7 @@ pub struct ServeArgs {
     #[arg(long)]
     pub listen: Option<String>,
 
-    /// Optional upstream host:port or [ipv6]:port for IXFR/AXFR ingress
+    /// Optional upstream host:port or [ipv6]:port for IXFR/AXFR ingress (DNS names accepted, not recommended)
     #[arg(long)]
     pub upstream: Option<String>,
 
@@ -120,11 +120,11 @@ pub struct ServeArgs {
     #[arg(long)]
     pub no_udp: bool,
 
-    /// Peers to NOTIFY after a successful sign/refresh (`host:port` or `[ipv6]:port`, repeatable)
+    /// Peers to NOTIFY after a successful sign/refresh (`host:port` or `[ipv6]:port`, repeatable; DNS names accepted, not recommended)
     #[arg(long = "notify")]
     pub notify_peers: Vec<String>,
 
-    /// Peers to push signed UPDATE after local UPDATE (`host:port` or `[ipv6]:port`, repeatable)
+    /// Peers to push signed UPDATE after local UPDATE (`host:port` or `[ipv6]:port`, repeatable; DNS names accepted, not recommended)
     #[arg(long = "ddns-peer")]
     pub ddns_peers: Vec<String>,
 
@@ -187,9 +187,13 @@ pub struct ServeArgs {
     #[arg(long)]
     pub otlp_endpoint: Option<String>,
 
-    /// Peak RSS cap (`auto` / `8G` / …). Requires --data-dir (or config data_dir). Overrides [daemon].memory_limit
+    /// Current-RSS serving bound (`auto` / `8G` / …). Requires --data-dir (or config data_dir). Overrides [daemon].memory_limit. Exceeding the cap logs memory.limit_exceeded and keeps serving.
     #[arg(long)]
     pub memory_limit: Option<String>,
+
+    /// Hostname DNS-target DNSSEC policy: off (default) or require. Overrides [daemon].hostname_target_dnssec
+    #[arg(long)]
+    pub hostname_target_dnssec: Option<String>,
 
     /// Control REST API listen (empty disables). Overrides [daemon].control_listen
     #[arg(long)]

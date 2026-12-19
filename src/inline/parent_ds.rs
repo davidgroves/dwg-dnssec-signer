@@ -18,7 +18,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
@@ -132,8 +132,12 @@ pub fn query_parent_ds(
         bail!("parent_ds.servers is empty");
     }
     let timeout = Duration::from_millis(cfg.timeout_ms);
+    let servers = crate::inline::dns_target::expand_specs_to_ip_strings(
+        &cfg.servers,
+        crate::inline::dns_target::DEFAULT_DNS_PORT,
+    )?;
     let mut last_err = None;
-    for server in &cfg.servers {
+    for server in &servers {
         match query_ds_at(server, child, timeout, tsig, false) {
             Ok(v) => return Ok(v),
             Err(e) => last_err = Some(e),
@@ -188,12 +192,15 @@ fn evidence_targets(
     tsig: Option<&TsigKey>,
 ) -> Result<Vec<EvidenceTarget>> {
     if !cfg.servers.is_empty() {
-        return Ok(cfg
-            .servers
-            .iter()
-            .map(|s| EvidenceTarget {
+        let servers = crate::inline::dns_target::expand_specs_to_ip_strings(
+            &cfg.servers,
+            crate::inline::dns_target::DEFAULT_DNS_PORT,
+        )?;
+        return Ok(servers
+            .into_iter()
+            .map(|server| EvidenceTarget {
                 nameserver: None,
-                server: s.clone(),
+                server,
             })
             .collect());
     }
@@ -213,10 +220,11 @@ pub fn discover_parent_ns_addrs(
     let targets = discover_parent_ns_targets(cfg, child, tsig)?;
     let mut out = Vec::new();
     for t in targets {
-        if let Ok(mut iter) = t.server.to_socket_addrs() {
-            if let Some(a) = iter.next() {
-                out.push(a);
-            }
+        if let Ok(addrs) = crate::inline::dns_target::resolve_target(
+            &t.server,
+            crate::inline::dns_target::DEFAULT_DNS_PORT,
+        ) {
+            out.extend(addrs);
         }
     }
     Ok(out)
@@ -310,8 +318,11 @@ fn discover_via_bootstrap(
         }
         if addrs.is_empty() {
             let host_port = format!("{ns}:53");
-            if let Ok(iter) = host_port.to_socket_addrs() {
-                for a in iter {
+            if let Ok(resolved) = crate::inline::dns_target::resolve_target(
+                &host_port,
+                crate::inline::dns_target::DEFAULT_DNS_PORT,
+            ) {
+                for a in resolved {
                     addrs.insert(a);
                 }
             }
@@ -368,13 +379,8 @@ fn tcp_query(
     tsig: Option<&TsigKey>,
     dnssec_ok: bool,
 ) -> Result<Vec<u8>> {
-    let addr: SocketAddr = server
-        .to_socket_addrs()
-        .with_context(|| format!("resolving {server}"))?
-        .next()
-        .with_context(|| format!("no address for {server}"))?;
-    let mut stream =
-        TcpStream::connect_timeout(&addr, timeout).with_context(|| format!("connect {server}"))?;
+    let mut stream = crate::inline::dns_target::connect_tcp(server, timeout)
+        .with_context(|| format!("connect {server}"))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
 
@@ -546,7 +552,12 @@ fn check_not_bogus_report(
     let timeout = Duration::from_millis(cfg.timeout_ms);
     let qname = normalize_owner(child);
     let mut issues = Vec::new();
-    for resolver in &cfg.resolvers {
+    let resolvers = crate::inline::dns_target::expand_specs_to_ip_strings(
+        &cfg.resolvers,
+        crate::inline::dns_target::DEFAULT_DNS_PORT,
+    )
+    .unwrap_or_else(|_| cfg.resolvers.clone());
+    for resolver in &resolvers {
         match query_not_bogus_one(resolver, &qname, timeout) {
             Ok(()) => return None,
             Err(e) => {

@@ -102,7 +102,8 @@ dwg-dnssec-signer-inline serve \
 **Config mode** (`--config`): per-zone CLI flags are ignored. These flags still
 override TOML when set: `--listen`, `--no-udp`, `--metrics-listen`,
 `--control-listen`, `--control-token` / `--control-token-file`,
-`--otlp-endpoint`, `--log-level`, `--log-format`, `--memory-limit`, `--ui-dir`.
+`--otlp-endpoint`, `--log-level`, `--log-format`, `--memory-limit`,
+`--hostname-target-dnssec`, `--ui-dir`.
 
 **CLI-only mode**: requires `--zone`, `--input`, and `--key-dir` at runtime.
 Defaults include listen `127.0.0.1:5353`, metrics `127.0.0.1:9100`, log

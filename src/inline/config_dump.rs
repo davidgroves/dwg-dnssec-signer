@@ -54,6 +54,9 @@ pub fn apply_cli_overrides_to_file(raw: &mut FileConfig, o: &CliOverrides) {
     if let Some(lim) = o.memory_limit {
         raw.daemon.memory_limit = format_memory_limit_toml(lim);
     }
+    if let Some(mode) = &o.hostname_target_dnssec {
+        raw.daemon.hostname_target_dnssec = mode.clone();
+    }
 }
 
 /// Overlay boot-time daemon bindings that soft reload cannot change.
