@@ -261,6 +261,69 @@ servers = ["distribution:53"]
 tsig = "xfer.lab."
 require_dnskey_evidence = true
 
+# Alg 19 MTL / SigTag lab. Public authoritative is mtl-mode-nsd (10.66.0.41),
+# not BIND distribution. Keys: /keys/mtl and /keys/sigtag.mtl (bootstrap).
+[[zones]]
+name = "mtl."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["mtl-nsd:53"]
+notify_tsig = "xfer.lab."
+[zones.parent_ds]
+servers = ["fake-root:53"]
+parent_zone = "."
+tsig = "xfer.lab."
+timeout_ms = 5000
+require_parent_evidence = true
+
+[[zones]]
+name = "sigtag.mtl."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["mtl-nsd:53"]
+notify_tsig = "xfer.lab."
+[zones.parent_ds]
+servers = ["mtl-nsd:53"]
+parent_zone = "mtl."
+timeout_ms = 5000
+require_parent_evidence = false
+
 # Continuous lab rolls tuned for UI review: ~30s per timing step (ipublish/ids),
 # ZSK every ~4m then occasional KSK. parent-agent-fastroll --ds-ttl must match ttl_ds.
 # Ultra-fast ZSK/KSK cadence lives on child.veryfastroll. (old timers).

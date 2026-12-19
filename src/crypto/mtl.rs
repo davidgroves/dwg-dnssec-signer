@@ -1,8 +1,10 @@
 //! MTL-ML-DSA-44 (DNSSEC algorithm 19).
 //!
-//! Wire and hashing follow draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05:
+//! Wire and hashing follow draft-kaizer-dnsop-ml-dsa-mtl-dnssec-07:
 //! cSHAKE128 with customization `MTLLEAF` / `MTLINT`, binary rung strategy,
-//! and full MTL-Type (`0x01`) signatures embedding condensed path + signed ladder.
+//! and RRSIG signature fields that start with a condensed path. Zone and
+//! AXFR output append exactly one signed ladder (full signature). Condensed-
+//! only signatures are a query-time serving form.
 
 use crate::crypto::awslc::MlDsa44Key;
 use crate::crypto::keyfile::compute_key_tag;
@@ -20,13 +22,13 @@ pub const SID_LEN: usize = 32;
 pub const RANDOMIZER_LEN: usize = 16;
 pub const INDEX_LEN: usize = 8;
 pub const ML_DSA_SIG_LEN: usize = 2420;
-pub const MTL_TYPE_FULL: u8 = 0x01;
 
 const CUSTOM_LEAF: &[u8] = b"MTLLEAF";
 const CUSTOM_INT: &[u8] = b"MTLINT";
 
 /// Upper bound used for memory estimates (≤512 leaves → ≤9 siblings / rungs).
-pub const MAX_SIG_LEN: usize = 1 + 76 + 9 * HASH_LEN + 36 + 9 * 32 + 4 + ML_DSA_SIG_LEN;
+/// Condensed (76 + 9×16) + signed ladder (36 + 9×32 + 4 + 2420).
+pub const MAX_SIG_LEN: usize = 76 + 9 * HASH_LEN + 36 + 9 * 32 + 4 + ML_DSA_SIG_LEN;
 
 type Hash = [u8; HASH_LEN];
 
@@ -398,17 +400,38 @@ fn fold_path(sid: &[u8; SID_LEN], condensed: &Condensed, msg: &[u8]) -> Result<H
     bail!("authentication path did not reach target rung");
 }
 
-/// Verify a full MTL-Type RRSIG signature field against `msg` (RFC 4034 TBS).
-pub fn verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<()> {
+/// Parsed alg 19 RRSIG signature field.
+#[derive(Clone, Debug)]
+pub struct ParsedSignature {
+    pub condensed: Condensed,
+    pub condensed_len: usize,
+    /// Present on full (zone / AXFR) signatures.
+    pub ladder: Option<Ladder>,
+    pub signed_ladder: Option<Vec<u8>>,
+    pub mldsa_sig: Option<Vec<u8>>,
+}
+
+impl ParsedSignature {
+    pub fn is_full(&self) -> bool {
+        self.ladder.is_some()
+    }
+}
+
+/// Parse a draft-07 MTL signature: condensed first; leftover bytes, if any,
+/// must be exactly one signed ladder.
+pub fn parse_signature(signature: &[u8]) -> Result<ParsedSignature> {
     ensure!(!signature.is_empty(), "empty MTL signature");
-    ensure!(
-        signature[0] == MTL_TYPE_FULL,
-        "MTL-Type must be full (0x01), got {:#x}",
-        signature[0]
-    );
-    let body = &signature[1..];
-    let (condensed, c_off) = Condensed::from_bytes(body)?;
-    let rest = &body[c_off..];
+    let (condensed, c_off) = Condensed::from_bytes(signature)?;
+    let rest = &signature[c_off..];
+    if rest.is_empty() {
+        return Ok(ParsedSignature {
+            condensed,
+            condensed_len: c_off,
+            ladder: None,
+            signed_ladder: None,
+            mldsa_sig: None,
+        });
+    }
     let (ladder, l_off) = Ladder::from_bytes(rest)?;
     ensure!(
         rest.len() >= l_off + 4,
@@ -424,6 +447,29 @@ pub fn verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<()> {
         rest.len() == sig_start + sig_len,
         "trailing bytes after MTL signature"
     );
+    Ok(ParsedSignature {
+        condensed,
+        condensed_len: c_off,
+        ladder: Some(ladder),
+        signed_ladder: Some(rest[..l_off].to_vec()),
+        mldsa_sig: Some(rest[sig_start..sig_start + sig_len].to_vec()),
+    })
+}
+
+/// Verify a full MTL RRSIG signature field against `msg` (RFC 4034 TBS).
+/// Zone and AXFR signatures must include the signed ladder.
+pub fn verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<()> {
+    let parsed = parse_signature(signature)?;
+    let condensed = parsed.condensed;
+    let ladder = parsed
+        .ladder
+        .context("MTL zone signature must include a signed ladder")?;
+    let signed_ladder = parsed
+        .signed_ladder
+        .context("MTL zone signature missing signed ladder bytes")?;
+    let mldsa = parsed
+        .mldsa_sig
+        .context("MTL zone signature missing ML-DSA signature")?;
     ensure!(
         condensed.sid == ladder.sid,
         "SID mismatch between path and ladder"
@@ -440,10 +486,13 @@ pub fn verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<()> {
     );
 
     let ladder_bytes = ladder.to_bytes();
+    ensure!(
+        ladder_bytes == signed_ladder,
+        "signed ladder encoding mismatch"
+    );
     if !ladder_already_verified(public_key, &ladder_bytes) {
-        let mldsa = &rest[sig_start..sig_start + sig_len];
         let pk = UnparsedPublicKey::new(&ML_DSA_44, public_key);
-        pk.verify(&ladder_bytes, mldsa)
+        pk.verify(&ladder_bytes, &mldsa)
             .map_err(|_| anyhow::anyhow!("ML-DSA-44 ladder signature verify failed"))?;
         remember_ladder(public_key, &ladder_bytes);
     }
@@ -503,9 +552,9 @@ pub fn sign_batch(mldsa: &MlDsa44Key, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>
     let mut out = Vec::with_capacity(messages.len());
     for i in 0..messages.len() as u64 {
         let condensed = ns.auth_path(i)?;
-        let mut sig = Vec::with_capacity(1 + condensed.to_bytes().len() + signed_ladder.len());
-        sig.push(MTL_TYPE_FULL);
-        sig.extend_from_slice(&condensed.to_bytes());
+        let condensed_bytes = condensed.to_bytes();
+        let mut sig = Vec::with_capacity(condensed_bytes.len() + signed_ladder.len());
+        sig.extend_from_slice(&condensed_bytes);
         sig.extend_from_slice(&signed_ladder);
         out.push(sig);
     }
@@ -641,16 +690,57 @@ mod tests {
     }
 
     #[test]
-    fn reject_bad_type_and_tampered_path() {
+    fn reject_bad_flags_and_tampered_path() {
         let (key, _) = MtlMlDsa44Key::generate(256).unwrap();
         let msg = b"rrset-tbs";
         let mut sig = key.sign(msg).unwrap();
         sig[0] = 0x02;
         assert!(verify(key.public_key_bytes(), msg, &sig).is_err());
-        sig[0] = MTL_TYPE_FULL;
+        sig[0] = 0;
         // Flip one sibling / ladder hash byte.
         let flip = sig.len() - 50;
         sig[flip] ^= 0xff;
         assert!(verify(key.public_key_bytes(), msg, &sig).is_err());
+    }
+
+    #[test]
+    fn parse_full_and_condensed() {
+        let (key, _) = MtlMlDsa44Key::generate(256).unwrap();
+        let msg = b"rrset-tbs";
+        let full = key.sign(msg).unwrap();
+        let parsed = parse_signature(&full).unwrap();
+        assert!(parsed.is_full());
+        verify(key.public_key_bytes(), msg, &full).unwrap();
+
+        let condensed = &full[..parsed.condensed_len];
+        let parsed_c = parse_signature(condensed).unwrap();
+        assert!(!parsed_c.is_full());
+        assert_eq!(parsed_c.condensed_len, condensed.len());
+        assert!(
+            verify(key.public_key_bytes(), msg, condensed).is_err(),
+            "zone verify must reject condensed-only signatures"
+        );
+    }
+
+    #[test]
+    fn reject_truncated_ladder_and_leftover_bytes() {
+        let (key, _) = MtlMlDsa44Key::generate(256).unwrap();
+        let msg = b"rrset-tbs";
+        let full = key.sign(msg).unwrap();
+        let parsed = parse_signature(&full).unwrap();
+        assert!(parsed.condensed_len < full.len());
+
+        let truncated = &full[..full.len() - 10];
+        assert!(parse_signature(truncated).is_err());
+        assert!(verify(key.public_key_bytes(), msg, truncated).is_err());
+
+        let mut leftover = full.clone();
+        leftover.push(0xff);
+        assert!(parse_signature(&leftover).is_err());
+        assert!(verify(key.public_key_bytes(), msg, &leftover).is_err());
+
+        let mut partial_ladder = full[..parsed.condensed_len].to_vec();
+        partial_ladder.extend_from_slice(&[0, 0, 0]);
+        assert!(parse_signature(&partial_ladder).is_err());
     }
 }

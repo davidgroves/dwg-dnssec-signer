@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live MTL-ML-DSA-44 (alg 19, draft-kaizer-dnsop-ml-dsa-mtl-dnssec): a real inline
+# Live MTL-ML-DSA-44 (alg 19, draft-kaizer-dnsop-ml-dsa-mtl-dnssec-07): a real inline
 # daemon signs a zone with an alg-19 CSK (batched Merkle-tree-ladder signing queue),
 # survives a DDNS burst, and the AXFR is checked by:
 #   - in-tree `verify` (always)

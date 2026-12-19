@@ -73,19 +73,19 @@ fn rrsig_signature(rdata: &[u8]) -> &[u8] {
 
 fn mtl_sid(rdata: &[u8]) -> [u8; 32] {
     let sig = rrsig_signature(rdata);
-    assert_eq!(sig[0], 0x01, "MTL type byte");
-    let mut sid = [0u8; 32];
-    sid.copy_from_slice(&sig[3..35]);
-    sid
+    let parsed = crate::crypto::mtl::parse_signature(sig).expect("draft-07 MTL signature");
+    assert!(
+        parsed.is_full(),
+        "zone RRSIG must carry a signed ladder, not condensed-only"
+    );
+    parsed.condensed.sid
 }
 
 fn all_rrsig_sids(zone: &InlineZone) -> BTreeSet<[u8; 32]> {
     let mut sids = BTreeSet::new();
     for ((_k, _t), sigs) in zone.store.iter_rrsigs().unwrap() {
         for s in sigs {
-            if rrsig_signature(&s.rdata)[0] == 0x01 {
-                sids.insert(mtl_sid(&s.rdata));
-            }
+            sids.insert(mtl_sid(&s.rdata));
         }
     }
     sids
