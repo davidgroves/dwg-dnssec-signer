@@ -13,7 +13,6 @@ use crate::inline::tsig::TsigKey;
 use crate::inline::view::{soa_rr, WireRr};
 use crate::rr::types;
 use anyhow::{bail, ensure, Context, Result};
-use std::net::ToSocketAddrs;
 
 /// Result of an upstream refresh for journal / publish routing.
 #[derive(Debug)]
@@ -275,12 +274,14 @@ pub fn fetch_from_upstream(
     connect: &ConnectOpts,
 ) -> Result<FetchedXfr> {
     let apex = plan.apex.as_str();
-    // Preserve hostname for SNI; still verify it resolves.
-    let mut addrs = upstream
-        .to_socket_addrs()
-        .with_context(|| format!("resolve upstream {upstream}"))?;
+    // Preserve hostname for SNI; still verify it resolves to at least one address.
+    let addrs = crate::inline::dns_target::resolve_target(
+        upstream,
+        crate::inline::dns_target::DEFAULT_DNS_PORT,
+    )
+    .with_context(|| format!("resolve upstream {upstream}"))?;
     ensure!(
-        addrs.next().is_some(),
+        !addrs.is_empty(),
         "upstream {upstream} resolved to no addresses"
     );
     let peer = upstream.to_string();

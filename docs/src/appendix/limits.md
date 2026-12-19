@@ -11,6 +11,9 @@
   are **UNRECOMMENDED**. Prefer AXFR/IXFR plus NOTIFY: a peer that falls behind
   recovers with a full AXFR; a missed DDNS push has no catch-up path. The
   feature stays available and is Track B–gated.
+- Inline outbound DNS peers may be hostnames; that is **not recommended**.
+  See [Hostname DNS targets](../guides/hostname-targets.md). DNSSEC
+  `require` for those lookups is optional and off by default.
 - RSA below 2048 bits rejected
 - No 32-bit ARM
 - `keygen` creates owner-only private files on Unix and will not overwrite a

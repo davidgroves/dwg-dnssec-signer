@@ -6,7 +6,10 @@ RFC 9432 catalog zones drive member add/remove in the inline daemon.
 
 Named `[[templates]]` carry denial mode, signing timers, listen TSIG, ingress
 upstream, and egress NOTIFY/DDNS peers. Multiple catalogs may share template
-names with different defaults.
+names with different defaults. Template `upstream` / `notify` / `ddns` may
+use DNS names; applying a member warns and names are not recommended
+([Hostname DNS targets](hostname-targets.md)). Catalog property `primaries`
+/ `notify` stay A/AAAA addresses from the catalog zone.
 
 ## Catalogs
 

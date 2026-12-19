@@ -12,7 +12,7 @@ pub struct Cli {
     /// Hook HTTP listen address (signer `[hooks]` endpoint: http://HOST:PORT/hook)
     #[arg(long, default_value = "127.0.0.1:9053")]
     pub listen: String,
-    /// Parent authoritative HOST:PORT (TCP UPDATE + DS queries)
+    /// Parent authoritative HOST:PORT (TCP UPDATE + DS queries). DNS names accepted, not recommended
     #[arg(long)]
     pub parent: String,
     /// Parent zone apex for the UPDATE zone section (e.g. com.)
@@ -36,7 +36,7 @@ pub struct Cli {
     /// Also poll the child's CDS and reconcile parent DS (off by default)
     #[arg(long)]
     pub cds_poll: bool,
-    /// Child server HOST:PORT for CDS/CSYNC AXFR (required with --cds-poll / --csync-poll)
+    /// Child server HOST:PORT for CDS/CSYNC AXFR (required with --cds-poll / --csync-poll). DNS names accepted, not recommended
     #[arg(long)]
     pub child_server: Option<String>,
     #[arg(long, default_value_t = 30)]
@@ -68,4 +68,7 @@ pub struct Cli {
     /// Inline HMAC secret (prefer --hook-secret-file); also `DWG_HOOK_SECRET`
     #[arg(long, env = "DWG_HOOK_SECRET", hide_env_values = true)]
     pub hook_secret: Option<String>,
+    /// Hostname DNS-target DNSSEC policy: off (default) or require
+    #[arg(long, default_value = "off")]
+    pub hostname_target_dnssec: String,
 }

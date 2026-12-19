@@ -37,6 +37,7 @@ pub struct CliOverrides {
     pub log_level: Option<String>,
     pub log_format: Option<String>,
     pub memory_limit: Option<usize>,
+    pub hostname_target_dnssec: Option<String>,
 }
 
 /// Daemon bind / observe settings as they were when the process started.
@@ -143,6 +144,11 @@ pub fn apply_cli_overrides(cfg: &mut ResolvedConfig, o: &CliOverrides) -> Result
     if let Some(f) = &o.log_format {
         cfg.log_format = f.clone();
     }
+    if let Some(mode) = &o.hostname_target_dnssec {
+        cfg.hostname_target_dnssec = crate::inline::dns_target::parse_hostname_target_dnssec(mode)
+            .context("--hostname-target-dnssec")?;
+    }
+    crate::inline::dns_target::configure_hostname_resolver(cfg.hostname_target_dnssec);
     if let Some(lim) = o.memory_limit {
         cfg.memory_limit = Some(lim);
         for z in cfg.zones.iter().chain(cfg.catalogs.iter().map(|c| &c.zone)) {
@@ -199,6 +205,7 @@ fn apply_resolved(
     serve: &Arc<Mutex<ServeState>>,
 ) -> Result<ReloadReport> {
     let mut report = ReloadReport::default();
+    crate::inline::dns_target::configure_hostname_resolver(cfg.hostname_target_dnssec);
     collect_daemon_skips(boot, &cfg, &mut report.skipped);
 
     {
@@ -1219,6 +1226,7 @@ mod tests {
             quic: None,
             otlp_endpoint: None,
             otlp_service_name: None,
+            hostname_target_dnssec: crate::inline::dns_target::HostnameTargetDnssec::Off,
             hooks: None,
             review: None,
             tsig_keys: TsigKeyStore::new(),

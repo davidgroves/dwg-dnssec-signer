@@ -319,6 +319,7 @@
     "metrics-listen",
     "otlp-endpoint",
     "memory-limit",
+    "hostname-target-dnssec",
     "control-listen",
     "control-token",
     "control-token-file",
@@ -611,6 +612,7 @@
     "confirm-timeout-secs",
     "ds-ttl",
     "hook-secret-file",
-    "hook-secret"
+    "hook-secret",
+    "hostname-target-dnssec"
   ]
 }

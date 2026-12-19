@@ -10,7 +10,7 @@ use crate::name::wire::to_wire_name;
 use crate::rr::types;
 use anyhow::{ensure, Context, Result};
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 const CLASS_NONE: u16 = 254;
@@ -21,7 +21,7 @@ pub fn push_update(
     zone: &str,
     current_soa: &WireRr,
     diff: &SignedDiff,
-    peer: impl ToSocketAddrs,
+    peer: SocketAddr,
     tsig: Option<&TsigKey>,
 ) -> Result<()> {
     let mut stream = TcpStream::connect(peer).context("connect DDNS peer")?;
@@ -115,22 +115,41 @@ pub fn push_update_peers(
     tsig: Option<&TsigKey>,
 ) {
     for peer in peers {
-        if let Err(e) = push_update(zone, current_soa, diff, peer.as_str(), tsig) {
-            let mut ev = crate::inline::observe::WideEvent::new("ddns.out");
-            ev.set_str("zone", zone);
-            ev.set_str("peer", peer);
-            ev.error(format!("{e:#}"));
-            if let Some(m) = crate::inline::observe::metrics() {
-                m.record_ddns_out(zone, "error");
+        let addrs = match crate::inline::dns_target::resolve_target(
+            peer,
+            crate::inline::dns_target::DEFAULT_DNS_PORT,
+        ) {
+            Ok(a) => a,
+            Err(e) => {
+                let mut ev = crate::inline::observe::WideEvent::new("ddns.out");
+                ev.set_str("zone", zone);
+                ev.set_str("peer", peer);
+                ev.error(format!("{e:#}"));
+                if let Some(m) = crate::inline::observe::metrics() {
+                    m.record_ddns_out(zone, "error");
+                }
+                continue;
             }
-        } else {
-            let mut ev = crate::inline::observe::WideEvent::new("ddns.out");
-            ev.set_str("zone", zone);
-            ev.set_str("peer", peer);
-            ev.set_u64("serial_to", u64::from(diff.to_serial));
-            ev.set_str("outcome", "ok");
-            if let Some(m) = crate::inline::observe::metrics() {
-                m.record_ddns_out(zone, "ok");
+        };
+        for addr in addrs {
+            let peer_label = crate::inline::dns_target::format_socket(addr);
+            if let Err(e) = push_update(zone, current_soa, diff, addr, tsig) {
+                let mut ev = crate::inline::observe::WideEvent::new("ddns.out");
+                ev.set_str("zone", zone);
+                ev.set_str("peer", &peer_label);
+                ev.error(format!("{e:#}"));
+                if let Some(m) = crate::inline::observe::metrics() {
+                    m.record_ddns_out(zone, "error");
+                }
+            } else {
+                let mut ev = crate::inline::observe::WideEvent::new("ddns.out");
+                ev.set_str("zone", zone);
+                ev.set_str("peer", &peer_label);
+                ev.set_u64("serial_to", u64::from(diff.to_serial));
+                ev.set_str("outcome", "ok");
+                if let Some(m) = crate::inline::observe::metrics() {
+                    m.record_ddns_out(zone, "ok");
+                }
             }
         }
     }

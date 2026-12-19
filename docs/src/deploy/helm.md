@@ -20,7 +20,9 @@ not an HA topology.
 
 The chart does **not** generate TOML from values, does **not** accept zone
 policy as `--set`, and will **fail install** if `config.existingConfigMap` is
-unset. That is intentional: the daemon’s config language is the same on bare
+unset. ClusterDNS names in that TOML (`upstream`, `notify`) are accepted
+with a warning; prefer Pod/Service IPs
+([Hostname DNS targets](../guides/hostname-targets.md)). That is intentional: the daemon’s config language is the same on bare
 metal, compose, and Kubernetes ([GitOps TOML](../configure/toml-gitops.md)).
 
 ## What operators should expect

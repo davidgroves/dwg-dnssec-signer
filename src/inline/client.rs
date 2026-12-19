@@ -11,7 +11,7 @@ use crate::rr::types;
 use anyhow::{bail, ensure, Context, Result};
 use rustls::ClientConnection;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 /// How to reach an upstream for XFR.
@@ -52,19 +52,43 @@ impl Write for DnsStream {
     }
 }
 
-fn connect_plain(addr: impl ToSocketAddrs) -> Result<TcpStream> {
-    let stream = TcpStream::connect(addr).context("connect upstream")?;
+fn connect_plain(addr: SocketAddr) -> Result<TcpStream> {
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(30))
+        .with_context(|| format!("connect upstream {addr}"))?;
     stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
     stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
     Ok(stream)
 }
 
 fn connect(host_port: &str, opts: &ConnectOpts) -> Result<DnsStream> {
-    let tcp = connect_plain(host_port)?;
+    let addrs = crate::inline::dns_target::resolve_target(
+        host_port,
+        crate::inline::dns_target::DEFAULT_DNS_PORT,
+    )
+    .with_context(|| format!("resolve upstream {host_port}"))?;
+    anyhow::ensure!(
+        !addrs.is_empty(),
+        "upstream {host_port} resolved to no addresses"
+    );
+    let mut last_err = None;
+    let mut tcp = None;
+    for addr in addrs {
+        match connect_plain(addr) {
+            Ok(s) => {
+                tcp = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| {
+        last_err.unwrap_or_else(|| anyhow::anyhow!("connect upstream {host_port}"))
+    })?;
     if !opts.tls {
         return Ok(DnsStream::Plain(tcp));
     }
     let cfg = tls::build_client_config(&opts.tls_opts)?;
+    // Keep the configured hostname for SNI when the operator did not override it.
     let server_name = tls::server_name_for(host_port, opts.tls_opts.server_name.as_deref())?;
     let conn = ClientConnection::new(cfg, server_name).context("TLS client connection")?;
     Ok(DnsStream::Tls(rustls::StreamOwned::new(conn, tcp)))

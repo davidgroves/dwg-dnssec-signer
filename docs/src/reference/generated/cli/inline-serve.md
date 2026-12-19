@@ -8,11 +8,11 @@
 | `--input` | `<INPUT>` | — | — |  |
 | `--key-dir` | `<KEY_DIR>` | — | — |  |
 | `--listen` | `<LISTEN>` | — | — | Listen address (overrides [daemon].listen when used with --config) |
-| `--upstream` | `<UPSTREAM>` | — | — | Optional upstream host:port or [ipv6]:port for IXFR/AXFR ingress |
+| `--upstream` | `<UPSTREAM>` | — | — | Optional upstream host:port or [ipv6]:port for IXFR/AXFR ingress (DNS names accepted, not recommended) |
 | `--refresh-secs` | `<REFRESH_SECS>` | `0` | — | SOA poll interval when --upstream is set (0 = NOTIFY only) |
 | `--no-udp` | flag | `off` | — | Disable UDP on --listen (NOTIFY still accepted over TCP) |
-| `--notify` | `<NOTIFY_PEERS>` | — | — | Peers to NOTIFY after a successful sign/refresh (`host:port` or `[ipv6]:port`, repeatable) |
-| `--ddns-peer` | `<DDNS_PEERS>` | — | — | Peers to push signed UPDATE after local UPDATE (`host:port` or `[ipv6]:port`, repeatable) |
+| `--notify` | `<NOTIFY_PEERS>` | — | — | Peers to NOTIFY after a successful sign/refresh (`host:port` or `[ipv6]:port`, repeatable; DNS names accepted, not recommended) |
+| `--ddns-peer` | `<DDNS_PEERS>` | — | — | Peers to push signed UPDATE after local UPDATE (`host:port` or `[ipv6]:port`, repeatable; DNS names accepted, not recommended) |
 | `--denial` | `nsec` \| `nsec3` \| `nsec3optout` | `nsec` | — |  |
 | `--nsec3-iterations` | `<NSEC3_ITERATIONS>` | `0` | — |  |
 | `--nsec3-salt` | `<NSEC3_SALT>` | `""` | — |  |
@@ -30,6 +30,7 @@
 | `--metrics-listen` | `<METRICS_LISTEN>` | — | — | Prometheus scrape listen (empty disables). Overrides [daemon].metrics_listen |
 | `--otlp-endpoint` | `<OTLP_ENDPOINT>` | — | — | OTLP/HTTP logs endpoint (e.g. http://collector:4318). Overrides config/env |
 | `--memory-limit` | `<MEMORY_LIMIT>` | — | — | Peak RSS cap (`auto` / `8G` / …). Requires --data-dir (or config data_dir). Overrides [daemon].memory_limit |
+| `--hostname-target-dnssec` | `<HOSTNAME_TARGET_DNSSEC>` | — | — | Hostname DNS-target DNSSEC policy: off (default) or require. Overrides [daemon].hostname_target_dnssec |
 | `--control-listen` | `<CONTROL_LISTEN>` | — | — | Control REST API listen (empty disables). Overrides [daemon].control_listen |
 | `--control-token` | `<CONTROL_TOKEN>` | — | — | Bearer token for the control API (or DWG_CONTROL_TOKEN / --control-token-file) |
 | `--control-token-file` | `<CONTROL_TOKEN_FILE>` | — | — | File containing the control Bearer token |

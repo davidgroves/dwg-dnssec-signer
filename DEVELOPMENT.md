@@ -502,11 +502,16 @@ is the sole tokio/axum island (`[daemon].control_listen` + Bearer token;
 `dwg-dnssec-signer-inline ctl`). OTLP export uses `ureq` (sync) with a
 bounded channel; no OpenTelemetry SDK.
 
-Addresses: listen/metrics/upstream/peers accept IPv4, bracketed IPv6
-(`[addr]:port`), or hostnames via `ToSocketAddrs`. Dual-stack listen is a
-single `[::]:port` bind (OS IPv4-mapped / `bindv6only`); there is no dual
-`0.0.0.0`+`::` listen list. Outbound NOTIFY binds a UDP socket per address
-family so IPv6 peers work. See README § Addressing.
+Listen/metrics addresses accept IPv4, bracketed IPv6 (`[addr]:port`), or
+hostnames via `ToSocketAddrs`. Outbound DNS peers (upstream, NOTIFY, DDNS,
+parent DS / DSYNC / evidence, parent-agent `--parent` / `--child-server`)
+accept IP literals or DNS names; names warn and are not recommended. Lookup
+uses the Hickory stub resolver against `/etc/resolv.conf` (TTL-aware cache;
+optional `[daemon].hostname_target_dnssec=require`). See
+[Hostname DNS targets](docs/src/guides/hostname-targets.md). Dual-stack
+listen is a single `[::]:port` bind (OS IPv4-mapped / `bindv6only`); there
+is no dual `0.0.0.0`+`::` listen list. Outbound NOTIFY binds a UDP socket
+per address family so IPv6 peers work.
 
 ## Layout
 

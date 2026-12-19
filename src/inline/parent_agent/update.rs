@@ -1,12 +1,11 @@
 //! RFC 2136 UPDATE builders for parent DS / NS / glue.
 
 use super::ds::DsSpec;
-use super::wire::tcp_exchange;
 use crate::inline::dnsmsg::{parse_message, CLASS_IN, OPCODE_UPDATE, QTYPE_SOA, RCODE_NOERROR};
 use crate::inline::tsig::{self, TsigKey};
 use crate::name::wire::to_wire_name;
 use crate::rr::types::T_DS;
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::time::Duration;
 
 /// RFC 2136 §2.5.4: "delete an RR from an RRset" uses CLASS NONE.
@@ -140,15 +139,24 @@ pub fn send_update(
         Some(k) => tsig::sign_request(msg, k)?,
         None => (msg, Vec::new()),
     };
-    let resp = tcp_exchange(parent, &wire, timeout)?;
-    let resp = match tsig_key {
-        Some(k) => tsig::verify_response(&resp, k, &mac, false)?.0,
-        None => resp,
-    };
-    let p = parse_message(&resp)?;
-    let rcode = (p.flags & 0x0f) as u8;
-    if rcode != RCODE_NOERROR {
-        bail!("parent UPDATE rcode {rcode}");
+    let addrs = crate::inline::dns_target::resolve_target(
+        parent,
+        crate::inline::dns_target::DEFAULT_DNS_PORT,
+    )
+    .with_context(|| format!("resolve parent {parent}"))?;
+    anyhow::ensure!(!addrs.is_empty(), "no address for parent {parent}");
+    // Hostname parents expand to every A/AAAA; UPDATE is sent to all of them.
+    for addr in addrs {
+        let resp = crate::inline::parent_agent::wire::tcp_exchange_addr(addr, &wire, timeout)?;
+        let resp = match tsig_key {
+            Some(k) => tsig::verify_response(&resp, k, &mac, false)?.0,
+            None => resp,
+        };
+        let p = parse_message(&resp)?;
+        let rcode = (p.flags & 0x0f) as u8;
+        if rcode != RCODE_NOERROR {
+            bail!("parent UPDATE rcode {rcode} from {addr}");
+        }
     }
     Ok(())
 }

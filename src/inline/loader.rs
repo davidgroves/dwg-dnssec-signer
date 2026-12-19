@@ -272,6 +272,10 @@ fn add_catalog_member(
         props,
         runtime.xfr_properties && runtime.allow_xfr_override,
     )?;
+    crate::inline::config::warn_zone_hostname_targets(
+        &format!("catalog member {}", member.apex),
+        &rz,
+    );
     let props_fingerprint = rz.props_fingerprint;
     let memory_capped = state.memory_limit.is_some();
     let rt = load_zone_runtime(

@@ -398,6 +398,9 @@ pub struct DaemonSection {
     /// Optional DNS-over-QUIC / XoQ (RFC 9250) listener; reuses `[daemon.tls]` material.
     #[serde(default)]
     pub quic: Option<DaemonQuicSection>,
+    /// Hostname DNS-target lookups: `off` (default) or `require` (DNSSEC Secure only).
+    #[serde(default = "default_hostname_target_dnssec")]
+    pub hostname_target_dnssec: String,
 }
 
 /// `[daemon.quic]` — inbound DoQ listen (UDP). Certificate material comes from `[daemon.tls]`.
@@ -487,6 +490,7 @@ impl Default for DaemonSection {
             otlp: OtlpSection::default(),
             tls: None,
             quic: None,
+            hostname_target_dnssec: default_hostname_target_dnssec(),
         }
     }
 }
@@ -561,6 +565,9 @@ fn default_resign_interval() -> u64 {
     60
 }
 
+fn default_hostname_target_dnssec() -> String {
+    "off".into()
+}
 fn default_listen() -> String {
     "127.0.0.1:5353".into()
 }
@@ -1442,6 +1449,8 @@ pub struct ResolvedConfig {
     pub quic: Option<ResolvedQuic>,
     pub otlp_endpoint: Option<String>,
     pub otlp_service_name: Option<String>,
+    /// Hostname-target DNSSEC policy (`off` or `require`).
+    pub hostname_target_dnssec: crate::inline::dns_target::HostnameTargetDnssec,
     /// Top-level `[hooks]` (inherited by zones without an override).
     pub hooks: Option<HookConfig>,
     /// Top-level `[review]` (inherited by zones without an override).
@@ -1657,8 +1666,12 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         bail!("daemon.review_tls requires [daemon.tls] certificate material");
     }
     let quic = resolve_daemon_quic(raw.daemon.quic, tls.as_ref())?;
+    let hostname_target_dnssec =
+        crate::inline::dns_target::parse_hostname_target_dnssec(&raw.daemon.hostname_target_dnssec)
+            .context("daemon.hostname_target_dnssec")?;
+    crate::inline::dns_target::configure_hostname_resolver(hostname_target_dnssec);
 
-    Ok(ResolvedConfig {
+    let resolved = ResolvedConfig {
         listen: raw.daemon.listen,
         listen_udp: raw.daemon.listen_udp,
         log_level: raw.daemon.log_level,
@@ -1685,6 +1698,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         quic,
         otlp_endpoint,
         otlp_service_name,
+        hostname_target_dnssec,
         hooks: raw.hooks,
         review: raw.review,
         tsig_keys,
@@ -1692,7 +1706,171 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         templates,
         catalogs,
         zones,
-    })
+    };
+    check_dns_targets(&resolved)?;
+    Ok(resolved)
+}
+
+/// Validate outbound DNS target syntax and warn (non-fatal) for hostnames.
+fn check_dns_targets(cfg: &ResolvedConfig) -> Result<()> {
+    use crate::inline::dns_target::{
+        prefetch_hostname_specs, spec_is_hostname, validate_target, warn_hostname_specs,
+        warn_hostname_target, DEFAULT_DNS_PORT,
+    };
+
+    let mut prefetch = Vec::new();
+    let check_zone = |ctx: &str, z: &ResolvedZone, prefetch: &mut Vec<String>| -> Result<()> {
+        for u in &z.upstreams {
+            validate_target(
+                &u.addr,
+                DEFAULT_DNS_PORT,
+                &format!("{ctx}.ingress.upstream"),
+            )?;
+            if spec_is_hostname(&u.addr, DEFAULT_DNS_PORT) {
+                warn_hostname_target(&format!("{ctx}.ingress.upstream"), &u.addr);
+            }
+            prefetch.push(u.addr.clone());
+        }
+        for p in &z.notify_peers {
+            validate_target(&p.addr, DEFAULT_DNS_PORT, &format!("{ctx}.egress.notify"))?;
+            if spec_is_hostname(&p.addr, DEFAULT_DNS_PORT) {
+                warn_hostname_target(&format!("{ctx}.egress.notify"), &p.addr);
+            }
+            prefetch.push(p.addr.clone());
+        }
+        for d in &z.ddns {
+            validate_target(d, DEFAULT_DNS_PORT, &format!("{ctx}.egress.ddns"))?;
+        }
+        warn_hostname_specs(&format!("{ctx}.egress.ddns"), &z.ddns, DEFAULT_DNS_PORT);
+        prefetch.extend(z.ddns.iter().cloned());
+        if let Some(pd) = &z.parent_ds {
+            for s in pd
+                .servers
+                .iter()
+                .chain(pd.bootstrap.iter())
+                .chain(pd.resolvers.iter())
+            {
+                validate_target(s, DEFAULT_DNS_PORT, &format!("{ctx}.parent_ds"))?;
+            }
+            warn_hostname_specs(
+                &format!("{ctx}.parent_ds.servers"),
+                &pd.servers,
+                DEFAULT_DNS_PORT,
+            );
+            warn_hostname_specs(
+                &format!("{ctx}.parent_ds.bootstrap"),
+                &pd.bootstrap,
+                DEFAULT_DNS_PORT,
+            );
+            warn_hostname_specs(
+                &format!("{ctx}.parent_ds.resolvers"),
+                &pd.resolvers,
+                DEFAULT_DNS_PORT,
+            );
+            prefetch.extend(pd.servers.iter().cloned());
+            prefetch.extend(pd.bootstrap.iter().cloned());
+            prefetch.extend(pd.resolvers.iter().cloned());
+        }
+        for s in z
+            .dnskey_evidence
+            .servers
+            .iter()
+            .chain(z.dnskey_evidence.bootstrap.iter())
+        {
+            validate_target(s, DEFAULT_DNS_PORT, &format!("{ctx}.dnskey_evidence"))?;
+        }
+        warn_hostname_specs(
+            &format!("{ctx}.dnskey_evidence.servers"),
+            &z.dnskey_evidence.servers,
+            DEFAULT_DNS_PORT,
+        );
+        warn_hostname_specs(
+            &format!("{ctx}.dnskey_evidence.bootstrap"),
+            &z.dnskey_evidence.bootstrap,
+            DEFAULT_DNS_PORT,
+        );
+        prefetch.extend(z.dnskey_evidence.servers.iter().cloned());
+        prefetch.extend(z.dnskey_evidence.bootstrap.iter().cloned());
+        if let Some(ds) = &z.dsync {
+            for s in ds.resolvers.iter().chain(ds.endpoints.iter()) {
+                validate_target(s, DEFAULT_DNS_PORT, &format!("{ctx}.dsync"))?;
+            }
+            warn_hostname_specs(
+                &format!("{ctx}.dsync.resolvers"),
+                &ds.resolvers,
+                DEFAULT_DNS_PORT,
+            );
+            warn_hostname_specs(
+                &format!("{ctx}.dsync.endpoints"),
+                &ds.endpoints,
+                DEFAULT_DNS_PORT,
+            );
+            prefetch.extend(ds.resolvers.iter().cloned());
+            prefetch.extend(ds.endpoints.iter().cloned());
+        }
+        Ok(())
+    };
+
+    for z in &cfg.zones {
+        check_zone(
+            &format!("zones.{}", z.name.trim_end_matches('.')),
+            z,
+            &mut prefetch,
+        )?;
+    }
+    for t in cfg.templates.values() {
+        let ctx = format!("templates.{}", t.name);
+        for u in &t.upstreams {
+            validate_target(
+                &u.addr,
+                DEFAULT_DNS_PORT,
+                &format!("{ctx}.ingress.upstream"),
+            )?;
+            if spec_is_hostname(&u.addr, DEFAULT_DNS_PORT) {
+                warn_hostname_target(&format!("{ctx}.ingress.upstream"), &u.addr);
+            }
+            prefetch.push(u.addr.clone());
+        }
+        for p in &t.notify_peers {
+            validate_target(&p.addr, DEFAULT_DNS_PORT, &format!("{ctx}.egress.notify"))?;
+            if spec_is_hostname(&p.addr, DEFAULT_DNS_PORT) {
+                warn_hostname_target(&format!("{ctx}.egress.notify"), &p.addr);
+            }
+            prefetch.push(p.addr.clone());
+        }
+        for d in &t.ddns {
+            validate_target(d, DEFAULT_DNS_PORT, &format!("{ctx}.egress.ddns"))?;
+        }
+        warn_hostname_specs(&format!("{ctx}.egress.ddns"), &t.ddns, DEFAULT_DNS_PORT);
+        prefetch.extend(t.ddns.iter().cloned());
+    }
+    for c in &cfg.catalogs {
+        check_zone(
+            &format!("catalogs.{}", c.zone.name.trim_end_matches('.')),
+            &c.zone,
+            &mut prefetch,
+        )?;
+    }
+    prefetch_hostname_specs(&prefetch, DEFAULT_DNS_PORT);
+    Ok(())
+}
+
+/// Warn when a catalog member zone inherits hostname targets from a template.
+pub fn warn_zone_hostname_targets(ctx: &str, z: &ResolvedZone) {
+    use crate::inline::dns_target::{
+        spec_is_hostname, warn_hostname_specs, warn_hostname_target, DEFAULT_DNS_PORT,
+    };
+    for u in &z.upstreams {
+        if spec_is_hostname(&u.addr, DEFAULT_DNS_PORT) {
+            warn_hostname_target(&format!("{ctx}.ingress.upstream"), &u.addr);
+        }
+    }
+    for p in &z.notify_peers {
+        if spec_is_hostname(&p.addr, DEFAULT_DNS_PORT) {
+            warn_hostname_target(&format!("{ctx}.egress.notify"), &p.addr);
+        }
+    }
+    warn_hostname_specs(&format!("{ctx}.egress.ddns"), &z.ddns, DEFAULT_DNS_PORT);
 }
 
 fn resolve_authz_groups(
@@ -3044,6 +3222,72 @@ impl ResolvedZone {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn hostname_targets_are_accepted_with_warning() {
+        use crate::inline::dns_target::{
+            clear_test_lookup, install_test_lookup, set_test_clock_ms, test_lock, HostLookup,
+            LookupAnswer, LookupFail,
+        };
+        use std::sync::Arc;
+
+        struct OnceLookup;
+        impl HostLookup for OnceLookup {
+            fn lookup_a_aaaa(&self, _host: &str) -> Result<LookupAnswer, LookupFail> {
+                Ok(LookupAnswer {
+                    addrs: vec!["192.0.2.53".parse().unwrap()],
+                    ttl_secs: 60,
+                })
+            }
+        }
+
+        let _g = test_lock();
+        set_test_clock_ms(1);
+        install_test_lookup(Arc::new(OnceLookup));
+        let dir = TempDir::new().unwrap();
+        let secret = dir.path().join("secret");
+        fs::write(&secret, "dGVzdHNlY3JldHRlc3RzZWNyZXQ=").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:5353"
+[[tsig.keys]]
+name = "xfer.example.com."
+secret_file = "secret"
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.ingress]
+upstream = "primary.example.net:53"
+upstream_tsig = "xfer.example.com."
+[zones.egress]
+notify = ["notify.example.net:53"]
+"#,
+        )
+        .unwrap();
+        let cfg = load_file(&cfg_path).expect("hostname targets must not refuse start");
+        clear_test_lookup();
+        assert_eq!(
+            cfg.hostname_target_dnssec,
+            crate::inline::dns_target::HostnameTargetDnssec::Off
+        );
+        assert_eq!(cfg.zones[0].upstreams[0].addr, "primary.example.net:53");
+        assert_eq!(cfg.zones[0].notify_peers[0].addr, "notify.example.net:53");
+        assert!(crate::inline::dns_target::spec_is_hostname(
+            "primary.example.net:53",
+            53
+        ));
+        assert!(!crate::inline::dns_target::spec_is_hostname(
+            "192.0.2.53:53",
+            53
+        ));
+    }
 
     #[test]
     fn parse_minimal_config() {

@@ -25,6 +25,7 @@ Controls global listeners, observability, control plane, and resource caps.
 | `review_allow_transfer` | [string] | `[]` → loopback | CIDR ACL for candidate AXFR |
 | `review_tls` | bool | `false` | Wrap review listener in TLS (needs `[daemon.tls]`) |
 | `review_tls_names` | [string] | `[]` | mTLS SAN/CN allowlist for review listener |
+| `hostname_target_dnssec` | string | `off` | Hostname DNS-target lookups: `off` or `require` (DNSSEC Secure only). See [Hostname DNS targets](../../guides/hostname-targets.md) |
 
 Related CLI overrides: see [Inline daemon CLI](../inline-daemon-cli.md) (`serve`).
 

@@ -250,6 +250,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             log_level: args.log_level.clone(),
             log_format: args.log_format.clone(),
             memory_limit: cli_memory_limit,
+            hostname_target_dnssec: args.hostname_target_dnssec.clone(),
         };
         apply_cli_overrides(&mut cfg, &overrides)?;
         // CLI --control-token-file pointing at a missing path: mint there.
@@ -344,6 +345,11 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             review_tls_names,
         )
     } else {
+        let dnssec_mode = dwg_dnssec_signer::inline::dns_target::parse_hostname_target_dnssec(
+            args.hostname_target_dnssec.as_deref().unwrap_or("off"),
+        )
+        .context("--hostname-target-dnssec")?;
+        dwg_dnssec_signer::inline::dns_target::configure_hostname_resolver(dnssec_mode);
         let zone_name = args
             .zone
             .as_deref()
@@ -471,6 +477,35 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             }],
             None => Vec::new(),
         };
+        if let Some(addr) = &args.upstream {
+            dwg_dnssec_signer::inline::dns_target::validate_target(
+                addr,
+                dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
+                "--upstream",
+            )?;
+            if dwg_dnssec_signer::inline::dns_target::spec_is_hostname(
+                addr,
+                dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
+            ) {
+                dwg_dnssec_signer::inline::dns_target::warn_hostname_target("--upstream", addr);
+            }
+        }
+        for addr in args.notify_peers.iter().chain(args.ddns_peers.iter()) {
+            dwg_dnssec_signer::inline::dns_target::validate_target(
+                addr,
+                dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
+                "--notify/--ddns-peer",
+            )?;
+            if dwg_dnssec_signer::inline::dns_target::spec_is_hostname(
+                addr,
+                dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
+            ) {
+                dwg_dnssec_signer::inline::dns_target::warn_hostname_target(
+                    "--notify/--ddns-peer",
+                    addr,
+                );
+            }
+        }
         let notify_peers = args
             .notify_peers
             .iter()

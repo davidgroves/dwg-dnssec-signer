@@ -61,7 +61,7 @@ publish_mode = "stream"   # or "periodic" + publish_interval = "1s"
 tsig = ["xfer.example."]
 
 [templates.ingress]
-upstream = "192.0.2.53:53"
+upstream = "192.0.2.53:53"          # preferred; names are accepted with a warning
 upstream_tsig = "xfer.example."
 refresh_secs = 60
 ```
