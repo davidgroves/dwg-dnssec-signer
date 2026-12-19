@@ -17,6 +17,7 @@ pub mod classify;
 pub mod client;
 pub mod config;
 pub mod config_dump;
+pub mod config_fmt;
 pub mod control;
 pub mod control_token;
 pub mod csync;

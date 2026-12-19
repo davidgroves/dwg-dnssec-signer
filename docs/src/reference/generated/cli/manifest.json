@@ -38,6 +38,11 @@
   "inline-ctl-config-effective": [
     "output"
   ],
+  "inline-ctl-config-fmt": [
+    "file",
+    "outfile",
+    "inplace"
+  ],
   "inline-ctl-config-summary": [],
   "inline-ctl-csync-clear": [
     "apex"

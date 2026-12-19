@@ -42,7 +42,7 @@ use dwg_dnssec_signer::rr::types::{T_A, T_NS, T_SOA};
 use dwg_dnssec_signer::rr::RecordRef;
 use serde_json::json;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "linux")]
@@ -729,6 +729,14 @@ fn ctl_auth_header(token: &str) -> (&'static str, String) {
 }
 
 fn run_ctl(args: CtlArgs) -> Result<()> {
+    if let CtlCommand::ConfigFmt {
+        file,
+        outfile,
+        inplace,
+    } = &args.command
+    {
+        return run_ctl_config_fmt(file, outfile.as_deref(), *inplace, args.quiet);
+    }
     let (toml_token, toml_token_file) = load_ctl_config();
     let token = if let Some(k) = args
         .api_key
@@ -1335,7 +1343,9 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         CtlCommand::Zonefile { .. } | CtlCommand::Backup { .. } | CtlCommand::Restore { .. } => {
             unreachable!("handled above")
         }
-        CtlCommand::Config { .. } | CtlCommand::ConfigEffective { .. } => {
+        CtlCommand::Config { .. }
+        | CtlCommand::ConfigEffective { .. }
+        | CtlCommand::ConfigFmt { .. } => {
             unreachable!("handled above")
         }
         CtlCommand::ConfigSummary => ("GET", "/v1/config/summary".to_string(), None),
@@ -1433,6 +1443,35 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             Err(e.into())
         }
     }
+}
+
+fn run_ctl_config_fmt(
+    file: &Path,
+    outfile: Option<&Path>,
+    inplace: bool,
+    quiet: bool,
+) -> Result<()> {
+    let formatted = match dwg_dnssec_signer::inline::config_fmt::format_config_file(file) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("{e:#}");
+            return Err(e);
+        }
+    };
+    if inplace {
+        dwg_dnssec_signer::inline::config_fmt::write_atomic(file, &formatted)?;
+        if !quiet {
+            eprintln!("wrote {}", file.display());
+        }
+    } else if let Some(out) = outfile {
+        dwg_dnssec_signer::inline::config_fmt::write_atomic(out, &formatted)?;
+        if !quiet {
+            eprintln!("wrote {}", out.display());
+        }
+    } else {
+        print!("{formatted}");
+    }
+    Ok(())
 }
 
 fn run_ctl_config_toml(

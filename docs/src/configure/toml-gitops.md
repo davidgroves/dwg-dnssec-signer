@@ -21,10 +21,12 @@ Full lab config: `demo/config/signer/inline.toml`.
 ## Workflow
 
 1. Edit TOML in git; review as usual.
-2. Deploy the file to the host/container mount.
-3. `ctl reload` or SIGHUP (or wait for your CD hook to call reload).
-4. Inspect `skipped[]` in the reload response for restart-required settings.
-5. `ctl config-effective` / `GET /v1/config/effective` (redacted TOML with
+2. Optionally tidy the file with `ctl config-fmt inline.toml --inplace`
+   (offline; keeps comments, indents nested tables).
+3. Deploy the file to the host/container mount.
+4. `ctl reload` or SIGHUP (or wait for your CD hook to call reload).
+5. Inspect `skipped[]` in the reload response for restart-required settings.
+6. `ctl config-effective` / `GET /v1/config/effective` (redacted TOML with
    CLI/boot overrides crystallised) or `ctl config` / `GET /v1/config`
    (loaded redacted TOML) to confirm.
 

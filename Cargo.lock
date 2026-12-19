@@ -1175,6 +1175,7 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "toml_edit",
  "tower",
  "ureq",
  "utoipa",
@@ -4296,6 +4297,7 @@ dependencies = [
  "indexmap 2.15.0",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
