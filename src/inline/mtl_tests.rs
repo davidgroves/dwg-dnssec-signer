@@ -101,6 +101,35 @@ fn mtl_nsec_bootstrap_verifies_and_shares_sids() {
 }
 
 #[test]
+fn mtl_batch_limit_splits_ladders() {
+    let dir = TempDir::new().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    generate_key("example.com.", Algorithm::Mtlmldsa44, true, 0, &keys).unwrap();
+    let keys_loaded = crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let cfg = InlineConfig {
+        apex: "example.com.".into(),
+        denial: DenialMode::Nsec,
+        nsec3: None,
+        nsec_ttl: 3600,
+        inception: (now - 3600) as u32,
+        expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
+    };
+    let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
+    zone.mtl_batch = 2;
+    let zpath = dir.path().join("zone");
+    write_zone(&zpath);
+    bootstrap_from_zonefile(&mut zone, &zpath, now, 3600).unwrap();
+    verify_denial_chain(&zone).unwrap();
+    assert!(
+        all_rrsig_sids(&zone).len() > 1,
+        "mtl_batch=2 must emit more than one SID on this zone"
+    );
+}
+
+#[test]
 fn mtl_nsec3_bootstrap_verifies() {
     let (_dir, mut zone) = make_zone(DenialMode::Nsec3OptOut);
     verify_denial_chain(&zone).unwrap();

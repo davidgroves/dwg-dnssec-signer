@@ -676,6 +676,7 @@ pub fn load_zone_runtime(
     } else {
         InlineZone::new(icfg, dns_keys, now)?
     };
+    zone.mtl_batch = z.mtl_batch;
     zone.skr = skr;
 
     // RFC 8901 Model 2: merge TOML peer ZSKs with API sidecar (TOML wins on tag).
@@ -1014,6 +1015,7 @@ fn load_zone_runtime_unsign(
     } else {
         InlineZone::with_store_unsigned(icfg, Box::new(crate::inline::store::MemoryStore::new()))?
     };
+    zone.mtl_batch = z.mtl_batch;
 
     let empty = zone.store.backend_is_empty()?;
     if empty || z.rebootstrap {

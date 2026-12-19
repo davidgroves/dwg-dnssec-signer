@@ -59,6 +59,7 @@ iterations = 0
 | `resign_interval_secs` | u64 | `0` | Per-zone tick; `0` = daemon default |
 | `budget` | usize | `500` | Max RRsets examined per tick |
 | `resign_limit` | usize | `50` | Max resigns per tick |
+| `mtl_batch` | usize | `512` | Max RRsets per alg 19 MTL node set / signed ladder |
 | `resign` | bool | `true` | Background refresh on/off |
 | `publish_mode` | `stream` \| `periodic` | `stream` | Stream = each mutation publishes; periodic = timer coalesce |
 | `publish_interval` | duration | — | Required for periodic (`1s`, `5m`, …). Short intervals warn under 900s |

@@ -717,6 +717,10 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
         rt.resign = resign;
         changed = true;
     }
+    if rt.zone.mtl_batch != z.mtl_batch {
+        rt.zone.mtl_batch = z.mtl_batch;
+        changed = true;
+    }
 
     // Soft publish interval only when mode already matches (mode change is disruptive).
     if rt.serial_policy != z.serial_policy {
@@ -1279,6 +1283,7 @@ mod tests {
             resign_examine_budget: 100,
             resign_limit: 10,
             resign_enabled: true,
+            mtl_batch: 512,
             publish_mode: PublishMode::Stream,
             publish_interval_secs: 0,
             serial_policy: crate::serial::SerialPolicy::Increment,
@@ -1476,6 +1481,7 @@ mod tests {
             resign_examine_budget: 100,
             resign_limit: 10,
             resign_enabled: true,
+            mtl_batch: 512,
             publish_mode: PublishMode::Stream,
             publish_interval_secs: 0,
             serial_policy: crate::serial::SerialPolicy::Increment,

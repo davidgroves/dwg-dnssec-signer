@@ -26,9 +26,12 @@ pub const ML_DSA_SIG_LEN: usize = 2420;
 const CUSTOM_LEAF: &[u8] = b"MTLLEAF";
 const CUSTOM_INT: &[u8] = b"MTLINT";
 
-/// Upper bound used for memory estimates (≤512 leaves → ≤9 siblings / rungs).
-/// Condensed (76 + 9×16) + signed ladder (36 + 9×32 + 4 + 2420).
-pub const MAX_SIG_LEN: usize = 76 + 9 * HASH_LEN + 36 + 9 * 32 + 4 + ML_DSA_SIG_LEN;
+/// Worst-case full signature for a 64-level tree (leaf index is `u64`).
+/// Condensed (76 + 64×16) + signed ladder (36 + 64×32 + 4 + 2420).
+/// Memory estimates use this bound so a raised MTL batch size stays valid.
+pub const MAX_TREE_LEVELS: usize = 64;
+pub const MAX_SIG_LEN: usize =
+    76 + MAX_TREE_LEVELS * HASH_LEN + 36 + MAX_TREE_LEVELS * 32 + 4 + ML_DSA_SIG_LEN;
 
 type Hash = [u8; HASH_LEN];
 

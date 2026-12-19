@@ -25,7 +25,7 @@
 | `--threads` | `<THREADS>` | — | — | Worker threads (default: available parallelism) |
 | `--sign-batch-owners` | `<SIGN_BATCH_OWNERS>` | `4096` | — | Max owner/NSEC fragments coalesced into one parallel sign job |
 | `--sign-batch-bytes` | `<SIGN_BATCH_BYTES>` | `8M` | — | Max estimated bytes coalesced into one parallel sign job (e.g. 8M) |
-| `--sign-batch-tasks` | `<SIGN_BATCH_TASKS>` | `512` | — | Max RRSIG tasks coalesced into one parallel sign job |
+| `--sign-batch-tasks` | `<SIGN_BATCH_TASKS>` | `512` | — | Max RRSIG tasks coalesced into one parallel sign job. For alg 19 this is also the MTL node-set / signed-ladder batch size |
 | `--segment-owners` | `<SEGMENT_OWNERS>` | `8192` | — | Min owners per scan segment before splitting at an apex-child boundary (NSEC3 segmented mode) |
 | `--segment-bytes` | `<SEGMENT_BYTES>` | `16M` | — | Min estimated bytes per scan segment before splitting at an apex-child boundary |
 | `--serial` | `keep` \| `increment` \| `unixtime` \| `yyyymmdd` | `keep` | — | SOA serial policy |

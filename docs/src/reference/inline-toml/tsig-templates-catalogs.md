@@ -54,6 +54,7 @@ expiration = "now+14d"
 refresh = "7d"
 budget = 500
 resign_limit = 50
+mtl_batch = 512           # alg 19 MTL node-set / ladder batch size
 publish_mode = "stream"   # or "periodic" + publish_interval = "1s"
 
 [templates.listen]
