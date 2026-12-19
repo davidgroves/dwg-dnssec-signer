@@ -183,6 +183,7 @@ pub fn build_roll_candidate(
     };
 
     let mut shadow = InlineZone::with_store(live.cfg.clone(), keys.clone(), now, store)?;
+    shadow.mtl_batch = live.mtl_batch;
     shadow.begin_write()?;
     match install_keys(&mut shadow, keys, now, &policy) {
         Ok(_) => shadow.commit_write()?,

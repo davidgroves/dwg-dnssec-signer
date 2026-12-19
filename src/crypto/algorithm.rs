@@ -80,13 +80,10 @@ impl Algorithm {
         }
     }
 
-    /// Upper bound used for memory estimates (512-leaf node set).
+    /// Upper bound used for memory estimates (MTL: 64-level tree).
     pub fn max_signature_len(self) -> usize {
         match self {
-            Self::Mtlmldsa44 => {
-                // condensed(76 + 9*16) + signed ladder(36 + 9*32 + 4 + 2420)
-                76 + 9 * 16 + 36 + 9 * 32 + 4 + 2420
-            }
+            Self::Mtlmldsa44 => crate::crypto::mtl::MAX_SIG_LEN,
             other => match other.signature_len() {
                 0 => 0,
                 n => n,

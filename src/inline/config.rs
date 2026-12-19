@@ -841,6 +841,9 @@ pub struct SigningSection {
     /// Max RRSIG RRsets resigned per tick.
     #[serde(default = "default_resign_limit")]
     pub resign_limit: usize,
+    /// Max RRsets per MTL node set / signed ladder (alg 19). Default 512.
+    #[serde(default = "default_mtl_batch")]
+    pub mtl_batch: usize,
     /// Set false to disable background signature refresh for this zone/template.
     #[serde(default = "default_true")]
     pub resign: bool,
@@ -888,6 +891,7 @@ impl Default for SigningSection {
             resign_interval_secs: 0,
             budget: default_resign_budget(),
             resign_limit: default_resign_limit(),
+            mtl_batch: default_mtl_batch(),
             resign: true,
             publish_mode: default_publish_mode(),
             publish_interval: String::new(),
@@ -923,6 +927,9 @@ fn default_resign_budget() -> usize {
 }
 fn default_resign_limit() -> usize {
     50
+}
+fn default_mtl_batch() -> usize {
+    crate::inline::sign_queue::BATCH_LIMIT
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]
@@ -1180,6 +1187,8 @@ pub struct ResolvedZone {
     pub resign_examine_budget: usize,
     pub resign_limit: usize,
     pub resign_enabled: bool,
+    /// Max RRsets per MTL signed ladder (alg 19).
+    pub mtl_batch: usize,
     pub publish_mode: PublishMode,
     /// Seconds between coalesced publishes; `0` when [`PublishMode::Stream`].
     pub publish_interval_secs: u64,
@@ -1297,6 +1306,8 @@ pub struct ResolvedTemplate {
     pub resign_examine_budget: usize,
     pub resign_limit: usize,
     pub resign_enabled: bool,
+    /// Max RRsets per MTL signed ladder (alg 19).
+    pub mtl_batch: usize,
     pub publish_mode: PublishMode,
     pub publish_interval_secs: u64,
     pub serial_policy: crate::serial::SerialPolicy,
@@ -2004,6 +2015,7 @@ fn resolve_zone(
         resign_examine_budget: resign.examine_budget,
         resign_limit: resign.resign_limit,
         resign_enabled: resign.enabled,
+        mtl_batch: resolve_mtl_batch(&z.signing, name)?,
         publish_mode,
         publish_interval_secs,
         serial_policy,
@@ -2422,6 +2434,11 @@ fn resolve_resign_fields(
     })
 }
 
+fn resolve_mtl_batch(s: &SigningSection, ctx: &str) -> Result<usize> {
+    ensure!(s.mtl_batch >= 1, "{ctx}: signing.mtl_batch must be >= 1");
+    Ok(s.mtl_batch)
+}
+
 fn resolve_serial_policy(
     s: &SigningSection,
     ctx: &str,
@@ -2575,6 +2592,7 @@ fn resolve_template(
         resign_examine_budget: resign.examine_budget,
         resign_limit: resign.resign_limit,
         resign_enabled: resign.enabled,
+        mtl_batch: resolve_mtl_batch(&t.signing, &format!("template {name}"))?,
         publish_mode,
         publish_interval_secs,
         serial_policy,
@@ -2637,6 +2655,7 @@ fn resolve_catalog(
             resign_interval_secs: c.signing.resign_interval_secs,
             budget: c.signing.budget,
             resign_limit: c.signing.resign_limit,
+            mtl_batch: c.signing.mtl_batch,
             resign: c.signing.resign,
             publish_mode: c.signing.publish_mode.clone(),
             publish_interval: c.signing.publish_interval.clone(),
@@ -3479,6 +3498,62 @@ bootstrap = "example.com.zone"
         .unwrap();
         let r = load_file(&cfg_path).unwrap();
         assert_eq!(r.memory_limit, Some(512 * 1024 * 1024));
+    }
+
+    #[test]
+    fn parse_mtl_batch_default_and_override() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones[0].mtl_batch, 512);
+
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.signing]
+mtl_batch = 64
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones[0].mtl_batch, 64);
+    }
+
+    #[test]
+    fn parse_mtl_batch_zero_refused() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.signing]
+mtl_batch = 0
+"#,
+        )
+        .unwrap();
+        let err = load_file(&cfg_path).unwrap_err().to_string();
+        assert!(err.contains("mtl_batch"), "unexpected error: {err}");
     }
 
     #[test]

@@ -251,6 +251,7 @@ pub fn member_to_resolved_zone_with_props(
         resign_examine_budget: tpl.resign_examine_budget,
         resign_limit: tpl.resign_limit,
         resign_enabled: tpl.resign_enabled,
+        mtl_batch: tpl.mtl_batch,
         publish_mode: tpl.publish_mode,
         publish_interval_secs: tpl.publish_interval_secs,
         serial_policy: tpl.serial_policy,

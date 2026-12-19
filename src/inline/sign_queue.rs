@@ -12,7 +12,7 @@ use crate::sign::rrsig::{sign_rrsets_with_key, RrsetSignRequest};
 use anyhow::{bail, ensure, Result};
 use std::collections::BTreeMap;
 
-/// Max RRsets per MTL node set (matches offline `--sign-batch-tasks` default).
+/// Default max RRsets per MTL node set (matches offline `--sign-batch-tasks`).
 pub const BATCH_LIMIT: usize = 512;
 
 #[derive(Clone, Debug)]
@@ -45,7 +45,7 @@ impl SignQueue {
 
 fn queue_limit(zone: &InlineZone) -> usize {
     if zone.keys.iter().any(|k| k.algorithm.is_batch_signed()) {
-        BATCH_LIMIT
+        zone.mtl_batch.max(1)
     } else {
         1
     }

@@ -134,6 +134,8 @@ pub struct InlineZone {
     pub store: Box<dyn ZoneStore>,
     /// Deferred RRSIG work for batch-signed algorithms (and limit-1 passthrough).
     pub(crate) sign_queue: SignQueue,
+    /// Max RRsets per MTL node set / signed ladder (`signing.mtl_batch`).
+    pub mtl_batch: usize,
     /// Opt-in imported SKR when using Engine: offline KSKs.
     pub skr: Option<crate::crypto::offline_ksk::Skr>,
 }
@@ -181,6 +183,7 @@ impl InlineZone {
             plan,
             store,
             sign_queue: SignQueue::default(),
+            mtl_batch: crate::inline::sign_queue::BATCH_LIMIT,
             skr: None,
         })
     }
@@ -197,6 +200,7 @@ impl InlineZone {
             csync: None,
             store,
             sign_queue: SignQueue::default(),
+            mtl_batch: crate::inline::sign_queue::BATCH_LIMIT,
             skr: None,
         })
     }

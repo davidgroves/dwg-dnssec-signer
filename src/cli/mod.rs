@@ -579,7 +579,8 @@ pub struct SignArgs {
     #[arg(long, default_value = "8M")]
     pub sign_batch_bytes: String,
 
-    /// Max RRSIG tasks coalesced into one parallel sign job
+    /// Max RRSIG tasks coalesced into one parallel sign job.
+    /// For alg 19 this is also the MTL node-set / signed-ladder batch size.
     #[arg(long, default_value_t = 512)]
     pub sign_batch_tasks: usize,
 
