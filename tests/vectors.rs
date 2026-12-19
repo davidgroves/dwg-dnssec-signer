@@ -254,12 +254,14 @@ fn pkcs8_public_mismatch_rejected() {
         false,
     )
     .unwrap();
+    let other_dir = dir.path().join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
     let other = generate_key_format(
         "example.com.",
         Algorithm::Ed25519,
         false,
         0,
-        dir.path(),
+        &other_dir,
         KeyFormat::Pkcs8,
         false,
     )

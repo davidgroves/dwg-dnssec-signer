@@ -33,7 +33,7 @@ use crate::inline::tsig::{
     error_tsig, sign_response, verify_inbound, TsigContext, TsigKey, TsigKeyStore, VerifyOutcome,
 };
 use crate::inline::view::{soa_rr, soa_rr_from_published, soa_rr_from_store, WireRr};
-use crate::mem::{check_rss, current_rss, RssWatchdog};
+use crate::mem::current_rss;
 use crate::name::SortKey;
 use crate::review::{
     dump_signed_zonefile, restore_store_from_memory, run_script, ReviewDecision, ReviewRequest,
@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -442,7 +442,6 @@ impl ZoneRuntime {
                     }
                     if let Some(m) = observe_metrics() {
                         m.set_soa_serial(self.apex(), diff.to_serial);
-                        m.set_rss_bytes(current_rss() as i64);
                     }
                     let egress = self.plan_stream_egress(Some(&diff), EgressPolicy::auto());
                     self.journal.push(diff);
@@ -1019,7 +1018,7 @@ pub struct ServeState {
     /// First-advertised catalog claims; persisted in `state.redb` when present.
     pub catalog_claims: crate::inline::catalog::CatalogClaimLedger,
     pub paths: ResolvedPaths,
-    /// Peak RSS cap when set.
+    /// Current-RSS serving bound when set. Over-limit warns and keeps serving.
     pub memory_limit: Option<usize>,
     /// Daemon-wide live state (`state.redb`); shared with control API keys.
     pub live_store: Option<Arc<crate::inline::live_state_store::LiveStateStore>>,
@@ -1230,7 +1229,7 @@ pub fn with_zone_mut<R>(
 pub struct ServeOptions {
     pub listen: String,
     pub listen_udp: bool,
-    /// Peak RSS cap; `None` = uncapped.
+    /// Current-RSS serving bound; `None` = uncapped.
     pub memory_limit: Option<usize>,
     /// Max concurrent TCP DNS connections; `0` = unlimited.
     pub max_connections: usize,
@@ -1277,12 +1276,46 @@ impl Default for ServeOptions {
     }
 }
 
+/// Sample current RSS against `memory_limit`. Over-limit warns and keeps serving.
+fn sample_memory_limit(limit: Option<usize>) {
+    let rss = current_rss();
+    if let Some(m) = observe_metrics() {
+        m.set_rss_bytes(rss as i64);
+        if let Some(limit) = limit {
+            m.set_rss_limit(limit as i64);
+        }
+    }
+    let Some(limit) = limit else {
+        return;
+    };
+    if rss <= limit {
+        return;
+    }
+    static LAST_WARN_SECS: AtomicU64 = AtomicU64::new(0);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+    let prev = LAST_WARN_SECS.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) < 1 {
+        return;
+    }
+    if LAST_WARN_SECS
+        .compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let mut we = WideEvent::new("memory.limit_exceeded");
+    we.warn("current RSS over memory_limit; continuing to serve");
+    we.set_u64("rss_bytes", rss as u64);
+    we.set_u64("rss_limit_bytes", limit as u64);
+    we.set_str("action", "serving");
+    we.finish();
+}
+
 /// Accept TCP/UDP until SIGTERM/SIGINT (Unix), [`ServeState::request_shutdown`],
 /// or accept loop exit — then drain connections and flush periodic publish.
 pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()> {
     let running = Arc::new(AtomicBool::new(true));
     install_shutdown_handler(Arc::clone(&running));
-    let _watchdog = opts.memory_limit.map(RssWatchdog::start);
     let (conn_count, shutdown_complete) = {
         let mut st = lock_state(&state);
         st.running = Some(Arc::clone(&running));
@@ -1295,13 +1328,7 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
     };
     {
         let mut st = lock_state(&state);
-        if let Some(limit) = opts.memory_limit {
-            check_rss(limit).context("RSS over memory_limit at serve start")?;
-            if let Some(m) = observe_metrics() {
-                m.set_rss_limit(limit as i64);
-                m.set_rss_bytes(current_rss() as i64);
-            }
-        }
+        sample_memory_limit(opts.memory_limit);
         refresh_zone_gauges(&st);
         let zone_names: Vec<_> = st.zone_names().map(|s| s.to_string()).collect();
         emit_lifecycle(
@@ -1750,9 +1777,10 @@ fn resign_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool
     let tick = Duration::from_secs(1);
     while running.load(Ordering::Relaxed) {
         thread::sleep(tick);
-        let apexes: Vec<String> = {
+        let (apexes, memory_limit) = {
             let st = lock_state(&state);
-            st.zones
+            let apexes = st
+                .zones
                 .iter()
                 .filter_map(|(a, z)| {
                     let rt = lock_zone(z);
@@ -1762,8 +1790,10 @@ fn resign_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool
                         None
                     }
                 })
-                .collect()
+                .collect::<Vec<_>>();
+            (apexes, st.memory_limit)
         };
+        sample_memory_limit(memory_limit);
         for apex in apexes {
             if !running.load(Ordering::Relaxed) {
                 break;
@@ -1781,9 +1811,10 @@ fn publish_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
     let tick = Duration::from_secs(1);
     while running.load(Ordering::Relaxed) {
         thread::sleep(tick);
-        let apexes: Vec<String> = {
+        let (apexes, memory_limit) = {
             let st = lock_state(&state);
-            st.zones
+            let apexes = st
+                .zones
                 .iter()
                 .filter_map(|(a, z)| {
                     let rt = lock_zone(z);
@@ -1793,8 +1824,10 @@ fn publish_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
                         None
                     }
                 })
-                .collect()
+                .collect::<Vec<_>>();
+            (apexes, st.memory_limit)
         };
+        sample_memory_limit(memory_limit);
         for apex in apexes {
             if !running.load(Ordering::Relaxed) {
                 break;
@@ -2084,6 +2117,7 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
             } else {
                 Vec::new()
             },
+            spool_dir: rt.data_dir.clone(),
         };
         (
             upstream_owned,
@@ -2172,6 +2206,7 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
         changed
     };
     egress.execute();
+    sample_memory_limit(lock_state(state).memory_limit);
 
     let need_catalog_sync = if is_catalog {
         let st = lock_state(state);
@@ -2449,21 +2484,8 @@ fn stream_axfr_if_requested(
                 write_tcp_msg(stream, &reply)?;
                 return Ok("REFUSED");
             }
-            if let Some(limit) = memory_limit {
-                if let Err(e) = check_rss(limit) {
-                    let mut we = WideEvent::new("memory.limit_exceeded");
-                    we.set_str("zone", rt.apex());
-                    we.set_str("op", "axfr");
-                    we.error(format!("{e:#}"));
-                    if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "axfr", "error");
-                    }
-                    write_tcp_msg(
-                        stream,
-                        &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
-                    )?;
-                    return Ok("SERVFAIL");
-                }
+            if memory_limit.is_some() {
+                sample_memory_limit(memory_limit);
                 if axfr_inflight
                     .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
                     .is_err()
@@ -2501,11 +2523,8 @@ fn stream_axfr_if_requested(
         emit_result?;
         if let Some(m) = observe_metrics() {
             m.record_xfr_out(&apex, "axfr", "ok");
-            if let Some(limit) = memory_limit {
-                m.set_rss_limit(limit as i64);
-                m.set_rss_bytes(current_rss() as i64);
-            }
         }
+        sample_memory_limit(memory_limit);
         Ok("NOERROR")
     })();
 
@@ -2864,22 +2883,8 @@ fn handle_query(
                     }
                     return Ok(vec![refuse_zone_blocked(parsed, q)?]);
                 }
-                if let Some(limit) = memory_limit {
-                    if let Err(e) = check_rss(limit) {
-                        let mut we = WideEvent::new("memory.limit_exceeded");
-                        we.set_str("zone", rt.apex());
-                        we.set_str("op", "axfr");
-                        we.error(format!("{e:#}"));
-                        if let Some(m) = observe_metrics() {
-                            m.record_xfr_out(rt.apex(), "axfr", "error");
-                        }
-                        return Ok(vec![build_error(
-                            parsed.id,
-                            OPCODE_QUERY,
-                            RCODE_SERVFAIL,
-                            Some(q),
-                        )?]);
-                    }
+                if memory_limit.is_some() {
+                    sample_memory_limit(memory_limit);
                     // Serialize heavy AXFRs under a memory cap.
                     if axfr_inflight
                         .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -2910,11 +2915,8 @@ fn handle_query(
                     attach_zoneversion(&mut msgs, &zv)?;
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(&apex, "axfr", "ok");
-                        if let Some(limit) = memory_limit {
-                            m.set_rss_limit(limit as i64);
-                            m.set_rss_bytes(current_rss() as i64);
-                        }
                     }
+                    sample_memory_limit(memory_limit);
                     Ok(msgs)
                 }
                 Err(e) => {

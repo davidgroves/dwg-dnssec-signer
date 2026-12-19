@@ -9,8 +9,11 @@ journal). Stores written with redb 2 (pre-0.5.x) cannot be opened by redb 5 —
 delete the `data_dir` / `state.redb` and rebootstrap from zonefile or upstream
 AXFR.
 
-Optional `[daemon].memory_limit` caps peak process RSS. When set, every zone
-must use redb; MemoryStore is refused. Prefer redb for anything you cannot
+Optional `[daemon].memory_limit` is a current-RSS serving bound. When set, every zone
+must use redb; MemoryStore is refused. The daemon samples `inline_rss_bytes`
+(current RSS). If that exceeds `memory_limit`, it logs `memory.limit_exceeded`
+with `action=serving` and keeps answering SOA / IXFR / AXFR. The cgroup limit
+must stay above `memory_limit`. Prefer redb for anything you cannot
 rebuild — see [recovery](../operate/day2.md).
 
 ## Publish mode

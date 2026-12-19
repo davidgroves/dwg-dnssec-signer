@@ -284,6 +284,17 @@ pub fn resign_owner_data(zone: &mut InlineZone, diff: &mut SignedDiff, owner: &s
     Ok(())
 }
 
+fn rebuild_redb_batch(zone: &mut InlineZone, diff: &mut SignedDiff, n: &mut usize) -> Result<()> {
+    *n = n.saturating_add(1);
+    if zone.store.as_redb().is_some() && *n >= crate::inline::store::STREAM_COPY_BATCH {
+        sign_queue::flush_signatures(zone, diff)?;
+        zone.store.commit_write()?;
+        zone.store.begin_write()?;
+        *n = 0;
+    }
+    Ok(())
+}
+
 /// Bootstrap a complete NSEC chain from current `data` (cold start).
 pub fn nsec_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
     let serial = zone.soa_serial();
@@ -297,47 +308,81 @@ pub fn nsec_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
         .retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC && *t != types::T_NSEC3)?;
     sign_queue::clear(zone);
 
-    let mut keys: Vec<SortKey> = Vec::new();
-    for (key, data) in zone.store.iter_data()? {
+    let mut first_owner: Option<String> = None;
+    let mut pending: Option<(SortKey, OwnerData, crate::rr::TypeBitmap)> = None;
+    let mut after: Option<SortKey> = None;
+    let mut inserted = 0usize;
+    loop {
+        let Some(key) = zone.store.next_data_key(after.as_ref())? else {
+            break;
+        };
+        after = Some(key.clone());
+        let data = zone
+            .store
+            .get_data(&key)?
+            .with_context(|| format!("missing owner data for {key:?}"))?;
         let class = classify_owner(zone, &data);
-        if in_nsec_chain(class) {
-            keys.push(key);
+        if !in_nsec_chain(class) {
+            continue;
         }
-    }
-    keys.sort();
-    if keys.is_empty() {
-        bail!("no NSEC owners");
-    }
-    for (i, key) in keys.iter().enumerate() {
-        let next_key = &keys[(i + 1) % keys.len()];
-        let data = zone.store.get_data(key)?.unwrap();
-        let class = classify_owner(zone, &data);
         let bitmap = bitmap_for_owner(zone, &data, class)?;
-        let next = zone.store.get_data(next_key)?.unwrap().owner;
-        let node = NsecNode {
-            next,
-            bitmap,
-            ttl: zone.cfg.nsec_ttl,
-        };
-        let owner = data.owner.clone();
-        let rec = NsecRecord {
-            owner: owner.clone(),
-            next: node.next.clone(),
-            bitmap: node.bitmap.clone(),
-        };
-        diff.push_add(owner, types::T_NSEC, node.ttl, rec.rdata_wire()?);
-        zone.store.insert_nsec(key.clone(), node)?;
+        if first_owner.is_none() {
+            first_owner = Some(data.owner.clone());
+        }
+        if let Some((prev_key, prev_data, prev_bitmap)) = pending.take() {
+            let node = NsecNode {
+                next: data.owner.clone(),
+                bitmap: prev_bitmap,
+                ttl: zone.cfg.nsec_ttl,
+            };
+            let rec = NsecRecord {
+                owner: prev_data.owner.clone(),
+                next: node.next.clone(),
+                bitmap: node.bitmap.clone(),
+            };
+            diff.push_add(
+                prev_data.owner.clone(),
+                types::T_NSEC,
+                node.ttl,
+                rec.rdata_wire()?,
+            );
+            zone.store.insert_nsec(prev_key, node)?;
+            rebuild_redb_batch(zone, &mut diff, &mut inserted)?;
+        }
+        pending = Some((key, data, bitmap));
     }
-    let chain_keys: Vec<_> = zone
-        .store
-        .iter_nsecs()?
-        .into_iter()
-        .map(|(k, _)| k)
-        .collect();
-    for key in chain_keys {
+    let Some((last_key, last_data, last_bitmap)) = pending else {
+        bail!("no NSEC owners");
+    };
+    let wrap = first_owner.context("no NSEC owners")?;
+    let node = NsecNode {
+        next: wrap,
+        bitmap: last_bitmap,
+        ttl: zone.cfg.nsec_ttl,
+    };
+    let rec = NsecRecord {
+        owner: last_data.owner.clone(),
+        next: node.next.clone(),
+        bitmap: node.bitmap.clone(),
+    };
+    diff.push_add(
+        last_data.owner.clone(),
+        types::T_NSEC,
+        node.ttl,
+        rec.rdata_wire()?,
+    );
+    zone.store.insert_nsec(last_key, node)?;
+
+    let mut nsec_after: Option<SortKey> = None;
+    loop {
+        let Some(key) = zone.store.next_nsec_key(nsec_after.as_ref())? else {
+            break;
+        };
+        nsec_after = Some(key.clone());
         resign_nsec(zone, &mut diff, &key)?;
         let owner = owner_of(zone, &key)?;
         resign_owner_data(zone, &mut diff, &owner)?;
+        rebuild_redb_batch(zone, &mut diff, &mut inserted)?;
     }
     sign_queue::flush_signatures(zone, &mut diff)?;
     Ok(diff)

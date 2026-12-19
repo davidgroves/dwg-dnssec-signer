@@ -396,7 +396,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let got = Arc::new(Mutex::new(false));
         let g2 = Arc::clone(&got);
-        thread::spawn(move || {
+        let server = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut lenb = [0u8; 2];
             s.read_exact(&mut lenb).unwrap();
@@ -424,6 +424,8 @@ mod tests {
             },
         )
         .unwrap();
+        // Client can observe the ACK before the server thread sets `got`.
+        server.join().unwrap();
         assert!(*got.lock().unwrap());
     }
 

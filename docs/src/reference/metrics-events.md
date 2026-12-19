@@ -29,8 +29,8 @@ to the control OpenAPI docs.
 | `inline_publish_guard_warnings_total` | counter | stream publish while periodic |
 | `inline_zonemd_seconds` | histogram | ZONEMD wall time |
 | `inline_zonemd_last_milliseconds` | gauge | last ZONEMD duration |
-| `inline_rss_bytes` | gauge | `scope` |
-| `inline_rss_limit_bytes` | gauge | 0 = uncapped |
+| `inline_rss_bytes` | gauge | `scope`; current process RSS |
+| `inline_rss_limit_bytes` | gauge | 0 = uncapped; `[daemon].memory_limit` |
 | `inline_otlp_export_errors_total` | counter | |
 | `inline_otlp_dropped_total` | counter | |
 
@@ -53,6 +53,7 @@ From `src/inline/observe/wide.rs` and related call sites:
 | `daemon.start` | Daemon start |
 | `daemon.shutdown_complete` | Clean shutdown finished |
 | `daemon.reload_skipped` | Soft reload skipped a setting |
+| `memory.limit_exceeded` | WARN: current RSS over `[daemon].memory_limit`; `action=serving` (daemon keeps answering) |
 | `keys.reloaded` | Keys reloaded |
 | `keys.sweep_progress` | Key sweep progress |
 | `rollover.phase` | Rollover phase change |
