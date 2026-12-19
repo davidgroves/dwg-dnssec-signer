@@ -8,7 +8,9 @@ mod rollover_common;
 
 use dwg_dnssec_signer::inline::client::soa_serial_from_rdata;
 use dwg_dnssec_signer::rr::types::T_SOA;
-use inline_common::{axfr_pull, free_port, update_add_a, wait_until, DaemonBuilder, DenialModeCli};
+use inline_common::{
+    axfr_pull, update_add_a, wait_review_addr, wait_until, DaemonBuilder, DenialModeCli,
+};
 use rollover_common::*;
 use std::fs;
 use std::net::TcpStream;
@@ -164,15 +166,15 @@ fn propose_discard_mutate_refuse_repropose_commit() {
         fs::copy(entry.path(), keys.join(entry.file_name())).unwrap();
     }
 
-    let review_addr = format!("127.0.0.1:{}", free_port());
-    let cfg = write_periodic_config(&work, "example.com", &keys, &review_addr);
-    let d = DaemonBuilder::new()
+    let cfg = write_periodic_config(&work, "example.com", &keys, "127.0.0.1:0");
+    let mut d = DaemonBuilder::new()
         .zone(ZONE)
         .denial(DenialModeCli::Nsec)
         .config(cfg)
         .work_dir(work)
         .control("127.0.0.1:0", TOKEN)
         .start();
+    let review_addr = wait_review_addr(&mut d);
     wait_tcp_ready(&review_addr);
     let url = d.control_url.as_ref().unwrap().clone();
 

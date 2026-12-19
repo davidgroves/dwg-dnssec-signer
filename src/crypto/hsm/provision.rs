@@ -83,9 +83,18 @@ pub fn write_engine_key_pair_spare(
         name.push('.');
     }
     let key_tag = compute_key_tag(flags, 3, alg.number(), public_key);
+    if crate::crypto::keygen::local_keytag_taken(out_dir, &name, key_tag)? {
+        bail!(
+            "local keytag collision {key_tag}: already held in {}",
+            out_dir.display()
+        );
+    }
     let label = name.trim_end_matches('.');
     let base_name = format!("K{label}+{:03}+{key_tag:05}", alg.number());
     let base = out_dir.join(&base_name);
+    if with_suffix(&base, ".key").exists() || with_suffix(&base, ".private").exists() {
+        bail!("local keytag collision {key_tag}: {}", base.display());
+    }
 
     let now = OffsetDateTime::now_utc();
     let ts = format!(

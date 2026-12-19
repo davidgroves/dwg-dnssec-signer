@@ -32,10 +32,14 @@ pub fn serve_review_tcp(
     listener
         .set_nonblocking(true)
         .context("review listener nonblocking")?;
+    let bound = listener
+        .local_addr()
+        .context("review listener local_addr")?
+        .to_string();
     emit_lifecycle(
         "daemon.review_listen",
         &[
-            ("listen", serde_json::json!(listen)),
+            ("listen", serde_json::json!(bound)),
             ("tls", serde_json::json!(tls.is_some())),
         ],
     );

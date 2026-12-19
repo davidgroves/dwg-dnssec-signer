@@ -144,7 +144,7 @@ fn refresh_owned_tags(
         // Legacy exact-match mode — do not invent a scope.
         return;
     }
-    match agent.signer.owned_sep_key_tags(child) {
+    match agent.with_signer(|signer| signer.owned_sep_key_tags(child)) {
         Ok(tags) if !tags.is_empty() => {
             if tags != cfg.owned_key_tags {
                 eprintln!(
@@ -180,7 +180,7 @@ fn poll_once(
         if Instant::now() >= p.deadline {
             return false;
         }
-        match agent.signer.ack(child, p.kind) {
+        match agent.with_signer(|signer| signer.ack(child, p.kind)) {
             Ok(_) => {
                 eprintln!("[parent-agent] cds-poll acked {:?} for {child}", p.kind);
                 false
@@ -205,8 +205,7 @@ fn poll_once(
     let plan = plan_from_cds_scoped(&cds, &parent, owned);
     if plan.delete_sentinel_seen {
         let go_insecure = agent
-            .signer
-            .rollover_ds(child)
+            .with_signer(|signer| signer.rollover_ds(child))
             .map(|p| p.method.as_deref() == Some("go_insecure"))
             .unwrap_or(false);
         if !go_insecure {
