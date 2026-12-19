@@ -260,6 +260,15 @@ pub fn capture_all_zones(
     view: ZonefileView,
     compress: ZonefileCompress,
 ) -> Result<ZonefileExport> {
+    capture_all_zones_filtered(state, view, compress, None)
+}
+
+pub fn capture_all_zones_filtered(
+    state: &Arc<Mutex<ServeState>>,
+    view: ZonefileView,
+    compress: ZonefileCompress,
+    allow: Option<&dyn Fn(&str) -> bool>,
+) -> Result<ZonefileExport> {
     let snaps: Vec<(String, AxfrSnapshot)> = {
         let st = lock_state(state);
         let arcs: Vec<_> = st
@@ -271,6 +280,11 @@ pub fn capture_all_zones(
 
         let mut out = Vec::new();
         for (apex, arc) in arcs {
+            if let Some(allow) = allow {
+                if !allow(&apex) {
+                    continue;
+                }
+            }
             let rt = lock_zone(&arc);
             match view {
                 ZonefileView::Candidate => {

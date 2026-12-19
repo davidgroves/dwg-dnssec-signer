@@ -1,0 +1,12 @@
+$TTL 3600
+@	IN SOA	ns.alpha.catalog. admin.alpha.catalog. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.alpha.catalog.
+ns.alpha.catalog.	A	10.66.0.10
+version.alpha.catalog. TXT	"2"
+m1.zones.alpha.catalog. PTR	shop.alpha.

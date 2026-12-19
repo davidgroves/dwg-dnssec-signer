@@ -10,6 +10,7 @@ headers that the proxy overwrites. Defaults match oauth2-proxy’s
 cd demo && ./scripts/40-oidc-up.sh
 # http://127.0.0.1:19180/  → Sign in with Entra ID
 # users: demo/config/entra/README.md
+# tenant UI: alphaops@… / pass-alphaops (Alpha zones only)
 ```
 
 That path uses Caddy `forward_auth` → oauth2-proxy `/oauth2/auth` (same contract
@@ -49,6 +50,11 @@ With every `[daemon.authz]` list empty, a proxy-authenticated user gets **read
 and operator**. With any list set, a user who matches none of them still gets
 **read** — reject unexpected users at the IdP (`--allowed-group`, Authelia
 access rules).
+
+When `[[authz.groups]]` (or API-created tenant groups) exist, that unmatched
+fallback does **not** apply: the user gets no zone access unless they also
+match platform `[daemon.authz]` or a tenant grant. Catalog and zone bindings:
+[Multi-tenant control authz](../guides/multi-tenant-authz.md).
 
 When the configured user header is missing, the daemon also accepts
 `X-Auth-Request-Preferred-Username`, then `X-Auth-Request-User`. Always strip

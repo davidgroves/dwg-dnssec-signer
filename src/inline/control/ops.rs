@@ -2074,6 +2074,34 @@ pub fn zonefiles_capture_all(
     crate::inline::zonefile_export::capture_all_zones(state, view, compress)
 }
 
+pub fn zonefiles_capture_all_filtered(
+    state: &Arc<Mutex<ServeState>>,
+    view: crate::inline::zonefile_export::ZonefileView,
+    compress: crate::inline::zonefile_export::ZonefileCompress,
+    allow: &dyn Fn(&str) -> bool,
+) -> Result<crate::inline::zonefile_export::ZonefileExport> {
+    crate::inline::zonefile_export::capture_all_zones_filtered(state, view, compress, Some(allow))
+}
+
+pub fn review_zone_apex(state: &Arc<Mutex<ServeState>>, id: &str) -> Option<String> {
+    let arcs: Vec<_> = {
+        let st = lock_state(state);
+        st.zones.values().map(Arc::clone).collect()
+    };
+    for arc in arcs {
+        let rt = lock_zone(&arc);
+        if rt
+            .pending_review
+            .as_ref()
+            .map(|p| p.id == id)
+            .unwrap_or(false)
+        {
+            return Some(rt.apex().to_string());
+        }
+    }
+    None
+}
+
 pub fn backup_create(
     state: &Arc<Mutex<ServeState>>,
     include_toml: bool,

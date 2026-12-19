@@ -81,6 +81,7 @@
 # Guides
 
 - [Catalogs and templates](guides/catalogs.md)
+- [Multi-tenant control authz](guides/multi-tenant-authz.md)
 - [Key and algorithm rollover](guides/rollover.md)
 - [Multi-signer (Model 2)](guides/multi-signer.md)
 - [Offline (air-gapped) KSK](guides/offline-ksk.md)

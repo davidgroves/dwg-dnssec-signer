@@ -12,8 +12,9 @@ use utoipa_redoc::{Redoc, Servable};
 use utoipa_swagger_ui::SwaggerUi;
 
 use super::apikeys::{self, CreateApiKeyBody};
-use super::auth::{AuthRejected, AuthType, AuthUserExtractor};
+use super::auth::{AuthRejected, AuthType, AuthUserExtractor, ZoneNeed};
 use super::events::{EventRegistry, EventStatus};
+use super::groups::{self, AuthzGroup};
 use super::openapi::ApiDoc;
 use super::ops;
 use super::rollover_stream;
@@ -67,6 +68,17 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/resign/resume", post(resign_resume_all))
         .route("/v1/api-keys", get(list_api_keys).post(create_api_key))
         .route("/v1/api-keys/{id}", delete(revoke_api_key))
+        .route("/v1/authz/me", get(authz_me))
+        .route(
+            "/v1/authz/groups",
+            get(list_authz_groups).post(create_authz_group),
+        )
+        .route(
+            "/v1/authz/groups/{name}",
+            get(get_authz_group)
+                .put(put_authz_group)
+                .delete(delete_authz_group),
+        )
         .route("/v1/zones", get(list_zones))
         .route("/v1/zonefiles", get(zonefiles_all))
         .route("/v1/zones/{apex}/zonefile", get(zonefile_get))
@@ -221,13 +233,27 @@ pub async fn ui_config(
     let privileges = user
         .as_ref()
         .map(|u| {
-            u.privs
+            let mut p: Vec<String> = u
+                .privs
                 .as_strings()
                 .into_iter()
                 .map(str::to_string)
-                .collect()
+                .collect();
+            for g in &u.tenant_grants {
+                for s in g.privileges.as_strings() {
+                    if !p.iter().any(|x| x == s) {
+                        p.push(s.to_string());
+                    }
+                }
+            }
+            p
         })
         .unwrap_or_default();
+    let tenant_groups = user
+        .as_ref()
+        .map(|u| u.tenant_grants.clone())
+        .unwrap_or_default();
+    let tenant_mode = user.as_ref().map(|u| u.tenant_mode).unwrap_or(false);
     let ui_user = user.map(|u| UiUser {
         id: u.id,
         name: u.name,
@@ -239,7 +265,13 @@ pub async fn ui_config(
         },
     });
     Json(UiConfigResponse {
-        proxy_auth_enabled: state.auth.proxy.enabled,
+        proxy_auth_enabled: {
+            let st = crate::inline::serve::lock_state(&state.serve);
+            st.live_auth
+                .read()
+                .map(|g| g.proxy.enabled)
+                .unwrap_or(state.auth.proxy.enabled)
+        },
         control_store_enabled: state.api_keys.is_some(),
         version: env!("DWG_DNSSEC_SIGNER_VERSION").to_string(),
         control_docs_url: "/docs".into(),
@@ -250,6 +282,8 @@ pub async fn ui_config(
         control_token_auto_minted: state.control_token_auto_minted,
         user: ui_user,
         privileges,
+        tenant_groups,
+        tenant_mode,
         features: UiFeatures {
             api_keys: state.api_keys.is_some(),
             pause_resign: true,
@@ -292,9 +326,23 @@ pub async fn status(
     auth.0.require_read()?;
     let listen = state.listen.clone();
     let serve = state.serve.clone();
-    let body = tokio::task::spawn_blocking(move || ops::status(&serve, &listen))
+    let user = auth.0.clone();
+    let mut body = tokio::task::spawn_blocking(move || ops::status(&serve, &listen))
         .await
         .expect("spawn_blocking");
+    if !user.is_platform_read() {
+        let serve = state.serve.clone();
+        let zones = tokio::task::spawn_blocking({
+            let serve = serve.clone();
+            move || ops::list_zones(&serve)
+        })
+        .await
+        .unwrap_or_default();
+        body.zones = zones
+            .iter()
+            .filter(|z| user.can_see_zone(&serve, &z.apex))
+            .count();
+    }
     Ok(Json(body))
 }
 
@@ -314,9 +362,18 @@ pub async fn metrics_snapshot(
 ) -> Result<Json<MetricsSnapshot>, AuthRejected> {
     auth.0.require_read()?;
     let serve = state.serve.clone();
-    let body = tokio::task::spawn_blocking(move || ops::metrics_snapshot(&serve))
-        .await
-        .expect("spawn_blocking");
+    let user = auth.0.clone();
+    let mut body = tokio::task::spawn_blocking({
+        let serve = serve.clone();
+        move || ops::metrics_snapshot(&serve)
+    })
+    .await
+    .expect("spawn_blocking");
+    if !user.is_platform_read() {
+        body.per_zone.retain(|z| user.can_see_zone(&serve, &z.apex));
+        body.zones = body.per_zone.len();
+        body.dirty_zones = body.per_zone.iter().filter(|z| z.dirty).count();
+    }
     Ok(Json(body))
 }
 
@@ -337,7 +394,7 @@ pub async fn shutdown(
     auth: AuthUserExtractor,
     body: Bytes,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_platform_admin_or_compat_operator() {
         return e.into_response();
     }
     let body: ShutdownBody = if body.is_empty() {
@@ -387,7 +444,7 @@ pub async fn resign_pause_all(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_platform_operator() {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -410,7 +467,7 @@ pub async fn resign_resume_all(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_platform_operator() {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -434,7 +491,7 @@ pub async fn resign_pause(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -452,7 +509,7 @@ pub async fn resign_resume(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -535,7 +592,7 @@ pub async fn revoke_api_key(
     )
 )]
 pub async fn reload(State(state): State<ControlState>, auth: AuthUserExtractor) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_platform_admin_or_compat_operator() {
         return e.into_response();
     }
     let reload = state.reload.clone();
@@ -563,9 +620,16 @@ pub async fn list_zones(
 ) -> Result<Json<ZoneListResponse>, AuthRejected> {
     auth.0.require_read()?;
     let serve = state.serve.clone();
-    let zones = tokio::task::spawn_blocking(move || ops::list_zones(&serve))
-        .await
-        .unwrap_or_default();
+    let user = auth.0.clone();
+    let mut zones = tokio::task::spawn_blocking({
+        let serve = serve.clone();
+        move || ops::list_zones(&serve)
+    })
+    .await
+    .unwrap_or_default();
+    if !user.is_platform_read() {
+        zones.retain(|z| user.can_see_zone(&serve, &z.apex));
+    }
     Ok(Json(ZoneListResponse { zones }))
 }
 
@@ -586,7 +650,7 @@ pub async fn get_zone(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -619,7 +683,7 @@ pub async fn refresh(
     Path(apex): Path<String>,
     body: Bytes,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let body: RefreshBody = if body.is_empty() {
@@ -670,7 +734,7 @@ pub async fn notify(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -699,7 +763,7 @@ pub async fn publish(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -728,7 +792,7 @@ pub async fn zone_block(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -757,7 +821,7 @@ pub async fn zone_unblock(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -786,7 +850,7 @@ pub async fn zone_freeze(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -815,7 +879,7 @@ pub async fn zone_unfreeze(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -862,7 +926,7 @@ pub async fn put_log_level(
     auth: AuthUserExtractor,
     Json(body): Json<LogLevelBody>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_platform_operator() {
         return e.into_response();
     }
     match ops::write_log_level(&body.level) {
@@ -920,7 +984,7 @@ pub async fn trigger_event(
     auth: AuthUserExtractor,
     Path((apex, name)): Path<(String, String)>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     match EventRegistry::lookup(&name) {
@@ -993,7 +1057,7 @@ pub async fn keys_reload(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1026,7 +1090,7 @@ pub async fn zone_detail_stream(
     Path(apex): Path<String>,
     Query(q): Query<StreamQuery>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1061,7 +1125,7 @@ pub async fn rollover_stream_zone(
     Path(apex): Path<String>,
     Query(q): Query<StreamQuery>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1097,7 +1161,8 @@ pub async fn rollover_stream_index(
         return e.into_response();
     }
     let interval = rollover_stream::clamp_interval_ms(q.interval_ms);
-    rollover_stream::index_rollover_sse(state.serve.clone(), interval).into_response()
+    rollover_stream::index_rollover_sse_for(state.serve.clone(), interval, Some(auth.0.clone()))
+        .into_response()
 }
 
 #[utoipa::path(
@@ -1122,7 +1187,7 @@ pub async fn rollover_status(
     Path(apex): Path<String>,
     Query(q): Query<RolloverStatusQuery>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1159,7 +1224,7 @@ pub async fn rollover_start(
     Path(apex): Path<String>,
     body: Result<Json<RolloverStartBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let body = match body {
@@ -1199,7 +1264,7 @@ pub async fn rollover_advance(
     headers: HeaderMap,
     body: Result<Json<RolloverAdvanceBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let body = match body {
@@ -1249,7 +1314,7 @@ pub async fn rollover_propose(
     headers: HeaderMap,
     body: Result<Json<RolloverAdvanceBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let body = match body {
@@ -1291,7 +1356,7 @@ pub async fn rollover_candidate(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1320,7 +1385,7 @@ pub async fn rollover_commit(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1348,7 +1413,7 @@ pub async fn rollover_discard(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1380,7 +1445,7 @@ pub async fn rollover_ack(
     Path(apex): Path<String>,
     body: Result<Json<RolloverAckBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let body = match body {
@@ -1423,7 +1488,7 @@ pub async fn rollover_abort(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1453,7 +1518,7 @@ pub async fn rollover_rollback(
     Path(apex): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let jfdi = headers
@@ -1488,7 +1553,7 @@ pub async fn rollover_safe_abort(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1518,7 +1583,7 @@ pub async fn rollover_ds(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1560,7 +1625,7 @@ pub async fn rollover_reconcile(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1590,7 +1655,7 @@ pub async fn strategy_get(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1622,7 +1687,7 @@ pub async fn strategy_put(
     Path(apex): Path<String>,
     body: Result<Json<RolloverStrategyPutBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let body = match body {
@@ -1660,7 +1725,7 @@ pub async fn strategy_delete(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1693,7 +1758,7 @@ pub async fn keys_mint(
     Path(apex): Path<String>,
     body: Result<Json<KeysMintBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keys) {
         return e.into_response();
     }
     let body = match body {
@@ -1718,6 +1783,9 @@ pub async fn keys_import(
         axum::extract::rejection::JsonRejection,
     >,
 ) -> Response {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
+        return e.into_response();
+    }
     if let Err(e) = auth.0.require_admin() {
         return e.into_response();
     }
@@ -1743,7 +1811,7 @@ pub async fn keys_export(
         axum::extract::rejection::JsonRejection,
     >,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keys) {
         return e.into_response();
     }
     let body = match body {
@@ -1768,6 +1836,9 @@ pub async fn keys_backup(
         axum::extract::rejection::JsonRejection,
     >,
 ) -> Response {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
+        return e.into_response();
+    }
     if let Err(e) = auth.0.require_admin() {
         return e.into_response();
     }
@@ -1793,6 +1864,9 @@ pub async fn keys_restore(
         axum::extract::rejection::JsonRejection,
     >,
 ) -> Response {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
+        return e.into_response();
+    }
     if let Err(e) = auth.0.require_admin() {
         return e.into_response();
     }
@@ -1826,7 +1900,7 @@ pub async fn peer_dnskeys_list(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1858,7 +1932,7 @@ pub async fn peer_dnskey_add(
     Path(apex): Path<String>,
     body: Result<Json<PeerDnskeyAddBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let body = match body {
@@ -1895,7 +1969,7 @@ pub async fn peer_dnskey_remove(
     auth: AuthUserExtractor,
     Path((apex, key_tag)): Path<(String, u16)>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1926,7 +2000,7 @@ pub async fn csync_get(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -1958,7 +2032,7 @@ pub async fn csync_set(
     Path(apex): Path<String>,
     body: Result<Json<CsyncSetBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let body = match body {
@@ -1991,7 +2065,7 @@ pub async fn csync_clear(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -2020,7 +2094,7 @@ pub async fn multi_signer_status(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -2055,7 +2129,7 @@ pub async fn peer_ns_add(
         axum::extract::rejection::JsonRejection,
     >,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let body = match body {
@@ -2104,7 +2178,7 @@ pub async fn peer_ns_remove(
     Path((apex, name)): Path<(String, String)>,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let provider = q.get("provider").map(|s| s.as_str());
@@ -2146,7 +2220,7 @@ pub async fn multi_signer_join(
         axum::extract::rejection::JsonRejection,
     >,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let body = match body {
@@ -2197,7 +2271,7 @@ pub async fn multi_signer_leave(
         axum::extract::rejection::JsonRejection,
     >,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let body = match body {
@@ -2248,7 +2322,7 @@ pub async fn multi_signer_advance(
         axum::extract::rejection::JsonRejection,
     >,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let body = match body {
@@ -2283,7 +2357,7 @@ pub async fn multi_signer_abort(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -2312,7 +2386,7 @@ pub async fn skr_status(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -2344,7 +2418,7 @@ pub async fn skr_import(
     Path(apex): Path<String>,
     Json(body): Json<crate::inline::control::types::SkrImportBody>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Keyroll) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -2372,9 +2446,16 @@ pub async fn list_reviews(
 ) -> Result<Json<ReviewListResponse>, AuthRejected> {
     auth.0.require_read()?;
     let serve = state.serve.clone();
-    let reviews = tokio::task::spawn_blocking(move || ops::list_reviews(&serve))
-        .await
-        .unwrap_or_default();
+    let user = auth.0.clone();
+    let mut reviews = tokio::task::spawn_blocking({
+        let serve = serve.clone();
+        move || ops::list_reviews(&serve)
+    })
+    .await
+    .unwrap_or_default();
+    if !user.is_platform_read() {
+        reviews.retain(|r| user.can_see_zone(&serve, &r.zone));
+    }
     Ok(Json(ReviewListResponse { reviews }))
 }
 
@@ -2395,11 +2476,25 @@ pub async fn review_approve(
     auth: AuthUserExtractor,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
-        return e.into_response();
+    if !auth.0.has_any_operate() {
+        return AuthRejected::Forbidden.into_response();
     }
     let serve = state.serve.clone();
     let id_c = id.clone();
+    let apex = tokio::task::spawn_blocking({
+        let serve = serve.clone();
+        let id_c = id_c.clone();
+        move || ops::review_zone_apex(&serve, &id_c)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(apex) = apex else {
+        return map_anyhow_err(&id, &anyhow::anyhow!("review_not_found"));
+    };
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
+        return e.into_response();
+    }
     match tokio::task::spawn_blocking(move || ops::review_approve(&serve, &id_c)).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&id, &e),
@@ -2424,11 +2519,25 @@ pub async fn review_reject(
     auth: AuthUserExtractor,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
-        return e.into_response();
+    if !auth.0.has_any_operate() {
+        return AuthRejected::Forbidden.into_response();
     }
     let serve = state.serve.clone();
     let id_c = id.clone();
+    let apex = tokio::task::spawn_blocking({
+        let serve = serve.clone();
+        let id_c = id_c.clone();
+        move || ops::review_zone_apex(&serve, &id_c)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(apex) = apex else {
+        return map_anyhow_err(&id, &anyhow::anyhow!("review_not_found"));
+    };
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
+        return e.into_response();
+    }
     match tokio::task::spawn_blocking(move || ops::review_reject(&serve, &id_c)).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&id, &e),
@@ -2769,7 +2878,7 @@ pub async fn zonefile_get(
     Path(apex): Path<String>,
     Query(q): Query<ZonefileQuery>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let (view, compress) = match parse_zonefile_query(&q) {
@@ -2817,8 +2926,17 @@ pub async fn zonefiles_all(
         Err(r) => return r,
     };
     let serve = state.serve.clone();
-    match tokio::task::spawn_blocking(move || ops::zonefiles_capture_all(&serve, view, compress))
-        .await
+    let user = auth.0.clone();
+    match tokio::task::spawn_blocking(move || {
+        if user.is_platform_read() {
+            ops::zonefiles_capture_all(&serve, view, compress)
+        } else {
+            ops::zonefiles_capture_all_filtered(&serve, view, compress, &|apex| {
+                user.can_see_zone(&serve, apex)
+            })
+        }
+    })
+    .await
     {
         Ok(Ok(export)) => zonefile_stream_response(export.meta.clone(), export),
         Ok(Err(e)) => map_zonefile_err(None, &e),
@@ -2932,7 +3050,7 @@ pub async fn restore_post(
     )
 )]
 pub async fn config_loaded(State(state): State<ControlState>, auth: AuthUserExtractor) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_platform_operator() {
         return e.into_response();
     }
     let reload = state.reload.clone();
@@ -2991,7 +3109,7 @@ pub async fn config_effective(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
 ) -> Response {
-    if let Err(e) = auth.0.require_operator() {
+    if let Err(e) = auth.0.require_platform_operator() {
         return e.into_response();
     }
     let reload = state.reload.clone();
@@ -3048,7 +3166,30 @@ pub async fn config_summary(
         return e.into_response();
     }
     let serve = state.serve.clone();
-    match tokio::task::spawn_blocking(move || ops::config_summary(&serve)).await {
+    let user = auth.0.clone();
+    match tokio::task::spawn_blocking(move || {
+        let mut v = ops::config_summary(&serve);
+        if !user.is_platform_read() {
+            if let Some(zones) = v.get_mut("zones").and_then(|z| z.as_array_mut()) {
+                zones.retain(|z| {
+                    z.as_str()
+                        .map(|a| user.can_see_zone(&serve, a))
+                        .unwrap_or(false)
+                });
+                v["zone_count"] = serde_json::json!(zones.len());
+            }
+            if let Some(cats) = v.get_mut("catalogs").and_then(|z| z.as_array_mut()) {
+                cats.retain(|z| {
+                    z.as_str()
+                        .map(|a| user.can_see_zone(&serve, a))
+                        .unwrap_or(false)
+                });
+            }
+        }
+        v
+    })
+    .await
+    {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => internal(&e.to_string()),
     }
@@ -3059,7 +3200,7 @@ pub async fn live_config_get(
     auth: AuthUserExtractor,
     Path(apex): Path<String>,
 ) -> Response {
-    if let Err(e) = auth.0.require_read() {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
         return e.into_response();
     }
     let serve = state.serve.clone();
@@ -3093,6 +3234,9 @@ pub async fn live_config_put(
     Path(apex): Path<String>,
     body: Bytes,
 ) -> Response {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
+        return e.into_response();
+    }
     if let Err(e) = auth.0.require_admin() {
         return e.into_response();
     }
@@ -3132,5 +3276,328 @@ pub async fn live_config_put(
         )
             .into_response(),
         Err(e) => internal(&e.to_string()),
+    }
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct AuthzMeResponse {
+    pub id: String,
+    pub privileges: Vec<String>,
+    pub tenant_mode: bool,
+    pub groups: Vec<super::groups::TenantGrant>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct AuthzGroupListResponse {
+    pub groups: Vec<AuthzGroup>,
+}
+
+fn merged_groups(state: &ControlState) -> Vec<AuthzGroup> {
+    let toml = {
+        let st = crate::inline::serve::lock_state(&state.serve);
+        st.live_auth
+            .read()
+            .map(|g| g.toml_groups.clone())
+            .unwrap_or_default()
+    };
+    let stored = state
+        .api_keys
+        .as_ref()
+        .and_then(|s| s.list_authz_groups().ok())
+        .unwrap_or_default();
+    groups::merge_groups(&toml, &stored)
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/authz/me",
+    tag = "authz",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Caller's platform privileges and tenant grants", body = AuthzMeResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Insufficient privilege", body = ErrorBody)
+    )
+)]
+pub async fn authz_me(auth: AuthUserExtractor) -> Result<Json<AuthzMeResponse>, AuthRejected> {
+    auth.0.require_read()?;
+    let mut privileges: Vec<String> = auth
+        .0
+        .privs
+        .as_strings()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for g in &auth.0.tenant_grants {
+        for s in g.privileges.as_strings() {
+            if !privileges.iter().any(|x| x == s) {
+                privileges.push(s.to_string());
+            }
+        }
+    }
+    Ok(Json(AuthzMeResponse {
+        id: auth.0.id.clone(),
+        privileges,
+        tenant_mode: auth.0.tenant_mode,
+        groups: auth.0.tenant_grants.clone(),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/authz/groups",
+    tag = "authz",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Merged TOML and API tenant groups (platform admin)", body = AuthzGroupListResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Platform admin required", body = ErrorBody)
+    )
+)]
+pub async fn list_authz_groups(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    Json(AuthzGroupListResponse {
+        groups: merged_groups(&state),
+    })
+    .into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/authz/groups/{name}",
+    tag = "authz",
+    security(("bearer_auth" = [])),
+    params(("name" = String, Path, description = "Tenant group name")),
+    responses(
+        (status = 200, description = "One tenant group", body = AuthzGroup),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Platform admin required", body = ErrorBody),
+        (status = 404, description = "Unknown group", body = ErrorBody)
+    )
+)]
+pub async fn get_authz_group(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(name): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    match groups::find_group(&merged_groups(&state), &name) {
+        Some(g) => Json(g.clone()).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "group_not_found".into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/authz/groups",
+    tag = "authz",
+    security(("bearer_auth" = [])),
+    request_body = AuthzGroup,
+    responses(
+        (status = 200, description = "API-created tenant group", body = AuthzGroup),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Platform admin required", body = ErrorBody),
+        (status = 409, description = "Group exists or is declared in TOML", body = ErrorBody)
+    )
+)]
+pub async fn create_authz_group(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Json(body): Json<AuthzGroup>,
+) -> Response {
+    put_authz_group_inner(state, auth, body, true).await
+}
+
+#[utoipa::path(
+    put,
+    path = "/v1/authz/groups/{name}",
+    tag = "authz",
+    security(("bearer_auth" = [])),
+    params(("name" = String, Path, description = "Tenant group name")),
+    request_body = AuthzGroup,
+    responses(
+        (status = 200, description = "Updated API tenant group", body = AuthzGroup),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Platform admin required", body = ErrorBody),
+        (status = 404, description = "Unknown group", body = ErrorBody),
+        (status = 409, description = "TOML groups cannot be edited via API", body = ErrorBody)
+    )
+)]
+pub async fn put_authz_group(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(name): Path<String>,
+    Json(mut body): Json<AuthzGroup>,
+) -> Response {
+    if body.name.trim().is_empty() {
+        body.name = name;
+    }
+    put_authz_group_inner(state, auth, body, false).await
+}
+
+async fn put_authz_group_inner(
+    state: ControlState,
+    auth: AuthUserExtractor,
+    body: AuthzGroup,
+    create: bool,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    let Some(store) = state.api_keys.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorBody {
+                error: "control_store_unavailable".into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response();
+    };
+    let mut group = body.normalize();
+    if group.name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: "name_required".into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response();
+    }
+    let merged = merged_groups(&state);
+    if let Some(existing) = groups::find_group(&merged, &group.name) {
+        if existing.source == "toml" {
+            return (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "toml_group".into(),
+                    event: None,
+                    detail: Some("TOML [[authz.groups]] wins; edit config and reload".into()),
+                }),
+            )
+                .into_response();
+        }
+        if create {
+            return (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "group_exists".into(),
+                    event: None,
+                    detail: None,
+                }),
+            )
+                .into_response();
+        }
+    } else if !create {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "group_not_found".into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response();
+    }
+    group.source = "api".into();
+    match store.put_authz_group(&group) {
+        Ok(()) => (StatusCode::OK, Json(group)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: e.to_string(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/authz/groups/{name}",
+    tag = "authz",
+    security(("bearer_auth" = [])),
+    params(("name" = String, Path, description = "Tenant group name")),
+    responses(
+        (status = 204, description = "API tenant group deleted"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Platform admin required", body = ErrorBody),
+        (status = 404, description = "Unknown group", body = ErrorBody),
+        (status = 409, description = "TOML groups cannot be deleted via API", body = ErrorBody)
+    )
+)]
+pub async fn delete_authz_group(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(name): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_admin() {
+        return e.into_response();
+    }
+    let merged = merged_groups(&state);
+    if let Some(existing) = groups::find_group(&merged, &name) {
+        if existing.source == "toml" {
+            return (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "toml_group".into(),
+                    event: None,
+                    detail: Some("TOML [[authz.groups]] cannot be deleted via API".into()),
+                }),
+            )
+                .into_response();
+        }
+    }
+    let Some(store) = state.api_keys.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorBody {
+                error: "control_store_unavailable".into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response();
+    };
+    match store.delete_authz_group(&name) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "group_not_found".into(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: e.to_string(),
+                event: None,
+                detail: None,
+            }),
+        )
+            .into_response(),
     }
 }

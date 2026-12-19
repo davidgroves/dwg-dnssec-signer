@@ -9,8 +9,21 @@
     "url",
     "token",
     "token-file",
+    "api-key",
     "quiet"
   ],
+  "inline-ctl-api-keys-list": [
+    "all"
+  ],
+  "inline-ctl-api-keys-mint": [
+    "name",
+    "privilege",
+    "group"
+  ],
+  "inline-ctl-api-keys-revoke": [
+    "id"
+  ],
+  "inline-ctl-authz-me": [],
   "inline-ctl-backup": [
     "output",
     "no-toml",
@@ -48,6 +61,10 @@
   "inline-ctl-freeze": [
     "apex"
   ],
+  "inline-ctl-group": [
+    "name"
+  ],
+  "inline-ctl-groups": [],
   "inline-ctl-keys-backup": [
     "apex",
     "output",

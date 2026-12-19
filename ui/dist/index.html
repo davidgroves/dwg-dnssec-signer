@@ -234,7 +234,7 @@
                     :class="btnClass(zoneDetail?.resign_paused ? 'zone:resign/resume' : 'zone:resign/pause')"
                     @click="zoneMoreOpen=false; zoneAction(zoneDetail?.resign_paused ? 'resign/resume' : 'resign/pause')"
                     x-text="isBusy(zoneDetail?.resign_paused ? 'zone:resign/resume' : 'zone:resign/pause') ? 'Working…' : (zoneDetail?.resign_paused ? 'Resume resign' : 'Pause resign')"></button>
-                  <button type="button" data-testid="zone-mint-open" x-show="features.key_mint"
+                  <button type="button" data-testid="zone-mint-open" x-show="features.key_mint && canKeys"
                     @click="zoneMoreOpen=false; mintOpen=true">Mint key…</button>
                 </div>
               </div>
@@ -582,7 +582,7 @@
                       </template>
                     </tbody>
                   </table>
-                  <div class="strategy-edit" x-show="canOps" x-cloak>
+                  <div class="strategy-edit" x-show="canKeyroll" x-cloak>
                     <p class="muted">Set a durable operator override (preset / auto-advance / intervals). Full gates and timing stay in TOML.</p>
                     <form @submit.prevent="strategySave()">
                       <label class="field">
@@ -626,7 +626,7 @@
                 </div>
               </details>
 
-              <div class="roll-idle" data-testid="roll-idle" x-show="canOps && rollCanStart()" x-cloak>
+              <div class="roll-idle" data-testid="roll-idle" x-show="canKeyroll && rollCanStart()" x-cloak>
                 <p x-show="!rollStatus.roll" class="muted">No rollover in progress for this zone.</p>
                 <p x-show="rollStatus.roll && rollPhaseTerminal()" class="muted">
                   Last roll is <strong x-text="phaseLabel(rollStatus.roll.phase)"></strong>. Start another when ready — prior rolls stay in history below.
@@ -747,7 +747,7 @@
                             </ul>
                             <p class="muted tl-evidence-meta" x-show="rollEvidence()?.checked_at"
                               x-text="'Last probed ' + fmtTs(rollEvidence().checked_at)"></p>
-                            <button type="button" x-show="canOps && rollEvidence()"
+                            <button type="button" x-show="canKeyroll && rollEvidence()"
                               :disabled="!!busyKey" :class="btnClass('roll:refresh-ds')"
                               @click="rollRefreshDs()"
                               x-text="isBusy('roll:refresh-ds') ? 'Checking…' : 'Refresh DS check'"></button>
@@ -764,13 +764,13 @@
                             </ul>
                             <p class="muted tl-evidence-meta" x-show="rollDnskeyEvidence()?.checked_at"
                               x-text="'Last probed ' + fmtTs(rollDnskeyEvidence().checked_at)"></p>
-                            <button type="button" x-show="canOps && rollDnskeyEvidence()"
+                            <button type="button" x-show="canKeyroll && rollDnskeyEvidence()"
                               :disabled="!!busyKey" :class="btnClass('roll:refresh-dnskey')"
                               @click="rollRefreshDnskey()"
                               x-text="isBusy('roll:refresh-dnskey') ? 'Checking…' : 'Refresh DNSKEY check'"></button>
                           </div>
 
-                          <div class="tl-controls" data-testid="roll-controls" x-show="canOps && rollStatus.roll && !rollPhaseTerminal()" x-cloak>
+                          <div class="tl-controls" data-testid="roll-controls" x-show="canKeyroll && rollStatus.roll && !rollPhaseTerminal()" x-cloak>
                             <button type="button" class="primary" data-testid="roll-approve" x-show="rollNeedsApproval()"
                               :disabled="!!busyKey || rollApproveBlockedByEvidence()" :class="btnClass('roll:approve')"
                               @click="rollApprove()"
@@ -931,7 +931,7 @@
           <div class="settings-section" data-testid="view-daemon">
             <h2>Daemon</h2>
             <p class="muted">Operator controls for config reload and logging.</p>
-            <div class="actions daemon-controls" data-testid="daemon-controls" x-show="canOps">
+            <div class="actions daemon-controls" data-testid="daemon-controls" x-show="canPlatformOps">
               <button type="button" data-testid="daemon-reload"
                 :disabled="!!busyKey"
                 :class="btnClass('daemon:reload')"
@@ -954,7 +954,7 @@
             </div>
           </div>
 
-          <div class="settings-section" data-testid="view-config-dump" x-show="canOps" x-cloak>
+          <div class="settings-section" data-testid="view-config-dump" x-show="canPlatformOps" x-cloak>
             <h2>Configuration</h2>
             <p class="muted">Dump the loaded TOML (redacted) or an effective TOML with CLI/boot overrides crystallised.</p>
             <div class="actions">
@@ -978,7 +978,7 @@
 
           <div class="settings-section" data-testid="view-apikeys" x-show="features.api_keys" x-cloak>
             <h2>API keys</h2>
-            <form @submit.prevent="mintKey()" x-show="canOps || privileges.includes('read')">
+            <form @submit.prevent="mintKey()" x-show="canMintKeys">
               <input data-testid="apikey-name" x-model="newKeyName" placeholder="name" required />
               <label><input type="checkbox" data-testid="apikey-priv-read" x-model="newKeyRead" /> read</label>
               <label><input type="checkbox" data-testid="apikey-priv-ops" x-model="newKeyOps" /> operator</label>

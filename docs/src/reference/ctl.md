@@ -16,11 +16,13 @@ documents the `ctl` client only.
 
 Auth order for the daemon itself: [Control plane and reverse proxy](../deploy/reverse-proxy.md).
 
-Token resolution for `ctl`: `--token-file`, then env
+Token resolution for `ctl`: `--api-key` / env `DWG_CONTROL_API_KEY` (sent as
+`X-API-Key`), then `--token-file`, then env
 `DWG_CONTROL_TOKEN_FILE`, then `--token` / env `DWG_CONTROL_TOKEN`, then
 `~/.config/dwg-dnssec-signer/ctl.toml` (`token_file = "…"` or `token = "…"`),
 then cwd `control/break-glass.token` and `data/control/break-glass.token`
-(daemon auto-mint / `control-keygen` defaults). Missing token → error.
+(daemon auto-mint / `control-keygen` defaults). A minted `dwg_…` secret is
+also valid as `--token` (Bearer). Missing credentials → error.
 
 HTTP status ≥ 400 exits `1`. `--quiet` suppresses the JSON body on success
 (backup still writes its file).
@@ -115,6 +117,22 @@ crystallises CLI/boot overrides into a redacted TOML that would recreate the
 running daemon (operator privilege; requires `serve --config`).
 `config-summary` is a shallow zone/path listing. `live-config` is per-zone
 gates / strategy / roll.
+
+### `authz-me` / `groups` / `group` / `api-keys`
+
+```text
+dwg-dnssec-signer-inline ctl authz-me
+dwg-dnssec-signer-inline ctl groups
+dwg-dnssec-signer-inline ctl group <NAME>
+dwg-dnssec-signer-inline ctl api-keys list [--all]
+dwg-dnssec-signer-inline ctl api-keys mint <NAME> [--privilege …] [--group name:priv,priv]
+dwg-dnssec-signer-inline ctl api-keys revoke <ID>
+```
+
+`authz-me` is any authenticated caller. Group CRUD is platform admin.
+`api-keys mint` requires proxy or break-glass (keys cannot mint keys). Tenant
+`tenant_admin` mints keys bound to their groups. Scoped callers see only their
+zones on `ctl zones`.
 
 ---
 
