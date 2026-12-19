@@ -1,8 +1,8 @@
 //! Axum route handlers + OpenAPI path annotations.
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -68,6 +68,8 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/api-keys", get(list_api_keys).post(create_api_key))
         .route("/v1/api-keys/{id}", delete(revoke_api_key))
         .route("/v1/zones", get(list_zones))
+        .route("/v1/zonefiles", get(zonefiles_all))
+        .route("/v1/zones/{apex}/zonefile", get(zonefile_get))
         .route("/v1/zones/{apex}", get(get_zone))
         .route("/v1/zones/{apex}/refresh", post(refresh))
         .route("/v1/zones/{apex}/notify", post(notify))
@@ -2588,6 +2590,240 @@ fn internal(detail: &str) -> Response {
         }),
     )
         .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ZonefileQuery {
+    /// `published` (default) | `working` | `candidate`
+    pub view: Option<String>,
+    /// `none` (default) | `gzip` | `zstd`
+    pub compress: Option<String>,
+}
+
+fn parse_zonefile_query(
+    q: &ZonefileQuery,
+) -> Result<
+    (
+        crate::inline::zonefile_export::ZonefileView,
+        crate::inline::zonefile_export::ZonefileCompress,
+    ),
+    Response,
+> {
+    let view = match q.view.as_deref() {
+        None => crate::inline::zonefile_export::ZonefileView::Published,
+        Some(s) => s.parse().map_err(|e: anyhow::Error| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "bad_view".into(),
+                    event: None,
+                    detail: Some(e.to_string()),
+                }),
+            )
+                .into_response()
+        })?,
+    };
+    let compress = match q.compress.as_deref() {
+        None => crate::inline::zonefile_export::ZonefileCompress::None,
+        Some(s) => s.parse().map_err(|e: anyhow::Error| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: "bad_compress".into(),
+                    event: None,
+                    detail: Some(e.to_string()),
+                }),
+            )
+                .into_response()
+        })?,
+    };
+    Ok((view, compress))
+}
+
+const ZONEFILE_CHUNK: usize = 64 * 1024;
+
+struct ZonefileChunkSink {
+    tx: tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    buf: Vec<u8>,
+}
+
+impl ZonefileChunkSink {
+    fn new(tx: tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>) -> Self {
+        Self {
+            tx,
+            buf: Vec::with_capacity(ZONEFILE_CHUNK),
+        }
+    }
+
+    fn flush_chunk(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let chunk = Bytes::from(std::mem::take(&mut self.buf));
+        self.tx
+            .blocking_send(Ok(chunk))
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client gone"))
+    }
+}
+
+impl std::io::Write for ZonefileChunkSink {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        if self.buf.len() >= ZONEFILE_CHUNK {
+            self.flush_chunk()?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_chunk()
+    }
+}
+
+fn zonefile_stream_response(
+    meta: crate::inline::zonefile_export::ZonefileMeta,
+    export: crate::inline::zonefile_export::ZonefileExport,
+) -> Response {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    tokio::task::spawn_blocking(move || {
+        let mut sink = ZonefileChunkSink::new(tx.clone());
+        let result = export.write_to(&mut sink).and_then(|_| {
+            use std::io::Write;
+            sink.flush().map_err(Into::into)
+        });
+        if let Err(e) = result {
+            let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    let mut headers = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(meta.content_type) {
+        headers.insert(header::CONTENT_TYPE, v);
+    }
+    let disp = format!("attachment; filename=\"{}\"", meta.filename);
+    if let Ok(v) = HeaderValue::from_str(&disp) {
+        headers.insert(header::CONTENT_DISPOSITION, v);
+    }
+    (StatusCode::OK, headers, Body::from_stream(stream)).into_response()
+}
+
+fn map_zonefile_err(apex: Option<&str>, err: &anyhow::Error) -> Response {
+    let msg = err.to_string();
+    if msg.contains("zone_not_found") {
+        return not_found_zone(apex.unwrap_or(""));
+    }
+    if msg.contains("candidate_not_found") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "candidate_not_found".into(),
+                event: None,
+                detail: apex.map(|a| a.to_string()),
+            }),
+        )
+            .into_response();
+    }
+    if msg.contains("no_candidates") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "no_candidates".into(),
+                event: None,
+                detail: Some("no zones have a pending rollover candidate".into()),
+            }),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ErrorBody {
+            error: msg,
+            event: None,
+            detail: None,
+        }),
+    )
+        .into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/zonefile",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("apex" = String, Path, description = "Zone apex"),
+        ("view" = Option<String>, Query, description = "published | working | candidate"),
+        ("compress" = Option<String>, Query, description = "none | gzip | zstd")
+    ),
+    responses(
+        (status = 200, description = "RFC 1035 presentation zonefile (optionally compressed)"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone or missing candidate", body = ErrorBody)
+    )
+)]
+pub async fn zonefile_get(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    Query(q): Query<ZonefileQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let (view, compress) = match parse_zonefile_query(&q) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || {
+        ops::zonefile_capture(&serve, &apex_c, view, compress)
+    })
+    .await
+    {
+        Ok(Ok(export)) => zonefile_stream_response(export.meta.clone(), export),
+        Ok(Err(e)) => map_zonefile_err(Some(&apex), &e),
+        Err(e) => internal(&e.to_string()),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zonefiles",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(
+        ("view" = Option<String>, Query, description = "published | working | candidate"),
+        ("compress" = Option<String>, Query, description = "none | gzip | zstd (wraps the tar)")
+    ),
+    responses(
+        (status = 200, description = "ustar of per-zone .zone members (optionally compressed)"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "No candidates when view=candidate", body = ErrorBody)
+    )
+)]
+pub async fn zonefiles_all(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Query(q): Query<ZonefileQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let (view, compress) = match parse_zonefile_query(&q) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let serve = state.serve.clone();
+    match tokio::task::spawn_blocking(move || ops::zonefiles_capture_all(&serve, view, compress))
+        .await
+    {
+        Ok(Ok(export)) => zonefile_stream_response(export.meta.clone(), export),
+        Ok(Err(e)) => map_zonefile_err(None, &e),
+        Err(e) => internal(&e.to_string()),
+    }
 }
 
 #[derive(Debug, Deserialize)]

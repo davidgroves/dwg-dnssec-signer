@@ -41,6 +41,7 @@ use dwg_dnssec_signer::name::wire::to_wire_name;
 use dwg_dnssec_signer::rr::types::{T_A, T_NS, T_SOA};
 use dwg_dnssec_signer::rr::RecordRef;
 use serde_json::json;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -731,6 +732,27 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
     if let CtlCommand::RolloverWatch { zone, interval_ms } = &args.command {
         return run_ctl_rollover_watch(&base, &token, zone.as_deref(), *interval_ms, args.quiet);
     }
+    if let CtlCommand::Zonefile {
+        apex,
+        all,
+        output,
+        compress,
+        view,
+    } = &args.command
+    {
+        return run_ctl_zonefile(
+            &base,
+            &token,
+            ZonefileCtlOpts {
+                apex: apex.as_deref(),
+                all: *all,
+                output: output.as_deref(),
+                compress,
+                view,
+                quiet: args.quiet,
+            },
+        );
+    }
     if let CtlCommand::Backup {
         output,
         no_toml,
@@ -1293,7 +1315,7 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             ("POST", format!("/v1/reviews/{}/reject", enc_apex(id)), None)
         }
         CtlCommand::RolloverWatch { .. } => unreachable!("handled above"),
-        CtlCommand::Backup { .. } | CtlCommand::Restore { .. } => {
+        CtlCommand::Zonefile { .. } | CtlCommand::Backup { .. } | CtlCommand::Restore { .. } => {
             unreachable!("handled above")
         }
         CtlCommand::Config { .. } | CtlCommand::ConfigEffective { .. } => {
@@ -1385,6 +1407,84 @@ fn run_ctl_config_toml(
         }
     } else if !quiet {
         print!("{text}");
+    }
+    Ok(())
+}
+
+struct ZonefileCtlOpts<'a> {
+    apex: Option<&'a str>,
+    all: bool,
+    output: Option<&'a std::path::Path>,
+    compress: &'a str,
+    view: &'a str,
+    quiet: bool,
+}
+
+fn run_ctl_zonefile(base: &str, token: &str, opts: ZonefileCtlOpts<'_>) -> Result<()> {
+    use dwg_dnssec_signer::inline::zonefile_export::{
+        ensure_output_suffix, ZonefileCompress, ZonefileView,
+    };
+
+    let view: ZonefileView = opts.view.parse().context("parse --view")?;
+    let compress: ZonefileCompress = opts.compress.parse().context("parse --compress")?;
+    if opts.all && opts.apex.is_some() {
+        bail!("pass either <APEX> or --all, not both");
+    }
+    if !opts.all && opts.apex.is_none() {
+        bail!("need <APEX> or --all");
+    }
+
+    let path = if opts.all {
+        format!(
+            "{base}/v1/zonefiles?view={}&compress={}",
+            view.as_str(),
+            compress.as_str()
+        )
+    } else {
+        format!(
+            "{base}/v1/zones/{}/zonefile?view={}&compress={}",
+            enc_apex(opts.apex.unwrap()),
+            view.as_str(),
+            compress.as_str()
+        )
+    };
+    let auth = format!("Bearer {token}");
+    let mut resp = ureq::get(&path)
+        .header("Authorization", &auth)
+        .call()
+        .with_context(|| {
+            format!(
+                "GET zonefile {}",
+                if opts.all {
+                    "--all"
+                } else {
+                    opts.apex.unwrap()
+                }
+            )
+        })?;
+    let status = resp.status();
+    if status.as_u16() >= 400 {
+        let mut text = String::new();
+        resp.body_mut()
+            .as_reader()
+            .read_to_string(&mut text)
+            .unwrap_or_default();
+        eprintln!("{text}");
+        bail!("zonefile failed: HTTP {}", status.as_u16());
+    }
+    let mut reader = resp.body_mut().as_reader();
+    if let Some(out) = opts.output {
+        let out = ensure_output_suffix(out, opts.all, compress);
+        let mut file =
+            std::fs::File::create(&out).with_context(|| format!("create {}", out.display()))?;
+        std::io::copy(&mut reader, &mut file)
+            .with_context(|| format!("write {}", out.display()))?;
+        if !opts.quiet {
+            eprintln!("wrote {}", out.display());
+        }
+    } else {
+        let mut stdout = std::io::stdout();
+        std::io::copy(&mut reader, &mut stdout).context("write zonefile to stdout")?;
     }
     Ok(())
 }

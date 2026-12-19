@@ -88,6 +88,21 @@ impl AxfrSnapshot {
         ))
     }
 
+    /// Stream every signed RR in this snapshot (including SOA) without DNS framing.
+    pub fn for_each_rr(&self, f: &mut dyn FnMut(WireRr) -> Result<bool>) -> Result<()> {
+        match &self.data {
+            AxfrData::Durable(redb) => {
+                for_each_published_signed_rr_shared(redb, self.denial, self.nsec3.as_ref(), f)
+            }
+            AxfrData::Working(redb) => {
+                for_each_working_signed_rr_shared(redb, self.denial, self.nsec3.as_ref(), f)
+            }
+            AxfrData::Memory(store) => {
+                for_each_signed_rr(store.as_ref(), self.denial, self.nsec3.as_ref(), f)
+            }
+        }
+    }
+
     pub fn emit(
         &self,
         id: u16,
@@ -107,27 +122,7 @@ impl AxfrSnapshot {
             Ok(true)
         };
 
-        match &self.data {
-            AxfrData::Durable(redb) => {
-                for_each_published_signed_rr_shared(
-                    redb,
-                    self.denial,
-                    self.nsec3.as_ref(),
-                    &mut on_rr,
-                )?;
-            }
-            AxfrData::Working(redb) => {
-                for_each_working_signed_rr_shared(
-                    redb,
-                    self.denial,
-                    self.nsec3.as_ref(),
-                    &mut on_rr,
-                )?;
-            }
-            AxfrData::Memory(store) => {
-                for_each_signed_rr(store.as_ref(), self.denial, self.nsec3.as_ref(), &mut on_rr)?;
-            }
-        }
+        self.for_each_rr(&mut on_rr)?;
         for msg in batcher.finish()? {
             emit(msg)?;
         }

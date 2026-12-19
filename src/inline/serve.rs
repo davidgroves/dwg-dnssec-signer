@@ -2993,7 +2993,8 @@ fn attach_zoneversion(msgs: &mut [Vec<u8>], opts: &OptOptions) -> Result<()> {
     Ok(())
 }
 
-fn capture_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnapshot> {
+/// Capture the zone view AXFR / zonefile dumps serve (published, else working).
+pub(crate) fn capture_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnapshot> {
     let soa = rt.serve_soa()?;
     let denial = rt.zone.cfg.denial;
     let nsec3 = rt.zone.cfg.nsec3.clone();
@@ -3012,14 +3013,19 @@ fn capture_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnapshot> {
                 .context("memory published AXFR missing store")?;
             Ok(AxfrSnapshot::from_memory_arc(store, denial, nsec3, soa))
         }
-        None => {
-            // Stream mode: prefer shared redb working tables (no full-zone RAM freeze).
-            if let Some(redb) = rt.zone.store.as_redb() {
-                Ok(AxfrSnapshot::from_working(redb.share(), denial, nsec3, soa))
-            } else {
-                AxfrSnapshot::freeze_working(rt.zone.store.as_ref(), denial, nsec3, soa)
-            }
-        }
+        None => capture_working_axfr_snapshot(rt),
+    }
+}
+
+/// Capture the live working store (pre-publish mutations).
+pub(crate) fn capture_working_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnapshot> {
+    let soa = crate::inline::view::soa_rr(&rt.zone)?;
+    let denial = rt.zone.cfg.denial;
+    let nsec3 = rt.zone.cfg.nsec3.clone();
+    if let Some(redb) = rt.zone.store.as_redb() {
+        Ok(AxfrSnapshot::from_working(redb.share(), denial, nsec3, soa))
+    } else {
+        AxfrSnapshot::freeze_working(rt.zone.store.as_ref(), denial, nsec3, soa)
     }
 }
 
