@@ -1519,40 +1519,6 @@ fn project_timeline(r: &RollState, keys: &[DnssecKey]) -> Vec<TimelineStep> {
     steps
 }
 
-/// When no roll object exists, describe an inferred story from timings alone.
-#[allow(dead_code)]
-pub fn inferred_phase_hint(keys: &[DnssecKey], now: i64) -> Option<(RolloverPhase, String)> {
-    let published_inactive: Vec<_> = keys
-        .iter()
-        .filter(|k| k.is_published(now) && !k.is_active(now))
-        .collect();
-    let active: Vec<_> = keys.iter().filter(|k| k.is_active(now)).collect();
-    if !published_inactive.is_empty() && !active.is_empty() {
-        return Some((
-            RolloverPhase::Prepublish,
-            format!(
-                "Published-but-inactive key(s) present (tags {:?}) alongside active signer(s)",
-                published_inactive
-                    .iter()
-                    .map(|k| k.key_tag)
-                    .collect::<Vec<_>>()
-            ),
-        ));
-    }
-    if active.len() > 1 {
-        let algs: std::collections::BTreeSet<_> =
-            active.iter().map(|k| k.algorithm.number()).collect();
-        if algs.len() == 1 {
-            return Some((
-                RolloverPhase::DoubleSign,
-                "Multiple active keys for one algorithm (double-signature window)".into(),
-            ));
-        }
-    }
-    let _ = Blocker::WaitingParentDs;
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

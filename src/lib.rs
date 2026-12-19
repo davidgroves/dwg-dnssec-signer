@@ -21,6 +21,8 @@ pub mod serial;
 pub mod sign;
 pub mod simd;
 pub mod sort;
+#[doc(hidden)]
+pub mod test_support;
 pub mod verify;
 pub mod zone;
 pub mod zonefile;

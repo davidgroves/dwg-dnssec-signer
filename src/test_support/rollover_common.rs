@@ -1,10 +1,7 @@
 //! Shared helpers for offline + inline ZSK rollover E2E tests.
 
-#![allow(dead_code)]
-
-use assert_cmd::Command;
-use dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir;
-use dwg_dnssec_signer::crypto::{keygen::generate_key, Algorithm, DnssecKey};
+use crate::crypto::keyfile::load_keys_from_dir;
+use crate::crypto::{keygen::generate_key, Algorithm, DnssecKey};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -89,8 +86,7 @@ pub fn fixture_split_keys() -> SplitKeys {
 }
 
 fn settime_activate(base: &Path, now: i64) {
-    Command::cargo_bin("dwg-dnssec-signer")
-        .unwrap()
+    let status = bin()
         .args([
             "settime",
             "--key",
@@ -104,12 +100,13 @@ fn settime_activate(base: &Path, now: i64) {
             "--delete",
             "none",
         ])
-        .assert()
-        .success();
+        .status()
+        .expect("spawn dwg-dnssec-signer settime");
+    assert!(status.success(), "settime failed: {status}");
 }
 
-pub fn bin() -> Command {
-    Command::cargo_bin("dwg-dnssec-signer").unwrap()
+pub fn bin() -> std::process::Command {
+    std::process::Command::new(crate::test_support::cargo_bin("dwg-dnssec-signer"))
 }
 
 pub fn rollover_start(key_dir: &Path, now: i64) -> Value {
@@ -206,7 +203,7 @@ pub fn rollover_show(key_dir: &Path) -> Value {
 }
 
 pub fn sign_zone(dir: &Path, key_dir: &Path, zone_file: &Path, output: &Path, now: i64) {
-    bin()
+    let status = bin()
         .current_dir(dir)
         .args([
             "sign",
@@ -229,8 +226,9 @@ pub fn sign_zone(dir: &Path, key_dir: &Path, zone_file: &Path, output: &Path, no
             "--now",
             &now.to_string(),
         ])
-        .assert()
-        .success();
+        .status()
+        .expect("spawn dwg-dnssec-signer sign");
+    assert!(status.success(), "sign failed: {status}");
 }
 
 pub fn rrsig_keytags(text: &str, covered: &str) -> Vec<u16> {
@@ -315,9 +313,9 @@ pub fn read_json(resp: &mut ureq::http::Response<ureq::Body>) -> Value {
 // KSK / CSK parent-DS roll helpers
 // ---------------------------------------------------------------------------
 
-use dwg_dnssec_signer::crypto::ds::{compute_ds, DigestType};
-use dwg_dnssec_signer::inline::view::WireRr;
-use dwg_dnssec_signer::rr::types::{T_CDNSKEY, T_CDS};
+use crate::crypto::ds::{compute_ds, DigestType};
+use crate::inline::view::WireRr;
+use crate::rr::types::{T_CDNSKEY, T_CDS};
 use std::time::{Duration, Instant};
 
 pub struct CskKey {

@@ -1,12 +1,12 @@
-use dwg_dnssec_signer::inline::client::patch_soa_serial;
-use dwg_dnssec_signer::inline::dnsmsg::{
+use crate::inline::client::patch_soa_serial;
+use crate::inline::dnsmsg::{
     build_response, encode_name, encode_rr, parse_message, ParsedRr, Question, CLASS_IN,
     OPCODE_NOTIFY, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_IXFR, QTYPE_SOA, RCODE_NOERROR, TYPE_ANY,
 };
-use dwg_dnssec_signer::inline::tsig::{self, TsigKey};
-use dwg_dnssec_signer::inline::view::WireRr;
-use dwg_dnssec_signer::name::wire::to_wire_name;
-use dwg_dnssec_signer::rr::types::{T_A, T_SOA};
+use crate::inline::tsig::{self, TsigKey};
+use crate::inline::view::WireRr;
+use crate::name::wire::to_wire_name;
+use crate::rr::types::{T_A, T_SOA};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
@@ -57,8 +57,7 @@ pub fn maybe_sign(msg: Vec<u8>, tsig: Option<&TsigKey>) -> (Vec<u8>, Vec<u8>) {
 }
 
 pub fn query_soa(addr: &str, zone: &str, tsig: Option<&TsigKey>) -> (Vec<u8>, u32) {
-    let (serial, soa) =
-        dwg_dnssec_signer::inline::client::query_soa_serial(addr, zone, tsig).unwrap();
+    let (serial, soa) = crate::inline::client::query_soa_serial(addr, zone, tsig).unwrap();
     (soa.rdata, serial)
 }
 
@@ -71,7 +70,7 @@ pub fn query_soa_rcode(addr: &str, zone: &str, tsig: Option<&TsigKey>) -> u8 {
 }
 
 pub fn axfr_pull(addr: &str, zone: &str, tsig: Option<&TsigKey>) -> Vec<WireRr> {
-    dwg_dnssec_signer::inline::client::axfr_pull(addr, zone, tsig).unwrap()
+    crate::inline::client::axfr_pull(addr, zone, tsig).unwrap()
 }
 
 pub fn update_add_a(addr: &str, zone: &str, owner: &str, ip: [u8; 4], tsig: Option<&TsigKey>) {
@@ -324,7 +323,7 @@ impl NotifySink {
         }
     }
 
-    pub fn try_recv(&self) -> Option<dwg_dnssec_signer::inline::dnsmsg::ParsedMessage> {
+    pub fn try_recv(&self) -> Option<crate::inline::dnsmsg::ParsedMessage> {
         let mut buf = [0u8; 4096];
         match self.sock.recv_from(&mut buf) {
             Ok((n, _)) => parse_message(&buf[..n]).ok(),
@@ -336,7 +335,7 @@ impl NotifySink {
         &self,
         timeout: Duration,
         tsig: Option<&TsigKey>,
-    ) -> dwg_dnssec_signer::inline::dnsmsg::ParsedMessage {
+    ) -> crate::inline::dnsmsg::ParsedMessage {
         let deadline = std::time::Instant::now() + timeout;
         while std::time::Instant::now() < deadline {
             let mut buf = [0u8; 4096];

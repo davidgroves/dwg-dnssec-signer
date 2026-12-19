@@ -524,14 +524,6 @@ fn normalize_key_name(s: &str) -> String {
     n
 }
 
-/// Also accept PTR under property nodes as draft TLSA auth name — ignored here.
-#[allow(dead_code)]
-fn _decode_ptr(rdata: &[u8]) -> Result<String> {
-    let (n, rest) = from_wire_name(rdata)?;
-    ensure!(rest == rdata.len(), "trailing PTR");
-    Ok(InlineZone::normalize_owner(&n))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

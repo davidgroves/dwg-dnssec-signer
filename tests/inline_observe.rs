@@ -1,9 +1,7 @@
 //! Integration: Prometheus scrape (`[daemon].metrics_listen`) exposes the metric
 //! families the demo benches read (`demo/scripts/bench-0*.sh`).
 
-mod inline_common;
-
-use inline_common::*;
+use dwg_dnssec_signer::test_support::inline_common::*;
 use std::time::Duration;
 
 fn scrape(addr: &str) -> String {

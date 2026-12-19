@@ -30,15 +30,15 @@ pub use orchestrator::{
     suggest_ds_for_roll, PhasePlan, ProposedAdvance, StartRolloverOpts,
 };
 pub use phase::{phase_path, RolloverPhase};
+#[cfg(test)]
+pub(crate) use state::save_roll_state_sidecar;
 pub use state::{
     archive_finished_roll, load_roll_history, load_roll_state, roll_history_path, roll_state_path,
     save_roll_state, trim_roll_history, Blocker, KeyTimingSnap, RollState, UndoFrame,
     ROLL_HISTORY_FILE, ROLL_HISTORY_MAX,
 };
-#[allow(unused_imports)] // migration / SidecarLiveState
 pub(crate) use state::{
-    archive_finished_roll_sidecar, clear_roll_state_sidecar, load_roll_history_sidecar,
-    load_roll_state_sidecar, save_roll_state_sidecar,
+    clear_roll_state_sidecar, load_roll_history_sidecar, load_roll_state_sidecar,
 };
 pub use status::{
     explain_ds_ttl_soak, infer_key_effective_state, next_timing_boundary, project_status,

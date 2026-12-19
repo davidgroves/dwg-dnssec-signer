@@ -4,10 +4,8 @@
 //! (DoubleSign), then parent DS exchange, then old algorithm is unpublished
 //! when retired so SigningPlan stays valid.
 
-mod rollover_common;
-
 use dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir;
-use rollover_common::*;
+use dwg_dnssec_signer::test_support::rollover_common::*;
 use std::fs;
 
 #[test]

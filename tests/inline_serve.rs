@@ -2,10 +2,8 @@
 //!
 //! Baseline: bootstrap → SOA → AXFR → UPDATE → IXFR (memory) and redb restart.
 
-mod inline_common;
-
 use dwg_dnssec_signer::rr::types::T_A;
-use inline_common::*;
+use dwg_dnssec_signer::test_support::inline_common::*;
 use std::fs;
 use tempfile::TempDir;
 
