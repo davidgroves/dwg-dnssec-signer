@@ -1,9 +1,8 @@
 # Development
 
-Operator docs: [README.md](README.md) (install / quick starts / doc map) and
-the [docs book](docs/src/SUMMARY.md) (full runbooks). Conventions for AI
-agents are in [AGENTS.md](AGENTS.md). Commit vs tagged-release checks are in
-[RELEASE.md](RELEASE.md).
+Operator docs: [docs book](docs/src/SUMMARY.md) ([README.md](README.md) is a
+landing page). Conventions for AI agents are in [AGENTS.md](AGENTS.md).
+Commit vs tagged-release checks are in [RELEASE.md](RELEASE.md).
 
 Clap inventories for the book (short `--help` text + optional longer
 fragments) are regenerated with `./scripts/docs_generate_reference.sh`; CI
@@ -220,54 +219,24 @@ Container system tests (independent DNSSEC + XFR correctness on small zones):
 # See integration-tests/TESTING.md — tools are in-image, not host packages.
 ```
 
-Prep-release checklist, prerequisites, and “what each gate is for”:
-[RELEASE.md](RELEASE.md) Track B. Agent-facing release order:
+Prep-release checklist, numbered cut steps, and “what each gate is for”:
+[RELEASE.md](RELEASE.md) Track B / do-release. Agent reminder:
 [AGENTS.md](AGENTS.md) § HOW TO CUT A RELEASE.
 
 ### Cutting a release
 
-**The performance baseline is mandatory.** Generate the report *before* tagging,
-install `release-baselines/vX.Y.Z.json`, and **commit that file as part of the
-release** (same commit as the Cargo version bump, or immediately before the
-tag). Do not tag a release that lacks the new baseline in git. Do not invent
-metrics. Never commit `tmp/release-reports/` (gitignored evidence only).
-
-Preferred attended entry (step board + confirms + resume; see
-[RELEASE.md](RELEASE.md) § do-release):
+**The performance baseline is mandatory** before any tag — full procedure in
+[RELEASE.md](RELEASE.md). Preferred entry:
 
 ```bash
 ./scripts/do-release.sh --version vX.Y.Z
-./scripts/do-release.sh --resume          # after fixing a failure; cut still blocked
-./scripts/do-release.sh --clean --version vX.Y.Z   # full clean PASS unlocks cut
+./scripts/do-release.sh --resume
+./scripts/do-release.sh --clean --version vX.Y.Z   # unlocks cut after a failure
 ```
 
-Manual equivalent:
-
-```bash
-# 1) Track B report (gates + perf matrix + scorecard). Must PASS. Keep the stamp dir.
-#    Wall-clock ~1.5–2.5 h on a capable host (see RELEASE.md).
-./scripts/release_performance_report.sh --run-gates --run-perf-matrix --include-inline --baseline previous
-# → tmp/release-reports/<stamp>/{summary.md,manifest.json,perf-baseline.json,
-#    offline_matrix.json,daemon_matrix.json,…}
-
-# 2) Install baseline into the tree BEFORE tag / publish
-./scripts/install_release_baseline.sh vX.Y.Z tmp/release-reports/<stamp>/perf-baseline.json
-# → release-baselines/vX.Y.Z.json
-
-# 3) Version bump + commit baseline WITH the release
-#    (edit Cargo.toml version to X.Y.Z first)
-git add Cargo.toml Cargo.lock release-baselines/vX.Y.Z.json
-git commit -m "Release vX.Y.Z"
-
-# 4) Pre-tag guard, then tag (release.yml publishes crates / tarballs / GHCR /
-#    .deb/.rpm; pages-repo.yml refreshes apt/dnf indexes; homebrew-tap.yml
-#    bumps the macOS formula)
-REPORT_DIR=tmp/release-reports/<stamp> ./scripts/release_check.sh vX.Y.Z
-# git tag / push tag as usual
-
-# 5) After the GitHub Release exists: upload the zip asset (baseline already in git)
-./scripts/attach_release_report.sh vX.Y.Z tmp/release-reports/<stamp>
-```
+Do not invent metrics; never commit `tmp/release-reports/`. Packaging and
+Pages/Homebrew setup for a release live below; the gate/baseline/tag order
+itself is only in RELEASE.md.
 
 #### OS packages + Pages repo
 
@@ -378,9 +347,9 @@ Control API for forced refresh: http://127.0.0.1:19101 (Bearer token in
 
 ### Tagged release: knobs (details in RELEASE.md)
 
-Full checklist, prerequisites, and suite catalogue:
-[RELEASE.md](RELEASE.md) Track B. **Release order (baseline before tag):**
-§ Cutting a release above and [AGENTS.md](AGENTS.md). Quick re-entry points:
+Full checklist, cut order (baseline before tag), and suite catalogue:
+[RELEASE.md](RELEASE.md) Track B / do-release. Agent reminder:
+[AGENTS.md](AGENTS.md) § HOW TO CUT A RELEASE. Gate re-entry points:
 
 ```bash
 ./scripts/release_gates.sh
@@ -389,11 +358,6 @@ RELEASE_INTEGRATION_DEBUG=1 ./scripts/release_integration.sh
 python3 -B scripts/stress_rss.py
 python3 -B scripts/stress_rss.py --quick   # not the 6M gate; see Native ARM above
 ./scripts/bench_com.sh
-./scripts/release_performance_report.sh --run-gates --run-perf-matrix --include-inline --baseline previous
-./scripts/install_release_baseline.sh vX.Y.Z tmp/release-reports/<stamp>/perf-baseline.json
-# commit release-baselines/vX.Y.Z.json WITH the version bump, then tag
-# AFTER GitHub Release exists:
-./scripts/attach_release_report.sh vX.Y.Z tmp/release-reports/<stamp>
 ```
 
 IXFR pipeline stress (large synthetic; volume reset after genzone): see
@@ -444,10 +408,9 @@ they are not RSS certification tests.
 
 ## Inline daemon
 
-Experimental second binary for incremental signing. Operator surface:
-Operator docs: [docs book](docs/src/SUMMARY.md) (inline tutorials / deploy /
-operate) and [README.md](README.md). Example config:
-`examples/inline-multizone.toml`.
+Experimental second binary for incremental signing. Operator docs:
+[docs book](docs/src/SUMMARY.md) (inline tutorials / deploy / operate).
+Example config: `examples/inline-multizone.toml`.
 
 ```
 serve (--config | single-zone CLI)
@@ -476,8 +439,8 @@ Offline `sign` / `verify` still certify **peak** RSS (`VmHWM`).
 Shutdown: `SIGTERM`/`SIGINT` or `POST /v1/shutdown` / `ctl shutdown` clears
 `ServeState.running`, stops accept, drains TCP (`shutdown_drain`), flushes
 dirty periodic publishes, saves the IXFR journal, then sets
-`shutdown_complete`. Unclean stop + recovery semantics are documented in
-[README.md](README.md) § Clean shutdown vs crash recovery. Loader remaps
+`shutdown_complete`. Unclean stop + recovery semantics:
+[Reload, shutdown, recovery](docs/src/operate/day2.md). Loader remaps
 durable periodic zones dirty when working SOA ≠ published SOA
 (`zone.publish_recover`).
 
@@ -509,11 +472,12 @@ hostnames via `ToSocketAddrs`. Outbound DNS peers (upstream, NOTIFY, DDNS,
 parent DS / DSYNC / evidence, parent-agent `--parent` / `--child-server`)
 accept IP literals or DNS names; names warn and are not recommended. Lookup
 uses the Hickory stub resolver against `/etc/resolv.conf` (TTL-aware cache;
-optional `[daemon].hostname_target_dnssec=require`). See
-[Hostname DNS targets](docs/src/guides/hostname-targets.md). Dual-stack
-listen is a single `[::]:port` bind (OS IPv4-mapped / `bindv6only`); there
-is no dual `0.0.0.0`+`::` listen list. Outbound NOTIFY binds a UDP socket
-per address family so IPv6 peers work.
+optional `[daemon].hostname_target_dnssec=require`). Dual-stack listen is a
+single `[::]:port` bind (OS IPv4-mapped / `bindv6only`); there is no dual
+`0.0.0.0`+`::` listen list. Outbound NOTIFY binds a UDP socket per address
+family so IPv6 peers work. Operator notes:
+[Listeners and addressing](docs/src/deploy/listeners.md) and
+[Hostname DNS targets](docs/src/guides/hostname-targets.md).
 
 ## Layout
 

@@ -44,10 +44,16 @@ Incompatible with `multi_signer`, `offline_ksk`, and `signing.zonemd`.
 
 ## Catalog: signal unsign with a group → template
 
-draft-axu XFR properties only overlay primaries / notify / ACLs — they do **not**
-carry a DNSSEC policy. To request unsign per member, map a catalog **group TXT**
-to a template whose `ingress.dnssec = "unsign"` (same pattern as NSEC vs NSEC3
-templates).
+RFC 9432 group TXT picks a per-member template (draft-axu XFR properties do
+**not** carry DNSSEC policy):
+
+| Group TXT (example) | Template | Effect |
+|---------------------|----------|--------|
+| *(none)* | catalog `template` | Default (usually re-sign) |
+| `nsec-group` | `nsec-secondary` | NSEC denial, still re-signs |
+| `unsign` / `unsign-group` | `unsigned-secondary` | `ingress.dnssec = "unsign"` |
+
+Catalog membership sketch: [Catalog members](inline-catalog.md).
 
 ```toml
 [[templates]]

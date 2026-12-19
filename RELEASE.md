@@ -2,8 +2,8 @@
 
 This document separates **commit / PR checks** from **tagged-release smoke**.
 Day-to-day build, Native ARM validation, and the full test-suite table live in
-[DEVELOPMENT.md](DEVELOPMENT.md). Operator docs: [README.md](README.md) and
-the [docs book](docs/src/SUMMARY.md).
+[DEVELOPMENT.md](DEVELOPMENT.md). Operator docs:
+[docs book](docs/src/SUMMARY.md).
 
 ## Two tracks
 
@@ -288,8 +288,7 @@ docker pull "$DWG_BIND_IMAGE"
 
    Do not invent metrics. Optional ~100k demo benches:
    `demo/scripts/bench-0*.sh` (see DEVELOPMENT.md); paced per-alg rate:
-   `demo/scripts/bench-04-alg-notify-rate.sh`. Agent summary:
-   [AGENTS.md](AGENTS.md) § HOW TO CUT A RELEASE.
+   `demo/scripts/bench-04-alg-notify-rate.sh`.
 
 5. **Pre-tag guard + publish + attach zip**
 

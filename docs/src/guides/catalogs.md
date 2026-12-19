@@ -39,18 +39,10 @@ normally set `paths.data_root`, so the ledger is on disk.
 
 ### Signalling denial / unsign via groups
 
-RFC 9432 group TXT is the supported way to pick a policy per member:
-
-| Group TXT (example) | Template | Effect |
-|---------------------|----------|--------|
-| *(none)* | catalog `template` | Default (lab: NSEC3 opt-out + `strip_resign`) |
-| `nsec-group` | `nsec-secondary` | NSEC denial, still re-signs |
-| `unsign-group` | `unsigned-secondary` | `ingress.dnssec = "unsign"` — strip and serve unsigned |
-
-Put `group.<unique>.zones.$CATZ TXT "unsign-group"` next to the member PTR.
-Lab: `demo/scripts/25-catalog-groups-nsec.sh` (NSEC) and
-`demo/scripts/35-catalog-unsign.sh` (unsign). Recipe:
-[Strip and serve unsigned](../examples/inline-unsign.md).
+RFC 9432 group TXT selects an alternate template per member (e.g. NSEC vs
+NSEC3, or `ingress.dnssec = "unsign"`). Policy table and recipes:
+[Strip and serve unsigned](../examples/inline-unsign.md). Lab:
+`demo/scripts/25-catalog-groups-nsec.sh`, `demo/scripts/35-catalog-unsign.sh`.
 
 ## XFR properties (draft-axu)
 

@@ -158,15 +158,11 @@ flowchart TB
 | host → ui-proxy → control | HTTP | basic-auth or oauth2-proxy → `X-Auth-Request-*` |
 | dual-signer0 ↔ dual-signer1 | — | **none** (Model 2: owner helper imports public keys; see `31-dual-fastroll-watch.sh`) |
 
-### Model 2 key rolls (`dual.`)
+### Model 2 (`dual.`)
 
-Each peer has its own KSK+ZSK. Validators need every peer’s ZSK in every apex DNSKEY set, and every SEP in parent DS. **No signer↔signer mesh** — `dual-driver` (and optional `31-dual-fastroll-watch.sh`) act as the zone owner.
-
-- **ZSK/KSK** — continuous `lab_fast` on dual-signer0; peer sync imports public keys into dual-signer1.
-- **Algorithm** — `dual-driver` starts the same next algorithm on **both** peers when idle (common-algorithm rule for peer imports).
-- **CSYNC** — `./demo/scripts/30-multi-signer-csync.sh`.
-- UI: http://127.0.0.1:19180/dual0/ and `/dual1/` (demo/demo; or OIDC via `./demo/scripts/40-oidc-up.sh`).
-- Book: [Multi-signer (Model 2)](docs/src/guides/multi-signer.md). Resilience “break a peer”: `./demo/scripts/32-dual-resilience.sh` ([`demo/docs/RESILIENCE_BREAK_PLAN.md`](demo/docs/RESILIENCE_BREAK_PLAN.md)).
+No signer↔signer mesh — `dual-driver` acts as zone owner. Operator scripts,
+UI URLs, and resilience demo: [`demo/README.md`](demo/README.md). Policy:
+[Multi-signer (Model 2)](docs/src/guides/multi-signer.md).
 
 Signer inbound encrypted listen (shared cert material under `[daemon.tls]` /
 `[daemon.quic]`):
@@ -178,26 +174,8 @@ signer :853/udp DoQ → distribution-knot-doq   (10.66.0.32)
 signer NOTIFY UDP   → all three slaves :53
 ```
 
-## Observability
+## Run the lab
 
-- Grafana UI: http://127.0.0.1:13000 (anonymous Admin)
-- DNSViz: http://127.0.0.1:19170/ (live notices and graphs from the lab root; no history)
-- Prometheus scrapes `signer:9100` (`demo/config/lgtm/prometheus.yaml`)
-- Signer OTLP logs → `http://lgtm:4318/v1/logs`
-- Dashboards: **Inline signer** and **Inline signer (per zone)**
-
-## Quick start
-
-```bash
-./demo/scripts/00-bootstrap.sh
-cd demo && docker compose up --build -d
-```
-
-Non-interactive check: `./demo/scripts/smoke.sh` (walkthroughs 01–10, 15–16;
-optional extras `18-alg-matrix`, `21-roll-matrix`, `26-observability-assert`).
-
-UI browser E2E (optional, lab-only middle tier — not CI, not a release gate):
-`./demo/scripts/ui-e2e.sh` runs Playwright against `ui-proxy` (`:19180`); it
-skips when the lab is down. See [`ui/README.md`](ui/README.md).
-
-See [`demo/README.md`](demo/README.md) for ports, scripts, benches, and teardown.
+Ports, bootstrap, scripts, Grafana/DNSViz URLs, benches, and teardown:
+[`demo/README.md`](demo/README.md). Book stub:
+[Demo lab walkthrough](docs/src/tutorials/demo-lab.md).

@@ -1,27 +1,11 @@
 # Inline signer demo lab
 
-Interactive docker-compose lab for development and demos:
-
-**BIND primary** (unsigned) → **`dwg-dnssec-signer-inline`** → **BIND distribution** (signed slave) plus **Knot** slaves over **XoT** and **DoQ**, and a **validating resolver** / **tools** container (`dig` / `nsupdate` / `delv` / `dnssec-verify` from ISC BIND 9.21). Validator and `dnskey_evidence` stay on the BIND distribution. Edge is outside this lab.
+Interactive docker-compose lab for development and demos.
+**Primary → Signer → Distribution** (+ Knot XoT/DoQ, validator, parent-agent,
+Grafana). Architecture diagram, data path, and transport table:
+[`DEMO_LAB.md`](../DEMO_LAB.md). Edge is outside this lab.
 
 Alg 19 (`mtl.`, `sigtag.mtl.`) is a separate path: the signer AXFRs full RRSIGs to **mtl-mode-nsd**, and **mtl-mode-unbound** validates with SigTag. Start those services with `docker compose --profile mtl up -d`. BIND cannot serve or validate algorithm 19.
-
-```text
-  tools / changer ──nsupdate/dig──► primary ──NOTIFY/XFR──► signer ──NOTIFY/XFR──► distribution (BIND)
-                                      │                        │
-                                      │                        ├── XoT :853/tcp ──► distribution-knot-xot
-                                      │                        ├── DoQ :853/udp ──► distribution-knot-doq
-                                      │                        └── NOTIFY UDP :53 ──► both Knots
-                                      │                        │
-                                      │   parent-agent ──UPDATE DS──► fake-root (zone .)
-                                      │   child parent-agents ──UPDATE DS──► primary TLD zones
-                                      │                   parent_ds evidence ◄── distribution
-                                      │                        ├── metrics + OTLP ──► lgtm (Grafana)
-  tools ──delv────────────────────────┴────────────────────────┴──► validator (trust-anchor)
-  algcycle-driver ──ctl algorithm rolls──► signer (child.algcycle.)
-  tools ──nsupdate──► signer (ddnslab.) ──DDNS out──► ddns-sink (Knot)
-        (UNRECOMMENDED path; prefer NOTIFY/XFR on demo.)
-```
 
 **DDNS in / DDNS out are UNRECOMMENDED.** Prefer AXFR/IXFR plus NOTIFY: a
 secondary that falls behind recovers with a full AXFR; a missed DDNS push
