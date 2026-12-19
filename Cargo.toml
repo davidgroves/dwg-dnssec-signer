@@ -71,6 +71,7 @@ cryptoki = { version = "0.12", optional = true }
 ratatui = "0.30"
 domain = { version = "0.13", default-features = false, features = ["bytes", "std", "zonefile"] }
 ed448-goldilocks = { version = "=0.14.0-pre.15", features = ["signing"] }
+flate2 = "1"
 hex = "0.4"
 hex-simd = "0.8"
 itoa = "1"
@@ -90,8 +91,10 @@ toml = "1"
 serde_with = "3.25.0"
 serde_json = "1.0.157"
 prometheus = "0.14.0"
+tar = "0.4"
 ureq = "3.6.0"
 axum = { version = "0.8", features = ["json"] }
+zstd = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
 # XoT (RFC 9103) + optional ACME HTTP-01 for the inline daemon.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }

@@ -256,6 +256,13 @@
   "inline-ctl-zone": [
     "apex"
   ],
+  "inline-ctl-zonefile": [
+    "apex",
+    "all",
+    "output",
+    "compress",
+    "view"
+  ],
   "inline-ctl-zones": [],
   "inline-load": [
     "zone",
