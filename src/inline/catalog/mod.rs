@@ -1,7 +1,9 @@
 //! RFC 9432 catalog zone consumer: member discovery + template application.
 
+mod claims;
 mod props;
 
+pub use claims::{CatalogClaim, CatalogClaimLedger};
 pub use props::{
     parse_xfr_bundle, resolve_member_props, CatalogXfrBundle, NotifyTarget, PrimaryEndpoint,
     XfrProperties,

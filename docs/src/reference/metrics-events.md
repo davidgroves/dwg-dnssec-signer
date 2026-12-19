@@ -49,6 +49,7 @@ From `src/inline/observe/wide.rs` and related call sites:
 | `zone.publish` | Publish cutover |
 | `zone.review_rejected` | Review gate rejected |
 | `catalog.sync` | Catalog membership sync |
+| `catalog.member_clash` | WARN: a catalog advertised a member already owned by another catalog or a static zone; the new instance was ignored |
 | `daemon.start` | Daemon start |
 | `daemon.shutdown_complete` | Clean shutdown finished |
 | `daemon.reload_skipped` | Soft reload skipped a setting |

@@ -86,6 +86,13 @@ RFC 9432 catalog zones. Expand members via a named template; optional
 | `hooks` / `review` / `parent_ds` / `dnskey_evidence` / `dsync` | | | Same as zones |
 | `xfr_properties` | table | off | draft-axu XFR properties |
 
+If more than one catalog lists the same member apex, the oldest catalog that
+advertised that member keeps it; later claims are ignored and logged as
+WARNING `catalog.member_clash`. A static `[[zones]]` entry wins over any
+catalog claim. That claim order is stored on disk in `state.redb` when
+`paths.data_root` or `[daemon.control_store].data_dir` is set, so a restart
+keeps the same owner. See [Catalogs and templates](../../guides/catalogs.md).
+
 Catalogs do **not** accept `rollover`, `multi_signer`, `offline_ksk`,
 `apex_txt`, or `provide_*` / `backend_version_rr` at the catalog level.
 Synthesized members get `provide_zoneversion = true`,

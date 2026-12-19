@@ -1,7 +1,8 @@
 //! Daemon-wide durable live state (`state.redb`).
 //!
 //! Holds per-zone publish gates, rollover/strategy data (formerly `.dwg-*.json`
-//! under `key_dir`), and control API keys (formerly `control.redb`).
+//! under `key_dir`), control API keys (formerly `control.redb`), and catalog
+//! member claim order (RFC 9432 §5.2).
 
 use crate::crypto::rollover::{
     clear_roll_state_sidecar, clear_strategy_override_sidecar, load_roll_history_sidecar,
@@ -25,6 +26,8 @@ const T_ZONE_STRATEGY: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("
 const T_ZONE_SCHEDULE: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("zone_schedule");
 const T_API_KEYS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("api_keys");
 const T_API_HASH: TableDefinition<'_, &str, &str> = TableDefinition::new("api_key_hash");
+const T_CATALOG_CLAIMS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("catalog_claims");
+const CATALOG_CLAIMS_KEY: &str = "ledger";
 
 const META_SCHEMA: &str = "schema_version";
 const SCHEMA_VERSION: u32 = 1;
@@ -91,6 +94,7 @@ impl LiveStateStore {
                 let _ = txn.open_table(T_ZONE_SCHEDULE)?;
                 let _ = txn.open_table(T_API_KEYS)?;
                 let _ = txn.open_table(T_API_HASH)?;
+                let _ = txn.open_table(T_CATALOG_CLAIMS)?;
             }
             txn.commit()?;
         }
@@ -302,6 +306,33 @@ impl LiveStateStore {
         put_json(&self.db, T_ZONE_SCHEDULE, apex, s)
     }
 
+    pub fn load_catalog_claims(&self) -> Result<crate::inline::catalog::CatalogClaimLedger> {
+        let db = self.db.lock().expect("poison");
+        let txn = db.begin_read()?;
+        let t = txn.open_table(T_CATALOG_CLAIMS)?;
+        let decoded = t.get(CATALOG_CLAIMS_KEY)?.map(|v| v.value().to_vec());
+        drop(t);
+        match decoded {
+            Some(bytes) => Ok(serde_json::from_slice(&bytes).context("decode catalog claims")?),
+            None => Ok(crate::inline::catalog::CatalogClaimLedger::default()),
+        }
+    }
+
+    pub fn save_catalog_claims(
+        &self,
+        ledger: &crate::inline::catalog::CatalogClaimLedger,
+    ) -> Result<()> {
+        let bytes = serde_json::to_vec(ledger).context("serialize catalog claims")?;
+        let db = self.db.lock().expect("poison");
+        let txn = db.begin_write()?;
+        {
+            let mut t = txn.open_table(T_CATALOG_CLAIMS)?;
+            t.insert(CATALOG_CLAIMS_KEY, bytes.as_slice())?;
+        }
+        txn.commit()?;
+        Ok(())
+    }
+
     pub fn insert_api_key(&self, rec: &ApiKeyRecord) -> Result<()> {
         let bytes = serde_json::to_vec(rec).context("serialize api key")?;
         let db = self.db.lock().expect("poison");
@@ -406,6 +437,14 @@ impl LiveStateStore {
             out.sort_by_key(|a: &ApiKeyRecord| a.created_at);
             out
         };
+        let catalog_claims = {
+            let t = txn.open_table(T_CATALOG_CLAIMS)?;
+            let decoded = match t.get(CATALOG_CLAIMS_KEY)? {
+                Some(v) => serde_json::from_slice(v.value()).unwrap_or(serde_json::Value::Null),
+                None => serde_json::Value::Null,
+            };
+            decoded
+        };
         Ok(LiveStateExport {
             gates: dump_table(&txn, T_ZONE_GATES)?,
             rolls: dump_table(&txn, T_ZONE_ROLL)?,
@@ -413,6 +452,7 @@ impl LiveStateStore {
             strategies: dump_table(&txn, T_ZONE_STRATEGY)?,
             schedules: dump_table(&txn, T_ZONE_SCHEDULE)?,
             api_keys,
+            catalog_claims,
         })
     }
 
@@ -425,6 +465,15 @@ impl LiveStateStore {
             replace_table(&txn, T_ZONE_ROLL_HISTORY, &export.histories)?;
             replace_table(&txn, T_ZONE_STRATEGY, &export.strategies)?;
             replace_table(&txn, T_ZONE_SCHEDULE, &export.schedules)?;
+            {
+                let mut t = txn.open_table(T_CATALOG_CLAIMS)?;
+                if export.catalog_claims.is_null() {
+                    let _ = t.remove(CATALOG_CLAIMS_KEY)?;
+                } else {
+                    let bytes = serde_json::to_vec(&export.catalog_claims)?;
+                    t.insert(CATALOG_CLAIMS_KEY, bytes.as_slice())?;
+                }
+            }
             {
                 let mut keys = txn.open_table(T_API_KEYS)?;
                 let mut hashes = txn.open_table(T_API_HASH)?;
@@ -463,6 +512,9 @@ pub struct LiveStateExport {
     pub strategies: Vec<(String, serde_json::Value)>,
     pub schedules: Vec<(String, serde_json::Value)>,
     pub api_keys: Vec<ApiKeyRecord>,
+    /// Catalog member claim ledger (`null` when absent / legacy backup).
+    #[serde(default)]
+    pub catalog_claims: serde_json::Value,
 }
 
 /// [`ZoneLiveState`] bound to one apex in a [`LiveStateStore`].
@@ -842,6 +894,22 @@ mod tests {
                 .migrate_api_keys_from_control_dir(&legacy_dir)
                 .unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn catalog_claims_roundtrip() {
+        let dir = tempdir().unwrap();
+        let store = LiveStateStore::open(dir.path()).unwrap();
+        let mut ledger = crate::inline::catalog::CatalogClaimLedger::default();
+        ledger.note("member.example.", "cat-b.example.");
+        ledger.note("member.example.", "cat-a.example.");
+        store.save_catalog_claims(&ledger).unwrap();
+        let loaded = store.load_catalog_claims().unwrap();
+        assert_eq!(loaded, ledger);
+        assert_eq!(
+            loaded.oldest_catalog("member.example."),
+            Some("cat-b.example.")
         );
     }
 }

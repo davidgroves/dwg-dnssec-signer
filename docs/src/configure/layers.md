@@ -20,7 +20,7 @@ flowchart TB
 |-------|-------|-------------------------|
 | TOML | Listeners, zones, templates, catalogs, denial/signing, hooks, review, HSM | Edit file + soft reload / restart |
 | Catalog DNS | Member add/remove, optional XFR property overlays | Update catalog zone at the primary |
-| `state.redb` | Strategy overrides, roll state/history/schedule, publish block/freeze, API keys | Control API / `ctl` / Web UI |
+| `state.redb` | Strategy overrides, roll state/history/schedule, publish block/freeze, API keys, catalog member claim order | Control API / `ctl` / Web UI; catalog sync writes claims |
 | `key_dir` | BIND key pairs / PKCS#8 / HSM stubs | `keygen`, mint API, rollover |
 | `zone.redb` | RRs, denial, RRSIGs, journal | Ingest / UPDATE / resign — **not** in backup dump |
 

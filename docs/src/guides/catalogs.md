@@ -15,6 +15,25 @@ group TXT values to another template. Member PTR RRs
 (`<unique>.zones.$CATZ`) add/remove member zones at load and after catalog
 updates.
 
+If two catalogs advertise the same member, or a catalog advertises a name
+already served as a static zone, the daemon keeps the existing instance
+(RFC 9432 §5.2). Among catalogs, the owner is the oldest catalog that
+advertised the member to this daemon. Later claims are ignored. When that
+owner drops the member, the oldest catalog that still advertises it takes
+over. Each ignored claim logs WARNING `catalog.member_clash`.
+
+Claim order is written to **`state.redb` on disk**, the same live-state file
+used for rollover and API keys. The file is
+`{paths.data_root}/state.redb`, or `[daemon.control_store].data_dir` if that
+is set. After a process restart the daemon reloads that ledger, so the same
+catalog remains owner even if `[[catalogs]]` order in TOML has changed.
+
+If neither `paths.data_root` nor `[daemon.control_store].data_dir` is set,
+`state.redb` is not opened. Claims then live only in memory, and a restart
+re-observes on-disk catalogs. On that cold start, catalogs are scanned in
+TOML order only to decide who is observed first on that boot. Catalog setups
+normally set `paths.data_root`, so the ledger is on disk.
+
 ### Signalling denial / unsign via groups
 
 RFC 9432 group TXT is the supported way to pick a policy per member:

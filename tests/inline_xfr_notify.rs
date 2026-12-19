@@ -1040,6 +1040,258 @@ fn alg18_mldsa_zone_validates_with_bind921() {
     assert_zone_valid(&d.addr, "example.com.", None);
 }
 
+fn catalog_owner(d: &Daemon, member: &str) -> String {
+    let url = d.control_url.as_ref().unwrap();
+    let token = d.control_token.as_ref().unwrap();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut resp = agent
+        .get(&format!("{url}/v1/zones/{member}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .unwrap();
+    let text = resp.body_mut().read_to_string().unwrap();
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    body["catalog"].as_str().unwrap_or("").to_string()
+}
+
+fn write_two_catalog_lab(dir: &TempDir, first: &str, second: &str) -> std::path::PathBuf {
+    let keys_root = dir.path().join("keys");
+    let zones_root = dir.path().join("zones");
+    fs::create_dir_all(&zones_root).unwrap();
+    fs::create_dir_all(dir.path().join("data")).unwrap();
+    for apex in ["cat-a.example.", "cat-b.example.", "member.example."] {
+        keygen_under_root(&keys_root, apex);
+    }
+    write_catalog_zone(
+        &zones_root.join("cat-a.example.zone"),
+        "cat-a.example.",
+        1,
+        &[("m1", "member.example.", None)],
+    );
+    write_catalog_zone(
+        &zones_root.join("cat-b.example.zone"),
+        "cat-b.example.",
+        1,
+        &[("m9", "member.example.", None)],
+    );
+    write_zone_file(
+        &zones_root.join("member.example.zone"),
+        "member.example.",
+        1,
+    );
+    let cfg = dir.path().join("inline.toml");
+    fs::write(
+        &cfg,
+        format!(
+            r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = true
+log_level = "warn"
+log_format = "text"
+metrics_listen = ""
+[paths]
+keys_root = "keys"
+zones_root = "zones"
+data_root = "data"
+[[templates]]
+name = "sec"
+[templates.denial]
+mode = "nsec"
+[[catalogs]]
+name = "{first}"
+template = "sec"
+bootstrap = "zones/{first}zone"
+[catalogs.denial]
+mode = "nsec"
+[[catalogs]]
+name = "{second}"
+template = "sec"
+bootstrap = "zones/{second}zone"
+[catalogs.denial]
+mode = "nsec"
+"#,
+            first = first,
+            second = second,
+        ),
+    )
+    .unwrap();
+    cfg
+}
+
+#[test]
+fn catalog_member_clash_keeps_oldest_advertiser() {
+    let dir = TempDir::new().unwrap();
+    let cfg = write_two_catalog_lab(&dir, "cat-a.example.", "cat-b.example.");
+    let d = DaemonBuilder::new()
+        .config(cfg)
+        .work_dir(dir)
+        .control("127.0.0.1:0", "test-token")
+        .start();
+    assert_eq!(query_soa(&d.addr, "member.example.", None).1, 1);
+    assert_eq!(catalog_owner(&d, "member.example."), "cat-a.example.");
+}
+
+#[test]
+fn catalog_member_clash_later_xfr_is_ignored() {
+    let mock = MockPrimary::start();
+    let dir = TempDir::new().unwrap();
+    let _ = write_two_catalog_lab(&dir, "cat-a.example.", "cat-b.example.");
+    // Second catalog starts empty, then advertises the same member.
+    write_catalog_zone(
+        &dir.path().join("zones/cat-b.example.zone"),
+        "cat-b.example.",
+        1,
+        &[],
+    );
+    mock.load_zone("cat-b.example.", catalog_zone_rrs("cat-b.example.", 1, &[]));
+    let cfg = dir.path().join("inline.toml");
+    fs::write(
+        &cfg,
+        format!(
+            r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = true
+log_level = "warn"
+metrics_listen = ""
+[paths]
+keys_root = "keys"
+zones_root = "zones"
+data_root = "data"
+[[templates]]
+name = "sec"
+[templates.denial]
+mode = "nsec"
+[[catalogs]]
+name = "cat-a.example."
+template = "sec"
+bootstrap = "zones/cat-a.example.zone"
+[catalogs.denial]
+mode = "nsec"
+[[catalogs]]
+name = "cat-b.example."
+template = "sec"
+bootstrap = "zones/cat-b.example.zone"
+[catalogs.denial]
+mode = "nsec"
+[catalogs.ingress]
+upstream = "{upstream}"
+refresh_secs = 3600
+"#,
+            upstream = mock.addr
+        ),
+    )
+    .unwrap();
+    let d = DaemonBuilder::new()
+        .config(cfg)
+        .work_dir(dir)
+        .udp()
+        .control("127.0.0.1:0", "test-token")
+        .start();
+    assert_eq!(catalog_owner(&d, "member.example."), "cat-a.example.");
+
+    mock.replace_zone(
+        "cat-b.example.",
+        catalog_zone_rrs("cat-b.example.", 2, &[("m9", "member.example.", None)]),
+    );
+    send_notify_udp(&d.addr, "cat-b.example.", None, None);
+    thread_sleep(500);
+    assert_eq!(query_soa(&d.addr, "member.example.", None).1, 1);
+    assert_eq!(catalog_owner(&d, "member.example."), "cat-a.example.");
+}
+
+#[test]
+fn catalog_member_clash_first_toml_catalog_does_not_steal() {
+    let mock = MockPrimary::start();
+    let dir = TempDir::new().unwrap();
+    let keys_root = dir.path().join("keys");
+    let zones_root = dir.path().join("zones");
+    fs::create_dir_all(&zones_root).unwrap();
+    fs::create_dir_all(dir.path().join("data")).unwrap();
+    for apex in ["cat-a.example.", "cat-b.example.", "member.example."] {
+        keygen_under_root(&keys_root, apex);
+    }
+    write_catalog_zone(
+        &zones_root.join("cat-a.example.zone"),
+        "cat-a.example.",
+        1,
+        &[],
+    );
+    write_catalog_zone(
+        &zones_root.join("cat-b.example.zone"),
+        "cat-b.example.",
+        1,
+        &[("m9", "member.example.", None)],
+    );
+    write_zone_file(
+        &zones_root.join("member.example.zone"),
+        "member.example.",
+        1,
+    );
+    mock.load_zone("cat-a.example.", catalog_zone_rrs("cat-a.example.", 1, &[]));
+    let cfg = dir.path().join("inline.toml");
+    fs::write(
+        &cfg,
+        format!(
+            r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = true
+log_level = "warn"
+metrics_listen = ""
+[paths]
+keys_root = "keys"
+zones_root = "zones"
+data_root = "data"
+[[templates]]
+name = "sec"
+[templates.denial]
+mode = "nsec"
+[[catalogs]]
+name = "cat-a.example."
+template = "sec"
+bootstrap = "zones/cat-a.example.zone"
+[catalogs.denial]
+mode = "nsec"
+[catalogs.ingress]
+upstream = "{upstream}"
+refresh_secs = 3600
+[[catalogs]]
+name = "cat-b.example."
+template = "sec"
+bootstrap = "zones/cat-b.example.zone"
+[catalogs.denial]
+mode = "nsec"
+"#,
+            upstream = mock.addr
+        ),
+    )
+    .unwrap();
+    let d = DaemonBuilder::new()
+        .config(cfg)
+        .work_dir(dir)
+        .udp()
+        .control("127.0.0.1:0", "test-token")
+        .start();
+    assert_eq!(catalog_owner(&d, "member.example."), "cat-b.example.");
+
+    mock.replace_zone(
+        "cat-a.example.",
+        catalog_zone_rrs("cat-a.example.", 2, &[("m1", "member.example.", None)]),
+    );
+    send_notify_udp(&d.addr, "cat-a.example.", None, None);
+    thread_sleep(500);
+    assert_eq!(query_soa(&d.addr, "member.example.", None).1, 1);
+    assert_eq!(catalog_owner(&d, "member.example."), "cat-b.example.");
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------

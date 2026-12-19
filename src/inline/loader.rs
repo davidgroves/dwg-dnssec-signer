@@ -5,13 +5,15 @@ use crate::crypto::store::KeyStore;
 use crate::inline::bootstrap::{ensure_nsec3param, remove_nsec3param};
 use crate::inline::catalog::{
     member_to_resolved_zone_with_props, parse_members, parse_xfr_bundle, resolve_member_props,
-    select_template, CatalogMember, CatalogXfrBundle, XfrProperties,
+    select_template, CatalogClaimLedger, CatalogMember, CatalogXfrBundle, XfrProperties,
 };
 use crate::inline::config::{PublishMode, ResolvedCatalog, ResolvedConfig, ResolvedZone};
 use crate::inline::ingress;
 use crate::inline::journal::DiffJournal;
 use crate::inline::live_state_store::LiveStateStore;
-use crate::inline::observe::{emit_lifecycle, metrics, WideEvent, EVENT_CATALOG_SYNC};
+use crate::inline::observe::{
+    emit_lifecycle, metrics, WideEvent, EVENT_CATALOG_MEMBER_CLASH, EVENT_CATALOG_SYNC,
+};
 use crate::inline::publish::{
     ensure_durable_seed, published_serial, PendingPublish, PublishPolicy, PublishedView,
 };
@@ -42,6 +44,17 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
 
     let live_store = open_live_store(cfg)?;
     state.live_store = live_store.clone();
+    if let Some(store) = &live_store {
+        match store.load_catalog_claims() {
+            Ok(ledger) => state.catalog_claims = ledger,
+            Err(e) => {
+                emit_lifecycle(
+                    "catalog.claims_load_error",
+                    &[("detail", json!(format!("{e:#}")))],
+                );
+            }
+        }
+    }
 
     for z in &cfg.zones {
         let rt = load_zone_runtime(
@@ -81,6 +94,9 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
     for cat in &cfg.catalogs {
         load_catalog(&mut state, cat, &cfg.tsig_keys, now)?;
     }
+    drop_unconfigured_catalog_claims(&mut state);
+    reconcile_catalog_members(&mut state, now)?;
+    persist_catalog_claims(&state);
 
     refresh_zone_gauges(&state);
     Ok(state)
@@ -138,7 +154,7 @@ fn load_catalog(
     }
     state.insert_zone(rt)?;
 
-    let (members, xfr_bundle) = {
+    let parsed = {
         let cat_arc = state.zone_arc(&apex).context("catalog just inserted")?;
         let cat_rt = lock_zone(&cat_arc);
         match parse_members(&cat_rt.zone) {
@@ -156,33 +172,39 @@ fn load_catalog(
                 } else {
                     CatalogXfrBundle::default()
                 };
-                (m, bundle)
+                Some((m, bundle))
             }
             Err(e) => {
                 let mut ev = WideEvent::new(EVENT_CATALOG_SYNC);
                 ev.set_str("catalog", &apex);
                 ev.warn(format!("not processable yet: {e:#}"));
-                (Vec::new(), CatalogXfrBundle::default())
+                None
             }
         }
     };
 
-    let mut runtime = CatalogRuntime {
+    let runtime = CatalogRuntime {
         default_template: cat.default_template.clone(),
         groups: cat.groups.clone(),
         members: HashMap::new(),
+        advertised: HashMap::new(),
+        xfr_bundle: CatalogXfrBundle::default(),
+        parse_ok: false,
         xfr_properties: cat.xfr_properties,
         allow_xfr_override: cat.allow_xfr_override,
     };
-
-    for m in &members {
-        let props = member_props_for(&runtime, &xfr_bundle, m);
-        add_catalog_member(state, &apex, m, keys, now, &mut runtime, props.as_ref())?;
+    state.catalogs.insert(apex.clone(), runtime);
+    if let Some((members, bundle)) = parsed {
+        apply_catalog_advertisements(state, &apex, members, bundle);
     }
     if let Some(m) = metrics() {
-        m.set_catalog_members(&apex, runtime.members.len() as i64);
+        let n = state
+            .catalogs
+            .get(&apex)
+            .map(|c| c.members.len() as i64)
+            .unwrap_or(0);
+        m.set_catalog_members(&apex, n);
     }
-    state.catalogs.insert(apex, runtime);
     Ok(())
 }
 
@@ -218,10 +240,7 @@ fn add_catalog_member(
     props: Option<&XfrProperties>,
 ) -> Result<()> {
     if state.zones.contains_key(&member.apex) {
-        bail!(
-            "catalog {catalog_apex}: member {} already loaded as a static/other zone",
-            member.apex
-        );
+        return Ok(());
     }
     let tpl_name = select_template(member, &runtime.default_template, &runtime.groups);
     let tpl = state
@@ -285,164 +304,21 @@ pub fn sync_catalog_members(
     let mut ev = WideEvent::new(EVENT_CATALOG_SYNC);
     ev.set_str("catalog", &catalog_apex);
 
-    let (members, xfr_bundle) = {
-        let cat_arc = state
-            .zone_arc(&catalog_apex)
-            .with_context(|| format!("catalog {catalog_apex} not loaded"))?;
-        let cat_rt = lock_zone(&cat_arc);
-        let members = parse_members(&cat_rt.zone)?;
-        let xfr_on = state
-            .catalogs
-            .get(&catalog_apex)
-            .map(|c| c.xfr_properties)
-            .unwrap_or(false);
-        let bundle = if xfr_on {
-            parse_xfr_bundle(&cat_rt.zone)?
-        } else {
-            CatalogXfrBundle::default()
-        };
-        (members, bundle)
-    };
+    refresh_catalog_advertisements(state, &catalog_apex, true)?;
+    let before = loaded_catalog_members(state);
+    let added = reconcile_catalog_members(state, now)?;
+    persist_catalog_claims(state);
 
-    let (default_tpl, groups, old_members, xfr_properties, allow_xfr_override) = {
-        let cat = state
-            .catalogs
-            .get(&catalog_apex)
-            .with_context(|| format!("catalog runtime {catalog_apex}"))?;
-        (
-            cat.default_template.clone(),
-            cat.groups.clone(),
-            cat.members.clone(),
-            cat.xfr_properties,
-            cat.allow_xfr_override,
-        )
-    };
-
-    let mut removed = 0u64;
-    let mut added_n = 0u64;
-    let new_set: HashMap<String, &CatalogMember> =
-        members.iter().map(|m| (m.apex.clone(), m)).collect();
-    for apex in old_members.keys() {
-        if !new_set.contains_key(apex) {
-            emit_lifecycle(
-                "catalog.member_remove",
-                &[
-                    ("catalog", json!(catalog_apex.as_str())),
-                    ("zone", json!(apex.as_str())),
-                ],
-            );
-            state.remove_zone(apex);
-            if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
-                cat.members.remove(apex);
-            }
-            removed += 1;
-        }
-    }
-
-    let keys = state.tsig.clone();
-    let mut added = Vec::new();
-    for m in &members {
-        let tpl_name = select_template(m, &default_tpl, &groups);
-        let mut scratch_meta = CatalogRuntime {
-            default_template: default_tpl.clone(),
-            groups: groups.clone(),
-            members: HashMap::new(),
-            xfr_properties,
-            allow_xfr_override,
-        };
-        let props = member_props_for(&scratch_meta, &xfr_bundle, m);
-        let props_fp = props.as_ref().map(|p| p.fingerprint()).unwrap_or(0);
-        let needs_add = match old_members.get(&m.apex) {
-            None => true,
-            Some(info) if info.label != m.label => {
-                emit_lifecycle(
-                    "catalog.member_reset",
-                    &[
-                        ("catalog", json!(catalog_apex.as_str())),
-                        ("zone", json!(m.apex.as_str())),
-                        ("reason", json!("label_change")),
-                        ("label_from", json!(info.label.as_str())),
-                        ("label_to", json!(m.label.as_str())),
-                    ],
-                );
-                state.remove_zone(&m.apex);
-                if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
-                    cat.members.remove(&m.apex);
-                }
-                true
-            }
-            Some(info) if info.template != tpl_name => {
-                emit_lifecycle(
-                    "catalog.member_reset",
-                    &[
-                        ("catalog", json!(catalog_apex.as_str())),
-                        ("zone", json!(m.apex.as_str())),
-                        ("reason", json!("template_change")),
-                        ("template_from", json!(info.template.as_str())),
-                        ("template_to", json!(tpl_name.as_str())),
-                    ],
-                );
-                state.remove_zone(&m.apex);
-                if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
-                    cat.members.remove(&m.apex);
-                }
-                true
-            }
-            Some(info) if info.props_fingerprint != props_fp => {
-                emit_lifecycle(
-                    "catalog.member_reset",
-                    &[
-                        ("catalog", json!(catalog_apex.as_str())),
-                        ("zone", json!(m.apex.as_str())),
-                        ("reason", json!("xfr_props_change")),
-                    ],
-                );
-                state.remove_zone(&m.apex);
-                if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
-                    cat.members.remove(&m.apex);
-                }
-                true
-            }
-            Some(_) => false,
-        };
-        if !needs_add {
-            continue;
-        }
-        if let Some(existing) = state.zone_arc(&m.apex) {
-            let is_ours = matches!(
-                &lock_zone(&existing).role,
-                ZoneRole::CatalogMember { catalog } if catalog == &catalog_apex
-            );
-            if is_ours {
-                state.remove_zone(&m.apex);
-            } else {
-                bail!(
-                    "catalog {catalog_apex}: member {} conflicts with existing zone",
-                    m.apex
-                );
-            }
-        }
-        add_catalog_member(
-            state,
-            &catalog_apex,
-            m,
-            &keys,
-            now,
-            &mut scratch_meta,
-            props.as_ref(),
-        )?;
-        if let Some(cat) = state.catalogs.get_mut(&catalog_apex) {
-            if let Some(info) = scratch_meta.members.remove(&m.apex) {
-                cat.members.insert(m.apex.clone(), info);
-            }
-        }
-        added.push(m.apex.clone());
-        added_n += 1;
-    }
-
-    ev.set_u64("added", added_n);
+    let members_n = state
+        .catalogs
+        .get(&catalog_apex)
+        .map(|c| c.advertised.len() as u64)
+        .unwrap_or(0);
+    let after = loaded_catalog_members(state);
+    let removed = before.difference(&after).count() as u64;
+    ev.set_u64("added", added.len() as u64);
     ev.set_u64("removed", removed);
-    ev.set_u64("members", members.len() as u64);
+    ev.set_u64("members", members_n);
     if let Some(cat) = state.catalogs.get(&catalog_apex) {
         if let Some(m) = metrics() {
             m.set_catalog_members(&catalog_apex, cat.members.len() as i64);
@@ -450,6 +326,445 @@ pub fn sync_catalog_members(
     }
     refresh_zone_gauges(state);
     Ok(added)
+}
+
+/// Soft-reload helper: refresh every configured catalog, then reconcile owners.
+pub fn reload_catalog_members(state: &mut ServeState, now: i64) -> Result<Vec<String>> {
+    let apexes: Vec<String> = state.catalogs.keys().cloned().collect();
+    for apex in apexes {
+        // Broken catalogs keep the last successful advertisement (RFC 9432 §5.1).
+        let _ = refresh_catalog_advertisements(state, &apex, false);
+    }
+    drop_unconfigured_catalog_claims(state);
+    let added = reconcile_catalog_members(state, now)?;
+    persist_catalog_claims(state);
+    refresh_zone_gauges(state);
+    Ok(added)
+}
+
+fn refresh_catalog_advertisements(
+    state: &mut ServeState,
+    catalog_apex: &str,
+    fail_on_broken: bool,
+) -> Result<()> {
+    let (members, bundle) = {
+        let cat_arc = state
+            .zone_arc(catalog_apex)
+            .with_context(|| format!("catalog {catalog_apex} not loaded"))?;
+        let cat_rt = lock_zone(&cat_arc);
+        let members = match parse_members(&cat_rt.zone) {
+            Ok(m) => m,
+            Err(e) if fail_on_broken => return Err(e),
+            Err(e) => {
+                let mut ev = WideEvent::new(EVENT_CATALOG_SYNC);
+                ev.set_str("catalog", catalog_apex);
+                ev.warn(format!("not processable yet: {e:#}"));
+                return Ok(());
+            }
+        };
+        let xfr_on = state
+            .catalogs
+            .get(catalog_apex)
+            .map(|c| c.xfr_properties)
+            .unwrap_or(false);
+        let bundle = if xfr_on {
+            match parse_xfr_bundle(&cat_rt.zone) {
+                Ok(b) => b,
+                Err(e) if fail_on_broken => return Err(e),
+                Err(e) => {
+                    let mut ev = WideEvent::new(EVENT_CATALOG_SYNC);
+                    ev.set_str("catalog", catalog_apex);
+                    ev.warn(format!("XFR properties not processable yet: {e:#}"));
+                    CatalogXfrBundle::default()
+                }
+            }
+        } else {
+            CatalogXfrBundle::default()
+        };
+        (members, bundle)
+    };
+    apply_catalog_advertisements(state, catalog_apex, members, bundle);
+    Ok(())
+}
+
+fn apply_catalog_advertisements(
+    state: &mut ServeState,
+    catalog_apex: &str,
+    members: Vec<CatalogMember>,
+    bundle: CatalogXfrBundle,
+) {
+    let new_set: HashMap<String, CatalogMember> =
+        members.into_iter().map(|m| (m.apex.clone(), m)).collect();
+    let old_apexes: Vec<String> = state
+        .catalogs
+        .get(catalog_apex)
+        .map(|c| c.advertised.keys().cloned().collect())
+        .unwrap_or_default();
+    for apex in old_apexes {
+        if !new_set.contains_key(&apex) {
+            state.catalog_claims.drop_claim(&apex, catalog_apex);
+        }
+    }
+    // Also drop persisted claims this catalog no longer lists after a successful parse.
+    let stale: Vec<String> = state
+        .catalog_claims
+        .members
+        .iter()
+        .filter(|(_, claims)| claims.iter().any(|c| c.catalog == catalog_apex))
+        .map(|(member, _)| member.clone())
+        .filter(|member| !new_set.contains_key(member))
+        .collect();
+    for member in stale {
+        state.catalog_claims.drop_claim(&member, catalog_apex);
+    }
+    for member in new_set.keys() {
+        state.catalog_claims.note(member, catalog_apex);
+    }
+    if let Some(cat) = state.catalogs.get_mut(catalog_apex) {
+        cat.advertised = new_set;
+        cat.xfr_bundle = bundle;
+        cat.parse_ok = true;
+    }
+}
+
+fn drop_unconfigured_catalog_claims(state: &mut ServeState) {
+    let configured: Vec<String> = state.catalogs.keys().cloned().collect();
+    let claimed: Vec<String> = state
+        .catalog_claims
+        .members
+        .values()
+        .flat_map(|claims| claims.iter().map(|c| c.catalog.clone()))
+        .collect();
+    for catalog in claimed {
+        if !configured.iter().any(|c| c == &catalog) {
+            state.catalog_claims.drop_catalog(&catalog);
+        }
+    }
+}
+
+fn persist_catalog_claims(state: &ServeState) {
+    if let Some(store) = &state.live_store {
+        if let Err(e) = store.save_catalog_claims(&state.catalog_claims) {
+            emit_lifecycle(
+                "catalog.claims_save_error",
+                &[("detail", json!(format!("{e:#}")))],
+            );
+        }
+    }
+}
+
+fn loaded_catalog_members(state: &ServeState) -> std::collections::BTreeSet<String> {
+    state
+        .zones
+        .iter()
+        .filter_map(|(apex, rt)| match &lock_zone(rt).role {
+            ZoneRole::CatalogMember { .. } => Some(apex.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn warn_member_clash(zone: &str, claimant: &str, owner: &str) {
+    let mut ev = WideEvent::new(EVENT_CATALOG_MEMBER_CLASH);
+    ev.set_str("zone", zone);
+    ev.set_str("catalog", claimant);
+    ev.set_str("claimant", claimant);
+    ev.set_str("owner", owner);
+    ev.set_str("action", "ignored");
+    ev.warn(format!(
+        "misconfiguration: {zone} is advertised by catalog {claimant} but already owned by {owner}; ignoring the new instance"
+    ));
+}
+
+fn clash_owner_label(state: &ServeState, member: &str) -> Option<String> {
+    let arc = state.zone_arc(member)?;
+    let role = lock_zone(&arc).role.clone();
+    match role {
+        ZoneRole::Static => Some("static".into()),
+        ZoneRole::Catalog => Some(member.to_string()),
+        ZoneRole::CatalogMember { catalog } => Some(catalog),
+    }
+}
+
+fn desired_catalog_owner(
+    ledger: &CatalogClaimLedger,
+    state: &ServeState,
+    member: &str,
+) -> Option<String> {
+    ledger.claims_for(member).iter().find_map(|claim| {
+        if state.catalogs.contains_key(&claim.catalog) {
+            Some(claim.catalog.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn emit_catalog_clashes(state: &ServeState) {
+    for (member, claims) in &state.catalog_claims.members {
+        let Some(owner) = clash_owner_label(state, member) else {
+            continue;
+        };
+        for claim in claims {
+            if claim.catalog != owner {
+                warn_member_clash(member, &claim.catalog, &owner);
+            }
+        }
+    }
+}
+
+/// Apply first-advertised ownership across all catalogs. Returns newly inserted apexes.
+pub fn reconcile_catalog_members(state: &mut ServeState, now: i64) -> Result<Vec<String>> {
+    let keys = state.tsig.clone();
+    let mut added = Vec::new();
+
+    let loaded: Vec<(String, String)> = state
+        .zones
+        .iter()
+        .filter_map(|(apex, rt)| match &lock_zone(rt).role {
+            ZoneRole::CatalogMember { catalog } => Some((apex.clone(), catalog.clone())),
+            _ => None,
+        })
+        .collect();
+
+    for (apex, current_owner) in loaded {
+        if matches!(
+            state.zone_arc(&apex).map(|z| lock_zone(&z).role.clone()),
+            Some(ZoneRole::Static) | Some(ZoneRole::Catalog)
+        ) {
+            continue;
+        }
+        let desired = desired_catalog_owner(&state.catalog_claims, state, &apex);
+        match desired {
+            None => {
+                emit_lifecycle(
+                    "catalog.member_remove",
+                    &[
+                        ("catalog", json!(current_owner.as_str())),
+                        ("zone", json!(apex.as_str())),
+                    ],
+                );
+                state.remove_zone(&apex);
+                if let Some(cat) = state.catalogs.get_mut(&current_owner) {
+                    cat.members.remove(&apex);
+                }
+            }
+            Some(owner) if owner != current_owner => {
+                handoff_catalog_member(
+                    state,
+                    &apex,
+                    &current_owner,
+                    &owner,
+                    &keys,
+                    now,
+                    &mut added,
+                )?;
+            }
+            Some(owner) => {
+                maybe_reset_owned_member(state, &apex, &owner, &keys, now, &mut added)?;
+            }
+        }
+    }
+
+    let claimed: Vec<String> = state.catalog_claims.members.keys().cloned().collect();
+    for apex in claimed {
+        if let Some(arc) = state.zone_arc(&apex) {
+            match lock_zone(&arc).role.clone() {
+                ZoneRole::Static | ZoneRole::Catalog => continue,
+                ZoneRole::CatalogMember { .. } => continue,
+            }
+        }
+        let Some(owner) = desired_catalog_owner(&state.catalog_claims, state, &apex) else {
+            continue;
+        };
+        add_owned_member(state, &apex, &owner, &keys, now, &mut added)?;
+    }
+
+    let live_members: std::collections::BTreeSet<String> = loaded_catalog_members(state);
+    for cat in state.catalogs.values_mut() {
+        cat.members.retain(|apex, _| live_members.contains(apex));
+    }
+
+    emit_catalog_clashes(state);
+    Ok(added)
+}
+
+fn add_owned_member(
+    state: &mut ServeState,
+    apex: &str,
+    owner: &str,
+    keys: &crate::inline::tsig::TsigKeyStore,
+    now: i64,
+    added: &mut Vec<String>,
+) -> Result<()> {
+    let Some(member) = state
+        .catalogs
+        .get(owner)
+        .and_then(|c| c.advertised.get(apex).cloned())
+    else {
+        return Ok(());
+    };
+    let mut runtime = state
+        .catalogs
+        .get(owner)
+        .cloned()
+        .with_context(|| format!("catalog runtime {owner}"))?;
+    let props = member_props_for(&runtime, &runtime.xfr_bundle, &member);
+    add_catalog_member(
+        state,
+        owner,
+        &member,
+        keys,
+        now,
+        &mut runtime,
+        props.as_ref(),
+    )?;
+    if let Some(info) = runtime.members.remove(apex) {
+        if let Some(cat) = state.catalogs.get_mut(owner) {
+            cat.members.insert(apex.to_string(), info);
+        }
+        added.push(apex.to_string());
+    }
+    Ok(())
+}
+
+fn maybe_reset_owned_member(
+    state: &mut ServeState,
+    apex: &str,
+    owner: &str,
+    keys: &crate::inline::tsig::TsigKeyStore,
+    now: i64,
+    added: &mut Vec<String>,
+) -> Result<()> {
+    let Some(member) = state
+        .catalogs
+        .get(owner)
+        .and_then(|c| c.advertised.get(apex).cloned())
+    else {
+        return Ok(());
+    };
+    let runtime = state
+        .catalogs
+        .get(owner)
+        .cloned()
+        .with_context(|| format!("catalog runtime {owner}"))?;
+    let tpl_name = select_template(&member, &runtime.default_template, &runtime.groups);
+    let props = member_props_for(&runtime, &runtime.xfr_bundle, &member);
+    let props_fp = props.as_ref().map(|p| p.fingerprint()).unwrap_or(0);
+    let Some(info) = runtime.members.get(apex).cloned() else {
+        // Zone is loaded under this catalog but members map missed it; record it.
+        if let Some(cat) = state.catalogs.get_mut(owner) {
+            cat.members.insert(
+                apex.to_string(),
+                MemberInfo {
+                    label: member.label.clone(),
+                    template: tpl_name,
+                    props_fingerprint: props_fp,
+                },
+            );
+        }
+        return Ok(());
+    };
+    let reason = if info.label != member.label {
+        Some("label_change")
+    } else if info.template != tpl_name {
+        Some("template_change")
+    } else if info.props_fingerprint != props_fp {
+        Some("xfr_props_change")
+    } else {
+        None
+    };
+    let Some(reason) = reason else {
+        return Ok(());
+    };
+    emit_lifecycle(
+        "catalog.member_reset",
+        &[
+            ("catalog", json!(owner)),
+            ("zone", json!(apex)),
+            ("reason", json!(reason)),
+        ],
+    );
+    state.remove_zone(apex);
+    if let Some(cat) = state.catalogs.get_mut(owner) {
+        cat.members.remove(apex);
+    }
+    add_owned_member(state, apex, owner, keys, now, added)
+}
+
+fn handoff_catalog_member(
+    state: &mut ServeState,
+    apex: &str,
+    from: &str,
+    to: &str,
+    keys: &crate::inline::tsig::TsigKeyStore,
+    now: i64,
+    added: &mut Vec<String>,
+) -> Result<()> {
+    let Some(member) = state
+        .catalogs
+        .get(to)
+        .and_then(|c| c.advertised.get(apex).cloned())
+    else {
+        // New owner has not successfully parsed this member yet; keep serving.
+        return Ok(());
+    };
+    let to_rt = state
+        .catalogs
+        .get(to)
+        .cloned()
+        .with_context(|| format!("catalog runtime {to}"))?;
+    let tpl_name = select_template(&member, &to_rt.default_template, &to_rt.groups);
+    let props = member_props_for(&to_rt, &to_rt.xfr_bundle, &member);
+    let props_fp = props.as_ref().map(|p| p.fingerprint()).unwrap_or(0);
+    let compatible = state
+        .catalogs
+        .get(from)
+        .and_then(|c| c.members.get(apex))
+        .is_some_and(|info| {
+            info.label == member.label
+                && info.template == tpl_name
+                && info.props_fingerprint == props_fp
+        });
+    if compatible {
+        if let Some(arc) = state.zone_arc(apex) {
+            lock_zone(&arc).role = ZoneRole::CatalogMember {
+                catalog: to.to_string(),
+            };
+        }
+        if let Some(info) = state
+            .catalogs
+            .get_mut(from)
+            .and_then(|c| c.members.remove(apex))
+        {
+            if let Some(cat) = state.catalogs.get_mut(to) {
+                cat.members.insert(apex.to_string(), info);
+            }
+        }
+        emit_lifecycle(
+            "catalog.member_handoff",
+            &[
+                ("zone", json!(apex)),
+                ("from", json!(from)),
+                ("to", json!(to)),
+            ],
+        );
+        return Ok(());
+    }
+    emit_lifecycle(
+        "catalog.member_reset",
+        &[
+            ("catalog", json!(to)),
+            ("zone", json!(apex)),
+            ("reason", json!("owner_handoff")),
+            ("from", json!(from)),
+        ],
+    );
+    state.remove_zone(apex);
+    if let Some(cat) = state.catalogs.get_mut(from) {
+        cat.members.remove(apex);
+    }
+    add_owned_member(state, apex, to, keys, now, added)
 }
 
 fn open_live_store(cfg: &ResolvedConfig) -> Result<Option<Arc<LiveStateStore>>> {
@@ -1333,4 +1648,314 @@ fn bootstrap_from_upstreams(
 /// Resolve a named TSIG from the store (for CLI overrides).
 pub fn lookup_tsig(store: &crate::inline::tsig::TsigKeyStore, name: &str) -> Option<TsigKey> {
     store.get(name).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::algorithm::Algorithm;
+    use crate::crypto::keygen::generate_key;
+    use crate::inline::config::load_file;
+    use crate::inline::serve::lock_zone;
+    use std::fs;
+    use std::path::Path;
+    use tempfile::TempDir;
+
+    fn write_zone(path: &Path, apex: &str, serial: u32) {
+        fs::write(
+            path,
+            format!(
+                "\
+{apex} 3600 IN SOA ns.{apex} admin.{apex} {serial} 7200 3600 1209600 3600
+{apex} 3600 IN NS ns.{apex}
+ns.{apex} 3600 IN A 192.0.2.1
+www.{apex} 3600 IN A 192.0.2.10
+"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn write_catalog(path: &Path, apex: &str, serial: u32, members: &[(&str, &str)]) {
+        let mut body = format!(
+            "\
+{apex} 3600 IN SOA ns.{apex} admin.{apex} {serial} 7200 3600 1209600 3600
+{apex} 3600 IN NS ns.{apex}
+ns.{apex} 3600 IN A 192.0.2.1
+version.{apex} 3600 IN TXT \"2\"
+"
+        );
+        for (label, member) in members {
+            body.push_str(&format!("{label}.zones.{apex} 3600 IN PTR {member}\n"));
+        }
+        fs::write(path, body).unwrap();
+    }
+
+    fn keygen(root: &Path, apex: &str) {
+        let dir = root.join(apex.trim_end_matches('.'));
+        fs::create_dir_all(&dir).unwrap();
+        generate_key(apex, Algorithm::Ed25519, true, 0, &dir).unwrap();
+    }
+
+    fn member_owner(state: &ServeState, apex: &str) -> String {
+        let arc = state.zone_arc(apex).expect(apex);
+        let rt = lock_zone(&arc);
+        match &rt.role {
+            ZoneRole::CatalogMember { catalog } => catalog.clone(),
+            ZoneRole::Static => "static".into(),
+            ZoneRole::Catalog => apex.into(),
+        }
+    }
+
+    fn two_catalog_toml(dir: &Path, first: &str, second: &str) -> std::path::PathBuf {
+        let cfg = dir.join("inline.toml");
+        fs::write(
+            &cfg,
+            format!(
+                r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = false
+log_level = "error"
+metrics_listen = ""
+[paths]
+keys_root = "keys"
+zones_root = "zones"
+data_root = "data"
+[[templates]]
+name = "sec"
+[templates.denial]
+mode = "nsec"
+[[catalogs]]
+name = "{first}"
+template = "sec"
+bootstrap = "zones/{first}zone"
+[catalogs.denial]
+mode = "nsec"
+[[catalogs]]
+name = "{second}"
+template = "sec"
+bootstrap = "zones/{second}zone"
+[catalogs.denial]
+mode = "nsec"
+"#,
+                first = first,
+                second = second,
+            ),
+        )
+        .unwrap();
+        cfg
+    }
+
+    fn setup_two_catalogs(dir: &Path) {
+        let keys = dir.join("keys");
+        let zones = dir.join("zones");
+        fs::create_dir_all(&keys).unwrap();
+        fs::create_dir_all(&zones).unwrap();
+        fs::create_dir_all(dir.join("data")).unwrap();
+        for apex in ["cat-a.example.", "cat-b.example.", "member.example."] {
+            keygen(&keys, apex);
+        }
+        write_catalog(
+            &zones.join("cat-a.example.zone"),
+            "cat-a.example.",
+            1,
+            &[("m1", "member.example.")],
+        );
+        write_catalog(
+            &zones.join("cat-b.example.zone"),
+            "cat-b.example.",
+            1,
+            &[("m9", "member.example.")],
+        );
+        write_zone(&zones.join("member.example.zone"), "member.example.", 1);
+    }
+
+    #[test]
+    fn catalog_clash_keeps_first_advertiser() {
+        let dir = TempDir::new().unwrap();
+        setup_two_catalogs(dir.path());
+        // setup_two_catalogs overwrote cat-a zone file; rewrite catalogs after write_zone.
+        write_catalog(
+            &dir.path().join("zones/cat-a.example.zone"),
+            "cat-a.example.",
+            1,
+            &[("m1", "member.example.")],
+        );
+        write_catalog(
+            &dir.path().join("zones/cat-b.example.zone"),
+            "cat-b.example.",
+            1,
+            &[("m9", "member.example.")],
+        );
+        let cfg_path = two_catalog_toml(dir.path(), "cat-a.example.", "cat-b.example.");
+        let cfg = load_file(&cfg_path).unwrap();
+        let state = serve_state_from_config(&cfg).unwrap();
+        assert_eq!(member_owner(&state, "member.example."), "cat-a.example.");
+        assert!(state.catalogs["cat-a.example."]
+            .members
+            .contains_key("member.example."));
+        assert!(!state.catalogs["cat-b.example."]
+            .members
+            .contains_key("member.example."));
+        assert_eq!(
+            state.catalog_claims.oldest_catalog("member.example."),
+            Some("cat-a.example.")
+        );
+    }
+
+    #[test]
+    fn catalog_clash_later_toml_catalog_can_win_if_listed_first() {
+        let dir = TempDir::new().unwrap();
+        setup_two_catalogs(dir.path());
+        write_catalog(
+            &dir.path().join("zones/cat-a.example.zone"),
+            "cat-a.example.",
+            1,
+            &[("m1", "member.example.")],
+        );
+        write_catalog(
+            &dir.path().join("zones/cat-b.example.zone"),
+            "cat-b.example.",
+            1,
+            &[("m9", "member.example.")],
+        );
+        // Cold start observes catalogs in TOML order; listing B first makes B the oldest advertiser.
+        let cfg_path = two_catalog_toml(dir.path(), "cat-b.example.", "cat-a.example.");
+        let cfg = load_file(&cfg_path).unwrap();
+        let state = serve_state_from_config(&cfg).unwrap();
+        assert_eq!(member_owner(&state, "member.example."), "cat-b.example.");
+    }
+
+    #[test]
+    fn catalog_clash_restart_keeps_persisted_owner_after_toml_reorder() {
+        let dir = TempDir::new().unwrap();
+        setup_two_catalogs(dir.path());
+        write_catalog(
+            &dir.path().join("zones/cat-a.example.zone"),
+            "cat-a.example.",
+            1,
+            &[("m1", "member.example.")],
+        );
+        write_catalog(
+            &dir.path().join("zones/cat-b.example.zone"),
+            "cat-b.example.",
+            1,
+            &[("m9", "member.example.")],
+        );
+        let cfg_path = two_catalog_toml(dir.path(), "cat-b.example.", "cat-a.example.");
+        let cfg = load_file(&cfg_path).unwrap();
+        {
+            let state = serve_state_from_config(&cfg).unwrap();
+            assert_eq!(member_owner(&state, "member.example."), "cat-b.example.");
+        }
+        let cfg_path = two_catalog_toml(dir.path(), "cat-a.example.", "cat-b.example.");
+        let cfg = load_file(&cfg_path).unwrap();
+        let state = serve_state_from_config(&cfg).unwrap();
+        assert_eq!(
+            member_owner(&state, "member.example."),
+            "cat-b.example.",
+            "persisted oldest advertiser must survive restart and TOML reorder"
+        );
+    }
+
+    #[test]
+    fn catalog_clash_handoff_when_owner_drops_member() {
+        let dir = TempDir::new().unwrap();
+        setup_two_catalogs(dir.path());
+        write_catalog(
+            &dir.path().join("zones/cat-a.example.zone"),
+            "cat-a.example.",
+            1,
+            &[("m1", "member.example.")],
+        );
+        write_catalog(
+            &dir.path().join("zones/cat-b.example.zone"),
+            "cat-b.example.",
+            1,
+            &[("m9", "member.example.")],
+        );
+        let cfg_path = two_catalog_toml(dir.path(), "cat-a.example.", "cat-b.example.");
+        let cfg = load_file(&cfg_path).unwrap();
+        let mut state = serve_state_from_config(&cfg).unwrap();
+        assert_eq!(member_owner(&state, "member.example."), "cat-a.example.");
+
+        write_catalog(
+            &dir.path().join("zones/cat-a.example.zone"),
+            "cat-a.example.",
+            2,
+            &[],
+        );
+        {
+            let arc = state.zone_arc("cat-a.example.").unwrap();
+            let mut rt = lock_zone(&arc);
+            crate::inline::bootstrap::bootstrap_from_zonefile(
+                &mut rt.zone,
+                &dir.path().join("zones/cat-a.example.zone"),
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+                3600,
+            )
+            .unwrap();
+        }
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        sync_catalog_members(&mut state, "cat-a.example.", now).unwrap();
+        assert_eq!(member_owner(&state, "member.example."), "cat-b.example.");
+    }
+
+    #[test]
+    fn static_zone_beats_catalog_member_claim() {
+        let dir = TempDir::new().unwrap();
+        setup_two_catalogs(dir.path());
+        write_catalog(
+            &dir.path().join("zones/cat-a.example.zone"),
+            "cat-a.example.",
+            1,
+            &[("m1", "member.example.")],
+        );
+        write_catalog(
+            &dir.path().join("zones/cat-b.example.zone"),
+            "cat-b.example.",
+            1,
+            &[],
+        );
+        let keys = dir.path().join("keys/member.example");
+        let cfg = dir.path().join("inline.toml");
+        fs::write(
+            &cfg,
+            r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = false
+log_level = "error"
+metrics_listen = ""
+[paths]
+keys_root = "keys"
+zones_root = "zones"
+data_root = "data"
+[[templates]]
+name = "sec"
+[templates.denial]
+mode = "nsec"
+[[zones]]
+name = "member.example."
+bootstrap = "zones/member.example.zone"
+[zones.denial]
+mode = "nsec"
+[[catalogs]]
+name = "cat-a.example."
+template = "sec"
+bootstrap = "zones/cat-a.example.zone"
+[catalogs.denial]
+mode = "nsec"
+"#,
+        )
+        .unwrap();
+        let _ = keys;
+        let cfg = load_file(&cfg).unwrap();
+        let state = serve_state_from_config(&cfg).unwrap();
+        assert_eq!(member_owner(&state, "member.example."), "static");
+        assert!(state.zone_arc("member.example.").is_some());
+    }
 }
