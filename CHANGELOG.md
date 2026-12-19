@@ -16,6 +16,41 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.6.2] — 2026-12-19
+
+### Added
+
+- Pluggable key store: file backend or encrypted multi-zone `keys.redb`
+  (`[zones.keys] backend = "database"`), with `keys` import/export and
+  control `keys-import|export|backup|restore`.
+- Sealed dual-credential KeyBundle transport (Mode A1/B1) for moving
+  software keys between signers without changing cleartext SignerDump
+  semantics; refuse zone-wide keytag clashes.
+- Control break-glass token auto-mint on loopback `control_listen`
+  (rndc-confgen-style `0600` token file), plus `control-keygen` and ctl
+  discovery; non-loopback requires explicit `control_token_auto`.
+
+### Changed
+
+- Lab Playwright UI E2E: mutating specs opt-in, broader day-2 operator
+  coverage with teardown, optional Track B via `RUN_UI_E2E=1` /
+  `do-release.sh --ui-e2e`.
+- Docs: key-store guide, UI KSK fastroll lab clip, and `main` locked to
+  feature-branch PRs.
+
+### Fixed
+
+- Restart UDP serve after `EINTR` instead of falling back to TCP-only
+  (Compose dig healthchecks / dependents stuck unhealthy).
+
+### Performance
+
+- Track B wall times on this host were slower than the recorded v0.6.1
+  baseline: 6M NSEC3 stress about +20–32%, and the 1M alg 13 / NSEC3
+  opt-out cell about +33%. RSS gates passed. Isolated A/B of the official
+  v0.6.1 binary against this tree stayed within a few percent, so the
+  gap looks like host / harness conditions rather than a sign-path change.
+
 ## [0.6.1] — 2026-12-18
 
 ### Added
@@ -73,6 +108,7 @@ Feedback / evaluation release. Entire project remains Experimental.
 - Operator docs and SECURITY point at the maturity contract for component
   stance.
 
-[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.5.4...v0.6.0
