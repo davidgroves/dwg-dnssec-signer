@@ -4,6 +4,8 @@ Interactive docker-compose lab for development and demos:
 
 **BIND primary** (unsigned) → **`dwg-dnssec-signer-inline`** → **BIND distribution** (signed slave) plus **Knot** slaves over **XoT** and **DoQ**, and a **validating resolver** / **tools** container (`dig` / `nsupdate` / `delv` / `dnssec-verify` from ISC BIND 9.21). Validator and `dnskey_evidence` stay on the BIND distribution. Edge is outside this lab.
 
+Alg 19 (`mtl.`, `sigtag.mtl.`) is a separate path: the signer AXFRs full RRSIGs to **mtl-mode-nsd**, and **mtl-mode-unbound** validates with SigTag. Start those services with `docker compose --profile mtl up -d`. BIND cannot serve or validate algorithm 19.
+
 ```text
   tools / changer ──nsupdate/dig──► primary ──NOTIFY/XFR──► signer ──NOTIFY/XFR──► distribution (BIND)
                                       │                        │
@@ -51,6 +53,15 @@ docker compose up --build -d
 ./scripts/05-catalog-add-member.sh
 ./scripts/06-delv-trust-anchor.sh
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
+```
+
+Alg 19 lab (optional; needs the Verisign images):
+
+```bash
+./scripts/interop/verisign/build_images.sh
+cd demo
+docker compose --profile mtl up -d
+./scripts/37-mtl-sigtag.sh
 ```
 
 Web UI is part of the default stack (basic auth **demo** / **demo**):
@@ -112,6 +123,8 @@ cd demo && docker compose down -v
 | `distribution-knot-xot` | Knot slave via XoT (`tls: on`) | 15357 → 53     |
 | `distribution-knot-doq` | Knot slave via DoQ (`quic: on`) | 15359 → 53    |
 | `validator` | Validating resolver (DS trust-anchor)     | 15356 → 53          |
+| `mtl-nsd` | Alg 19 authoritative for `mtl.` / `sigtag.mtl.` (`--profile mtl`) | 15365 → 53 |
+| `mtl-unbound` | Validating recursor with SigTag (`--profile mtl`) | 15366 → 53 |
 | `lgtm`      | Grafana LGTM (Prom/Loki/OTLP; anon Admin) | 13000 UI, 14318 OTLP/HTTP |
 | `changer`   | Continuous zone + catalog mutations       | —                   |
 | `algcycle-driver` | Lab fiction: cycle DNSSEC algs on `child.algcycle.` via ctl | — |
@@ -124,7 +137,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 
 | Script | What you learn |
 |--------|----------------|
-| `00-bootstrap.sh` | TSIG (HMAC-SHA512), Ed25519 CSKs, validator `static-ds` |
+| `00-bootstrap.sh` | TSIG (HMAC-SHA512), Ed25519 CSKs, alg 19 CSKs for `mtl.` / `sigtag.mtl.`, validator `static-ds` |
 | `01-soa-and-axfr.sh` | SOA at each hop; signed AXFR; `#Unsigned_Serial` apex TXT |
 | `02-update-via-nsupdate.sh` | TSIG UPDATE on the signer; confirm via AXFR |
 | `03-primary-notify-ixfr.sh` | Primary change → NOTIFY → IXFR → publish → TXT serial update |
@@ -149,6 +162,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `21-roll-matrix.sh` | Roll methods via `ctl`: `zsk_double_signature` full, `ksk_double_ksk` full + abort, `zsk_pre_publication` / `csk` abort (`manual-*` zones; safe-abort via control API) |
 | `19-alg18-live.sh` | Phase 5: live ML-DSA-44 (alg 18) zone in a throwaway daemon: UPDATE burst, AXFR, in-tree verify + BIND ≥ 9.21.28 `dnssec-verify`/`delv`; soft-skip when BIND is too old |
 | `20-alg19-mtl-live.sh` | Phase 5: MTL-ML-DSA-44 (alg 19) keygen + live batched signing (UPDATE burst) + in-tree verify; `pqc_ldns` verify when the image exists |
+| `37-mtl-sigtag.sh` | Standing `mtl.` / `sigtag.mtl.`: signer full RRSIGs → NSD → Unbound AD; SigTag condensed answers still validate (`--profile mtl`) |
 | `22-hsm-roll.sh` | Phase 5: full `ctl rollover-start` CSK roll on `pkcs11.` / `kmip.` with the script acking DS, then DNSKEY/`dnssec-verify`/`delv` on distribution; SoftHSM key count back to baseline (`destroy_on_remove`). ~2–3 min per zone; soft-skip if not provisioned |
 | `24-review-gate.sh` | Phase 5: `[zones.review] mode=hold` (reject / approve via control API) and roll candidate `rollover-propose` → AXFR on `review_listen` → discard / invalidate / commit |
 | `25-catalog-groups-nsec.sh` | Phase 5: catalog `group … TXT "nsec-group"` → NSEC template on `newmember.`; full NSEC3 vs opt-out and a deep ENT chain (`NSEC_SKIP_CATALOG=1` / `NSEC_SKIP_NSEC3=1`) |
@@ -217,7 +231,8 @@ docker compose exec tools bash
 | `config/validator/named.conf` | Recursor + `static-stub` + trust-anchors include |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
 | `config/hsm/` | SoftHSM / Cosmian lab notes |
-| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP) |
+| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `mtl` / `sigtag.mtl` = alg 19) |
+| `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
 | `hsm/` | SoftHSM token + KMIP mTLS certs (gitignored; from HSM scripts) |
 | `secrets/xfer.b64` | Generated TSIG secret (gitignored) |

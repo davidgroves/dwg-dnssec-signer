@@ -415,7 +415,7 @@ for a tagged cut unless you claim them in release notes. Keep them off Track A.
 
 Pin / override the image with `DWG_PQC_LDNS_IMAGE` (project default for
 hard-require runs: **`ghcr.io/davidgroves/dwg-dnssec-signer/pqc_ldns:latest`**). Build notes and
-the cSHAKE patch live under [`scripts/interop/verisign/`](scripts/interop/verisign/).
+pinned draft-07 sources and image build live under [`scripts/interop/verisign/`](scripts/interop/verisign/).
 `tests/mtl_interop.rs` soft-skips when the image is absent unless
 `DWG_REQUIRE_PQC_LDNS=1`.
 

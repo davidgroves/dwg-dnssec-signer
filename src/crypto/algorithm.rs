@@ -84,8 +84,8 @@ impl Algorithm {
     pub fn max_signature_len(self) -> usize {
         match self {
             Self::Mtlmldsa44 => {
-                // MTL-Type(1) + condensed(76 + 9*16) + ladder(36 + 9*32 + 4 + 2420)
-                1 + 76 + 9 * 16 + 36 + 9 * 32 + 4 + 2420
+                // condensed(76 + 9*16) + signed ladder(36 + 9*32 + 4 + 2420)
+                76 + 9 * 16 + 36 + 9 * 32 + 4 + 2420
             }
             other => match other.signature_len() {
                 0 => 0,
