@@ -103,11 +103,12 @@ dwg-dnssec-signer-inline ctl event <APEX> <NAME>
 
 List manual events, or trigger one (e.g. `key-rollover`).
 
-### `config` / `config-effective` / `config-summary` / `live-config`
+### `config` / `config-effective` / `config-fmt` / `config-summary` / `live-config`
 
 ```text
 dwg-dnssec-signer-inline ctl config [-o FILE]
 dwg-dnssec-signer-inline ctl config-effective [-o FILE]
+dwg-dnssec-signer-inline ctl config-fmt <FILE> [--outfile PATH] [--inplace]
 dwg-dnssec-signer-inline ctl config-summary
 dwg-dnssec-signer-inline ctl live-config <APEX>
 ```
@@ -115,6 +116,11 @@ dwg-dnssec-signer-inline ctl live-config <APEX>
 `config` dumps the last loaded config as redacted TOML. `config-effective`
 crystallises CLI/boot overrides into a redacted TOML that would recreate the
 running daemon (operator privilege; requires `serve --config`).
+`config-fmt` pretty-prints an on-disk inline TOML file with nested tables
+indented. It is offline (no daemon or token). Default writes to stdout;
+`--outfile` writes a new file; `--inplace` replaces `<FILE>`. Comments and
+key order are kept. Invalid TOML or a file that does not deserialize as the
+inline signer schema is logged to stderr and exits non-zero.
 `config-summary` is a shallow zone/path listing. `live-config` is per-zone
 gates / strategy / roll.
 

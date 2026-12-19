@@ -58,6 +58,15 @@ _No options or arguments._
 |--------|-------|---------|----------|-------------|
 | `-o`, `--output` | `<OUTPUT>` | — | — | Write TOML to this path instead of stdout |
 
+### `config-fmt`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<FILE>` | `<FILE>` | — | yes | Config file to format |
+| `--outfile` | `<OUTFILE>` | — | — | Write formatted TOML to this path |
+| `--inplace` | flag | `off` | — | Replace FILE with the formatted TOML |
+
 ### `config-summary`
 
 

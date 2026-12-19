@@ -635,6 +635,17 @@ pub enum CtlCommand {
         #[arg(short = 'o', long)]
         output: Option<PathBuf>,
     },
+    /// Pretty-print an inline TOML config file (offline; no daemon)
+    ConfigFmt {
+        /// Config file to format
+        file: PathBuf,
+        /// Write formatted TOML to this path
+        #[arg(long, conflicts_with = "inplace")]
+        outfile: Option<PathBuf>,
+        /// Replace FILE with the formatted TOML
+        #[arg(long, default_value_t = false)]
+        inplace: bool,
+    },
     /// Dump effective TOML (CLI/boot overrides crystallised; secrets redacted)
     ConfigEffective {
         /// Write TOML to this path instead of stdout

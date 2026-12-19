@@ -59,6 +59,7 @@ Commands:
   backup                   Download a signer backup dump (live state + keys; optional TOML)
   restore                  Restore a signer backup dump
   config                   Dump loaded config as redacted TOML
+  config-fmt               Pretty-print an inline TOML config file (offline; no daemon)
   config-effective         Dump effective TOML (CLI/boot overrides crystallised; secrets redacted)
   config-summary           Show shallow runtime config summary (zones / paths)
   live-config              Show per-zone live config (gates / strategy / roll)
