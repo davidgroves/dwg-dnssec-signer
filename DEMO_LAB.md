@@ -4,6 +4,10 @@ Interactive docker-compose lab under [`demo/`](demo/). Topology models
 **Primary → Signer → Distribution** (Edge is outside this lab). Operator
 walkthrough and scripts: [`demo/README.md`](demo/README.md).
 
+Host RAM: **8 GiB** recommended. Idle default stack is about **3.5 GiB**
+working memory; Grafana LGTM and BIND account for most of it. Details in
+[`demo/README.md`](demo/README.md#prerequisites).
+
 ## Diagram
 
 ```mermaid

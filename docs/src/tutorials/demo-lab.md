@@ -20,6 +20,11 @@ It is **not** a production architecture and is **not** a CI gate.
 cd demo && docker compose up --build -d
 ```
 
+Plan for **8 GiB** of host RAM. The idle compose stack uses about **3.5 GiB**
+(see [demo/README.md](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/demo/README.md)
+prerequisites). Grafana LGTM and the BIND fleet are most of that; the extra
+parent-agent and driver containers are small.
+
 Typical local URLs (ports overridable via `demo/.env`):
 
 - UI proxy: `http://127.0.0.1:19180/` (lab user `demo` / `demo`)
