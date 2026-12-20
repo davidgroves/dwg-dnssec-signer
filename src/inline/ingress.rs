@@ -64,6 +64,8 @@ pub struct RefreshFetchPlan {
     pub local_soa_rdata: Vec<u8>,
     /// Directory for AXFR spool files; `None` uses the process temp dir.
     pub spool_dir: Option<PathBuf>,
+    /// Working-zone generation captured with the fetch plan. `None` skips the check.
+    pub working_gen: Option<u64>,
 }
 
 /// Serial used for IXFR/AXFR against the unsigned primary.
@@ -106,6 +108,7 @@ fn fetch_plan_for_zone(zone: &InlineZone) -> Result<RefreshFetchPlan> {
             Vec::new()
         },
         spool_dir: None,
+        working_gen: None,
     })
 }
 

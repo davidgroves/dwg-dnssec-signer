@@ -10,7 +10,7 @@ use crate::inline::tls::{peer_identity_from_certs, PeerTlsIdentity, TlsServerSta
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -27,6 +27,7 @@ pub fn serve_review_tcp(
     tls_names: Vec<String>,
     state: Arc<Mutex<ServeState>>,
     running: Arc<AtomicBool>,
+    max_connections: usize,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen).with_context(|| format!("bind review {listen}"))?;
     listener
@@ -43,6 +44,7 @@ pub fn serve_review_tcp(
             ("tls", serde_json::json!(tls.is_some())),
         ],
     );
+    let conn_count = Arc::new(AtomicUsize::new(0));
     while running.load(Ordering::Relaxed) {
         let (stream, peer) = match listener.accept() {
             Ok(v) => v,
@@ -52,11 +54,26 @@ pub fn serve_review_tcp(
             }
             Err(e) => return Err(e.into()),
         };
+        if let Err(e) = stream.set_nonblocking(false) {
+            let mut ev = WideEvent::new("daemon.review_connection_error");
+            ev.error(format!("set blocking: {e}"));
+            drop(stream);
+            continue;
+        }
+        if max_connections > 0 && conn_count.load(Ordering::Relaxed) >= max_connections {
+            let mut ev = WideEvent::new("daemon.review_connection_refused");
+            ev.warn("max_connections reached");
+            drop(stream);
+            continue;
+        }
+        conn_count.fetch_add(1, Ordering::Relaxed);
         let allow = allow.clone();
         let state = Arc::clone(&state);
         let tls = tls.clone();
         let tls_names = tls_names.clone();
+        let counter = Arc::clone(&conn_count);
         thread::spawn(move || {
+            let _guard = ReviewConnGuard(counter);
             if let Err(e) =
                 handle_review_accept(stream, peer, &allow, tls.as_ref(), &tls_names, &state)
             {
@@ -67,6 +84,14 @@ pub fn serve_review_tcp(
         });
     }
     Ok(())
+}
+
+struct ReviewConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ReviewConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 fn handle_review_accept(

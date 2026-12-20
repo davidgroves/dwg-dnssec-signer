@@ -551,11 +551,14 @@ fn t9_ixfr_fallback_honours_axfr_gate() {
     let keys = dir.path().join("keys");
     fs::create_dir_all(&keys).unwrap();
     keygen(&keys, "example.com.");
+    // Snapshot AXFR can finish into kernel TCP buffers on a 400-owner zone
+    // even when the client only reads the first message. Use a larger zone so
+    // the memory-cap inflight slot stays held for the IXFR fallback check.
     write_zone_file_large(
         &dir.path().join("example.com.zone"),
         "example.com.",
         1,
-        LARGE_ZONE_EXTRA_OWNERS,
+        4_000,
     );
     fs::create_dir_all(dir.path().join("data")).unwrap();
     let cfg = write_toml(
@@ -810,9 +813,22 @@ mode = "nsec"
         "idle review sockets must occupy the connection cap"
     );
     let third = TcpStream::connect_timeout(&review.parse().unwrap(), Duration::from_millis(400));
+    // Handshake can complete from the listen backlog before the accept loop
+    // drops an over-cap socket; wait briefly for that close.
     let refused = match &third {
         Err(_) => true,
-        Ok(s) => tcp_peer_closed(s),
+        Ok(s) => {
+            let deadline = Instant::now() + Duration::from_millis(400);
+            loop {
+                if tcp_peer_closed(s) {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
     };
     let _keep = (c1, c2, third);
     assert!(

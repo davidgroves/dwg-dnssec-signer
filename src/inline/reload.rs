@@ -240,25 +240,21 @@ fn apply_resolved(
         .map(|c| (InlineZone::normalize_owner(&c.zone.name), c.clone()))
         .collect();
 
-    // Prefetch brand-new zone runtimes outside the serve lock.
+    // Prefetch brand-new zone runtimes outside the serve lock so a stalled
+    // upstream bootstrap cannot freeze queries on zones already serving.
     let mut new_static: HashMap<String, ZoneRuntime> = HashMap::new();
     let mut new_catalog_apex: HashMap<String, (ResolvedCatalog, ZoneRuntime)> = HashMap::new();
+    let live_store = {
+        let st = lock_state(serve);
+        st.live_store.clone()
+    };
+    let mut pending_static: Vec<(String, ResolvedZone)> = Vec::new();
+    let mut pending_catalog: Vec<(String, ResolvedCatalog)> = Vec::new();
     {
         let st = lock_state(serve);
         for (apex, z) in &desired_static {
             match st.zone_arc(apex) {
-                None => {
-                    let rt = load_zone_runtime(
-                        z,
-                        &cfg.tsig_keys,
-                        now,
-                        ZoneRole::Static,
-                        memory_capped,
-                        st.live_store.clone(),
-                    )
-                    .with_context(|| format!("reload_invalid: loading new zone {apex}"))?;
-                    new_static.insert(apex.clone(), rt);
-                }
+                None => pending_static.push((apex.clone(), z.clone())),
                 Some(arc) if matches!(lock_zone(&arc).role, ZoneRole::Static) => {
                     collect_zone_skips(&lock_zone(&arc), z, &mut report.skipped);
                 }
@@ -278,18 +274,7 @@ fn apply_resolved(
         }
         for (apex, cat) in &desired_catalogs {
             match st.zone_arc(apex) {
-                None => {
-                    let rt = load_zone_runtime(
-                        &cat.zone,
-                        &cfg.tsig_keys,
-                        now,
-                        ZoneRole::Catalog,
-                        memory_capped,
-                        st.live_store.clone(),
-                    )
-                    .with_context(|| format!("reload_invalid: loading new catalog {apex}"))?;
-                    new_catalog_apex.insert(apex.clone(), (cat.clone(), rt));
-                }
+                None => pending_catalog.push((apex.clone(), cat.clone())),
                 Some(arc) if matches!(lock_zone(&arc).role, ZoneRole::Catalog) => {
                     collect_zone_skips(&lock_zone(&arc), &cat.zone, &mut report.skipped);
                 }
@@ -307,6 +292,30 @@ fn apply_resolved(
                 }
             }
         }
+    }
+    for (apex, z) in pending_static {
+        let rt = load_zone_runtime(
+            &z,
+            &cfg.tsig_keys,
+            now,
+            ZoneRole::Static,
+            memory_capped,
+            live_store.clone(),
+        )
+        .with_context(|| format!("reload_invalid: loading new zone {apex}"))?;
+        new_static.insert(apex, rt);
+    }
+    for (apex, cat) in pending_catalog {
+        let rt = load_zone_runtime(
+            &cat.zone,
+            &cfg.tsig_keys,
+            now,
+            ZoneRole::Catalog,
+            memory_capped,
+            live_store.clone(),
+        )
+        .with_context(|| format!("reload_invalid: loading new catalog {apex}"))?;
+        new_catalog_apex.insert(apex, (cat, rt));
     }
 
     let mut arm_after: Vec<String> = Vec::new();
@@ -1312,6 +1321,7 @@ mod tests {
             review_bypass_once: false,
             pending_candidate: None,
             working_gen: 0,
+            refreshing: false,
             live_store: None,
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
@@ -1511,6 +1521,7 @@ mod tests {
             review_bypass_once: false,
             pending_candidate: None,
             working_gen: 0,
+            refreshing: false,
             live_store: None,
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),

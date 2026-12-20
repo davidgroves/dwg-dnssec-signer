@@ -240,6 +240,175 @@ impl SharedRedb {
         };
         Ok(out)
     }
+
+    /// Open one read transaction covering the whole AXFR / zonefile walk.
+    pub fn begin_snap(&self) -> Result<RedbSnap> {
+        Ok(RedbSnap {
+            txn: self.db.begin_read()?,
+        })
+    }
+}
+
+/// Point-in-time redb snapshot. Walks reuse this [`redb::ReadTransaction`]
+/// so concurrent writes cannot mix generations mid-AXFR.
+pub struct RedbSnap {
+    txn: redb::ReadTransaction,
+}
+
+impl RedbSnap {
+    pub fn for_each_published_data(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
+    ) -> Result<()> {
+        let table = self.txn.open_table(T_PDATA)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = SortKey(k.value().to_vec());
+            let data = decode_owner_data(v.value())?;
+            if !f(&key, &data)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn for_each_published_nsec(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>,
+    ) -> Result<()> {
+        let table = self.txn.open_table(T_PNSECS)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = SortKey(k.value().to_vec());
+            let node = decode_nsec_node(v.value())?;
+            if !f(&key, &node)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn for_each_published_nsec3(
+        &self,
+        f: &mut dyn FnMut(&[u8; 20], &Nsec3Node) -> Result<bool>,
+    ) -> Result<()> {
+        let table = self.txn.open_table(T_PNSEC3S)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let kb = k.value();
+            ensure_hash(kb)?;
+            let mut hash = [0u8; 20];
+            hash.copy_from_slice(kb);
+            let node = decode_nsec3_node(v.value())?;
+            if !f(&hash, &node)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn for_each_published_rrsig(
+        &self,
+        f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
+    ) -> Result<()> {
+        let table = self.txn.open_table(T_PRRSIGS)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = decode_rrsig_key(k.value())?;
+            let sigs = decode_rrsigs(v.value())?;
+            if !f(&key, &sigs)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn published_get_data(&self, key: &SortKey) -> Result<Option<OwnerData>> {
+        let table = self.txn.open_table(T_PDATA)?;
+        let out = match table.get(encode_sort_key(key))? {
+            Some(v) => Some(decode_owner_data(v.value())?),
+            None => None,
+        };
+        Ok(out)
+    }
+
+    pub fn for_each_working_data(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
+    ) -> Result<()> {
+        let table = self.txn.open_table(T_DATA)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = SortKey(k.value().to_vec());
+            let data = decode_owner_data(v.value())?;
+            if !f(&key, &data)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn for_each_working_nsec(
+        &self,
+        f: &mut dyn FnMut(&SortKey, &NsecNode) -> Result<bool>,
+    ) -> Result<()> {
+        let table = self.txn.open_table(T_NSECS)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = SortKey(k.value().to_vec());
+            let node = decode_nsec_node(v.value())?;
+            if !f(&key, &node)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn for_each_working_nsec3(
+        &self,
+        f: &mut dyn FnMut(&[u8; 20], &Nsec3Node) -> Result<bool>,
+    ) -> Result<()> {
+        let table = self.txn.open_table(T_NSEC3S)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let kb = k.value();
+            ensure_hash(kb)?;
+            let mut hash = [0u8; 20];
+            hash.copy_from_slice(kb);
+            let node = decode_nsec3_node(v.value())?;
+            if !f(&hash, &node)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn for_each_working_rrsig(
+        &self,
+        f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
+    ) -> Result<()> {
+        let table = self.txn.open_table(T_RRSIGS)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let key = decode_rrsig_key(k.value())?;
+            let sigs = decode_rrsigs(v.value())?;
+            if !f(&key, &sigs)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn working_get_data(&self, key: &SortKey) -> Result<Option<OwnerData>> {
+        let table = self.txn.open_table(T_DATA)?;
+        let out = match table.get(encode_sort_key(key))? {
+            Some(v) => Some(decode_owner_data(v.value())?),
+            None => None,
+        };
+        Ok(out)
+    }
 }
 
 impl RedbStore {

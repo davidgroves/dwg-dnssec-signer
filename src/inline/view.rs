@@ -3,7 +3,7 @@
 use crate::denial::nsec::NsecRecord;
 use crate::denial::nsec3::{Nsec3Params, Nsec3Record};
 use crate::inline::state::{DenialMode, InlineZone};
-use crate::inline::store::{RedbStore, SharedRedb, ZoneStore};
+use crate::inline::store::{RedbSnap, RedbStore, SharedRedb, ZoneStore};
 use crate::name::SortKey;
 use crate::rr::types;
 use anyhow::{Context, Result};
@@ -205,6 +205,84 @@ pub fn for_each_published_signed_rr_shared(
     Ok(())
 }
 
+/// Stream signed RRs from a captured published generation.
+pub fn for_each_published_signed_rr_snap(
+    snap: &RedbSnap,
+    denial: DenialMode,
+    nsec3: Option<&Nsec3Params>,
+    f: &mut dyn FnMut(WireRr) -> Result<bool>,
+) -> Result<()> {
+    snap.for_each_published_data(&mut |_key, data| {
+        for r in &data.records {
+            let cont = f(WireRr {
+                owner: data.owner.clone(),
+                rtype: r.rtype,
+                ttl: r.ttl,
+                rdata: r.rdata.clone(),
+            })?;
+            if !cont {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })?;
+
+    match denial {
+        DenialMode::Nsec => {
+            snap.for_each_published_nsec(&mut |key, node| {
+                let owner = snap
+                    .published_get_data(key)?
+                    .map(|d| d.owner)
+                    .context("published NSEC owner missing")?;
+                let rec = NsecRecord {
+                    owner: owner.clone(),
+                    next: node.next.clone(),
+                    bitmap: node.bitmap.clone(),
+                };
+                f(WireRr {
+                    owner,
+                    rtype: types::T_NSEC,
+                    ttl: node.ttl,
+                    rdata: rec.rdata_wire()?,
+                })
+            })?;
+        }
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
+            let p = nsec3.context("NSEC3 params")?;
+            snap.for_each_published_nsec3(&mut |_hash, node| {
+                let rec = Nsec3Record {
+                    owner: node.owner.clone(),
+                    params: p.clone(),
+                    next_hash: node.next_hash,
+                    bitmap: node.bitmap.clone(),
+                };
+                f(WireRr {
+                    owner: node.owner.clone(),
+                    rtype: types::T_NSEC3,
+                    ttl: node.ttl,
+                    rdata: rec.rdata_wire(),
+                })
+            })?;
+        }
+    }
+
+    snap.for_each_published_rrsig(&mut |_k, sigs| {
+        for s in sigs {
+            let cont = f(WireRr {
+                owner: s.owner.clone(),
+                rtype: types::T_RRSIG,
+                ttl: s.ttl,
+                rdata: s.rdata.clone(),
+            })?;
+            if !cont {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })?;
+    Ok(())
+}
+
 /// Stream signed RRs from redb working tables (stream-mode AXFR under a memory cap).
 pub fn for_each_working_signed_rr_shared(
     redb: &SharedRedb,
@@ -267,6 +345,84 @@ pub fn for_each_working_signed_rr_shared(
     }
 
     redb.for_each_working_rrsig(&mut |_k, sigs| {
+        for s in sigs {
+            let cont = f(WireRr {
+                owner: s.owner.clone(),
+                rtype: types::T_RRSIG,
+                ttl: s.ttl,
+                rdata: s.rdata.clone(),
+            })?;
+            if !cont {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })?;
+    Ok(())
+}
+
+/// Stream signed RRs from a captured working generation.
+pub fn for_each_working_signed_rr_snap(
+    snap: &RedbSnap,
+    denial: DenialMode,
+    nsec3: Option<&Nsec3Params>,
+    f: &mut dyn FnMut(WireRr) -> Result<bool>,
+) -> Result<()> {
+    snap.for_each_working_data(&mut |_key, data| {
+        for r in &data.records {
+            let cont = f(WireRr {
+                owner: data.owner.clone(),
+                rtype: r.rtype,
+                ttl: r.ttl,
+                rdata: r.rdata.clone(),
+            })?;
+            if !cont {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })?;
+
+    match denial {
+        DenialMode::Nsec => {
+            snap.for_each_working_nsec(&mut |key, node| {
+                let owner = snap
+                    .working_get_data(key)?
+                    .map(|d| d.owner)
+                    .context("working NSEC owner missing")?;
+                let rec = NsecRecord {
+                    owner: owner.clone(),
+                    next: node.next.clone(),
+                    bitmap: node.bitmap.clone(),
+                };
+                f(WireRr {
+                    owner,
+                    rtype: types::T_NSEC,
+                    ttl: node.ttl,
+                    rdata: rec.rdata_wire()?,
+                })
+            })?;
+        }
+        DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
+            let p = nsec3.context("NSEC3 params")?;
+            snap.for_each_working_nsec3(&mut |_hash, node| {
+                let rec = Nsec3Record {
+                    owner: node.owner.clone(),
+                    params: p.clone(),
+                    next_hash: node.next_hash,
+                    bitmap: node.bitmap.clone(),
+                };
+                f(WireRr {
+                    owner: node.owner.clone(),
+                    rtype: types::T_NSEC3,
+                    ttl: node.ttl,
+                    rdata: rec.rdata_wire(),
+                })
+            })?;
+        }
+    }
+
+    snap.for_each_working_rrsig(&mut |_k, sigs| {
         for s in sigs {
             let cont = f(WireRr {
                 owner: s.owner.clone(),
