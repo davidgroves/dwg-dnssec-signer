@@ -371,6 +371,39 @@ servers = ["distribution:53"]
 tsig = "xfer.lab."
 require_dnskey_evidence = true
 
+# Dedicated BIND-only zone for rate-limited / impaired AXFR demos.
+[[zones]]
+name = "slow."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
 # Isolated DDNS-out lab zone (UNRECOMMENDED topology). Stream publish so each
 # UPDATE pushes immediately to Knot ddns-sink. Prefer demo. AXFR/IXFR + NOTIFY.
 [[zones]]

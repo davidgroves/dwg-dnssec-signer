@@ -50,6 +50,23 @@ content from `primary` and publish a union DNSKEY/CDS set. Continuous demos:
 Operator guide: [Multi-signer (Model 2)](../guides/multi-signer.md).
 Loopback recipe (no compose): [Multi-signer example](../examples/multi-signer.md).
 
+### Slow / impaired BIND AXFR (`slow.`)
+
+`slow.` is slaved only by BIND `distribution`. The default stack includes
+`distribution-impair`, a `tc` sidecar that stays idle until:
+
+```bash
+./demo/scripts/slow-xfr-on.sh slow30
+./demo/scripts/slow-xfr-off.sh
+```
+
+`slow30` rate-limits the BIND AXFR to about 30 seconds so the Transfers UI
+(`http://127.0.0.1:19180/` → **Transfers**) can show a live outbound
+session and sparklines. `latency`, `loss`, and `wan` add delay and packet
+loss on the same hop. Leave the profile on only while you watch; the same
+filter also paces BIND catch-up of `demo.`. Details:
+[`demo/README.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/demo/README.md#slow--impaired-bind-axfr).
+
 ### DDNS lab path (`ddnslab.`)
 
 The lab includes an isolated **UNRECOMMENDED** DDNS path: TSIG UPDATE into

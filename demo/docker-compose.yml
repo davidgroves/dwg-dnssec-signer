@@ -645,6 +645,20 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # Default-on tc sidecar in the BIND distribution netns. Idle until slow-xfr-on.sh.
+  # Recreate with distribution: they share that network namespace.
+  distribution-impair:
+    build:
+      context: .
+      dockerfile: Dockerfile.impair
+    network_mode: "service:distribution"
+    cap_add:
+      - NET_ADMIN
+    depends_on:
+      distribution:
+        condition: service_started
+    restart: unless-stopped
+
   # Knot slaves for encrypted XFR interop; validator + dnskey_evidence stay on BIND distribution.
   distribution-knot-xot:
     <<: *knot_image

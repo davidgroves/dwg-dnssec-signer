@@ -42,6 +42,7 @@ flowchart TB
 
   subgraph DistributionTier["Three signed slaves + validator"]
     SEC["① distribution (BIND)<br/>NOTIFY UDP :53<br/>AXFR/IXFR TCP :53<br/>TSIG · :15355"]
+    IMP["distribution-impair<br/>tc/netem sidecar<br/>idle until slow-xfr-on.sh"]
     KXOT["② distribution-knot-xot (Knot)<br/>NOTIFY UDP :53<br/>XFR via XoT TCP :853<br/>TSIG + TLS · :15357"]
     KDOQ["③ distribution-knot-doq (Knot)<br/>NOTIFY UDP :53<br/>XFR via DoQ UDP :853<br/>TSIG + QUIC · :15359"]
     VAL["validator (BIND)<br/>validating resolver<br/>static-DS trust-anchor<br/>:15356"]
@@ -62,6 +63,7 @@ flowchart TB
 
   SIG -->|NOTIFY UDP| SEC
   SIG -->|AXFR/IXFR TCP :53<br/>TSIG| SEC
+  IMP -.->|optional rate / delay / loss<br/>on BIND AXFR| SEC
 
   SIG -->|NOTIFY UDP| KXOT
   SIG -->|XoT AXFR/IXFR<br/>TCP :853 ALPN dot| KXOT
@@ -127,7 +129,8 @@ flowchart TB
 | `dual-driver` | Owner peer-sync + coordinated algorithm rolls on both dual peers |
 | `distribution-dual0` / `distribution-dual1` | Per-peer BIND slaves of `dual.` |
 | `parent-agent-dual0` / `dual1` | CDS-poll (owned tags) + CSYNC-poll + **`--dsync-listen :5359`** (RFC 9859 nudge) → fake-root NS/DS |
-| `distribution` | BIND signed slave (plaintext XFR); `dnskey_evidence` target |
+| `distribution` | BIND signed slave (plaintext XFR); `dnskey_evidence` target; also slaves `slow.` |
+| `distribution-impair` | Default-on `tc` sidecar in the BIND distribution netns; idle until `slow-xfr-on.sh` |
 | `distribution-knot-xot` | Knot signed slave; master remote `tls: on` → signer `:853` |
 | `distribution-knot-doq` | Knot signed slave; master remote `quic: on` → signer `:853` |
 | `validator` | Validating resolver (trust-anchor → BIND distribution) |
@@ -149,6 +152,7 @@ flowchart TB
 |-----|----------|------|
 | primary → signer | NOTIFY (UDP), AXFR/IXFR (TCP `:53`) | TSIG `xfer.lab.` |
 | signer → `distribution` | NOTIFY (UDP), AXFR/IXFR (TCP `:53`) | TSIG |
+| `distribution-impair` → BIND AXFR | optional `tc` rate / delay / loss on signer TCP `:53` into `distribution` | lab only; `slow-xfr-on.sh` / `slow-xfr-off.sh` |
 | signer → `distribution-knot-xot` | NOTIFY (UDP `:53`); XFR **XoT** (TCP `:853`) | TSIG + TLS (`cert-hostname: signer`) |
 | signer → `distribution-knot-doq` | NOTIFY (UDP `:53`); XFR **DoQ** (UDP `:853`) | TSIG + QUIC (same CA) |
 | signer → parent-agent | HTTP hook | HMAC secret (`hook.secret`) |
@@ -173,6 +177,15 @@ signer :853/tcp XoT → distribution-knot-xot   (10.66.0.31)
 signer :853/udp DoQ → distribution-knot-doq   (10.66.0.32)
 signer NOTIFY UDP   → all three slaves :53
 ```
+
+`slow.` is slaved only by BIND `distribution`. Default `docker compose up`
+starts `distribution-impair` idle in that BIND netns. `slow-xfr-on.sh`
+redirects signer TCP `:53` AXFR payload onto `ifb0` and can rate-limit it
+to about 30 seconds (`slow30`), or add delay and packet loss (`latency`,
+`loss`, `wan`). Knot hops stay unshaped. The same BIND filter also covers
+`demo.` until `slow-xfr-off.sh`. Watch the live outbound row on the signer
+Transfers UI. Operator commands:
+[`demo/README.md`](demo/README.md#slow--impaired-bind-axfr).
 
 ## Run the lab
 

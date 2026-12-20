@@ -1,0 +1,13 @@
+$TTL 3600
+@	IN SOA	ns.slow. admin.slow. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.slow.
+ns.slow.		A	10.66.0.30
+www.slow.	A	192.0.2.82
+; Modest owner set so Transfers percent moves; duration comes from tc rate limit.
+$GENERATE 0-799 host$.slow. A 192.0.2.1

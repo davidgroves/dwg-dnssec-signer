@@ -139,6 +139,7 @@ cd demo && docker compose down -v
 | `parent-agent-manual-ksk` | Hook → DS UPDATE in `.` for `manual-ksk-roll.` | — |
 | `parent-agent-manual-csk` | Hook → DS UPDATE in `.` for `manual-csk-roll.` | — |
 | `distribution` | Signed slave of `demo` (BIND)      | 15355 → 53          |
+| `distribution-impair` | Default-on `tc` sidecar in the BIND distribution netns | — |
 | `distribution-knot-xot` | Knot slave via XoT (`tls: on`) | 15357 → 53     |
 | `distribution-knot-doq` | Knot slave via DoQ (`quic: on`) | 15359 → 53    |
 | `validator` | Validating resolver (lab root trust-anchor) | 15356 → 53          |
@@ -157,7 +158,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 
 | Script | What you learn |
 |--------|----------------|
-| `00-bootstrap.sh` | TSIG (HMAC-SHA512), Ed25519 CSKs, TLD KSK+ZSK for roll parents, alg 19 CSKs, lab root TA, shared lab CA |
+| `00-bootstrap.sh` | TSIG (HMAC-SHA512), Ed25519 CSKs including `slow.`, TLD KSK+ZSK for roll parents, alg 19 CSKs, lab root TA, shared lab CA |
 | `rotate-lab-tls.sh` | Remint the shared lab CA and recreate KMS, signer, Knot XoT/DoQ |
 | `01-soa-and-axfr.sh` | SOA at each hop; signed AXFR; `#Unsigned_Serial` apex TXT |
 | `02-update-via-nsupdate.sh` | TSIG UPDATE on the signer (**UNRECOMMENDED** ingest); confirm via AXFR |
@@ -167,6 +168,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `04-distribution-catchup.sh` | BIND distribution QUERY/AXFR matches signer after NOTIFY |
 | `15-knot-xot-catchup.sh` | Knot XoT distribution QUERY/AXFR matches signer |
 | `16-knot-doq-catchup.sh` | Knot DoQ distribution QUERY/AXFR matches signer |
+| `slow-xfr-on.sh` / `slow-xfr-off.sh` | Rate-limit or impair BIND AXFR of `slow.` (`slow30`, `latency`, `loss`, `wan`) |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
 | `06-delv-trust-anchor.sh` | `delv @validator` from the lab root trust-anchor |
 | `41-dnsviz.sh` | DNSViz UI analyzes `www.demo` from the lab root (optional; not in default smoke) |
@@ -252,18 +254,69 @@ docker compose exec tools bash
 | `config/ddns-sink/knot.conf` | Knot primary for `ddnslab.` (accepts signer DDNS out; **UNRECOMMENDED** topology) |
 | `config/fake-root/named.conf` | BIND-signed root `.` only (alg 8; writable TLD DS) |
 | `zones/fake-root/root.zone` | Root zone: TLD NS/glue/DS (rewritten by bootstrap) |
-| `config/distribution/named.conf` | Slave of signed `demo` + `pkcs11` + `kmip` |
+| `config/distribution/named.conf` | Slave of signed `demo` + `slow` + `pkcs11` + `kmip` |
+| `Dockerfile.impair` | `iproute2` image for `distribution-impair` |
 | `config/validator/named.conf` | Recursor + `static-stub` + trust-anchors include |
 | `config/dnsviz/root.dnskey` | Lab root KSK for DNSViz (`-t`); rewritten by bootstrap |
 | DNSViz zone dropdown | Built live from `zones/seeds/*.zone` + `config/primary/named.conf` |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
 | `config/hsm/` | SoftHSM / Cosmian lab notes |
-| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `mtl` / `sigtag.mtl` = alg 19) |
+| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR) |
 | `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
 | `hsm/` | SoftHSM token (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |
 | `tls/` | Shared lab CA + signer leaf/fullchain (committed lab fixtures) |
 | `secrets/xfer.b64` | Lab TSIG secret (committed, lab-only) |
+
+## Slow / impaired BIND AXFR
+
+`slow.` is a dedicated signed TLD (`demo/zones/seeds/slow.zone`: SOA, NS,
+`www`, and `$GENERATE` hosts). Bootstrap mints its CSK, writes fake-root
+NS/glue/DS, and primary `named.conf` serves the unsigned copy. The signer
+zone is NSEC3 opt-out and notifies only BIND `distribution`. Only that slave
+lists `slow.`, so Knot XoT/DoQ stay on the fast path. Duration comes from
+Linux `tc` rate limiting of the signed AXFR payload, not from a large zone.
+
+`distribution-impair` starts with the default `docker compose up`. It shares
+the `distribution` network namespace, needs `NET_ADMIN`, and stays idle until
+a profile is applied. Recreate it whenever `distribution` is recreated
+(`docker compose up -d --force-recreate distribution distribution-impair`).
+
+AXFR payload arrives as TCP from signer `10.66.0.20:53` into `distribution`.
+The sidecar redirects that ingress onto `ifb0` and shapes `ifb0`. Delay and
+loss profiles also impair ACKs from `distribution` back to the signer `:53`,
+so Transfers RTT/loss charts move.
+
+```bash
+# from demo/
+./scripts/slow-xfr-on.sh slow30     # ~30s AXFR of slow.
+./scripts/slow-xfr-on.sh latency    # delay, transfer still completes
+./scripts/slow-xfr-on.sh loss       # delay + packet loss
+./scripts/slow-xfr-on.sh wan        # rate limit + delay + loss
+./scripts/slow-xfr-off.sh           # clear qdiscs and ifb0
+```
+
+| Profile | What it applies | Defaults |
+|---------|-----------------|----------|
+| `slow30` | tbf rate limit on `ifb0` | `SLOW_XFR_RATE=64kbit`, burst `4kb` |
+| `latency` | delay both directions | `SLOW_XFR_DELAY_MS=80` |
+| `loss` | delay + packet loss | delay `40ms`, `SLOW_XFR_LOSS=1%` |
+| `wan` | rate limit + delay + loss | `64kbit`, delay `80ms`, loss `1%` |
+
+Each `slow-xfr-on.sh` run applies the profile, retransfers `slow` over the
+local BIND rndc channel (`rndc-key` on `127.0.0.1:953` inside
+`distribution`), waits for the signer AXFR log, and prints wall time. Watch
+the live outbound row on the signer Transfers page
+(`http://127.0.0.1:19180/` → **Transfers**, filter zone `slow.`). Sparklines
+appear once the session lasts 10s. `SLOW_XFR_RETRANSFER=0` applies a profile
+without forcing a retransfer.
+
+The filter covers every BIND AXFR from `distribution` to the signer, including
+`demo.`, until `slow-xfr-off.sh`. Validator queries, NOTIFY, and Knot hops
+stay unshaped. Run `04-distribution-catchup.sh` after `slow-xfr-off.sh`.
+
+If `ifb0` cannot be created, load host modules `ifb`, `act_mirred`,
+`sch_ingress`, `sch_tbf`, `sch_htb`, and `sch_netem`.
 
 ## Troubleshooting
 
@@ -274,7 +327,10 @@ Run bootstrap first so `/secrets/xfer.b64` exists. Check `docker compose logs si
 Listen TSIG is required when keys are configured. Use `-y hmac-sha512:xfer.lab.:$(cat secrets/xfer.b64)` (scripts do this via `lib.sh`).
 
 **Distribution stuck on old serial**  
-Re-run `04-distribution-catchup.sh`, or `docker compose restart distribution`. Confirm signer `egress.notify` reaches `distribution:53`. After renaming from the old `secondary` service, drop stale volumes (`docker compose down -v` or remove `…_secondary-data`) so serials bootstrap cleanly.
+Re-run `04-distribution-catchup.sh`, or `docker compose restart distribution`. Confirm signer `egress.notify` reaches `distribution:53`. After renaming from the old `secondary` service, drop stale volumes (`docker compose down -v` or remove `…_secondary-data`) so serials bootstrap cleanly. If a slow-AXFR profile is still on, `./scripts/slow-xfr-off.sh` first; the same filter also paces BIND catch-up of `demo.`.
+
+**Slow AXFR profile fails or `slow.` never retransfers**  
+Confirm `distribution-impair` is running in the `distribution` netns. After recreating `distribution`, recreate the sidecar too. `docker compose exec distribution-impair tc qdisc show` should list `ifb0` only while a profile is on. Host kernels need the `ifb` / `sch_ingress` / `act_mirred` modules. BIND rndc in this lab uses the lab-only `rndc-key` in `config/distribution/named.conf`; `slow-xfr-on.sh` writes a matching `/tmp/rndc.conf` inside the container.
 
 **delv does not validate**  
 Ensure `06` runs after distribution has current data (`04`). Re-run `00-bootstrap.sh` only if you rotated the demo CSK (then recreate the trust-anchor and restart validator).

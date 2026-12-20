@@ -31,6 +31,7 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/churn2" \
   "$KEYS/bench" \
   "$KEYS/ixfrstress" \
+  "$KEYS/slow" \
   "$KEYS/manual-zsk-roll" \
   "$KEYS/manual-ksk-roll" \
   "$KEYS/manual-csk-roll" \
@@ -123,7 +124,7 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo catalog member newmember churn1 churn2 bench ixfrstress ddnslab \
+for zone in demo slow catalog member newmember churn1 churn2 bench ixfrstress ddnslab \
   alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta; do
   dir="$KEYS/$zone"
   mkdir -p "$dir"
@@ -454,6 +455,7 @@ PKCS11_DS="$(ds_line_for_keydir "$KEYS/pkcs11" pkcs11)"
 KMIP_DS="$(ds_line_for_keydir "$KEYS/kmip" kmip)"
 BENCH_DS="$(ds_line_for_keydir "$KEYS/bench" bench)"
 IXFR_DS="$(ds_line_for_keydir "$KEYS/ixfrstress" ixfrstress)"
+SLOW_DS="$(ds_line_for_keydir "$KEYS/slow" slow)"
 FASTROLL_DS="$(ds_line_for_keydir "$KEYS/fastroll" fastroll)"
 VFROLL_DS="$(ds_line_for_keydir "$KEYS/veryfastroll" veryfastroll)"
 ALGCYCLE_DS="$(ds_line_for_keydir "$KEYS/algcycle" algcycle)"
@@ -480,6 +482,9 @@ ns.root.lab.	A	10.66.0.11
 demo.			NS	ns.demo.
 ns.demo.		A	${DIST_A}
 $DS
+slow.			NS	ns.slow.
+ns.slow.		A	${DIST_A}
+$SLOW_DS
 ; Alg 19 MTL TLD → mtl-mode-nsd (not BIND distribution).
 mtl.			NS	ns.mtl.
 ns.mtl.			A	10.66.0.41
