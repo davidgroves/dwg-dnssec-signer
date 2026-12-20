@@ -127,6 +127,9 @@ async fn handle_incoming(
     let peer = conn.remote_address();
     let tls_id = peer_identity_from_quic(&conn);
     conn_count.fetch_add(1, Ordering::Relaxed);
+    if let Some(m) = crate::inline::observe::metrics() {
+        m.set_connections(conn_count.load(Ordering::Relaxed) as i64);
+    }
     let _guard = ConnCountGuard(conn_count);
 
     while running.load(Ordering::Relaxed) {
@@ -145,6 +148,8 @@ async fn handle_incoming(
         let ctx = ConnCtx {
             peer: Some(peer),
             tls: tls_id.clone(),
+            transport: crate::inline::xfr_session::XfrTransport::Doq,
+            path: Some(crate::inline::xfr_session::PathProbe::Quic(conn.clone())),
         };
         let handle = tokio::runtime::Handle::current();
         let join = tokio::task::spawn_blocking(move || {
@@ -175,7 +180,10 @@ fn peer_identity_from_quic(conn: &quinn::Connection) -> Option<PeerTlsIdentity> 
 struct ConnCountGuard(Arc<AtomicUsize>);
 impl Drop for ConnCountGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        let n = self.0.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+        if let Some(m) = crate::inline::observe::metrics() {
+            m.set_connections(n as i64);
+        }
     }
 }
 

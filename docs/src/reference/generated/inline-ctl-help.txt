@@ -38,6 +38,10 @@ Commands:
   rollover-strategy-set    Set a sidecar operator strategy override (reason required)
   rollover-strategy-clear  Clear the sidecar strategy override (fall back to configured strategy)
   keys-mint                Mint a new key into the zone's key_dir (disk or HSM) and reload keys
+  keys-import              Import BIND key pairs from a directory into the zone key store
+  keys-export              Export zone keys to a BIND key_dir
+  keys-backup              Sealed dual-credential KeyBundle backup for a zone
+  keys-restore             Restore a sealed KeyBundle into the zone key store
   peer-dnskey-list         List multi-signer peer DNSKEYs (RFC 8901 Model 2)
   peer-dnskey-add          Add a peer public ZSK (path to .key or --presentation)
   peer-dnskey-remove       Remove an API-managed peer DNSKEY by key tag
@@ -56,6 +60,7 @@ Commands:
   reviews                  List signed publishes held for operator review (review.mode = hold)
   review-approve           Approve a held publish (re-runs publish with the review gate bypassed once)
   review-reject            Reject a held publish (discard the candidate; changes stay dirty)
+  zonefile                 Dump a zone (or all zones) as RFC 1035 presentation text
   backup                   Download a signer backup dump (live state + keys; optional TOML)
   restore                  Restore a signer backup dump
   config                   Dump loaded config as redacted TOML

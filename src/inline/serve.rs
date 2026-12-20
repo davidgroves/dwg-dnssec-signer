@@ -408,6 +408,11 @@ impl ZoneRuntime {
     pub fn after_mutation(&mut self, kind: MutationKind) -> EgressPlan {
         self.working_gen = self.working_gen.wrapping_add(1);
         self.invalidate_candidate("working_mutated");
+        if !self.publish.is_periodic() {
+            if let Some(r) = crate::inline::xfr_session::global() {
+                r.forget_signed_rrs(self.apex());
+            }
+        }
         match self.publish.mode {
             PublishMode::Stream => match kind {
                 MutationKind::Diff(mut diff) => {
@@ -777,6 +782,11 @@ impl ZoneRuntime {
         };
         let journal_depth = published.journal.len();
         let _ = self.zone.store.save_journal(&published.journal);
+        if let Ok(n) = signed_rr_count(self) {
+            if let Some(r) = crate::inline::xfr_session::global() {
+                r.note_signed_rrs(self.apex(), self.published_serial(), n);
+            }
+        }
 
         let egress = self.plan_publish_egress(diff.as_ref(), egress);
 
@@ -1016,6 +1026,8 @@ pub struct ServeState {
     running: Option<Arc<AtomicBool>>,
     /// In-flight DNS TCP connections (decremented when handler threads exit).
     conn_count: Arc<AtomicUsize>,
+    /// Live and recent AXFR/IXFR sessions for the control Transfers panel.
+    pub xfr: Arc<crate::inline::xfr_session::XfrRegistry>,
     /// Set true after accept stop, connection drain, and final publish flush.
     shutdown_complete: Arc<AtomicBool>,
 }
@@ -1038,6 +1050,7 @@ impl ServeState {
             axfr_inflight: Arc::new(AtomicUsize::new(0)),
             running: None,
             conn_count: Arc::new(AtomicUsize::new(0)),
+            xfr: Arc::new(crate::inline::xfr_session::XfrRegistry::new()),
             shutdown_complete: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -1138,8 +1151,20 @@ impl ServeState {
         if self.zones.contains_key(&apex) {
             bail!("zone {apex} already loaded");
         }
-        self.zones.insert(apex, Arc::new(Mutex::new(rt)));
+        self.zones.insert(apex.clone(), Arc::new(Mutex::new(rt)));
+        self.cache_signed_rrs(&apex);
         Ok(())
+    }
+
+    fn cache_signed_rrs(&self, apex: &str) {
+        let Some(arc) = self.zones.get(apex) else {
+            return;
+        };
+        let rt = lock_zone(arc);
+        if let Ok(n) = signed_rr_count(&rt) {
+            self.xfr
+                .note_signed_rrs(rt.apex(), rt.published_serial(), n);
+        }
     }
 
     pub fn remove_zone(&mut self, name: &str) -> Option<Arc<Mutex<ZoneRuntime>>> {
@@ -1302,6 +1327,7 @@ fn sample_memory_limit(limit: Option<usize>) {
 pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()> {
     let running = Arc::new(AtomicBool::new(true));
     install_shutdown_handler(Arc::clone(&running));
+    crate::inline::xfr_session::install_global(Arc::clone(&lock_state(&state).xfr));
     let (conn_count, shutdown_complete) = {
         let mut st = lock_state(&state);
         st.running = Some(Arc::clone(&running));
@@ -1498,12 +1524,15 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
             continue;
         }
         conn_count.fetch_add(1, Ordering::Relaxed);
+        note_connections(conn_count.load(Ordering::Relaxed));
         let st = Arc::clone(&state);
         let idle = opts.tcp_idle;
         let counter = Arc::clone(&conn_count);
         let ctx = ConnCtx {
             peer: stream.peer_addr().ok(),
             tls: None,
+            transport: crate::inline::xfr_session::XfrTransport::Tcp,
+            path: crate::inline::xfr_session::PathProbe::from_tcp(&stream),
         };
         thread::spawn(move || {
             let _guard = ConnCountGuard(counter);
@@ -1623,7 +1652,8 @@ struct ConnCountGuard(Arc<AtomicUsize>);
 
 impl Drop for ConnCountGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        let n = self.0.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+        note_connections(n);
     }
 }
 
@@ -1738,6 +1768,8 @@ fn serve_udp(listen: &str, state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
         let conn = ConnCtx {
             peer: Some(peer),
             tls: None,
+            transport: crate::inline::xfr_session::XfrTransport::Tcp,
+            path: None,
         };
         match process_message(msg, &state, &conn) {
             Ok(replies) => {
@@ -1746,10 +1778,22 @@ fn serve_udp(listen: &str, state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
                         let mut ev = WideEvent::new("daemon.udp_reply_error");
                         ev.set_str("peer", peer.to_string());
                         ev.error(format!("{e}"));
+                    } else {
+                        PENDING_OUT_XFR.with(|slot| {
+                            if let Some(h) = slot.borrow().as_ref() {
+                                h.add_progress(0, r.len() as u64, 1, None);
+                            }
+                        });
                     }
+                }
+                if let Some(h) = take_out_xfr() {
+                    h.finish("ok", None);
                 }
             }
             Err(e) => {
+                if let Some(h) = take_out_xfr() {
+                    h.finish("error", Some(format!("{e:#}")));
+                }
                 let mut ev = WideEvent::new(EVENT_DNS_REQUEST);
                 ev.set_str("peer", peer.to_string());
                 ev.error(format!("{e:#}"));
@@ -2088,7 +2132,7 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
             None => return Ok(()),
         }
     };
-    let (upstream_owned, plan, apex_txt, backend_version_rr, is_catalog, upstream_summary) = {
+    let (upstream_owned, plan, apex_txt, backend_version_rr, is_catalog, upstream_summary, catalog) = {
         let rt = lock_zone(&zone);
         if !rt.has_upstream() {
             return Ok(());
@@ -2118,6 +2162,7 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
             rt.backend_version_rr_enabled(),
             matches!(rt.role, ZoneRole::Catalog),
             upstream_summary,
+            catalog_of(&rt),
         )
     };
 
@@ -2127,6 +2172,27 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
     ev.set_bool("force", req.force);
     ev.set_bool("axfr", req.axfr);
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+    let inbound = xfr_registry(state).start(crate::inline::xfr_session::StartXfr {
+        direction: crate::inline::xfr_session::XfrDirection::In,
+        zone: apex.to_string(),
+        kind: if req.axfr {
+            crate::inline::xfr_session::XfrKind::Axfr
+        } else {
+            crate::inline::xfr_session::XfrKind::Ixfr
+        },
+        source: None,
+        catalog,
+        peer: None,
+        transport: crate::inline::xfr_session::XfrTransport::Tcp,
+        tsig_key: None,
+        tls_id: None,
+        serial_from: Some(plan.local_serial),
+        serial_to: None,
+        path: None,
+    });
+    inbound.set_phase(crate::inline::xfr_session::XfrPhase::SoaProbe);
+    ev.set_str("transfer_id", inbound.id().to_string());
 
     // 2) Network I/O outside locks.
     let tries: Vec<ingress::UpstreamTry<'_>> = upstream_owned
@@ -2142,12 +2208,19 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
             tls_client_key: u.tls_client_key.as_deref(),
         })
         .collect();
-    let fetched = match ingress::fetch_from_upstreams(&plan, &tries, req.force, req.axfr) {
+    let fetched = match ingress::fetch_from_upstreams_progress(
+        &plan,
+        &tries,
+        req.force,
+        req.axfr,
+        Some(&inbound),
+    ) {
         Ok(f) => f,
         Err(e) => {
             if let Some(m) = observe_metrics() {
                 m.record_xfr_in(apex, "ixfr", "error");
             }
+            inbound.finish("error", Some(format!("{e:#}")));
             return Err(e);
         }
     };
@@ -2157,41 +2230,57 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
     let changed = {
         let mut rt = lock_zone(&zone);
         let dnssec = rt.dnssec_mode;
-        let outcome = match ingress::apply_fetched_xfr_with(
+        let outcome = match ingress::apply_fetched_xfr_progress(
             &mut rt.zone,
             fetched,
             now,
             &apex_txt,
             backend_version_rr,
             dnssec,
+            Some(&inbound),
         ) {
             Ok(o) => o,
             Err(e) => {
                 if let Some(m) = observe_metrics() {
                     m.record_xfr_in(apex, "ixfr", "error");
                 }
+                inbound.finish("error", Some(format!("{e:#}")));
                 return Err(e);
             }
         };
         let changed = outcome.changed();
         ev.set_bool("changed", changed);
         ev.set_u64("serial", u64::from(rt.zone.soa_serial()));
+        ev.set_u64("records", inbound.records());
+        ev.set_u64("bytes", inbound.bytes());
         match outcome {
             ingress::RefreshOutcome::Unchanged => {
                 if let Some(m) = observe_metrics() {
                     m.record_xfr_in(apex, "xfr", "unchanged");
+                }
+                // SOA serial matched: no IXFR/AXFR was issued.
+                if inbound.phase() == Some(crate::inline::xfr_session::XfrPhase::SoaProbe) {
+                    let kind = inbound
+                        .kind()
+                        .unwrap_or(crate::inline::xfr_session::XfrKind::Ixfr);
+                    xfr_registry(state).note_inbound_check(apex, kind, "unchanged");
+                    inbound.discard();
+                } else {
+                    inbound.finish("unchanged", None);
                 }
             }
             ingress::RefreshOutcome::Incremental(diff) => {
                 if let Some(m) = observe_metrics() {
                     m.record_xfr_in(apex, "ixfr", "ok");
                 }
+                inbound.finish("ok", None);
                 egress = rt.after_mutation(MutationKind::Diff(diff));
             }
             ingress::RefreshOutcome::Replaced => {
                 if let Some(m) = observe_metrics() {
                     m.record_xfr_in(apex, "axfr", "ok");
                 }
+                inbound.finish("ok", None);
                 egress = rt.after_mutation(MutationKind::IngressReplace);
             }
         }
@@ -2263,6 +2352,7 @@ fn serve_tls_loop(
             continue;
         }
         conn_count.fetch_add(1, Ordering::Relaxed);
+        note_connections(conn_count.load(Ordering::Relaxed));
         let st = Arc::clone(&state);
         let counter = Arc::clone(&conn_count);
         let cfg = tls_state.current();
@@ -2279,10 +2369,30 @@ fn serve_tls_loop(
 }
 
 /// Per-connection peer context (IP + optional mTLS identity).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ConnCtx {
     pub peer: Option<std::net::SocketAddr>,
     pub tls: Option<crate::inline::tls::PeerTlsIdentity>,
+    pub transport: crate::inline::xfr_session::XfrTransport,
+    pub path: Option<crate::inline::xfr_session::PathProbe>,
+}
+
+impl Default for ConnCtx {
+    fn default() -> Self {
+        Self {
+            peer: None,
+            tls: None,
+            transport: crate::inline::xfr_session::XfrTransport::Tcp,
+            path: None,
+        }
+    }
+}
+
+/// Clone the transfer registry without holding [`ServeState`] across I/O.
+pub(crate) fn xfr_registry(
+    state: &Arc<Mutex<ServeState>>,
+) -> Arc<crate::inline::xfr_session::XfrRegistry> {
+    Arc::clone(&lock_state(state).xfr)
 }
 
 fn handle_tls_connection(
@@ -2310,10 +2420,13 @@ fn handle_tls_connection(
     let tls_id = conn
         .peer_certificates()
         .and_then(|certs| crate::inline::tls::peer_identity_from_certs(certs).ok());
+    let path = crate::inline::xfr_session::PathProbe::from_tcp(&sock);
     let mut tls = rustls::StreamOwned::new(conn, sock);
     let ctx = ConnCtx {
         peer: Some(peer),
         tls: tls_id,
+        transport: crate::inline::xfr_session::XfrTransport::Xot,
+        path,
     };
     handle_connection(&mut tls, ctx, state, idle)
 }
@@ -2334,9 +2447,32 @@ pub(crate) fn handle_connection(
         if stream_axfr_if_requested(&msg, &state, &ctx, stream)? {
             continue;
         }
-        let replies = process_message(&msg, &state, &ctx)?;
+        let replies = match process_message(&msg, &state, &ctx) {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(h) = take_out_xfr() {
+                    h.finish("error", Some(format!("{e:#}")));
+                }
+                return Err(e);
+            }
+        };
         for r in replies {
-            write_tcp_msg(stream, &r)?;
+            let t0 = Instant::now();
+            if let Err(e) = write_tcp_msg(stream, &r) {
+                if let Some(h) = take_out_xfr() {
+                    h.finish("error", Some(format!("{e:#}")));
+                }
+                return Err(e);
+            }
+            PENDING_OUT_XFR.with(|slot| {
+                if let Some(h) = slot.borrow().as_ref() {
+                    h.add_blocked_io(t0.elapsed());
+                    h.add_progress(0, r.len() as u64, 1, None);
+                }
+            });
+        }
+        if let Some(h) = take_out_xfr() {
+            h.finish("ok", None);
         }
     }
 }
@@ -2365,6 +2501,60 @@ fn transfer_allowed(
             rt.allow_transfer,
             crate::inline::config::TransferAcl::Unrestricted
         ),
+    }
+}
+
+fn catalog_of(rt: &ZoneRuntime) -> Option<String> {
+    match &rt.role {
+        ZoneRole::CatalogMember { catalog } => Some(catalog.clone()),
+        _ => None,
+    }
+}
+
+fn start_out_xfr(
+    registry: &Arc<crate::inline::xfr_session::XfrRegistry>,
+    ctx: &ConnCtx,
+    zone: &str,
+    kind: crate::inline::xfr_session::XfrKind,
+    tsig_key: Option<&str>,
+    serial_to: Option<u32>,
+    source: Option<&str>,
+    catalog: Option<String>,
+) -> crate::inline::xfr_session::XfrHandle {
+    registry.start(crate::inline::xfr_session::StartXfr {
+        direction: crate::inline::xfr_session::XfrDirection::Out,
+        zone: zone.to_string(),
+        kind,
+        source: source.map(str::to_string),
+        catalog,
+        peer: ctx.peer.map(|p| p.to_string()),
+        transport: ctx.transport,
+        tsig_key: tsig_key.map(str::to_string),
+        tls_id: ctx.tls.as_ref().map(|t| t.display()),
+        serial_from: None,
+        serial_to,
+        path: ctx.path.clone(),
+    })
+}
+
+thread_local! {
+    static PENDING_OUT_XFR: std::cell::RefCell<Option<crate::inline::xfr_session::XfrHandle>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn stash_out_xfr(handle: crate::inline::xfr_session::XfrHandle) {
+    PENDING_OUT_XFR.with(|slot| {
+        *slot.borrow_mut() = Some(handle);
+    });
+}
+
+fn take_out_xfr() -> Option<crate::inline::xfr_session::XfrHandle> {
+    PENDING_OUT_XFR.with(|slot| slot.borrow_mut().take())
+}
+
+fn note_connections(n: usize) {
+    if let Some(m) = observe_metrics() {
+        m.set_connections(n as i64);
     }
 }
 
@@ -2437,11 +2627,12 @@ fn stream_axfr_if_requested(
     // Demux under ServeState, capture under the zone lock, then stream unlocked
     // so a slow secondary cannot stall other zones.
     let result = (|| -> Result<&'static str> {
-        let (snap, apex, memory_limit, axfr_inflight) = {
-            let (zone, memory_limit, axfr_inflight) = {
+        let (snap, apex, memory_limit, axfr_inflight, handle) = {
+            let (zone, memory_limit, axfr_inflight, xfr) = {
                 let st = lock_state(state);
                 let memory_limit = st.memory_limit;
                 let axfr_inflight = Arc::clone(&st.axfr_inflight);
+                let xfr = Arc::clone(&st.xfr);
                 let Some(zone) = st.zone_for_qname(&q.name) else {
                     write_tcp_msg(
                         stream,
@@ -2449,14 +2640,27 @@ fn stream_axfr_if_requested(
                     )?;
                     return Ok("NOTAUTH");
                 };
-                (zone, memory_limit, axfr_inflight)
+                (zone, memory_limit, axfr_inflight, xfr)
             };
             let rt = lock_zone(&zone);
+            let serial = rt.published_serial();
+            let catalog = catalog_of(&rt);
             if !transfer_allowed(&rt, peer_ip, tsig_key, ctx.tls.as_ref()) {
                 ev.set_str("acl", "allow_transfer_deny");
                 if let Some(m) = observe_metrics() {
                     m.record_xfr_out(rt.apex(), "axfr", "refused");
                 }
+                start_out_xfr(
+                    &xfr,
+                    ctx,
+                    rt.apex(),
+                    crate::inline::xfr_session::XfrKind::Axfr,
+                    tsig_key,
+                    Some(serial),
+                    None,
+                    catalog,
+                )
+                .finish("refused", None);
                 let mut reply = build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?;
                 if let Some(tc) = &tsig_ctx {
                     reply = sign_replies(vec![reply], tc)?.into_iter().next().unwrap();
@@ -2469,6 +2673,17 @@ fn stream_axfr_if_requested(
                 if let Some(m) = observe_metrics() {
                     m.record_xfr_out(rt.apex(), "axfr", "refused");
                 }
+                start_out_xfr(
+                    &xfr,
+                    ctx,
+                    rt.apex(),
+                    crate::inline::xfr_session::XfrKind::Axfr,
+                    tsig_key,
+                    Some(serial),
+                    None,
+                    catalog,
+                )
+                .finish("refused", None);
                 let mut reply = refuse_zone_blocked(&parsed, q)?;
                 if let Some(tc) = &tsig_ctx {
                     reply = sign_replies(vec![reply], tc)?.into_iter().next().unwrap();
@@ -2485,6 +2700,17 @@ fn stream_axfr_if_requested(
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(rt.apex(), "axfr", "busy");
                     }
+                    start_out_xfr(
+                        &xfr,
+                        ctx,
+                        rt.apex(),
+                        crate::inline::xfr_session::XfrKind::Axfr,
+                        tsig_key,
+                        Some(serial),
+                        None,
+                        catalog,
+                    )
+                    .finish("busy", None);
                     write_tcp_msg(
                         stream,
                         &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
@@ -2494,25 +2720,77 @@ fn stream_axfr_if_requested(
             } else {
                 axfr_inflight.fetch_add(1, Ordering::Relaxed);
             }
-            let snap = capture_axfr_snapshot(&rt)?;
-            (snap, rt.apex().to_string(), memory_limit, axfr_inflight)
+            let handle = start_out_xfr(
+                &xfr,
+                ctx,
+                rt.apex(),
+                crate::inline::xfr_session::XfrKind::Axfr,
+                tsig_key,
+                Some(serial),
+                None,
+                catalog,
+            );
+            handle.set_phase(crate::inline::xfr_session::XfrPhase::Snapshot);
+            let snap = match capture_axfr_snapshot(&rt) {
+                Ok(s) => s,
+                Err(e) => {
+                    axfr_inflight.fetch_sub(1, Ordering::SeqCst);
+                    handle.finish("error", Some(format!("{e:#}")));
+                    return Err(e);
+                }
+            };
+            (
+                snap,
+                rt.apex().to_string(),
+                memory_limit,
+                axfr_inflight,
+                handle,
+            )
         };
 
+        handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
+        ev.set_str("transfer_id", handle.id().to_string());
+        ev.set_str("transport", ctx.transport.as_str());
+        if let Some(k) = tsig_key {
+            ev.set_str("tsig_key", k);
+        }
         let mut prior = tsig_ctx.as_ref().map(|c| c.request_mac.clone());
         let mut continued = false;
-        let emit_result = snap.emit(parsed.id, q, &mut |msg| {
-            let out = if let (Some(tc), Some(p)) = (tsig_ctx.as_ref(), prior.as_mut()) {
-                let (signed, mac) = sign_response(msg, tc, p, continued)?;
-                *p = mac;
-                continued = true;
-                signed
-            } else {
-                msg
-            };
-            write_tcp_msg(stream, &out)
-        });
+        let emit_result = snap.emit_tracked(
+            parsed.id,
+            q,
+            &mut |msg| {
+                let out = if let (Some(tc), Some(p)) = (tsig_ctx.as_ref(), prior.as_mut()) {
+                    let (signed, mac) = sign_response(msg, tc, p, continued)?;
+                    *p = mac;
+                    continued = true;
+                    signed
+                } else {
+                    msg
+                };
+                let t0 = Instant::now();
+                write_tcp_msg(stream, &out)?;
+                handle.add_blocked_io(t0.elapsed());
+                handle.add_progress(0, out.len() as u64, 1, None);
+                Ok(())
+            },
+            Some(&handle),
+        );
         axfr_inflight.fetch_sub(1, Ordering::SeqCst);
-        emit_result?;
+        match emit_result {
+            Ok(()) => {
+                ev.set_u64("records", handle.records());
+                ev.set_u64("bytes", handle.bytes());
+                handle.finish("ok", None);
+            }
+            Err(e) => {
+                handle.finish("error", Some(format!("{e:#}")));
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_out(&apex, "axfr", "error");
+                }
+                return Err(e);
+            }
+        }
         if let Some(m) = observe_metrics() {
             m.record_xfr_out(&apex, "axfr", "ok");
         }
@@ -2801,7 +3079,7 @@ fn handle_query(
             None,
         )?]);
     };
-    let (zone, memory_limit, axfr_inflight) = {
+    let (zone, memory_limit, axfr_inflight, xfr) = {
         let st = lock_state(state);
         let Some(zone) = st.zone_for_qname(&q.name) else {
             return Ok(vec![build_error(
@@ -2811,7 +3089,12 @@ fn handle_query(
                 Some(q),
             )?]);
         };
-        (zone, st.memory_limit, Arc::clone(&st.axfr_inflight))
+        (
+            zone,
+            st.memory_limit,
+            Arc::clone(&st.axfr_inflight),
+            Arc::clone(&st.xfr),
+        )
     };
     let peer_ip = conn.peer.map(|p| p.ip());
     let tls_names = conn
@@ -2852,15 +3135,28 @@ fn handle_query(
             Ok(msgs)
         }
         QTYPE_AXFR => {
-            let (snap, apex, zv) = {
+            let (snap, apex, zv, handle) = {
                 let rt = lock_zone(&zone);
                 ev.set_str("zone", rt.apex());
                 ev.set_str("qtype_name", "AXFR");
+                let serial = rt.published_serial();
+                let catalog = catalog_of(&rt);
                 if !transfer_allowed(&rt, peer_ip, tsig_key, conn.tls.as_ref()) {
                     ev.set_str("acl", "allow_transfer_deny");
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(rt.apex(), "axfr", "refused");
                     }
+                    start_out_xfr(
+                        &xfr,
+                        conn,
+                        rt.apex(),
+                        crate::inline::xfr_session::XfrKind::Axfr,
+                        tsig_key,
+                        Some(serial),
+                        None,
+                        catalog,
+                    )
+                    .finish("refused", None);
                     return Ok(vec![build_error(
                         parsed.id,
                         OPCODE_QUERY,
@@ -2873,6 +3169,17 @@ fn handle_query(
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(rt.apex(), "axfr", "refused");
                     }
+                    start_out_xfr(
+                        &xfr,
+                        conn,
+                        rt.apex(),
+                        crate::inline::xfr_session::XfrKind::Axfr,
+                        tsig_key,
+                        Some(serial),
+                        None,
+                        catalog,
+                    )
+                    .finish("refused", None);
                     return Ok(vec![refuse_zone_blocked(parsed, q)?]);
                 }
                 if memory_limit.is_some() {
@@ -2886,6 +3193,17 @@ fn handle_query(
                         if let Some(m) = observe_metrics() {
                             m.record_xfr_out(rt.apex(), "axfr", "busy");
                         }
+                        start_out_xfr(
+                            &xfr,
+                            conn,
+                            rt.apex(),
+                            crate::inline::xfr_session::XfrKind::Axfr,
+                            tsig_key,
+                            Some(serial),
+                            None,
+                            catalog,
+                        )
+                        .finish("busy", None);
                         return Ok(vec![build_error(
                             parsed.id,
                             OPCODE_QUERY,
@@ -2897,10 +3215,22 @@ fn handle_query(
                     axfr_inflight.fetch_add(1, Ordering::Relaxed);
                 }
                 let zv = zoneversion_opts(&rt, parsed);
+                let handle = start_out_xfr(
+                    &xfr,
+                    conn,
+                    rt.apex(),
+                    crate::inline::xfr_session::XfrKind::Axfr,
+                    tsig_key,
+                    Some(serial),
+                    None,
+                    catalog,
+                );
+                handle.set_phase(crate::inline::xfr_session::XfrPhase::Snapshot);
                 let snap = capture_axfr_snapshot(&rt)?;
-                (snap, rt.apex().to_string(), zv)
+                (snap, rt.apex().to_string(), zv, handle)
             };
-            let out = snap.emit_buffered(parsed.id, q);
+            handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
+            let out = snap.emit_buffered_tracked(parsed.id, q, Some(&handle));
             axfr_inflight.fetch_sub(1, Ordering::SeqCst);
             match out {
                 Ok(mut msgs) => {
@@ -2909,26 +3239,48 @@ fn handle_query(
                         m.record_xfr_out(&apex, "axfr", "ok");
                     }
                     sample_memory_limit(memory_limit);
+                    ev.set_str("transfer_id", handle.id().to_string());
+                    ev.set_u64("records", handle.records());
+                    ev.set_u64("bytes", handle.bytes());
+                    ev.set_str("transport", conn.transport.as_str());
+                    if let Some(k) = tsig_key {
+                        ev.set_str("tsig_key", k);
+                    }
+                    stash_out_xfr(handle);
                     Ok(msgs)
                 }
                 Err(e) => {
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(&apex, "axfr", "error");
                     }
+                    handle.finish("error", Some(format!("{e:#}")));
                     Err(e)
                 }
             }
         }
         QTYPE_IXFR => {
-            let (prepared, zv) = {
+            let (prepared, zv, handle) = {
                 let rt = lock_zone(&zone);
                 ev.set_str("zone", rt.apex());
                 ev.set_str("qtype_name", "IXFR");
+                let serial = rt.published_serial();
+                let catalog = catalog_of(&rt);
                 if !transfer_allowed(&rt, peer_ip, tsig_key, conn.tls.as_ref()) {
                     ev.set_str("acl", "allow_transfer_deny");
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(rt.apex(), "ixfr", "refused");
                     }
+                    start_out_xfr(
+                        &xfr,
+                        conn,
+                        rt.apex(),
+                        crate::inline::xfr_session::XfrKind::Ixfr,
+                        tsig_key,
+                        Some(serial),
+                        None,
+                        catalog,
+                    )
+                    .finish("refused", None);
                     return Ok(vec![build_error(
                         parsed.id,
                         OPCODE_QUERY,
@@ -2941,13 +3293,71 @@ fn handle_query(
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(rt.apex(), "ixfr", "refused");
                     }
+                    start_out_xfr(
+                        &xfr,
+                        conn,
+                        rt.apex(),
+                        crate::inline::xfr_session::XfrKind::Ixfr,
+                        tsig_key,
+                        Some(serial),
+                        None,
+                        catalog,
+                    )
+                    .finish("refused", None);
                     return Ok(vec![refuse_zone_blocked(parsed, q)?]);
                 }
                 let zv = zoneversion_opts(&rt, parsed);
-                (prepare_ixfr(parsed, q, &rt, ev)?, zv)
+                let handle = start_out_xfr(
+                    &xfr,
+                    conn,
+                    rt.apex(),
+                    crate::inline::xfr_session::XfrKind::Ixfr,
+                    tsig_key,
+                    Some(serial),
+                    None,
+                    catalog,
+                );
+                (prepare_ixfr(parsed, q, &rt, ev)?, zv, handle)
             };
-            let mut msgs = finish_ixfr(parsed, q, prepared, ev)?;
+            match &prepared {
+                PreparedIxfr::Uptodate { .. } => {
+                    handle.add_progress(1, 0, 1, None);
+                    handle.set_records_total(1);
+                }
+                PreparedIxfr::Diffs {
+                    diffs,
+                    client_serial,
+                    ..
+                } => {
+                    let n: u64 = diffs.iter().map(|d| d.changes.len() as u64).sum::<u64>() + 2;
+                    handle.set_serials(Some(*client_serial), None);
+                    handle.set_records_total(n);
+                    handle.add_progress(n, 0, 0, None);
+                }
+                PreparedIxfr::AxfrFallback { .. } => {
+                    handle.set_kind(crate::inline::xfr_session::XfrKind::Axfr, true);
+                }
+            }
+            handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
+            let mut msgs = match finish_ixfr(parsed, q, prepared, ev) {
+                Ok(m) => m,
+                Err(e) => {
+                    handle.finish("error", Some(format!("{e:#}")));
+                    return Err(e);
+                }
+            };
             attach_zoneversion(&mut msgs, &zv)?;
+            for m in &msgs {
+                handle.add_progress(0, m.len() as u64, 0, None);
+            }
+            ev.set_str("transfer_id", handle.id().to_string());
+            ev.set_u64("records", handle.records());
+            ev.set_u64("bytes", handle.bytes());
+            ev.set_str("transport", conn.transport.as_str());
+            if let Some(k) = tsig_key {
+                ev.set_str("tsig_key", k);
+            }
+            stash_out_xfr(handle);
             Ok(msgs)
         }
         _ => Ok(vec![build_error(
@@ -3000,6 +3410,16 @@ fn attach_zoneversion(msgs: &mut [Vec<u8>], opts: &OptOptions) -> Result<()> {
         append_opt(msg, opts)?;
     }
     Ok(())
+}
+
+fn signed_rr_count(rt: &ZoneRuntime) -> Result<u64> {
+    let snap = capture_axfr_snapshot(rt)?;
+    let mut n = 0u64;
+    snap.for_each_rr(&mut |_| {
+        n = n.saturating_add(1);
+        Ok(true)
+    })?;
+    Ok(n)
 }
 
 /// Capture the zone view AXFR / zonefile dumps serve (published, else working).
@@ -3155,6 +3575,7 @@ fn handle_notify(
             None,
         )?]);
     };
+    let xfr = xfr_registry(state);
     let zone = {
         let st = lock_state(state);
         match st.get(&q.name) {
@@ -3194,6 +3615,8 @@ fn handle_notify(
     if let Some(m) = observe_metrics() {
         m.record_notify_in(rt.apex(), "ok");
     }
+    let peer_s = peer.map(|p| p.to_string());
+    xfr.record_notify_in(rt.apex(), peer_s.as_deref());
     Ok(vec![build_response(
         parsed.id,
         OPCODE_NOTIFY,
@@ -3548,7 +3971,11 @@ ns.example.com. 3600 IN A 192.0.2.1
             if let Ok((stream, _)) = listener.accept() {
                 let peer = stream.peer_addr().ok();
                 let mut stream = stream;
-                let ctx = ConnCtx { peer, tls: None };
+                let ctx = ConnCtx {
+                    peer,
+                    tls: None,
+                    ..ConnCtx::default()
+                };
                 let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
             }
         });
@@ -3587,7 +4014,11 @@ ns.example.com. 3600 IN A 192.0.2.1
                     thread::spawn(move || {
                         let peer = stream.peer_addr().ok();
                         let mut stream = stream;
-                        let ctx = ConnCtx { peer, tls: None };
+                        let ctx = ConnCtx {
+                            peer,
+                            tls: None,
+                            ..ConnCtx::default()
+                        };
                         let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
                     });
                 }
@@ -4305,7 +4736,11 @@ ns.example.com. 3600 IN A 192.0.2.1
                 if let Ok((stream, _)) = listener.accept() {
                     let peer = stream.peer_addr().ok();
                     let mut stream = stream;
-                    let ctx = ConnCtx { peer, tls: None };
+                    let ctx = ConnCtx {
+                        peer,
+                        tls: None,
+                        ..ConnCtx::default()
+                    };
                     let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
                 }
             });
@@ -4328,7 +4763,11 @@ ns.example.com. 3600 IN A 192.0.2.1
             if let Ok((stream, _)) = listener.accept() {
                 let peer = stream.peer_addr().ok();
                 let mut stream = stream;
-                let ctx = ConnCtx { peer, tls: None };
+                let ctx = ConnCtx {
+                    peer,
+                    tls: None,
+                    ..ConnCtx::default()
+                };
                 let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(60));
             }
         });

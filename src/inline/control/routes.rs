@@ -27,8 +27,8 @@ use super::types::{
     PublishResponse, RefreshBody, RefreshQueued, ReloadResponse, ResignToggleResponse,
     ReviewDecisionResponse, ReviewListResponse, RolloverAckBody, RolloverAdvanceBody,
     RolloverStartBody, RolloverStrategyPutBody, ShutdownBody, ShutdownResponse, SkrImportBody,
-    SkrImportResponse, SkrStatusResponse, StatusResponse, UiConfigResponse, UiFeatures, UiUser,
-    ZoneGateResponse, ZoneListResponse, ZoneSummary,
+    SkrImportResponse, SkrStatusResponse, StatusResponse, TransferDetail, TransferList,
+    UiConfigResponse, UiFeatures, UiUser, ZoneGateResponse, ZoneListResponse, ZoneSummary,
 };
 use super::{ui, ControlState};
 
@@ -36,6 +36,65 @@ use super::{ui, ControlState};
 pub struct StreamQuery {
     /// Poll interval in milliseconds (clamped 100–5000; default 250).
     pub interval_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TransferQuery {
+    /// `true` live only, `false` completed only.
+    pub live: Option<bool>,
+    /// `in` or `out`.
+    pub direction: Option<String>,
+    pub zone: Option<String>,
+    pub outcome: Option<String>,
+    /// `axfr` or `ixfr`. AXFR includes IXFR fallbacks.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub interval_ms: Option<u64>,
+}
+
+fn transfer_filter(q: &TransferQuery) -> crate::inline::xfr_session::TransferFilter {
+    crate::inline::xfr_session::TransferFilter {
+        live: q.live,
+        direction: match q.direction.as_deref() {
+            Some("in") => Some(crate::inline::xfr_session::XfrDirection::In),
+            Some("out") => Some(crate::inline::xfr_session::XfrDirection::Out),
+            _ => None,
+        },
+        zone: q.zone.clone(),
+        outcome: q.outcome.clone(),
+        kind: q
+            .kind
+            .as_deref()
+            .and_then(crate::inline::xfr_session::XfrKind::parse),
+    }
+}
+
+fn scope_transfers(
+    user: &super::auth::AuthUser,
+    serve: &std::sync::Arc<std::sync::Mutex<crate::inline::serve::ServeState>>,
+    mut list: TransferList,
+) -> TransferList {
+    if user.is_platform_read() {
+        return list;
+    }
+    list.transfers.retain(|t| user.can_see_zone(serve, &t.zone));
+    list.zones.retain(|z| user.can_see_zone(serve, &z.zone));
+    list.live_in = list
+        .transfers
+        .iter()
+        .filter(|t| t.live && t.direction == crate::inline::xfr_session::XfrDirection::In)
+        .count();
+    list.live_out = list
+        .transfers
+        .iter()
+        .filter(|t| t.live && t.direction == crate::inline::xfr_session::XfrDirection::Out)
+        .count();
+    list.stalled = list
+        .transfers
+        .iter()
+        .filter(|t| t.live && t.stalled)
+        .count();
+    list
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +139,10 @@ pub fn router(state: ControlState) -> Router {
                 .delete(delete_authz_group),
         )
         .route("/v1/zones", get(list_zones))
+        .route("/v1/transfers", get(list_transfers))
+        .route("/v1/transfers/stream", get(transfers_stream))
+        .route("/v1/transfers/{id}", get(get_transfer))
+        .route("/v1/zones/{apex}/transfers", get(zone_transfers))
         .route("/v1/zonefiles", get(zonefiles_all))
         .route("/v1/zones/{apex}/zonefile", get(zonefile_get))
         .route("/v1/zones/{apex}", get(get_zone))
@@ -631,6 +694,158 @@ pub async fn list_zones(
         zones.retain(|z| user.can_see_zone(&serve, &z.apex));
     }
     Ok(Json(ZoneListResponse { zones }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/transfers",
+    tag = "transfers",
+    security(("bearer_auth" = [])),
+    params(
+        ("live" = Option<bool>, Query, description = "true = in-flight only; false = completed only"),
+        ("direction" = Option<String>, Query, description = "in or out"),
+        ("zone" = Option<String>, Query, description = "Zone apex"),
+        ("outcome" = Option<String>, Query, description = "ok, refused, busy, error, unchanged"),
+        ("type" = Option<String>, Query, description = "axfr or ixfr")
+    ),
+    responses(
+        (status = 200, description = "Live and recent AXFR/IXFR sessions", body = TransferList),
+        (status = 401, description = "Unauthorized", body = ErrorBody)
+    )
+)]
+pub async fn list_transfers(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Query(q): Query<TransferQuery>,
+) -> Result<Json<TransferList>, AuthRejected> {
+    auth.0.require_read()?;
+    let serve = state.serve.clone();
+    let user = auth.0.clone();
+    let filter = transfer_filter(&q);
+    let list = tokio::task::spawn_blocking({
+        let serve = serve.clone();
+        move || ops::list_transfers(&serve, filter)
+    })
+    .await
+    .unwrap_or_else(|_| TransferList::default());
+    Ok(Json(scope_transfers(&user, &serve, list)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/transfers/{id}",
+    tag = "transfers",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Transfer session id")),
+    responses(
+        (status = 200, description = "One transfer session with samples", body = TransferDetail),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown transfer", body = ErrorBody)
+    )
+)]
+pub async fn get_transfer(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let user = auth.0.clone();
+    let id_c = id.clone();
+    match tokio::task::spawn_blocking(move || ops::get_transfer(&serve, &id_c)).await {
+        Ok(Some(detail)) => {
+            if !user.can_see_zone(&state.serve, &detail.summary.zone) {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(ErrorBody {
+                        error: "not_found".into(),
+                        event: None,
+                        detail: Some(format!("unknown transfer {id}")),
+                    }),
+                )
+                    .into_response();
+            }
+            Json(detail).into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "not_found".into(),
+                event: None,
+                detail: Some(format!("unknown transfer {id}")),
+            }),
+        )
+            .into_response(),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/transfers",
+    tag = "transfers",
+    security(("bearer_auth" = [])),
+    params(
+        ("apex" = String, Path, description = "Zone apex"),
+        ("type" = Option<String>, Query, description = "axfr or ixfr")
+    ),
+    responses(
+        (status = 200, description = "Transfers for one zone", body = TransferList),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn zone_transfers(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    Query(q): Query<TransferQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let filter = transfer_filter(&q);
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::zone_transfers(&serve, &apex_c, filter)).await {
+        Ok(Some((list, _facts))) => Json(list).into_response(),
+        Ok(None) => not_found_zone(&apex),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/transfers/stream",
+    tag = "transfers",
+    security(("bearer_auth" = [])),
+    params(
+        ("interval_ms" = Option<u64>, Query, description = "Poll interval ms (100–5000, default 250)"),
+        ("type" = Option<String>, Query, description = "axfr or ixfr")
+    ),
+    responses(
+        (status = 200, description = "SSE stream of TransferList (`event: transfers`)"),
+        (status = 401, description = "Unauthorized", body = ErrorBody)
+    )
+)]
+pub async fn transfers_stream(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Query(q): Query<TransferQuery>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let interval = rollover_stream::clamp_interval_ms(q.interval_ms);
+    rollover_stream::transfers_sse(
+        state.serve.clone(),
+        interval,
+        transfer_filter(&q),
+        auth.0.clone(),
+    )
+    .into_response()
 }
 
 #[utoipa::path(

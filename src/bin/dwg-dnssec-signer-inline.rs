@@ -792,6 +792,13 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
     if let CtlCommand::RolloverWatch { zone, interval_ms } = &args.command {
         return run_ctl_rollover_watch(&base, &token, zone.as_deref(), *interval_ms, args.quiet);
     }
+    if let CtlCommand::TransferWatch {
+        interval_ms,
+        r#type,
+    } = &args.command
+    {
+        return run_ctl_transfer_watch(&base, &token, *interval_ms, r#type.as_deref(), args.quiet);
+    }
     if let CtlCommand::Zonefile {
         apex,
         all,
@@ -853,6 +860,28 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         CtlCommand::Status => ("GET", "/v1/status".to_string(), None),
         CtlCommand::Zones => ("GET", "/v1/zones".to_string(), None),
         CtlCommand::Zone { apex } => ("GET", format!("/v1/zones/{}", enc_apex(apex)), None),
+        CtlCommand::Transfers {
+            r#type,
+            direction,
+            zone,
+        } => {
+            let mut qs = Vec::new();
+            if let Some(t) = r#type {
+                qs.push(format!("type={t}"));
+            }
+            if let Some(d) = direction {
+                qs.push(format!("direction={d}"));
+            }
+            if let Some(z) = zone {
+                qs.push(format!("zone={}", enc_apex(z)));
+            }
+            let path = if qs.is_empty() {
+                "/v1/transfers".to_string()
+            } else {
+                format!("/v1/transfers?{}", qs.join("&"))
+            };
+            ("GET", path, None)
+        }
         CtlCommand::Refresh { apex, force, axfr } => (
             "POST",
             format!("/v1/zones/{}/refresh", enc_apex(apex)),
@@ -1374,7 +1403,9 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         CtlCommand::ReviewReject { id } => {
             ("POST", format!("/v1/reviews/{}/reject", enc_apex(id)), None)
         }
-        CtlCommand::RolloverWatch { .. } => unreachable!("handled above"),
+        CtlCommand::RolloverWatch { .. } | CtlCommand::TransferWatch { .. } => {
+            unreachable!("handled above")
+        }
         CtlCommand::Zonefile { .. } | CtlCommand::Backup { .. } | CtlCommand::Restore { .. } => {
             unreachable!("handled above")
         }
@@ -1682,6 +1713,67 @@ fn run_ctl_restore(
     }
     if status.as_u16() >= 400 {
         bail!("restore failed: HTTP {}", status.as_u16());
+    }
+    Ok(())
+}
+
+fn run_ctl_transfer_watch(
+    base: &str,
+    token: &str,
+    interval_ms: u64,
+    kind: Option<&str>,
+    quiet: bool,
+) -> Result<()> {
+    let path = match kind {
+        Some(t) => format!("/v1/transfers/stream?interval_ms={interval_ms}&type={t}"),
+        None => format!("/v1/transfers/stream?interval_ms={interval_ms}"),
+    };
+    let url = format!("{base}{path}");
+    let (hname, hval) = ctl_auth_header(token);
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(None)
+        .build()
+        .new_agent();
+    let mut resp = agent
+        .get(&url)
+        .header(hname, &hval)
+        .header("Accept", "text/event-stream")
+        .call()
+        .with_context(|| format!("GET {url}"))?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .unwrap_or_else(|_| String::new());
+        eprintln!("{text}");
+        bail!("HTTP {status}");
+    }
+    let body = resp.body_mut().as_reader();
+    use std::io::{BufRead, BufReader};
+    let reader = BufReader::new(body);
+    let mut data = String::new();
+    for line in reader.lines() {
+        let line = line.context("reading SSE")?;
+        if line.is_empty() {
+            if !data.is_empty() && !quiet {
+                println!("{data}");
+                println!();
+            }
+            data.clear();
+            continue;
+        }
+        if line.starts_with(':') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            let piece = rest.strip_prefix(' ').unwrap_or(rest);
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(piece);
+        }
     }
     Ok(())
 }

@@ -178,6 +178,84 @@ fn index_change_stream(
     )
 }
 
+/// Live `GET /v1/transfers/stream`.
+pub fn transfers_sse(
+    serve: Arc<Mutex<ServeState>>,
+    interval_ms: u64,
+    filter: crate::inline::xfr_session::TransferFilter,
+    user: super::auth::AuthUser,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>> + Send> {
+    let stream = stream::unfold(
+        (serve, filter, user, None::<String>, true),
+        move |(serve, filter, user, mut last, first)| async move {
+            if !first {
+                tokio::time::sleep(Duration::from_millis(interval_ms)).await;
+            }
+            loop {
+                let serve_c = serve.clone();
+                let filter_c = filter.clone();
+                let mut list = match tokio::task::spawn_blocking(move || {
+                    ops::list_transfers(&serve_c, filter_c)
+                })
+                .await
+                {
+                    Ok(v) => v,
+                    Err(_) => return None,
+                };
+                if !user.is_platform_read() {
+                    list.transfers
+                        .retain(|t| user.can_see_zone(&serve, &t.zone));
+                    list.zones.retain(|z| user.can_see_zone(&serve, &z.zone));
+                    list.live_in = list
+                        .transfers
+                        .iter()
+                        .filter(|t| {
+                            t.live && t.direction == crate::inline::xfr_session::XfrDirection::In
+                        })
+                        .count();
+                    list.live_out = list
+                        .transfers
+                        .iter()
+                        .filter(|t| {
+                            t.live && t.direction == crate::inline::xfr_session::XfrDirection::Out
+                        })
+                        .count();
+                    list.stalled = list
+                        .transfers
+                        .iter()
+                        .filter(|t| t.live && t.stalled)
+                        .count();
+                }
+                let snap = serde_json::to_value(&list).unwrap_or(Value::Null);
+                let fp = format!(
+                    "{}:{}:{}:{}",
+                    list.live_in,
+                    list.live_out,
+                    list.stalled,
+                    list.transfers
+                        .iter()
+                        .map(|t| format!("{}:{}:{}:{}", t.id, t.records, t.bytes, t.phase.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+                if last.as_ref() != Some(&fp) {
+                    last = Some(fp);
+                    return Some((
+                        sse_data("transfers", &snap),
+                        (serve, filter, user, last, false),
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(interval_ms)).await;
+            }
+        },
+    );
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    )
+}
+
 /// Live `GET /v1/rollover/stream` (active non-terminal rolls).
 pub fn index_rollover_sse_for(
     serve: Arc<Mutex<ServeState>>,

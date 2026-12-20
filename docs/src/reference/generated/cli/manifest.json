@@ -269,6 +269,15 @@
     "apex"
   ],
   "inline-ctl-status": [],
+  "inline-ctl-transfer-watch": [
+    "interval-ms",
+    "type"
+  ],
+  "inline-ctl-transfers": [
+    "type",
+    "direction",
+    "zone"
+  ],
   "inline-ctl-unblock": [
     "apex"
   ],

@@ -20,6 +20,7 @@
       <strong class="brand">dwg-dnssec-signer</strong>
       <nav data-testid="nav">
         <button type="button" data-testid="nav-zones" @click="go('zones')" :class="{on: view==='zones'}">Zones</button>
+        <button type="button" data-testid="nav-transfers" @click="go('transfers')" :class="{on: view==='transfers'}">Transfers</button>
         <button type="button" data-testid="nav-roll" @click="go('roll')" :class="{on: view==='roll'}" x-show="features.key_rollover">Key roll</button>
         <button type="button" data-testid="nav-reviews" @click="go('reviews')" :class="{on: view==='reviews'}" x-show="features.review_hold">Reviews</button>
         <button type="button" data-testid="nav-settings" @click="go('settings')" :class="{on: view==='settings'}">Settings</button>
@@ -37,6 +38,15 @@
         </span>
         <span class="stat tip" tabindex="0" data-tip="Current daemon log level">
           Log <strong x-text="status?.log_level ?? '—'"></strong>
+        </span>
+        <span class="stat tip" tabindex="0" data-tip="Live inbound AXFR/IXFR sessions" x-show="transferList">
+          XFR in <strong x-text="transferList?.live_in ?? '—'"></strong>
+        </span>
+        <span class="stat tip" tabindex="0" data-tip="Live outbound AXFR/IXFR sessions" x-show="transferList">
+          XFR out <strong x-text="transferList?.live_out ?? '—'"></strong>
+        </span>
+        <span class="stat tip" tabindex="0" data-tip="Live transfers with no record/byte progress for ~10s" x-show="transferList">
+          Stalled <strong x-text="transferList?.stalled ?? '—'"></strong>
         </span>
         <button type="button" class="linkish" @click="refreshDash()">Refresh</button>
       </div>
@@ -198,6 +208,37 @@
             · resign <span x-text="zoneDetail?.resign_paused ? 'paused' : 'enabled'"></span>
           </p>
           <p class="muted" x-text="publishDetailLabel(zoneDetail)"></p>
+
+          <div class="facts zone-xfr-strip" data-testid="zone-xfr-strip">
+            <div>
+              <dt>Last inbound</dt>
+              <dd>
+                <span x-text="zoneXfrFacts()?.last_in_kind ? String(zoneXfrFacts().last_in_kind).toUpperCase() : '—'"></span>
+                <span class="muted" x-text="zoneXfrFacts()?.last_in_outcome ? ' · ' + zoneXfrFacts().last_in_outcome : ''"></span>
+              </dd>
+            </div>
+            <div>
+              <dt>Last outbound peer</dt>
+              <dd x-text="zoneXfrFacts()?.last_out_peer || '—'"></dd>
+            </div>
+            <div>
+              <dt>Live transfer</dt>
+              <dd>
+                <template x-if="(zoneXfrFacts()?.live || []).length">
+                  <span>
+                    <span x-text="(zoneXfrFacts().live[0].kind || '').toUpperCase()"></span>
+                    · <span x-text="zoneXfrFacts().live[0].phase"></span>
+                    · <span x-text="zoneXfrFacts().live[0].records"></span> records
+                  </span>
+                </template>
+                <span x-show="!(zoneXfrFacts()?.live || []).length">none</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Transfers</dt>
+              <dd><button type="button" class="linkish" data-testid="zone-open-transfers" @click="openTransfers(zoneDetail.apex)">Open Transfers</button></dd>
+            </div>
+          </div>
 
           <div class="actions zone-actions" x-show="canOps">
             <div class="actions-primary">
@@ -1010,6 +1051,143 @@
               </tbody>
             </table>
           </div>
+        </section>
+
+        <section x-show="view==='transfers'" class="panel panel-wide" data-testid="view-transfers">
+          <div class="list-head">
+            <h1>
+              Transfers
+              <span class="live-pill tip" data-testid="transfers-live" x-show="transferLive && !transferPaused" x-cloak tabindex="0"
+                data-tip="Receiving live SSE updates for transfers">Live</span>
+              <span class="live-pill paused tip" data-testid="transfers-paused" x-show="transferPaused" x-cloak tabindex="0"
+                data-tip="This page is frozen. Transfers themselves keep running.">View paused</span>
+            </h1>
+            <button type="button" class="tip" data-testid="transfers-pause" @click="toggleTransferPause()"
+              :aria-pressed="transferPaused ? 'true' : 'false'"
+              data-tip="Pauses this page only. Transfers keep running."
+              x-text="transferPaused ? 'Resume view' : 'Pause view'"></button>
+          </div>
+          <p class="muted xfer-pause-note" data-testid="transfers-pause-note">
+            Pause view freezes this page. Transfers themselves keep running.
+          </p>
+          <div class="facts" data-testid="transfers-facts">
+            <div><dt>Live inbound</dt><dd x-text="transferList?.live_in ?? 0"></dd></div>
+            <div><dt>Live outbound</dt><dd x-text="transferList?.live_out ?? 0"></dd></div>
+            <div><dt>Stalled</dt><dd x-text="transferList?.stalled ?? 0"></dd></div>
+            <div><dt>Connections</dt><dd x-text="(transferList?.connections ?? '—') + (transferList?.axfr_inflight != null ? ' · AXFR inflight ' + transferList.axfr_inflight : '')"></dd></div>
+          </div>
+          <div class="filter-row" data-testid="transfers-filters">
+            <button type="button" data-testid="xfer-type-all" :class="{on: transferType==='all'}" @click="setTransferType('all')">All</button>
+            <button type="button" data-testid="xfer-type-axfr" :class="{on: transferType==='axfr'}" @click="setTransferType('axfr')">AXFR</button>
+            <button type="button" data-testid="xfer-type-ixfr" :class="{on: transferType==='ixfr'}" @click="setTransferType('ixfr')">IXFR</button>
+            <button type="button" :class="{on: transferLiveOnly===null}" @click="setTransferLiveOnly(null)">Live + recent</button>
+            <button type="button" :class="{on: transferLiveOnly===true}" @click="setTransferLiveOnly(true)">Live</button>
+            <button type="button" :class="{on: transferLiveOnly===false}" @click="setTransferLiveOnly(false)">Recent</button>
+            <button type="button" :class="{on: transferDir===''}" @click="setTransferDir('')">In + out</button>
+            <button type="button" :class="{on: transferDir==='in'}" @click="setTransferDir('in')">In</button>
+            <button type="button" :class="{on: transferDir==='out'}" @click="setTransferDir('out')">Out</button>
+          </div>
+          <p class="muted" x-show="transferZone">Zone filter: <span x-text="transferZone"></span>
+            <button type="button" class="linkish" @click="openTransfers('')">Clear</button></p>
+          <div class="xfer-list" data-testid="transfers-table">
+            <div class="xfer-head" aria-hidden="true">
+              <span>Transfer</span>
+              <span>Started</span>
+              <span>Ended</span>
+            </div>
+            <template x-for="t in (transferList?.transfers || [])" :key="t.id">
+              <article class="xfer-row click" data-testid="transfer-row" :data-id="t.id" :class="{stalled: t.stalled}" @click="openTransfer(t.id)">
+                <div class="xfer-line-main">
+                  <div class="xfer-id">
+                    <span class="xfer-dir" x-text="t.direction"></span>
+                    <strong x-text="t.zone"></strong>
+                    <span class="muted" x-show="t.source==='review'">review</span>
+                    <span class="muted" x-show="t.catalog" x-text="t.catalog"></span>
+                    <span class="chip" x-text="(t.kind || '').toUpperCase()"></span>
+                    <span class="chip fallback" x-show="t.ixfr_fallback">IXFR fallback</span>
+                    <span class="xfer-outcome" x-text="t.live ? 'live' : (t.outcome || '—')"></span>
+                    <span class="muted" x-show="t.stalled">stalled</span>
+                  </div>
+                  <span class="xfer-when">
+                    <span class="muted">Started</span>
+                    <span data-testid="transfer-start" x-text="fmtXfrTime(t.started_unix_ms)"></span>
+                  </span>
+                  <span class="xfer-when">
+                    <span class="muted">Ended</span>
+                    <span data-testid="transfer-end" x-text="t.ended_unix_ms ? fmtXfrTime(t.ended_unix_ms) : ''"></span>
+                  </span>
+                </div>
+                <div class="xfer-line xfer-line-meta muted">
+                  <span x-text="transferPeerLine(t)"></span>
+                  <span x-text="transferProgress(t)"></span>
+                  <span x-show="t.direction==='out' && t.percent != null" x-text="t.percent + '%'"></span>
+                  <span x-text="fmtBytes(t.bytes_per_sec) + '/s · ' + (t.records_per_sec || 0) + ' rr/s'"></span>
+                  <span x-text="fmtMs(t.elapsed_ms)"></span>
+                </div>
+                <div class="bar" x-show="t.direction==='out' && t.percent != null">
+                  <div class="bar-fill" :style="'width:' + t.percent + '%'"></div>
+                </div>
+              </article>
+            </template>
+          </div>
+          <p class="muted" x-show="!(transferList?.transfers || []).length">No transfers match these filters.</p>
+
+          <template x-if="transferDetail">
+            <div class="panel transfer-detail" data-testid="transfer-detail">
+              <button type="button" data-testid="transfer-back" @click="closeTransfer()">← Transfers</button>
+              <h2>
+                <span x-text="(transferDetail.kind || '').toUpperCase()"></span>
+                <span class="chip fallback" x-show="transferDetail.ixfr_fallback">IXFR fallback</span>
+                · <span x-text="transferDetail.zone"></span>
+              </h2>
+              <div class="facts">
+                <div><dt>Direction</dt><dd x-text="transferDetail.direction"></dd></div>
+                <div><dt>Phase</dt><dd x-text="transferDetail.phase"></dd></div>
+                <div><dt>Started</dt><dd data-testid="transfer-detail-start" x-text="fmtXfrTime(transferDetail.started_unix_ms)"></dd></div>
+                <div><dt>Ended</dt><dd data-testid="transfer-detail-end" x-text="transferDetail.ended_unix_ms ? fmtXfrTime(transferDetail.ended_unix_ms) : ''"></dd></div>
+                <div><dt>Progress</dt><dd x-text="transferProgress(transferDetail)"></dd></div>
+                <div><dt>Peer / transport</dt><dd x-text="(transferDetail.peer || '—') + ' · ' + (transferDetail.transport || '')"></dd></div>
+                <div x-show="transferDetail.congestion_control || transferDetail.path?.congestion_control">
+                  <dt>TCP congestion control</dt>
+                  <dd data-testid="transfer-cc" x-text="transferDetail.congestion_control || transferDetail.path?.congestion_control"></dd>
+                </div>
+                <div><dt>Identity</dt><dd x-text="(transferDetail.tsig_key || 'no TSIG') + (transferDetail.tls_id ? ' · ' + transferDetail.tls_id : '')"></dd></div>
+                <div><dt>Serials</dt><dd x-text="(transferDetail.serial_from ?? '—') + ' → ' + (transferDetail.serial_to ?? '—')"></dd></div>
+                <div><dt>Blocked I/O</dt><dd x-text="transferDetail.blocked_io_ms != null ? transferDetail.blocked_io_ms + ' ms' : '—'"></dd></div>
+                <div><dt>Reason</dt><dd x-text="transferDetail.reason || transferDetail.error || transferDetail.outcome || '—'"></dd></div>
+              </div>
+              <p class="muted" x-show="transferDetail.direction==='in'">Incoming progress is phase and counters. Percent is omitted.</p>
+              <h2>Throughput</h2>
+              <svg class="spark" viewBox="0 0 240 36" data-testid="spark-bytes" aria-hidden="true">
+                <polyline fill="none" stroke="#3d9cf0" stroke-width="1.5" :points="sparkPoints(transferDetail.samples, 'bytes_per_sec')"></polyline>
+              </svg>
+              <template x-if="hasPathField(transferDetail, 'rtt_us')">
+                <div>
+                  <h2>RTT</h2>
+                  <svg class="spark" viewBox="0 0 240 36" data-testid="spark-rtt" aria-hidden="true">
+                    <polyline fill="none" stroke="#6dce9a" stroke-width="1.5" :points="sparkPathPoints(transferDetail.samples, 'rtt_us')"></polyline>
+                  </svg>
+                </div>
+              </template>
+              <template x-if="hasPathField(transferDetail, 'total_retrans') || hasPathField(transferDetail, 'lost_packets')">
+                <div>
+                  <h2 x-text="transferDetail.path?.source==='quic' ? 'Lost packets' : 'Retransmits / kernel-detected loss'"></h2>
+                  <svg class="spark" viewBox="0 0 240 36" data-testid="spark-loss" aria-hidden="true">
+                    <polyline fill="none" stroke="#f07178" stroke-width="1.5"
+                      :points="sparkPathPoints(transferDetail.samples, transferDetail.path?.source==='quic' ? 'lost_packets' : 'total_retrans')"></polyline>
+                  </svg>
+                </div>
+              </template>
+              <div class="facts" x-show="transferDetail.path">
+                <template x-for="row in pathFactRows(transferDetail.path)" :key="row.k">
+                  <div>
+                    <dt x-text="row.k"></dt>
+                    <dd x-text="row.v"></dd>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
         </section>
       </main>
     </template>

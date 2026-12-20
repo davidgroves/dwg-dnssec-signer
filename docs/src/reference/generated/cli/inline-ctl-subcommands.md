@@ -509,6 +509,23 @@ _No options or arguments._
 
 _No options or arguments._
 
+### `transfer-watch`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `--interval-ms` | `<INTERVAL_MS>` | `250` | — |  |
+| `--type` | `<TYPE>` | — | — | axfr or ixfr |
+
+### `transfers`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `--type` | `<TYPE>` | — | — | axfr or ixfr |
+| `--direction` | `<DIRECTION>` | — | — | in or out |
+| `--zone` | `<ZONE>` | — | — |  |
+
 ### `unblock`
 
 

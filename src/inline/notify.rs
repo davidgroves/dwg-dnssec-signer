@@ -170,11 +170,17 @@ fn record_out(
             if let Some(m) = crate::inline::observe::metrics() {
                 m.record_notify_out(zone, "ok");
             }
+            if let Some(r) = crate::inline::xfr_session::global() {
+                r.record_notify_out(zone, &peer.to_string(), "ok");
+            }
         }
         Err(e) => {
             ev.error(format!("{e:#}"));
             if let Some(m) = crate::inline::observe::metrics() {
                 m.record_notify_out(zone, "error");
+            }
+            if let Some(r) = crate::inline::xfr_session::global() {
+                r.record_notify_out(zone, &peer.to_string(), "error");
             }
         }
     }

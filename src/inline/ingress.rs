@@ -128,10 +128,30 @@ pub fn fetch_from_upstreams(
     force: bool,
     force_axfr: bool,
 ) -> Result<FetchedXfr> {
+    fetch_from_upstreams_progress(plan, upstreams, force, force_axfr, None)
+}
+
+pub fn fetch_from_upstreams_progress(
+    plan: &RefreshFetchPlan,
+    upstreams: &[UpstreamTry<'_>],
+    force: bool,
+    force_axfr: bool,
+    progress: Option<&crate::inline::xfr_session::XfrHandle>,
+) -> Result<FetchedXfr> {
     ensure!(!upstreams.is_empty(), "no upstreams configured");
     let mut last_err: Option<anyhow::Error> = None;
     for (i, u) in upstreams.iter().enumerate() {
-        match fetch_from_upstream(
+        if let Some(h) = progress {
+            h.set_peer(u.addr);
+            h.set_tsig(u.tsig.map(|k| k.name.clone()));
+            h.set_transport(if u.tls {
+                crate::inline::xfr_session::XfrTransport::Xot
+            } else {
+                crate::inline::xfr_session::XfrTransport::Tcp
+            });
+            h.set_phase(crate::inline::xfr_session::XfrPhase::SoaProbe);
+        }
+        match fetch_from_upstream_progress(
             plan,
             u.addr,
             force,
@@ -147,6 +167,7 @@ pub fn fetch_from_upstreams(
                     client_key_file: u.tls_client_key.map(|p| p.to_path_buf()),
                 },
             },
+            progress,
         ) {
             Ok(o) => return Ok(o),
             Err(e) => {
@@ -194,6 +215,26 @@ pub fn apply_fetched_xfr_with(
     backend_version_rr: bool,
     dnssec: crate::inline::dnssec_mode::DnssecMode,
 ) -> Result<RefreshOutcome> {
+    apply_fetched_xfr_progress(
+        zone,
+        fetched,
+        now,
+        apex_txt,
+        backend_version_rr,
+        dnssec,
+        None,
+    )
+}
+
+pub fn apply_fetched_xfr_progress(
+    zone: &mut InlineZone,
+    fetched: FetchedXfr,
+    now: i64,
+    apex_txt: &[crate::apex_txt::ApexTxtRule],
+    backend_version_rr: bool,
+    dnssec: crate::inline::dnssec_mode::DnssecMode,
+    progress: Option<&crate::inline::xfr_session::XfrHandle>,
+) -> Result<RefreshOutcome> {
     match fetched {
         FetchedXfr::Unchanged { .. } => Ok(RefreshOutcome::Unchanged),
         FetchedXfr::Ixfr {
@@ -228,6 +269,12 @@ pub fn apply_fetched_xfr_with(
                     ("dnssec", serde_json::json!(dnssec.as_str())),
                 ],
             );
+            if let Some(h) = progress {
+                h.set_phase(crate::inline::xfr_session::XfrPhase::Applying);
+                h.set_kind(crate::inline::xfr_session::XfrKind::Ixfr, false);
+                h.set_serials(Some(from_serial), Some(to_serial));
+                h.add_applied(deltas.len() as u64, None);
+            }
             let diff = apply_upstream_ixfr_with(
                 zone,
                 &deltas,
@@ -236,6 +283,9 @@ pub fn apply_fetched_xfr_with(
                 backend_version_rr,
                 dnssec,
             )?;
+            if let Some(h) = progress {
+                h.set_phase(crate::inline::xfr_session::XfrPhase::Signing);
+            }
             Ok(RefreshOutcome::Incremental(diff))
         }
         FetchedXfr::Axfr {
@@ -253,7 +303,23 @@ pub fn apply_fetched_xfr_with(
                     ("dnssec", serde_json::json!(dnssec.as_str())),
                 ],
             );
-            load_axfr_from_spool_with(zone, &spool, now, apex_txt, backend_version_rr, dnssec)?;
+            if let Some(h) = progress {
+                h.set_phase(crate::inline::xfr_session::XfrPhase::Applying);
+                h.set_kind(
+                    crate::inline::xfr_session::XfrKind::Axfr,
+                    reason == "ixfr_fallback",
+                );
+                h.set_reason(reason);
+            }
+            load_axfr_from_spool_progress(
+                zone,
+                &spool,
+                now,
+                apex_txt,
+                backend_version_rr,
+                dnssec,
+                progress,
+            )?;
             Ok(RefreshOutcome::Replaced)
         }
     }
@@ -283,6 +349,18 @@ pub fn fetch_from_upstream(
     tsig: Option<&TsigKey>,
     connect: &ConnectOpts,
 ) -> Result<FetchedXfr> {
+    fetch_from_upstream_progress(plan, upstream, force, force_axfr, tsig, connect, None)
+}
+
+pub fn fetch_from_upstream_progress(
+    plan: &RefreshFetchPlan,
+    upstream: &str,
+    force: bool,
+    force_axfr: bool,
+    tsig: Option<&TsigKey>,
+    connect: &ConnectOpts,
+    progress: Option<&crate::inline::xfr_session::XfrHandle>,
+) -> Result<FetchedXfr> {
     let apex = plan.apex.as_str();
     // Preserve hostname for SNI; still verify it resolves to at least one address.
     let addrs = crate::inline::dns_target::resolve_target(
@@ -296,9 +374,17 @@ pub fn fetch_from_upstream(
     );
     let peer = upstream.to_string();
     let (remote_serial, _) = client::query_soa_serial_opts(upstream, apex, tsig, connect)?;
+    if let Some(h) = progress {
+        h.set_serials(Some(plan.local_serial), Some(remote_serial));
+    }
     let spool_dir = plan.spool_dir.as_deref();
     if plan.empty || plan.local_serial == 0 {
-        let spool = client::axfr_pull_spool_opts(upstream, apex, tsig, connect, spool_dir)?;
+        if let Some(h) = progress {
+            h.set_kind(crate::inline::xfr_session::XfrKind::Axfr, false);
+            h.set_reason("empty");
+        }
+        let spool =
+            client::axfr_pull_spool_progress(upstream, apex, tsig, connect, spool_dir, progress)?;
         return Ok(FetchedXfr::Axfr {
             peer,
             reason: "empty",
@@ -306,7 +392,12 @@ pub fn fetch_from_upstream(
         });
     }
     if force_axfr {
-        let spool = client::axfr_pull_spool_opts(upstream, apex, tsig, connect, spool_dir)?;
+        if let Some(h) = progress {
+            h.set_kind(crate::inline::xfr_session::XfrKind::Axfr, false);
+            h.set_reason("force_axfr");
+        }
+        let spool =
+            client::axfr_pull_spool_progress(upstream, apex, tsig, connect, spool_dir, progress)?;
         return Ok(FetchedXfr::Axfr {
             peer,
             reason: "force_axfr",
@@ -332,7 +423,10 @@ pub fn fetch_from_upstream(
         );
     }
 
-    match client::ixfr_pull_spool_opts(
+    if let Some(h) = progress {
+        h.set_kind(crate::inline::xfr_session::XfrKind::Ixfr, false);
+    }
+    match client::ixfr_pull_spool_progress(
         upstream,
         apex,
         plan.local_serial,
@@ -340,6 +434,7 @@ pub fn fetch_from_upstream(
         tsig,
         connect,
         spool_dir,
+        progress,
     ) {
         Ok(IxfrSpoolResult::UpToDate) => Ok(FetchedXfr::Unchanged {
             peer,
@@ -361,11 +456,17 @@ pub fn fetch_from_upstream(
                 deltas,
             })
         }
-        Ok(IxfrSpoolResult::Axfr(spool)) => Ok(FetchedXfr::Axfr {
-            peer,
-            reason: "upstream_axfr",
-            spool,
-        }),
+        Ok(IxfrSpoolResult::Axfr(spool)) => {
+            if let Some(h) = progress {
+                h.set_kind(crate::inline::xfr_session::XfrKind::Axfr, true);
+                h.set_reason("upstream_axfr");
+            }
+            Ok(FetchedXfr::Axfr {
+                peer,
+                reason: "upstream_axfr",
+                spool,
+            })
+        }
         Err(e) => {
             crate::inline::observe::emit_lifecycle(
                 "zone.xfr_in",
@@ -377,7 +478,13 @@ pub fn fetch_from_upstream(
                     ("error.message", serde_json::json!(format!("{e:#}"))),
                 ],
             );
-            let spool = client::axfr_pull_spool_opts(upstream, apex, tsig, connect, spool_dir)?;
+            if let Some(h) = progress {
+                h.set_kind(crate::inline::xfr_session::XfrKind::Axfr, true);
+                h.set_reason("ixfr_fallback");
+            }
+            let spool = client::axfr_pull_spool_progress(
+                upstream, apex, tsig, connect, spool_dir, progress,
+            )?;
             Ok(FetchedXfr::Axfr {
                 peer,
                 reason: "ixfr_fallback",
@@ -515,21 +622,30 @@ pub fn load_axfr_into_zone(
     )
 }
 
-fn load_axfr_from_spool_with(
+fn load_axfr_from_spool_progress(
     zone: &mut InlineZone,
     spool: &AxfrSpool,
     now: i64,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
     dnssec: crate::inline::dnssec_mode::DnssecMode,
+    progress: Option<&crate::inline::xfr_session::XfrHandle>,
 ) -> Result<()> {
     load_axfr_with_source(
         zone,
-        |sink| for_each_spool_rr(spool.path(), sink),
+        |sink| {
+            for_each_spool_rr(spool.path(), |rr| {
+                if let Some(h) = progress {
+                    h.add_applied(1, Some(&rr.owner));
+                }
+                sink(rr)
+            })
+        },
         now,
         apex_txt,
         backend_version_rr,
         dnssec,
+        progress,
     )
 }
 
@@ -554,6 +670,7 @@ pub fn load_axfr_into_zone_with(
         apex_txt,
         backend_version_rr,
         dnssec,
+        None,
     )
 }
 
@@ -564,6 +681,7 @@ fn load_axfr_with_source(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
     dnssec: crate::inline::dnssec_mode::DnssecMode,
+    progress: Option<&crate::inline::xfr_session::XfrHandle>,
 ) -> Result<()> {
     let published_before = zone.soa_serial();
     zone.begin_write()?;
@@ -632,6 +750,9 @@ fn load_axfr_with_source(
     zone.store.begin_write()?;
 
     if dnssec.signs() {
+        if let Some(h) = progress {
+            h.set_phase(crate::inline::xfr_session::XfrPhase::Signing);
+        }
         // Default policy: CdsMode::None; sync_apex promotes to SepKeys when peer
         // SEPs are present (Model 2 union CDS) and injects peer ZSKs into DNSKEY.
         let _ = sync_apex_dnssec(zone, now, &ApexDnssecPolicy::default())?;

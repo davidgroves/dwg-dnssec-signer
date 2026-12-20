@@ -97,6 +97,7 @@ fn handle_review_accept(
         let tls_id = conn
             .peer_certificates()
             .and_then(|certs| peer_identity_from_certs(certs).ok());
+        let path = crate::inline::xfr_session::PathProbe::from_tcp(&sock);
         let mut tls_stream = rustls::StreamOwned::new(conn, sock);
         handle_review_stream(
             &mut tls_stream,
@@ -105,14 +106,16 @@ fn handle_review_accept(
             tls_id.as_ref(),
             tls_names,
             state,
+            path,
         )
     } else {
         // Plaintext: name allowlist cannot be satisfied without a client cert.
         if !tls_names.is_empty() {
             return Ok(());
         }
+        let path = crate::inline::xfr_session::PathProbe::from_tcp(&stream);
         let mut stream = stream;
-        handle_review_stream(&mut stream, peer, allow, None, tls_names, state)
+        handle_review_stream(&mut stream, peer, allow, None, tls_names, state, path)
     }
 }
 
@@ -137,6 +140,7 @@ fn handle_review_stream(
     tls: Option<&PeerTlsIdentity>,
     tls_names: &[String],
     state: &Arc<Mutex<ServeState>>,
+    path: Option<crate::inline::xfr_session::PathProbe>,
 ) -> Result<()> {
     if !allow.allows(peer.ip()) {
         return Ok(());
@@ -179,7 +183,7 @@ fn handle_review_stream(
         return Ok(());
     }
 
-    let snap = {
+    let (snap, apex) = {
         let st = lock_state(state);
         let Some(arc) = st.zone_for_qname(&q.name) else {
             write_tcp_msg(
@@ -200,7 +204,7 @@ fn handle_review_stream(
             return Ok(());
         };
         match cand.axfr_snapshot() {
-            Ok(s) => s,
+            Ok(s) => (s, rt.apex().to_string()),
             Err(e) => {
                 let _ = write_tcp_msg(
                     stream,
@@ -231,9 +235,44 @@ fn handle_review_stream(
         axfr_inflight.fetch_add(1, Ordering::Relaxed);
     }
 
-    let emit = snap.emit(parsed.id, &q, &mut |msg| write_tcp_msg(stream, &msg));
+    let handle =
+        crate::inline::serve::xfr_registry(state).start(crate::inline::xfr_session::StartXfr {
+            direction: crate::inline::xfr_session::XfrDirection::Out,
+            zone: apex,
+            kind: crate::inline::xfr_session::XfrKind::Axfr,
+            source: Some("review".into()),
+            catalog: None,
+            peer: Some(peer.to_string()),
+            transport: if tls.is_some() {
+                crate::inline::xfr_session::XfrTransport::Xot
+            } else {
+                crate::inline::xfr_session::XfrTransport::Tcp
+            },
+            tsig_key: None,
+            tls_id: tls.map(|t| t.display()),
+            serial_from: None,
+            serial_to: None,
+            path,
+        });
+    handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
+    let emit = snap.emit_tracked(
+        parsed.id,
+        &q,
+        &mut |msg| {
+            write_tcp_msg(stream, &msg)?;
+            handle.add_progress(0, msg.len() as u64, 1, None);
+            Ok(())
+        },
+        Some(&handle),
+    );
     axfr_inflight.fetch_sub(1, Ordering::SeqCst);
-    emit?;
+    match emit {
+        Ok(()) => handle.finish("ok", None),
+        Err(e) => {
+            handle.finish("error", Some(format!("{e:#}")));
+            return Err(e);
+        }
+    }
     ev.set_str("rcode", "NOERROR");
     Ok(())
 }
