@@ -37,7 +37,8 @@ pub fn push_update(
     // Prerequisite: empty
     // Update section: deletes then adds from diff, plus final SOA
     let mut update_rrs = Vec::new();
-    for ch in &diff.changes {
+    let changes = crate::inline::diff::coalesce_changes(&diff.changes);
+    for ch in &changes {
         if ch.rtype == types::T_SOA {
             continue; // emit once at end from current_soa
         }

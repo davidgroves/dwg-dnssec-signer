@@ -646,7 +646,11 @@ pub fn ixfr_messages(
     answers.push(current_soa.clone());
     for d in diffs {
         answers.push(soa_for_serial(d.from_serial)?);
-        for ch in &d.changes {
+        // Journals written before coalesce still need BIND-applicable IXFR:
+        // deletes are applied first, so intermediate RRSIGs from a same-serial
+        // rewrite must cancel before they hit the wire.
+        let changes = crate::inline::diff::coalesce_changes(&d.changes);
+        for ch in &changes {
             // SOA serial is carried by the IXFR framing SOAs only; emitting the
             // zone's SOA change RRs here duplicates them and breaks consumers
             // (Knot: "such record already exists") and RFC 1995 sectioning.
@@ -660,7 +664,7 @@ pub fn ixfr_messages(
             }
         }
         answers.push(soa_for_serial(d.to_serial)?);
-        for ch in &d.changes {
+        for ch in &changes {
             if ch.add && ch.rtype != crate::rr::types::T_SOA {
                 answers.push(W {
                     owner: ch.owner.clone(),
