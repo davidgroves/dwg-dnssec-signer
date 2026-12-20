@@ -70,6 +70,10 @@ The project remains **Experimental** and not for production use; see
 
 ### Fixed
 
+- Inline IXFR/DDNS coalesce same-serial RRSIG rewrites so BIND can apply
+  the delta. Apex SOA resign followed by an apex TXT serial rewrite had
+  emitted a delete of an intermediate RRSIG the secondary never held
+  (`dns_diff_apply: … del not exact`).
 - Keep the inline daemon serving when current RSS exceeds `memory_limit`
   instead of latching on peak RSS (`VmHWM`).
 - Inline concurrency: redb AXFR uses one read transaction; maintainers and
