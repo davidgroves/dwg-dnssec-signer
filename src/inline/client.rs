@@ -14,6 +14,10 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
+/// Cap for AXFR/IXFR answers collected into RAM. Spool ingest uses
+/// [`crate::inline::xfr_spool::MAX_SPOOL_XFR_RECORDS`].
+const MAX_IN_MEMORY_XFR_RECORDS: usize = 10_000_000;
+
 /// How to reach an upstream for XFR.
 #[derive(Clone, Debug, Default)]
 pub struct ConnectOpts {
@@ -215,7 +219,15 @@ fn axfr_pull_each(
     opts: &ConnectOpts,
     mut on_rr: impl FnMut(WireRr) -> Result<()>,
 ) -> Result<usize> {
-    axfr_pull_each_progress(addr, zone, tsig, opts, None, &mut on_rr)
+    axfr_pull_each_progress(
+        addr,
+        zone,
+        tsig,
+        opts,
+        None,
+        MAX_IN_MEMORY_XFR_RECORDS,
+        &mut on_rr,
+    )
 }
 
 fn axfr_pull_each_progress(
@@ -224,6 +236,7 @@ fn axfr_pull_each_progress(
     tsig: Option<&TsigKey>,
     opts: &ConnectOpts,
     progress: Option<&crate::inline::xfr_session::XfrHandle>,
+    max_records: usize,
     on_rr: &mut dyn FnMut(WireRr) -> Result<()>,
 ) -> Result<usize> {
     let mut stream = connect(addr, opts)?;
@@ -274,7 +287,7 @@ fn axfr_pull_each_progress(
                 saw_first_soa = true;
             }
         }
-        if n > 250_000_000 {
+        if n > max_records {
             bail!("AXFR too large");
         }
     }
@@ -314,7 +327,15 @@ pub fn axfr_pull_spool_progress(
     progress: Option<&crate::inline::xfr_session::XfrHandle>,
 ) -> Result<crate::inline::xfr_spool::AxfrSpool> {
     let mut spool = crate::inline::xfr_spool::AxfrSpoolWriter::create(spool_dir)?;
-    axfr_pull_each_progress(addr, zone, tsig, opts, progress, &mut |rr| spool.push(&rr))?;
+    axfr_pull_each_progress(
+        addr,
+        zone,
+        tsig,
+        opts,
+        progress,
+        crate::inline::xfr_spool::MAX_SPOOL_XFR_RECORDS,
+        &mut |rr| spool.push(&rr),
+    )?;
     spool.finish()
 }
 
@@ -411,7 +432,7 @@ pub fn ixfr_pull_opts(
         if all.len() == 1 && all[0].rtype == types::T_SOA {
             return Ok(IxfrResult::UpToDate);
         }
-        if all.len() > 10_000_000 {
+        if all.len() > MAX_IN_MEMORY_XFR_RECORDS {
             bail!("IXFR too large");
         }
         // Single-message responses are common
@@ -606,7 +627,7 @@ pub fn ixfr_pull_spool_progress(
         if n == 1 && last_soa {
             return Ok(IxfrSpoolResult::UpToDate);
         }
-        if n > 250_000_000 {
+        if n > crate::inline::xfr_spool::MAX_SPOOL_XFR_RECORDS {
             bail!("IXFR too large");
         }
         if p.answers.is_empty() {

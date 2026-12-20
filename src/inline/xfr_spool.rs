@@ -6,6 +6,11 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
+/// On-disk AXFR/IXFR record cap. The 25M-owner IXFR stress zone is ~50M
+/// unsigned records; 50M owners is ~100M. Keep this well above that and
+/// well below a runaway transfer.
+pub const MAX_SPOOL_XFR_RECORDS: usize = 250_000_000;
+
 /// Finished AXFR spool. The file is removed when this value is dropped.
 #[derive(Debug)]
 pub struct AxfrSpool {
@@ -49,7 +54,7 @@ impl AxfrSpoolWriter {
     pub fn push(&mut self, rr: &WireRr) -> Result<()> {
         write_rr(&mut self.writer, rr)?;
         self.records = self.records.saturating_add(1);
-        if self.records > 250_000_000 {
+        if self.records > MAX_SPOOL_XFR_RECORDS {
             bail!("AXFR too large");
         }
         Ok(())

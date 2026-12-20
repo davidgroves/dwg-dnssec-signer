@@ -36,6 +36,10 @@ The project remains **Experimental** and not for production use; see
   `--hostname-target-dnssec`.
 - Offline `dwg-dnssec-signer-inline ctl config-fmt` pretty-prints inline
   TOML (`--outfile` / `--inplace`).
+- Inline XFR transfer monitor: control API, Web UI Transfers page, and
+  `ctl transfers` / `ctl transfer-watch` list live and recent AXFR/IXFR
+  sessions (TCP congestion control, start/end times). SOA-only inbound
+  probes stay off the list; Pause view freezes the UI without pausing DNS.
 - Demo lab: live DNSViz UI on `:19170`; signed fake-root `.` with alg 8
   trust-anchor; isolated `ddnslab.` DDNS path (DDNS remains
   UNRECOMMENDED versus AXFR/IXFR).
@@ -50,6 +54,11 @@ The project remains **Experimental** and not for production use; see
 - Inline full-zone ingest streams through an on-disk spool (zonefile
   bootstrap, batched redb commits, bounded NSEC/NSEC3 rebuilds, upstream
   AXFR). Offline `sign` / `verify` peak-RSS certification is unchanged.
+- Inline zonefile bootstrap and full AXFR sign with the offline parallel
+  pipeline. IXFR and UPDATE stay on the incremental path. Bulk verify,
+  redb walks, and NSEC3 ENT marking stream or spill so a large load stays
+  under `[daemon].memory_limit`. Daemon bulk signing checks current RSS
+  rather than process-lifetime `VmHWM`.
 - Inline upstream XFR follows the unsigned primary serial so TLD child DS
   updates keep flowing after the published serial runs ahead.
 - Operator docs: mdBook is the source of truth; README is a landing page.
@@ -61,6 +70,23 @@ The project remains **Experimental** and not for production use; see
 
 - Keep the inline daemon serving when current RSS exceeds `memory_limit`
   instead of latching on peak RSS (`VmHWM`).
+- Inline concurrency: redb AXFR uses one read transaction; maintainers and
+  reload drop `ServeState` before zone work; TCP idle and AXFR error writes
+  no longer stall other queries; `axfr_inflight` is released on capture
+  failure; IXFR AXFR-fallback honours the memory-cap gate; UPDATE is refused
+  during refresh; MemoryStore abort restores the zone; candidate commit
+  clears the IXFR journal; the review listener honours `max_connections`;
+  exec hooks honour `timeout_ms`.
+- Demo live-lab TOML: `bench-04-alg-notify-rate.sh` no longer emits a second
+  `metrics_listen` key, so throwaway daemons start and the paced-rate
+  matrix can write `daemon_matrix.json`. `bench_daemon_matrix.sh` fails the
+  stage when that harness exits non-zero instead of treating a missing
+  report as a skip.
+- Inline AXFR/IXFR spool ingest accepts the 25M-owner IXFR stress zone
+  (~50M unsigned records). The old 10M-record cap remains for in-memory
+  XFR collect only.
+- Inline TCP AXFR NOTAUTH and busy SERVFAIL replies are TSIG-signed when
+  the request used TSIG, so secondaries report the real rcode.
 
 ## [0.6.2] — 2026-12-19
 
