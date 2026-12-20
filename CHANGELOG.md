@@ -16,6 +16,8 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-20
+
 ### Added
 
 - Inline `ctl zonefile` and control `GET /v1/zones/{apex}/zonefile` /
