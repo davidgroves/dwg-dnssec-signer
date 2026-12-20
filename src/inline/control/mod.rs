@@ -8,7 +8,7 @@ mod auth;
 mod events;
 pub mod groups;
 mod openapi;
-mod ops;
+pub(crate) mod ops;
 mod privs;
 mod rollover_stream;
 mod routes;
