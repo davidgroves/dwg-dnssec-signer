@@ -559,16 +559,20 @@ pub fn list_transfers(
     let mut list = xfr.list(&filter);
     list.connections = connections;
     list.axfr_inflight = axfr_inflight;
-    let serials: Vec<(String, u32, usize)> = {
+    let zones: Vec<(String, Arc<Mutex<ZoneRuntime>>)> = {
         let st = lock_state(state);
         st.zones
             .iter()
-            .map(|(apex, arc)| {
-                let rt = lock_zone(arc);
-                (apex.clone(), rt.published_serial(), rt.serve_journal_len())
-            })
+            .map(|(apex, arc)| (apex.clone(), Arc::clone(arc)))
             .collect()
     };
+    let serials: Vec<(String, u32, usize)> = zones
+        .into_iter()
+        .map(|(apex, arc)| {
+            let rt = lock_zone(&arc);
+            (apex, rt.published_serial(), rt.serve_journal_len())
+        })
+        .collect();
     for z in &mut list.zones {
         if let Some((_, serial, depth)) = serials.iter().find(|(apex, _, _)| {
             apex.trim_end_matches('.')
@@ -620,17 +624,19 @@ pub fn zone_transfers(
     crate::inline::xfr_session::TransferList,
     crate::inline::xfr_session::ZoneTransferFacts,
 )> {
-    let (xfr, serial, journal_depth, connections, axfr_inflight) = {
+    let (xfr, arc, connections, axfr_inflight) = {
         let st = lock_state(state);
         let arc = st.get(apex)?;
-        let rt = lock_zone(&arc);
         (
             Arc::clone(&st.xfr),
-            rt.published_serial(),
-            rt.serve_journal_len(),
+            arc,
             st.conn_count(),
             st.axfr_inflight.load(std::sync::atomic::Ordering::Relaxed),
         )
+    };
+    let (serial, journal_depth) = {
+        let rt = lock_zone(&arc);
+        (rt.published_serial(), rt.serve_journal_len())
     };
     filter.zone = Some(apex.to_string());
     let mut list = xfr.list(&filter);

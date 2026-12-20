@@ -1225,6 +1225,10 @@ impl ServeState {
 ///
 /// A panic under this mutex must not permanently disable DNS or the control
 /// plane; callers get the inner guard and continue best-effort.
+///
+/// Lock order: clone any [`ZoneRuntime`] `Arc` under this guard, drop it, then
+/// [`lock_zone`]. Do not acquire this mutex while a zone guard is held.
+/// [`xfr_registry`] takes this lock, so clone the registry before locking a zone.
 pub fn lock_state(state: &Mutex<ServeState>) -> std::sync::MutexGuard<'_, ServeState> {
     state
         .lock()
@@ -1449,9 +1453,8 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         )
     };
     {
-        let mut st = lock_state(&state);
+        let st = lock_state(&state);
         sample_memory_limit(opts.memory_limit);
-        refresh_zone_gauges(&st);
         let zone_names: Vec<_> = st.zone_names().map(|s| s.to_string()).collect();
         emit_lifecycle(
             EVENT_DAEMON_START,
@@ -1468,33 +1471,37 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
                 ("single_outgoing_xfr", json!(opts.single_outgoing_xfr)),
             ],
         );
-        let apexes: Vec<_> = st
-            .zones
-            .iter()
-            .filter_map(|(a, z)| {
-                let rt = lock_zone(z);
-                if rt.has_upstream() && rt.refresh_tx.is_none() {
-                    Some(a.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for apex in apexes {
-            arm_refresh_locked(&mut st, &state, &apex);
-        }
-        // Always start maintainer loops so soft config reload can enable resign /
-        // periodic publish on zones that were idle at boot without respawning.
-        {
-            let st_arc = Arc::clone(&state);
-            let run = Arc::clone(&running);
-            thread::spawn(move || resign_maintainer_loop(st_arc, run));
-        }
-        {
-            let st_arc = Arc::clone(&state);
-            let run = Arc::clone(&running);
-            thread::spawn(move || publish_maintainer_loop(st_arc, run));
-        }
+    }
+    refresh_zone_gauges_unlocked(&state);
+    let zone_arcs: Vec<_> = {
+        let st = lock_state(&state);
+        st.zones.values().map(Arc::clone).collect::<Vec<_>>()
+    };
+    let apexes: Vec<_> = zone_arcs
+        .into_iter()
+        .filter_map(|z| {
+            let rt = lock_zone(&z);
+            if rt.has_upstream() && rt.refresh_tx.is_none() {
+                Some(rt.apex().to_string())
+            } else {
+                None
+            }
+        })
+        .collect();
+    for apex in apexes {
+        arm_refresh(&state, &apex);
+    }
+    // Always start maintainer loops so soft config reload can enable resign /
+    // periodic publish on zones that were idle at boot without respawning.
+    {
+        let st_arc = Arc::clone(&state);
+        let run = Arc::clone(&running);
+        thread::spawn(move || resign_maintainer_loop(st_arc, run));
+    }
+    {
+        let st_arc = Arc::clone(&state);
+        let run = Arc::clone(&running);
+        thread::spawn(move || publish_maintainer_loop(st_arc, run));
     }
 
     if !opts.review_listen.trim().is_empty() {
@@ -1845,13 +1852,17 @@ fn install_shutdown_handler(running: Arc<AtomicBool>) {
     }
 }
 
-fn refresh_zone_gauges(st: &ServeState) {
-    let zones: Vec<_> = st.zones.values().cloned().collect();
-    let catalogs: Vec<_> = st
-        .catalogs
-        .iter()
-        .map(|(cat, rt)| (cat.clone(), rt.members.len() as i64))
-        .collect();
+fn refresh_zone_gauges_unlocked(state: &Mutex<ServeState>) {
+    let (zones, catalogs) = {
+        let st = lock_state(state);
+        let zones: Vec<_> = st.zones.values().cloned().collect();
+        let catalogs: Vec<_> = st
+            .catalogs
+            .iter()
+            .map(|(cat, rt)| (cat.clone(), rt.members.len() as i64))
+            .collect();
+        (zones, catalogs)
+    };
     refresh_zone_gauges_from(&zones, &catalogs);
 }
 
@@ -2365,7 +2376,8 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
     ev.set_bool("axfr", req.axfr);
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
-    let inbound = xfr_registry(state).start(crate::inline::xfr_session::StartXfr {
+    let xfr = xfr_registry(state);
+    let inbound = xfr.start(crate::inline::xfr_session::StartXfr {
         direction: crate::inline::xfr_session::XfrDirection::In,
         zone: apex.to_string(),
         kind: if req.axfr {
@@ -2464,7 +2476,7 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
                     let kind = inbound
                         .kind()
                         .unwrap_or(crate::inline::xfr_session::XfrKind::Ixfr);
-                    xfr_registry(state).note_inbound_check(apex, kind, "unchanged");
+                    xfr.note_inbound_check(apex, kind, "unchanged");
                     inbound.discard();
                 } else {
                     inbound.finish("unchanged", None);
@@ -2504,10 +2516,9 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
     if need_catalog_sync {
         let added = {
             let mut st = lock_state(state);
-            let added = loader::sync_catalog_members(&mut st, apex, now)?;
-            refresh_zone_gauges(&st);
-            added
+            loader::sync_catalog_members(&mut st, apex, now)?
         };
+        refresh_zone_gauges_unlocked(state);
         for m in added {
             arm_refresh(state, &m);
         }
@@ -6024,5 +6035,130 @@ ns.other.example. 3600 IN A 192.0.2.2
         assert!(state.lock().is_err());
         let st = lock_state(&state);
         assert_eq!(st.zones.len(), 0);
+    }
+
+    fn mutex_free_within<T>(mutex: &Mutex<T>, budget: Duration) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < budget {
+            match mutex.try_lock() {
+                Ok(_) => return true,
+                Err(std::sync::TryLockError::Poisoned(p)) => {
+                    drop(p.into_inner());
+                    return true;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        false
+    }
+
+    fn hold_zone_until_released(
+        arc: Arc<Mutex<ZoneRuntime>>,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _rt = lock_zone(&arc);
+            let _ = held_tx.send(());
+            let _ = release_rx.recv();
+        });
+        (held_rx, release_tx)
+    }
+
+    #[test]
+    fn list_transfers_drops_serve_state_before_zone_lock() {
+        let (_dir, state) = setup();
+        let arc = lock_state(&state).get("example.com.").unwrap();
+        let (held_rx, release_tx) = hold_zone_until_released(Arc::clone(&arc));
+        held_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let list_state = Arc::clone(&state);
+        let lister = thread::spawn(move || {
+            crate::inline::control::ops::list_transfers(
+                &list_state,
+                crate::inline::xfr_session::TransferFilter::default(),
+            )
+        });
+        let zone_state = Arc::clone(&state);
+        let zone_lister = thread::spawn(move || {
+            crate::inline::control::ops::zone_transfers(
+                &zone_state,
+                "example.com.",
+                crate::inline::xfr_session::TransferFilter::default(),
+            )
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert!(
+            mutex_free_within(&state, Duration::from_millis(500)),
+            "Transfers listing held ServeState while waiting for a zone lock"
+        );
+        let _ = release_tx.send(());
+        lister.join().unwrap();
+        assert!(zone_lister.join().unwrap().is_some());
+    }
+
+    #[test]
+    fn unchanged_refresh_does_not_take_serve_state_under_zone_lock() {
+        let (_dir, state) = setup();
+        let soa = {
+            let arc = lock_state(&state).get("example.com.").unwrap();
+            let rt = lock_zone(&arc);
+            soa_rr(&rt.zone).unwrap()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lenb = [0u8; 2];
+            stream.read_exact(&mut lenb).unwrap();
+            let mut body = vec![0u8; u16::from_be_bytes(lenb) as usize];
+            stream.read_exact(&mut body).unwrap();
+            let parsed = parse_message(&body).unwrap();
+            let q = parsed.questions.first().cloned();
+            let reply =
+                build_response(parsed.id, OPCODE_QUERY, RCODE_NOERROR, q.as_ref(), &[soa]).unwrap();
+            let _ = seen_tx.send(());
+            let _ = go_rx.recv();
+            stream
+                .write_all(&(reply.len() as u16).to_be_bytes())
+                .unwrap();
+            stream.write_all(&reply).unwrap();
+        });
+        {
+            let arc = lock_state(&state).get("example.com.").unwrap();
+            let mut rt = lock_zone(&arc);
+            rt.upstreams.push(RuntimeUpstream {
+                addr,
+                tsig: None,
+                tls: false,
+                tls_server_name: None,
+                tls_ca: None,
+                tls_insecure: false,
+                tls_client_cert: None,
+                tls_client_key: None,
+            });
+        }
+
+        let refresh_state = Arc::clone(&state);
+        let refresh = thread::spawn(move || {
+            do_refresh_zone(&refresh_state, "example.com.", RefreshRequest::default())
+        });
+        seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let arc = lock_state(&state).get("example.com.").unwrap();
+        let zone_guard = lock_zone(&arc);
+        let _ = go_tx.send(());
+        thread::sleep(Duration::from_millis(50));
+        let held = lock_state(&state);
+        drop(zone_guard);
+        assert!(
+            mutex_free_within(&arc, Duration::from_secs(2)),
+            "unchanged refresh held the zone lock while waiting for ServeState"
+        );
+        drop(held);
+        refresh.join().unwrap().unwrap();
     }
 }

@@ -65,16 +65,23 @@ pub struct RestoreReport {
 
 /// Build a dump from the running daemon.
 pub fn create_dump(state: &Arc<Mutex<ServeState>>, opts: &BackupOpts) -> Result<SignerDump> {
-    let st = lock_state(state);
-    let live_store = st
-        .live_store
-        .as_ref()
-        .context("live state store not configured (set paths.data_root or daemon.control_store)")?;
+    let (live_store, zone_arcs) = {
+        let st = lock_state(state);
+        let live_store = st.live_store.clone().context(
+            "live state store not configured (set paths.data_root or daemon.control_store)",
+        )?;
+        let zone_arcs: Vec<_> = st
+            .zones
+            .iter()
+            .map(|(apex, arc)| (apex.clone(), Arc::clone(arc)))
+            .collect();
+        (live_store, zone_arcs)
+    };
     let live = live_store.export_live()?;
 
     let mut keys = BTreeMap::new();
     let mut zones = Vec::new();
-    for (apex, arc) in &st.zones {
+    for (apex, arc) in &zone_arcs {
         let rt = lock_zone(arc);
         zones.push(DumpZoneNote {
             apex: apex.clone(),
@@ -161,9 +168,12 @@ pub fn restore_dump(
         // Keys map may only have public .key files — still ok.
     }
 
-    let st = lock_state(state);
+    let zone_arcs: Vec<_> = {
+        let st = lock_state(state);
+        st.zones.values().map(Arc::clone).collect()
+    };
     if !opts.force {
-        for arc in st.zones.values() {
+        for arc in &zone_arcs {
             let rt = lock_zone(arc);
             if rt.key_dir.as_os_str().is_empty() {
                 continue;
@@ -180,11 +190,12 @@ pub fn restore_dump(
         }
     }
 
-    let live_store = st
-        .live_store
-        .as_ref()
-        .context("live state store not configured")?
-        .clone();
+    let live_store = {
+        let st = lock_state(state);
+        st.live_store
+            .clone()
+            .context("live state store not configured")?
+    };
     live_store.import_live(&dump.live)?;
 
     let mut keys_written = 0;
@@ -192,8 +203,12 @@ pub fn restore_dump(
         let Some(files) = dump.keys.get(&note.apex) else {
             continue;
         };
-        let key_dir = if let Some(arc) = st.zone_arc(&note.apex) {
-            let rt = lock_zone(&arc);
+        let arc = {
+            let st = lock_state(state);
+            st.zone_arc(&note.apex)
+        };
+        let key_dir = if let Some(arc) = &arc {
+            let rt = lock_zone(arc);
             rt.key_dir.clone()
         } else {
             PathBuf::from(&note.key_dir)
@@ -211,7 +226,7 @@ pub fn restore_dump(
             keys_written += 1;
         }
         // Refresh in-RAM gates from restored live state.
-        if let Some(arc) = st.zone_arc(&note.apex) {
+        if let Some(arc) = arc {
             let mut rt = lock_zone(&arc);
             if let Some(g) = live_store.load_gates(&note.apex)? {
                 rt.blocked = g.blocked;
@@ -261,8 +276,11 @@ pub struct LiveConfigView {
 
 pub fn get_live_config(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<LiveConfigView> {
     let apex = crate::inline::state::InlineZone::normalize_owner(apex);
-    let st = lock_state(state);
-    let Some(arc) = st.zone_arc(&apex) else {
+    let arc = {
+        let st = lock_state(state);
+        st.zone_arc(&apex)
+    };
+    let Some(arc) = arc else {
         bail!("zone_not_found");
     };
     let rt = lock_zone(&arc);
@@ -302,8 +320,11 @@ pub fn put_live_config(
     body: LiveConfigPut,
 ) -> Result<LiveConfigView> {
     let apex_n = crate::inline::state::InlineZone::normalize_owner(apex);
-    let st = lock_state(state);
-    let Some(arc) = st.zone_arc(&apex_n) else {
+    let arc = {
+        let st = lock_state(state);
+        st.zone_arc(&apex_n)
+    };
+    let Some(arc) = arc else {
         bail!("zone_not_found");
     };
     let mut rt = lock_zone(&arc);
@@ -315,7 +336,6 @@ pub fn put_live_config(
     }
     let _ = rt.persist_publish_gates();
     drop(rt);
-    drop(st);
     get_live_config(state, &apex_n)
 }
 

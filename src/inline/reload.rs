@@ -250,15 +250,22 @@ fn apply_resolved(
     let mut pending_static: Vec<(String, ResolvedZone)> = Vec::new();
     let mut pending_catalog: Vec<(String, ResolvedCatalog)> = Vec::new();
     {
-        let st = lock_state(serve);
+        let existing: Vec<(String, Arc<Mutex<ZoneRuntime>>)> = {
+            let st = lock_state(serve);
+            st.zones
+                .iter()
+                .map(|(apex, arc)| (apex.clone(), Arc::clone(arc)))
+                .collect()
+        };
+        let existing: HashMap<String, Arc<Mutex<ZoneRuntime>>> = existing.into_iter().collect();
         for (apex, z) in &desired_static {
-            match st.zone_arc(apex) {
+            match existing.get(apex) {
                 None => pending_static.push((apex.clone(), z.clone())),
-                Some(arc) if matches!(lock_zone(&arc).role, ZoneRole::Static) => {
-                    collect_zone_skips(&lock_zone(&arc), z, &mut report.skipped);
+                Some(arc) if matches!(lock_zone(arc).role, ZoneRole::Static) => {
+                    collect_zone_skips(&lock_zone(arc), z, &mut report.skipped);
                 }
                 Some(arc) => {
-                    let rt = lock_zone(&arc);
+                    let rt = lock_zone(arc);
                     report.skipped.push(SkippedChange {
                         class: SkipClass::ZoneDisruptive,
                         setting: "role".into(),
@@ -272,13 +279,13 @@ fn apply_resolved(
             }
         }
         for (apex, cat) in &desired_catalogs {
-            match st.zone_arc(apex) {
+            match existing.get(apex) {
                 None => pending_catalog.push((apex.clone(), cat.clone())),
-                Some(arc) if matches!(lock_zone(&arc).role, ZoneRole::Catalog) => {
-                    collect_zone_skips(&lock_zone(&arc), &cat.zone, &mut report.skipped);
+                Some(arc) if matches!(lock_zone(arc).role, ZoneRole::Catalog) => {
+                    collect_zone_skips(&lock_zone(arc), &cat.zone, &mut report.skipped);
                 }
                 Some(arc) => {
-                    let rt = lock_zone(&arc);
+                    let rt = lock_zone(arc);
                     report.skipped.push(SkippedChange {
                         class: SkipClass::ZoneDisruptive,
                         setting: "role".into(),
@@ -513,10 +520,9 @@ fn apply_resolved(
     for apex in arm_after {
         arm_refresh(serve, &apex);
         // Kick an immediate refresh for new catalog / upstream zones.
-        if let Ok(st) = serve.lock() {
-            if let Some(rt) = st.zone_arc(&apex) {
-                lock_zone(&rt).queue_refresh(RefreshRequest::default());
-            }
+        let arc = lock_state(serve).zone_arc(&apex);
+        if let Some(rt) = arc {
+            lock_zone(&rt).queue_refresh(RefreshRequest::default());
         }
     }
 

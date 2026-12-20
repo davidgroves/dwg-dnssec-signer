@@ -16,6 +16,13 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Fixed
+
+- Inline daemon no longer deadlocks when the Transfers view lists zones
+  while an unchanged upstream refresh records its SOA check. Listing clones
+  zone handles before locking a zone, and refresh keeps the transfer registry
+  it cloned before the apply lock.
+
 ### Added
 
 - Inline `[daemon].single_outgoing_xfr` (default false, restart to change)
