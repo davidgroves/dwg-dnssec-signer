@@ -90,19 +90,12 @@ key:
 EOF
 echo "    wrote $SECRETS/xfer.knot.conf"
 
-echo "==> Lab TLS material (self-signed for XoT / DoQ)"
+echo "==> Lab TLS material (shared CA for XoT / DoQ / KMIP)"
 TLS="$DEMO/tls"
-mkdir -p "$TLS"
-# Stable lab-only leaf used as both server cert and Knot ca-file trust anchor.
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-  -keyout "$TLS/server.key" -out "$TLS/server.crt" -days 3650 \
-  -subj "/CN=signer" \
-  -addext "subjectAltName=DNS:signer,DNS:localhost,IP:10.66.0.20,IP:127.0.0.1" \
-  >/dev/null 2>&1
-cp -f "$TLS/server.crt" "$TLS/ca.crt"
-chmod 644 "$TLS/server.crt" "$TLS/ca.crt"
-chmod 600 "$TLS/server.key"
-echo "    wrote $TLS/server.crt $TLS/server.key $TLS/ca.crt"
+# shellcheck source=lab-tls-lib.sh
+source "$DEMO/scripts/lab-tls-lib.sh"
+lab_tls_ensure_ca_and_signer "$TLS"
+echo "    $TLS/ca.crt $TLS/server.crt $TLS/fullchain.pem"
 
 echo "==> DNSSEC CSKs (alg 19 MTL for mtl./sigtag.mtl.; Ed25519 for classical lab zones)"
 BIN="$(command -v dwg-dnssec-signer || true)"

@@ -19,7 +19,14 @@
 # Demo lab: TSIG/control/hook secrets are committed (lab-only, not production).
 # Zone keys and runtime artefacts stay local.
 /demo/keys/
-/demo/hsm/
+/demo/hsm/*
+!/demo/hsm/kmip/
+/demo/hsm/kmip/*
+!/demo/hsm/kmip/ca.crt
+!/demo/hsm/kmip/server.crt
+!/demo/hsm/kmip/server.key
+!/demo/hsm/kmip/client.crt
+!/demo/hsm/kmip/client.key
 /demo/tmp/
 /demo/.env
 **/__pycache__/

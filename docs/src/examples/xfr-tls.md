@@ -32,5 +32,6 @@ allow_transfer = ["192.0.2.0/24"]
 # upstream_tsig = "xfer.example."
 ```
 
-Self-signed lab material: `demo/scripts/00-bootstrap.sh` writes `demo/tls/`.
+Lab material: `demo/scripts/00-bootstrap.sh` keeps a shared CA and signer
+fullchain under `demo/tls/`. Remint with `demo/scripts/rotate-lab-tls.sh`.
 Catch-up: `demo/scripts/15-knot-xot-catchup.sh`, `16-knot-doq-catchup.sh`.
