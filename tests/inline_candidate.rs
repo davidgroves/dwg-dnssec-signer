@@ -6,7 +6,8 @@
 use dwg_dnssec_signer::inline::client::soa_serial_from_rdata;
 use dwg_dnssec_signer::rr::types::T_SOA;
 use dwg_dnssec_signer::test_support::inline_common::{
-    axfr_pull, update_add_a, wait_review_addr, wait_until, DaemonBuilder, DenialModeCli,
+    axfr_pull, collect_tcp_answers, ixfr_query_raw, update_add_a, wait_review_addr, wait_until,
+    DaemonBuilder, DenialModeCli,
 };
 use dwg_dnssec_signer::test_support::rollover_common::*;
 use std::fs;
@@ -291,4 +292,110 @@ fn propose_discard_mutate_refuse_repropose_commit() {
 
     let status_after = control_get(&url, "/v1/zones/example.com./rollover").1;
     assert_eq!(status_after["roll"]["phase"], "activate_new");
+}
+
+/// T12: after candidate commit, IXFR from a pre-commit serial must AXFR-fallback
+/// or return a journal chain whose last diff tip matches the published SOA.
+#[test]
+fn candidate_commit_is_ixfr_safe() {
+    let fx = fixture_split_keys();
+    let work = TempDir::new().unwrap();
+    let keys = work.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    for entry in fs::read_dir(&fx.keys).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), keys.join(entry.file_name())).unwrap();
+    }
+
+    let cfg = write_periodic_config(&work, "example.com", &keys, "127.0.0.1:0");
+    let mut d = DaemonBuilder::new()
+        .zone(ZONE)
+        .denial(DenialModeCli::Nsec)
+        .config(cfg)
+        .work_dir(work)
+        .control("127.0.0.1:0", TOKEN)
+        .start();
+    let _review_addr = wait_review_addr(&mut d);
+    let url = d.control_url.as_ref().unwrap().clone();
+
+    // Seed the outbound journal with a published increment so IXFR from 1 is meaningful.
+    update_add_a(&d.addr, ZONE, "seed.example.com.", [198, 51, 100, 9], None);
+    let (code, body) = control_post(&url, "/v1/zones/example.com./publish", "");
+    assert_eq!(code, 200, "seed publish: {body}");
+    wait_until(8, || served_serial(&d.addr) >= 2);
+    let (soa_rdata, serial_before_roll) = {
+        let rrs = axfr_pull(&d.addr, ZONE, None);
+        let soa = rrs.iter().find(|r| r.rtype == T_SOA).unwrap();
+        (
+            soa.rdata.clone(),
+            soa_serial_from_rdata(&soa.rdata).unwrap(),
+        )
+    };
+
+    let start_body = serde_json::json!({
+        "method": "zsk_pre_publication",
+        "timing_ttl_dnskey": FAST_TTL_DNSKEY,
+        "timing_propagation_delay": FAST_PROPAGATION,
+        "timing_publish_safety": FAST_PUBLISH_SAFETY,
+        "timing_signature_validity": FAST_SIGNATURE_VALIDITY,
+        "timing_retire_safety": FAST_RETIRE_SAFETY,
+        "timing_ttl_ds": 1,
+    });
+    let (code, start) = control_post(
+        &url,
+        "/v1/zones/example.com./rollover",
+        &start_body.to_string(),
+    );
+    assert_eq!(code, 200, "start roll: {start}");
+
+    thread::sleep(Duration::from_secs((ipublish_secs() as u64) + 1));
+    let proposed = propose_until_ok(&url, 15);
+    let cand_serial = proposed["serial"].as_u64().unwrap() as u32;
+    let (code, committed) = control_post(&url, "/v1/zones/example.com./rollover/candidate", "");
+    assert_eq!(code, 200, "commit: {committed}");
+    wait_until(10, || served_serial(&d.addr) >= cand_serial);
+    let tip = served_serial(&d.addr);
+
+    // IXFR from the serial that was current before the seeded publish (journal from_serial).
+    let req = ixfr_query_raw(ZONE, 1, &soa_rdata);
+    let (rcode, rrs) = collect_tcp_answers(&d.addr, &req);
+    let soa_serials: Vec<u32> = rrs
+        .iter()
+        .filter(|r| r.rtype == T_SOA)
+        .map(|r| soa_serial_from_rdata(&r.rdata).unwrap())
+        .collect();
+    assert_eq!(rcode, 0, "IXFR rcode={rcode}");
+    assert!(!rrs.is_empty());
+    assert!(
+        rrs[0].rtype == T_SOA && rrs.last().unwrap().rtype == T_SOA,
+        "IXFR/AXFR must be SOA-bookended"
+    );
+    let outer = soa_serials[0];
+    let closing = *soa_serials.last().unwrap();
+    let axfr_shape = soa_serials.len() == 2;
+    if axfr_shape {
+        assert_eq!(
+            outer, tip,
+            "AXFR fallback SOA {outer} != published tip {tip}"
+        );
+        assert_eq!(closing, tip);
+    } else {
+        assert!(
+            soa_serials.len() >= 3,
+            "IXFR chain SOA serials {soa_serials:?} (pre-commit serial {serial_before_roll})"
+        );
+        assert_eq!(
+            outer, tip,
+            "IXFR outer SOA {outer} must match published tip {tip} (pre-commit serial {serial_before_roll})"
+        );
+        assert_eq!(
+            closing, tip,
+            "IXFR closing SOA {closing} must match tip {tip}"
+        );
+        let last_diff_tip = soa_serials[soa_serials.len() - 2];
+        assert_eq!(
+            last_diff_tip, tip,
+            "IXFR last diff tip {last_diff_tip} must match published SOA {tip}; chain={soa_serials:?}"
+        );
+    }
 }

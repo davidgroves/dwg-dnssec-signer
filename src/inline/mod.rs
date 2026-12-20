@@ -62,6 +62,8 @@ pub mod zonefile_export;
 pub mod zonemd;
 
 #[cfg(test)]
+mod concurrency_tests;
+#[cfg(test)]
 mod mtl_tests;
 #[cfg(test)]
 mod oracle_tests;
