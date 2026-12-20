@@ -29,6 +29,8 @@ function app() {
     transferPaused: false,
     _transferAbort: null,
     transferDetail: null,
+    transferId: '',
+    transferMissing: false,
     transferType: 'all',
     transferLiveOnly: null,
     transferDir: '',
@@ -269,6 +271,10 @@ function app() {
       const q = new URLSearchParams(location.search);
       this.view = this.normalizeView(q.get('view') || 'zones');
       this.zoneFilter = q.get('q') || '';
+      if (this.view === 'transfers') {
+        this.transferZone = q.get('apex') || '';
+        this.transferId = q.get('id') || '';
+      }
       await this.loadConfig();
       if (!this.needLogin) {
         await this.refreshDash();
@@ -282,6 +288,8 @@ function app() {
         if (this.view === 'transfers') {
           this.transferZone = q.get('apex') || '';
           await this.loadTransfers();
+          const tid = q.get('id') || '';
+          if (tid) await this.openTransfer(tid);
           this.startTransferWatch();
         }
         if (this.view === 'roll') {
@@ -290,9 +298,22 @@ function app() {
           if (apex) await this.openRoll(apex);
           else this.startRollIndexWatch();
         }
-        this.syncUrl(q.get('apex') ? { apex: q.get('apex') } : {});
+        this.syncUrl(this.currentUrlExtra());
       }
       this._tick = setInterval(() => { this.nowMs = Date.now(); }, 1000);
+    },
+    currentUrlExtra() {
+      const extra = {};
+      if (this.view === 'zones' && this.zoneDetail) extra.apex = this.zoneDetail.apex;
+      if (this.view === 'roll' && this.rollApex) extra.apex = this.rollApex;
+      if (this.view === 'transfers') Object.assign(extra, this.transferUrlExtra());
+      return extra;
+    },
+    transferUrlExtra() {
+      const extra = {};
+      if (this.transferZone) extra.apex = this.transferZone;
+      if (this.transferId) extra.id = this.transferId;
+      return extra;
     },
     syncUrl(extra = {}) {
       const params = { view: this.view };
@@ -320,6 +341,9 @@ function app() {
       if (next !== 'transfers') {
         this.stopTransferStream();
         this.transferPaused = false;
+        this.transferDetail = null;
+        this.transferId = '';
+        this.transferMissing = false;
       }
       // Key roll nav lands on the active-rolls index; deep links keep ?apex=.
       if (next === 'roll') {
@@ -335,6 +359,8 @@ function app() {
       if (next === 'reviews') this.loadReviews();
       if (next === 'transfers') {
         this.transferDetail = null;
+        this.transferId = '';
+        this.transferMissing = false;
         this.loadTransfers().then(() => this.startTransferWatch());
       }
       if (next === 'roll') {
@@ -390,7 +416,15 @@ function app() {
       if (this.view === 'roll') this.loadZones().then(() => this.startRollIndexWatch());
       if (this.view === 'reviews') this.loadReviews();
       if (this.view === 'settings') this.loadKeys();
-      if (this.view === 'transfers') this.loadTransfers().then(() => this.startTransferWatch());
+      if (this.view === 'transfers') {
+        const q = new URLSearchParams(location.search);
+        this.transferZone = q.get('apex') || this.transferZone;
+        const tid = q.get('id') || this.transferId;
+        this.loadTransfers().then(async () => {
+          if (tid) await this.openTransfer(tid);
+          this.startTransferWatch();
+        });
+      }
     },
     filteredZones() {
       const q = (this.zoneFilter || '').trim().toLowerCase();
@@ -604,7 +638,7 @@ function app() {
     startTransferWatch() {
       if (this.transferPaused) return;
       const qs = this.transferQuery();
-      const join = qs ? (qs + '&interval_ms=500') : '?interval_ms=500';
+      const join = qs ? (qs + '&interval_ms=1000') : '?interval_ms=1000';
       this.pumpSse('/v1/transfers/stream' + join, 'transfers', (body) => {
         if (this.transferPaused) return;
         if (this.transferZone && body && Array.isArray(body.transfers)) {
@@ -613,7 +647,7 @@ function app() {
           body.zones = (body.zones || []).filter((z) => (z.zone || '').replace(/\.$/, '') === apex.replace(/\.$/, ''));
         }
         this.transferList = body;
-        if (this.transferDetail && this.transferDetail.id) this.openTransfer(this.transferDetail.id, true);
+        if (this.transferId && !this.transferMissing) this.openTransfer(this.transferId, true);
       }, { abortKey: '_transferAbort', liveKey: 'transferLive' });
     },
     stopTransferStream() {
@@ -624,9 +658,7 @@ function app() {
         this.transferPaused = false;
         this.loadTransfers().then(() => {
           this.startTransferWatch();
-          if (this.transferDetail && this.transferDetail.id) {
-            this.openTransfer(this.transferDetail.id, true);
-          }
+          if (this.transferId) this.openTransfer(this.transferId, true);
         });
         return;
       }
@@ -648,18 +680,46 @@ function app() {
     openTransfers(apex) {
       this.transferZone = apex || '';
       this.transferDetail = null;
+      this.transferId = '';
+      this.transferMissing = false;
       this.go('transfers');
       if (apex) this.syncUrl({ apex });
     },
     async openTransfer(id, quiet) {
+      if (!id) return;
+      this.view = 'transfers';
+      const nextId = String(id);
+      const switched = this.transferId !== nextId;
+      this.transferId = nextId;
+      if (!quiet) {
+        if (switched) {
+          this.transferDetail = null;
+          this.transferMissing = false;
+        }
+        this.syncUrl(this.transferUrlExtra());
+      }
       try {
-        this.transferDetail = await this.api('/v1/transfers/' + encodeURIComponent(id));
+        const body = await this.api('/v1/transfers/' + encodeURIComponent(nextId));
+        if (this.transferId === nextId) {
+          this.transferDetail = body;
+          this.transferMissing = false;
+        }
       } catch (e) {
+        if (this.transferId !== nextId) return;
+        if (!quiet || !this.transferDetail) {
+          this.transferDetail = null;
+          this.transferMissing = true;
+        }
         if (!quiet) this.error = String(e.message || e);
       }
     },
     closeTransfer() {
       this.transferDetail = null;
+      this.transferId = '';
+      this.transferMissing = false;
+      this.view = 'transfers';
+      this.syncUrl(this.transferUrlExtra());
+      this.loadTransfers().then(() => this.startTransferWatch());
     },
     async loadZoneTransfers(apex) {
       try {
@@ -688,6 +748,13 @@ function app() {
       if (n < 1000) return n + ' ms';
       return (n / 1000).toFixed(1) + ' s';
     },
+    /** Path RTT samples arrive in microseconds; show milliseconds. */
+    fmtRttMs(us) {
+      if (us == null || us === '') return '—';
+      const ms = Number(us) / 1000;
+      if (!Number.isFinite(ms)) return '—';
+      return ms.toFixed(3).replace(/\.?0+$/, '');
+    },
     fmtXfrTime(ms) {
       if (ms == null || ms === '') return '';
       return this.fmtTs(Number(ms) / 1000);
@@ -701,6 +768,9 @@ function app() {
       if (t.tls_id) parts.push(t.tls_id);
       if (t.phase) parts.push(t.phase);
       return parts.join(' · ');
+    },
+    transferShowsSparks(detail) {
+      return !!(detail && Number(detail.elapsed_ms || 0) >= 10000);
     },
     sparkPoints(samples, field) {
       const rows = samples || [];
@@ -731,29 +801,103 @@ function app() {
       if (detail.path && detail.path[field] != null) return true;
       return (detail.samples || []).some((s) => s.path && s.path[field] != null);
     },
-    pathFactRows(path) {
-      if (!path) return [];
-      const labels = {
-        source: 'Source',
-        congestion_control: 'TCP congestion control',
-        rtt_us: 'RTT µs',
-        min_rtt_us: 'Min RTT µs',
-        cwnd: 'cwnd',
-        delivery_rate_bps: 'Delivery rate B/s',
-        total_retrans: 'Retransmits',
-        bytes_retrans: 'Bytes retransmitted',
-        lost: 'Kernel loss',
-        notsent_bytes: 'Not sent bytes',
-        rwnd_limited_us: 'rwnd limited µs',
-        lost_packets: 'Lost packets',
-        sent_packets: 'Sent packets',
-        lost_bytes: 'Lost bytes',
-        congestion_events: 'Congestion events',
-        current_mtu: 'MTU',
-        udp_tx_bytes: 'UDP tx bytes',
-        udp_rx_bytes: 'UDP rx bytes',
+    transferDirectionTip(t) {
+      if (!t) return '';
+      if (t.direction === 'in') return 'Inbound: this signer is receiving the zone from an upstream.';
+      if (t.direction === 'out') return 'Outbound: this signer is sending the zone to a peer.';
+      return 'Whether this signer is receiving or sending the zone.';
+    },
+    transferKindTip(t) {
+      if (!t) return '';
+      if (t.kind === 'axfr') return 'AXFR: a full copy of the zone.';
+      if (t.kind === 'ixfr') return 'IXFR: only the changes since a serial the peer already has.';
+      return 'AXFR sends the whole zone. IXFR sends a delta.';
+    },
+    transferOutcomeTip(t) {
+      if (!t) return '';
+      if (t.live) return 'This session is still running.';
+      const o = t.outcome || '';
+      if (o === 'ok') return 'The session finished normally.';
+      if (o === 'busy') return 'The signer refused or deferred this send because an AXFR slot or similar limit was already in use.';
+      if (o) return 'How the session ended: ' + o + '.';
+      return 'How the session ended.';
+    },
+    transferProgressTip(t) {
+      if (!t) return '';
+      if (t.direction === 'in') {
+        return 'Records and bytes received so far. Applied is how many of those records were written into the working zone. Incoming transfers never show a percent, because the upstream size is unknown.';
+      }
+      return 'Records and bytes sent so far. Percent appears only when the signed record count is known.';
+    },
+    transferPhaseTip(t) {
+      const phase = (t && t.phase) || '';
+      const map = {
+        authorize: 'Checking whether this peer is allowed to transfer the zone.',
+        snapshot: 'Taking a consistent view of the signed zone to send.',
+        streaming: 'Sending or receiving DNS messages on the wire.',
+        soa_probe: 'Asking the upstream for its SOA serial before deciding whether a transfer is needed.',
+        fetching: 'Pulling zone data from the upstream.',
+        applying: 'Writing received records into the working zone.',
+        signing: 'Signing the received zone before it can be served.',
+        done: 'This session has finished.',
       };
-      return Object.keys(labels).filter((k) => path[k] != null).map((k) => ({ k: labels[k], v: path[k] }));
+      return map[phase] || 'Current step of this transfer.';
+    },
+    transferPeerTip(t) {
+      const transport = (t && t.transport) || '';
+      const how = {
+        tcp: 'TCP is plain DNS over TCP, the usual AXFR/IXFR transport.',
+        xot: 'XoT is DNS zone transfer over TLS.',
+        doq: 'DoQ is DNS over QUIC.',
+      };
+      return 'Remote address of the other side, plus the transport. ' + (how[transport] || 'Transport is tcp, xot, or doq.');
+    },
+    transferCongestionTip(t) {
+      const name = (t && (t.congestion_control || (t.path && t.path.congestion_control))) || '';
+      return 'Linux TCP congestion-control algorithm for this socket'
+        + (name ? ' (' + name + ')' : '')
+        + '. It decides how aggressively TCP fills the path. Common values are cubic and bbr.';
+    },
+    pathFactRows(path, live) {
+      if (!path) return [];
+      const rows = [
+        ['source', 'Source', 'Where these path numbers came from: Linux TCP socket stats, or QUIC connection stats for DoQ.'],
+        ['congestion_control', 'TCP congestion control', 'Linux TCP algorithm that paces this socket, such as cubic or bbr.'],
+        ['rtt_us', 'RTT ms', 'Latest round-trip time in milliseconds: how long a packet takes to the peer and back. The kernel and QUIC stack report microseconds; this view converts that sample.'],
+        ['min_rtt_us', 'Min RTT ms', 'Lowest round-trip time seen on this connection, in milliseconds. Useful as the unloaded baseline.'],
+        ['cwnd', 'cwnd', path.source === 'quic'
+          ? 'Congestion window in bytes: how much data QUIC is currently willing to have in flight. It grows on a healthy path and shrinks after loss.'
+          : 'Congestion window. Linux reports TCP cwnd in packets. MSS is the multiplier that turns that packet count into bytes (cwnd × MSS). It grows on a healthy path and shrinks after loss.'],
+        ['snd_wscale', 'SND_WSCALE', 'Send window scale (Linux tcpi_snd_wscale). This is the TCP Window Scale shift for the peer’s advertised receive window. The shown multiplier is 2 to that power. Scale 7 means ×128, so a 16-bit window field can represent a much larger receive window. Scale 0 means window scaling was not used on this side.'],
+        ['rcv_wscale', 'RCV_WSCALE', 'Receive window scale (Linux tcpi_rcv_wscale). This is the TCP Window Scale shift this signer uses when it advertises its own receive window. The shown multiplier is 2 to that power. Scale 7 means ×128. Scale 0 means this host advertised no window scaling.'],
+        ['delivery_rate_bps', 'Delivery rate', 'Kernel estimate of how fast this connection is delivering data. Shown in bits per second; Linux reports the raw sample in bytes per second.'],
+        ['total_retrans', 'Retransmits', 'TCP segments this socket has sent again because they were not acknowledged in time.'],
+        ['bytes_retrans', 'Bytes retransmitted', 'How many bytes those TCP retransmits carried.'],
+        ['lost', 'Kernel loss', 'Packets the Linux TCP stack currently considers lost on this connection.'],
+        ['notsent_bytes', 'Not sent bytes', 'Bytes the signer already handed to the kernel, but TCP has not yet put on the wire. Shown only while the transfer is live. A large number means the sender is waiting on the network or the peer.'],
+        ['rwnd_limited_us', 'rwnd limited µs', 'Microseconds this connection was held back by the peer’s receive window, meaning the other side was not reading fast enough.'],
+        ['lost_packets', 'Lost packets', 'QUIC packets this connection counted as lost.'],
+        ['sent_packets', 'Sent packets', 'QUIC packets sent on this connection.'],
+        ['lost_bytes', 'Lost bytes', 'QUIC payload bytes counted as lost.'],
+        ['congestion_events', 'Congestion events', 'Times the QUIC stack decided the path was congested and slowed down.'],
+        ['current_mtu', 'MTU', 'Largest packet size QUIC is currently using on this path.'],
+        ['udp_tx_bytes', 'UDP tx bytes', 'UDP bytes sent for this QUIC connection, including QUIC overhead.'],
+        ['udp_rx_bytes', 'UDP rx bytes', 'UDP bytes received for this QUIC connection, including QUIC overhead.'],
+      ];
+      return rows.filter(([k]) => {
+        if (path[k] == null) return false;
+        // A finished socket can still snapshot leftover kernel queue bytes.
+        if (k === 'notsent_bytes' && !live) return false;
+        return true;
+      }).map(([k, label, tip]) => ({
+        k: label,
+        v: k === 'delivery_rate_bps' ? this.fmtBitRateFromBytes(path[k])
+          : k === 'cwnd' ? this.fmtCwnd(path)
+          : (k === 'snd_wscale' || k === 'rcv_wscale') ? this.fmtWscale(path[k])
+          : (k === 'rtt_us' || k === 'min_rtt_us') ? this.fmtRttMs(path[k])
+          : path[k],
+        tip,
+      }));
     },
     notifyInLabel(z) {
       if (!z || !z.last_notify_in_unix_ms) return '—';
@@ -1754,6 +1898,35 @@ function app() {
       let i = 0; let v = Number(n);
       while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
       return v.toFixed(i ? 1 : 0) + ' ' + u[i];
+    },
+    /** TCP cwnd is packets; show the MSS multiplier and the byte window. QUIC cwnd is already bytes. */
+    fmtCwnd(path) {
+      if (!path || path.cwnd == null) return '—';
+      const cwnd = Number(path.cwnd);
+      if (!Number.isFinite(cwnd)) return '—';
+      if (path.source === 'quic') return this.fmtBytes(cwnd);
+      const mss = Number(path.mss);
+      if (Number.isFinite(mss) && mss > 0) {
+        return cwnd + ' × ' + mss + ' B MSS (' + this.fmtBytes(cwnd * mss) + ')';
+      }
+      return String(cwnd);
+    },
+    /** Window scale is a shift; show the shift and the 2^n multiplier. */
+    fmtWscale(n) {
+      const scale = Number(n);
+      if (!Number.isFinite(scale) || scale < 0) return '—';
+      return scale + ' (×' + (2 ** scale) + ')';
+    },
+    /** Linux TCP delivery rate is bytes/s; show network-style bit rates. */
+    fmtBitRateFromBytes(n) {
+      if (n == null || n === '') return '—';
+      let v = Number(n) * 8;
+      if (!Number.isFinite(v)) return '—';
+      const u = ['b/s', 'kb/s', 'Mb/s', 'Gb/s', 'Tb/s'];
+      let i = 0;
+      while (v >= 1000 && i < u.length - 1) { v /= 1000; i++; }
+      const digits = i === 0 ? 0 : (v >= 100 ? 0 : v >= 10 ? 1 : 2);
+      return v.toFixed(digits).replace(/\.0+$/, '').replace(/(\.\d)0$/, '$1') + ' ' + u[i];
     },
     basename(p) {
       if (!p) return '—';

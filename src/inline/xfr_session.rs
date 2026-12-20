@@ -118,6 +118,15 @@ pub struct PathStats {
     pub min_rtt_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwnd: Option<u64>,
+    /// Linux `tcpi_snd_mss`. TCP `cwnd` is in packets of this size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mss: Option<u64>,
+    /// Linux `tcpi_snd_wscale`: shift applied to the peer's receive window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snd_wscale: Option<u64>,
+    /// Linux `tcpi_rcv_wscale`: shift this host uses on its advertised window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rcv_wscale: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery_rate_bps: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1127,10 +1136,15 @@ fn sample_tcp(stream: &TcpStream) -> Option<PathStats> {
         return None;
     }
     let info = unsafe { info.assume_init() };
+    // libc packs the 4-bit Linux fields into one byte: snd in the low nibble.
+    let wscale = info.tcpi_snd_rcv_wscale;
     Some(PathStats {
         rtt_us: Some(u64::from(info.tcpi_rtt)),
         min_rtt_us: Some(u64::from(info.tcpi_min_rtt)),
         cwnd: Some(u64::from(info.tcpi_snd_cwnd)),
+        mss: Some(u64::from(info.tcpi_snd_mss)),
+        snd_wscale: Some(u64::from(wscale & 0x0f)),
+        rcv_wscale: Some(u64::from(wscale >> 4)),
         delivery_rate_bps: Some(info.tcpi_delivery_rate),
         total_retrans: Some(u64::from(info.tcpi_total_retrans)),
         bytes_retrans: Some(info.tcpi_bytes_retrans),
@@ -1350,6 +1364,27 @@ mod tests {
             cc.is_some_and(|n| !n.is_empty()),
             "expected TCP_CONGESTION name, got {:?}",
             live.summary.congestion_control
+        );
+        let path = live.path.as_ref().expect("tcp path sample");
+        assert!(
+            path.cwnd.is_some_and(|n| n > 0),
+            "expected cwnd, got {:?}",
+            path.cwnd
+        );
+        assert!(
+            path.mss.is_some_and(|n| n > 0),
+            "expected MSS, got {:?}",
+            path.mss
+        );
+        assert!(
+            path.snd_wscale.is_some_and(|n| n <= 14),
+            "expected snd_wscale 0–14, got {:?}",
+            path.snd_wscale
+        );
+        assert!(
+            path.rcv_wscale.is_some_and(|n| n <= 14),
+            "expected rcv_wscale 0–14, got {:?}",
+            path.rcv_wscale
         );
         h.finish("ok", None);
         let done = reg.get(id).expect("completed session");

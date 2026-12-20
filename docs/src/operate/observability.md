@@ -71,17 +71,25 @@ With control enabled:
 
 The Web UI **Transfers** view lists live and recent AXFR/IXFR sessions with
 phase, counters, and start/end times. A live row leaves the end time empty.
-**Pause view** freezes that list so rows stay put while you inspect them;
-**Resume view** starts live updates again. This pauses the page only.
-Transfers themselves keep running.
+Use the green **DETAIL** button on the left of a row to open that transfer
+on its own page (`/?view=transfers&id=…`); copy that URL to share or reload
+the same session. The list refreshes once per second. Throughput, RTT, and
+loss sparklines appear only when the session lasts 10 seconds or more;
+shorter transfers show a note instead of empty charts. **Pause view** freezes
+the list so rows stay put while you inspect them; **Resume view** starts
+live updates again. This pauses the page only. Transfers themselves keep
+running.
 Inbound refreshes that only compare SOA serials are omitted; a row appears
 once an IXFR or AXFR actually starts.
 Incoming transfers never show a percent. Outbound percent
 appears only when the local signed RR count is known. Path stats: Linux
 `TCP_INFO` plus `TCP_CONGESTION` (algorithm name such as `cubic` or `bbr`)
-for TCP/XoT; Quinn connection stats for DoQ. macOS TCP/XoT still shows
-application rates and progress. History is in-memory and does not survive a
-restart.
+for TCP/XoT; Quinn connection stats for DoQ. TCP `cwnd` is shown as packets
+× MSS (the segment-size multiplier) and the resulting byte window.
+`SND_WSCALE` and `RCV_WSCALE` are the TCP Window Scale shifts, shown with
+the ×2ⁿ multiplier. QUIC `cwnd` is already in bytes. macOS TCP/XoT still
+shows application rates and progress. History is in-memory and does not
+survive a restart.
 
 Prometheus `metrics_listen` stays an unauthenticated scrape of every zone.
 Keep it on a management network; tenant groups do not filter that socket.

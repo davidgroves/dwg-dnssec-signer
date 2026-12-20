@@ -22,6 +22,11 @@ The project remains **Experimental** and not for production use; see
   the transfer. `--tsig-file` is the preferred BIND-style TSIG key file;
   `--tsig-algo` / `--tsig-name` / `--tsig-value` remain available but are
   hidden from `--help`.
+- Web UI Transfers: green **DETAIL** opens a shareable
+  `?view=transfers&id=` page. The list refreshes once per second. Path
+  stats show TCP `cwnd` as packets × MSS, `SND_WSCALE` / `RCV_WSCALE`,
+  RTT in milliseconds, and delivery rate in bit/s. Sparklines appear only
+  for sessions of 10 seconds or more.
 
 ## [0.7.0] — 2026-12-20
 
