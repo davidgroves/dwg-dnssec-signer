@@ -18,6 +18,11 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- Inline `[daemon].single_outgoing_xfr` (default false, restart to change)
+  allows at most one live outbound data AXFR/IXFR per zone. A second request
+  gets SERVFAIL (`busy`). Operators can abort a live outbound transfer with
+  `ctl transfer-cancel`, `POST /v1/transfers/{id}/cancel`, or **Cancel** on
+  the Transfers page.
 - Offline `sign --axfr-from ADDRESS:PORT` AXFRs `--zone` over TCP and signs
   the transfer. `--tsig-file` is the preferred BIND-style TSIG key file;
   `--tsig-algo` / `--tsig-name` / `--tsig-value` remain available but are

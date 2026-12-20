@@ -52,6 +52,7 @@ use super::types::{
         routes::list_zones,
         routes::list_transfers,
         routes::get_transfer,
+        routes::cancel_transfer,
         routes::zone_transfers,
         routes::transfers_stream,
         routes::get_zone,

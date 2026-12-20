@@ -2,8 +2,8 @@
 
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
-use std::net::TcpStream;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use utoipa::ToSchema;
@@ -339,6 +339,18 @@ impl PathProbe {
             Self::Quic(c) => Some(sample_quic(c)),
         }
     }
+
+    /// Abort the peer socket so a stalled outbound transfer unblocks.
+    pub fn shutdown_transfer(&self) {
+        match self {
+            Self::Tcp(s) => {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+            Self::Quic(c) => {
+                c.close(0u32.into(), b"cancelled");
+            }
+        }
+    }
 }
 
 /// Start parameters for a new session.
@@ -384,6 +396,16 @@ struct LiveSession {
     last_path: Option<PathStats>,
     bytes_per_sec: u64,
     records_per_sec: u64,
+    cancelled: Arc<AtomicBool>,
+}
+
+/// Result of an operator cancel request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelTransfer {
+    Cancelled,
+    NotFound,
+    NotLive,
+    Inbound,
 }
 
 struct CompletedSession {
@@ -499,6 +521,7 @@ impl XfrRegistry {
             last_path: None,
             bytes_per_sec: 0,
             records_per_sec: 0,
+            cancelled: Arc::new(AtomicBool::new(false)),
         };
         self.lock().live.insert(id, session);
         self.refresh_inflight_gauges();
@@ -636,6 +659,41 @@ impl XfrRegistry {
             connections: 0,
             axfr_inflight: 0,
         }
+    }
+
+    /// Look up zone + direction for auth before cancel.
+    pub fn live_zone_direction(&self, id: u64) -> Option<(String, XfrDirection)> {
+        let g = self.lock();
+        g.live
+            .get(&id)
+            .map(|s| (s.start.zone.clone(), s.start.direction))
+    }
+
+    /// Mark a live outbound session cancelled and shut down its socket.
+    pub fn cancel_outbound(&self, id: u64) -> CancelTransfer {
+        let path = {
+            let g = self.lock();
+            let Some(s) = g.live.get(&id) else {
+                return if g
+                    .completed
+                    .iter()
+                    .any(|c| c.summary.id.parse::<u64>().ok() == Some(id))
+                {
+                    CancelTransfer::NotLive
+                } else {
+                    CancelTransfer::NotFound
+                };
+            };
+            if s.start.direction != XfrDirection::Out {
+                return CancelTransfer::Inbound;
+            }
+            s.cancelled.store(true, Ordering::SeqCst);
+            s.start.path.clone()
+        };
+        if let Some(path) = path {
+            path.shutdown_transfer();
+        }
+        CancelTransfer::Cancelled
     }
 
     pub fn get(&self, id: u64) -> Option<TransferDetail> {
@@ -937,6 +995,11 @@ impl XfrHandle {
         self.registry.discard_session(self.id);
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        self.with_live(|s| s.cancelled.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    }
+
     pub fn phase(&self) -> Option<XfrPhase> {
         self.with_live(|s| s.phase)
     }
@@ -949,10 +1012,15 @@ impl XfrHandle {
 impl Drop for XfrHandle {
     fn drop(&mut self) {
         if !self.finished {
+            let cancelled = self.is_cancelled();
             self.registry.finish_session(
                 self.id,
-                "error",
-                Some("transfer ended without finish".into()),
+                if cancelled { "cancelled" } else { "error" },
+                Some(if cancelled {
+                    "cancelled by operator".into()
+                } else {
+                    "transfer ended without finish".into()
+                }),
             );
             self.finished = true;
         }

@@ -34,6 +34,10 @@ pub const TYPE_OPT: u16 = 41;
 pub const EDNS_OPTION_EDE: u16 = 15;
 /// ZONEVERSION option code (RFC 9660).
 pub const EDNS_OPTION_ZONEVERSION: u16 = 19;
+/// EDE INFO-CODE 14 — Not Ready (RFC 8914 §4.15).
+pub const EDE_NOT_READY: u16 = 14;
+/// EXTRA-TEXT when a second outbound transfer is refused.
+pub const EDE_XFR_IN_PROGRESS_TEXT: &str = "outgoing transfer in progress";
 /// EDE INFO-CODE 18 — Prohibited (RFC 8914 §4.19).
 pub const EDE_PROHIBITED: u16 = 18;
 /// EXTRA-TEXT for block-mode XFR refusals.

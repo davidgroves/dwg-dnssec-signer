@@ -509,6 +509,13 @@ _No options or arguments._
 
 _No options or arguments._
 
+### `transfer-cancel`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<ID>` | `<ID>` | — | yes | Transfer session id from `ctl transfers` |
+
 ### `transfer-watch`
 
 

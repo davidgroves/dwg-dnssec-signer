@@ -49,6 +49,7 @@ pub struct BootDaemonSnapshot {
     pub control_token: String,
     pub metrics_listen: String,
     pub memory_limit: Option<usize>,
+    pub single_outgoing_xfr: bool,
     pub log_format: String,
     pub otlp_endpoint: Option<String>,
     pub otlp_service_name: Option<String>,
@@ -574,6 +575,10 @@ fn collect_daemon_skips(
     push("control_token", boot.control_token != cfg.control_token);
     push("metrics_listen", boot.metrics_listen != cfg.metrics_listen);
     push("memory_limit", boot.memory_limit != cfg.memory_limit);
+    push(
+        "single_outgoing_xfr",
+        boot.single_outgoing_xfr != cfg.single_outgoing_xfr,
+    );
     push("log_format", boot.log_format != cfg.log_format);
     push("otlp_endpoint", boot.otlp_endpoint != cfg.otlp_endpoint);
     push(
@@ -1195,6 +1200,7 @@ mod tests {
             control_token: String::new(),
             metrics_listen: "127.0.0.1:9100".into(),
             memory_limit: None,
+            single_outgoing_xfr: false,
             log_format: "json".into(),
             otlp_endpoint: None,
             otlp_service_name: None,
@@ -1225,6 +1231,7 @@ mod tests {
             memory_limit: None,
             max_connections: 256,
             tcp_idle_secs: 60,
+            single_outgoing_xfr: false,
             review_listen: String::new(),
             review_allow_transfer: crate::inline::acl::PeerAcl::loopback(),
             review_tls: false,
@@ -1244,6 +1251,53 @@ mod tests {
         };
         collect_daemon_skips(&boot, &cfg, &mut skipped);
         assert!(skipped.iter().any(|s| s.setting == "listen"));
+        assert!(skipped.iter().all(|s| s.class == SkipClass::DaemonRestart));
+    }
+
+    #[test]
+    fn single_outgoing_xfr_change_is_skipped() {
+        init_log();
+        let boot = empty_boot("127.0.0.1:5353");
+        let mut skipped = Vec::new();
+        let cfg = ResolvedConfig {
+            listen: "127.0.0.1:5353".into(),
+            listen_udp: true,
+            log_level: "info".into(),
+            log_format: "json".into(),
+            metrics_listen: "127.0.0.1:9100".into(),
+            control_listen: String::new(),
+            control_token: String::new(),
+            control_token_path: None,
+            control_token_auto_minted: false,
+            control_token_auto: None,
+            proxy_auth: Default::default(),
+            authz: Default::default(),
+            authz_groups: Vec::new(),
+            control_store_dir: None,
+            resign_interval_secs: 30,
+            memory_limit: None,
+            max_connections: 256,
+            tcp_idle_secs: 60,
+            single_outgoing_xfr: true,
+            review_listen: String::new(),
+            review_allow_transfer: crate::inline::acl::PeerAcl::loopback(),
+            review_tls: false,
+            review_tls_names: Vec::new(),
+            tls: None,
+            quic: None,
+            otlp_endpoint: None,
+            otlp_service_name: None,
+            hostname_target_dnssec: crate::inline::dns_target::HostnameTargetDnssec::Off,
+            hooks: None,
+            review: None,
+            tsig_keys: TsigKeyStore::new(),
+            paths: ResolvedPaths::default(),
+            templates: HashMap::new(),
+            catalogs: Vec::new(),
+            zones: Vec::new(),
+        };
+        collect_daemon_skips(&boot, &cfg, &mut skipped);
+        assert!(skipped.iter().any(|s| s.setting == "single_outgoing_xfr"));
         assert!(skipped.iter().all(|s| s.class == SkipClass::DaemonRestart));
     }
 
@@ -1324,6 +1378,7 @@ mod tests {
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
             dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
+            out_xfr_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),
@@ -1524,6 +1579,7 @@ mod tests {
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
             dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
+            out_xfr_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let mut z = ResolvedZone {
             name: "example.com.".into(),

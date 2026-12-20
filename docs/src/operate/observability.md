@@ -71,6 +71,10 @@ With control enabled:
 
 The Web UI **Transfers** view lists live and recent AXFR/IXFR sessions with
 phase, counters, and start/end times. A live row leaves the end time empty.
+Operators can **Cancel** a live outbound row (`POST /v1/transfers/{id}/cancel`
+or `ctl transfer-cancel`). Cancel shuts down the peer socket; the session
+finishes as `cancelled`. A stalled flag after 10 seconds without progress does
+not cancel the transfer by itself.
 Use the green **DETAIL** button on the left of a row to open that transfer
 on its own page (`/?view=transfers&id=…`); copy that URL to share or reload
 the same session. The list refreshes once per second. Throughput, RTT, and

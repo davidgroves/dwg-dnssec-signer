@@ -142,6 +142,7 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/transfers", get(list_transfers))
         .route("/v1/transfers/stream", get(transfers_stream))
         .route("/v1/transfers/{id}", get(get_transfer))
+        .route("/v1/transfers/{id}/cancel", post(cancel_transfer))
         .route("/v1/zones/{apex}/transfers", get(zone_transfers))
         .route("/v1/zonefiles", get(zonefiles_all))
         .route("/v1/zones/{apex}/zonefile", get(zonefile_get))
@@ -770,6 +771,133 @@ pub async fn get_transfer(
             Json(detail).into_response()
         }
         Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "not_found".into(),
+                event: None,
+                detail: Some(format!("unknown transfer {id}")),
+            }),
+        )
+            .into_response(),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/transfers/{id}/cancel",
+    tag = "transfers",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Transfer session id")),
+    responses(
+        (status = 200, description = "Cancelled a live outbound transfer"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Unknown transfer", body = ErrorBody),
+        (status = 409, description = "Transfer is not a live outbound session", body = ErrorBody)
+    )
+)]
+pub async fn cancel_transfer(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let user = auth.0.clone();
+    let id_c = id.clone();
+    let live = match tokio::task::spawn_blocking({
+        let serve = serve.clone();
+        let id_c = id_c.clone();
+        move || ops::live_transfer_zone_direction(&serve, &id_c)
+    })
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => return internal("join error"),
+    };
+    let Some((zone, direction)) = live else {
+        let finished = {
+            let serve = serve.clone();
+            let id_c = id_c.clone();
+            tokio::task::spawn_blocking(move || ops::get_transfer(&serve, &id_c).is_some())
+                .await
+                .unwrap_or(false)
+        };
+        if finished {
+            return (
+                StatusCode::CONFLICT,
+                Json(ErrorBody {
+                    error: "not_live".into(),
+                    event: None,
+                    detail: Some(format!("transfer {id} is not live")),
+                }),
+            )
+                .into_response();
+        }
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "not_found".into(),
+                event: None,
+                detail: Some(format!("unknown transfer {id}")),
+            }),
+        )
+            .into_response();
+    };
+    if !user.can_see_zone(&serve, &zone) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "not_found".into(),
+                event: None,
+                detail: Some(format!("unknown transfer {id}")),
+            }),
+        )
+            .into_response();
+    }
+    if let Err(e) = user.require_zone(&serve, &zone, ZoneNeed::Operate) {
+        return e.into_response();
+    }
+    if direction != crate::inline::xfr_session::XfrDirection::Out {
+        return (
+            StatusCode::CONFLICT,
+            Json(ErrorBody {
+                error: "inbound".into(),
+                event: None,
+                detail: Some("only outbound transfers can be cancelled".into()),
+            }),
+        )
+            .into_response();
+    }
+    match tokio::task::spawn_blocking(move || ops::cancel_transfer(&serve, &id_c)).await {
+        Ok(crate::inline::xfr_session::CancelTransfer::Cancelled) => Json(serde_json::json!({
+            "ok": true,
+            "id": id,
+            "outcome": "cancelled"
+        }))
+        .into_response(),
+        Ok(crate::inline::xfr_session::CancelTransfer::NotLive) => (
+            StatusCode::CONFLICT,
+            Json(ErrorBody {
+                error: "not_live".into(),
+                event: None,
+                detail: Some(format!("transfer {id} is not live")),
+            }),
+        )
+            .into_response(),
+        Ok(crate::inline::xfr_session::CancelTransfer::Inbound) => (
+            StatusCode::CONFLICT,
+            Json(ErrorBody {
+                error: "inbound".into(),
+                event: None,
+                detail: Some("only outbound transfers can be cancelled".into()),
+            }),
+        )
+            .into_response(),
+        Ok(crate::inline::xfr_session::CancelTransfer::NotFound) => (
             StatusCode::NOT_FOUND,
             Json(ErrorBody {
                 error: "not_found".into(),

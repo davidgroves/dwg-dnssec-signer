@@ -70,14 +70,17 @@ dwg-dnssec-signer-inline ctl zone <APEX>
 
 Zone detail.
 
-### `transfers` / `transfer-watch`
+### `transfers` / `transfer-watch` / `transfer-cancel`
 
 ```text
 dwg-dnssec-signer-inline ctl transfers [--type axfr|ixfr] [--direction in|out] [--zone APEX]
 dwg-dnssec-signer-inline ctl transfer-watch [--type axfr|ixfr] [--interval-ms N]
+dwg-dnssec-signer-inline ctl transfer-cancel <ID>
 ```
 
 List live and recent AXFR/IXFR sessions, or stream the same list until Ctrl-C.
+`transfer-cancel` aborts a live **outbound** session so a stalled peer cannot
+keep that send (and, with `[daemon].single_outgoing_xfr`, the zone) busy.
 Inbound SOA-only refreshes are omitted. `type=axfr` includes IXFR fallbacks
 that became a full transfer. Incoming rows
 never include a percent. Each row includes `started_unix_ms`; completed rows

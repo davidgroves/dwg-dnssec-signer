@@ -1119,6 +1119,10 @@
                   <button type="button" class="tip xfer-detail-btn" data-testid="transfer-detail-btn"
                     data-tip="Open the full page for this transfer. The URL can be copied and shared."
                     @click="openTransfer(t.id)">DETAIL</button>
+                  <button type="button" class="tip" data-testid="transfer-cancel-btn"
+                    x-show="canOps && t.live && t.direction==='out'"
+                    data-tip="Abort this outbound transfer so a stalled peer cannot keep the zone busy."
+                    @click="cancelTransfer(t.id)">Cancel</button>
                   <div class="xfer-id">
                     <span class="xfer-dir tip" tabindex="0" :data-tip="transferDirectionTip(t)" x-text="t.direction"></span>
                     <strong class="tip" tabindex="0" data-tip="Zone apex being transferred. Use the green DETAIL button to open the full session page." x-text="t.zone"></strong>
@@ -1168,6 +1172,10 @@
                 · <span class="tip" tabindex="0" data-testid="transfer-detail-zone" data-tip="Zone apex for this session." x-text="transferDetail.zone"></span>
                 <span class="live-pill tip" data-testid="transfer-detail-live" x-show="transferDetail.live && transferLive && !transferPaused" x-cloak tabindex="0"
                   data-tip="Receiving live SSE updates for this transfer">Live</span>
+                <button type="button" class="tip" data-testid="transfer-detail-cancel"
+                  x-show="canOps && transferDetail.live && transferDetail.direction==='out'"
+                  data-tip="Abort this outbound transfer so a stalled peer cannot keep the zone busy."
+                  @click="cancelTransfer(transferDetail.id)">Cancel</button>
               </h1>
               <p class="muted">
                 Transfer <span class="tip" tabindex="0" data-testid="transfer-detail-id" data-tip="In-memory session id. It is unique until this signer process restarts." x-text="transferDetail.id"></span>

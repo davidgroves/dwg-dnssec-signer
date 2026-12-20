@@ -232,6 +232,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         memory_limit,
         max_connections,
         tcp_idle_secs,
+        single_outgoing_xfr,
         control_listen,
         control_token,
         review_listen,
@@ -279,6 +280,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         let memory_limit = cfg.memory_limit;
         let max_connections = cfg.max_connections;
         let tcp_idle_secs = cfg.tcp_idle_secs;
+        let single_outgoing_xfr = cfg.single_outgoing_xfr;
         let control_listen = cfg.control_listen.clone();
         let control_token = cfg.control_token.clone();
         let review_listen = cfg.review_listen.clone();
@@ -293,6 +295,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             control_token: control_token.clone(),
             metrics_listen: metrics_listen.clone(),
             memory_limit,
+            single_outgoing_xfr,
             log_format: cfg.log_format.clone(),
             otlp_endpoint: cfg.otlp_endpoint.clone(),
             otlp_service_name: cfg.otlp_service_name.clone(),
@@ -337,6 +340,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             memory_limit,
             max_connections,
             tcp_idle_secs,
+            single_outgoing_xfr,
             control_listen,
             control_token,
             review_listen,
@@ -570,6 +574,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             multi_signer: dwg_dnssec_signer::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: dwg_dnssec_signer::inline::config::ResolvedOfflineKsk::default(),
             dnssec_mode: dwg_dnssec_signer::inline::dnssec_mode::DnssecMode::StripResign,
+            out_xfr_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })?;
         // Optional live-state DB beside the zone store (enables backup/restore).
         if let Some(dd) = &args.data_dir {
@@ -595,6 +600,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             cli_memory_limit,
             256usize,
             60u64,
+            false,
             control_listen,
             control_token,
             String::new(),
@@ -632,6 +638,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             listen_udp,
             memory_limit,
             max_connections,
+            single_outgoing_xfr,
             tcp_idle: std::time::Duration::from_secs(tcp_idle_secs.max(1)),
             shutdown_drain: std::time::Duration::from_secs(
                 tcp_idle_secs.max(1).saturating_mul(2).max(60),
@@ -883,6 +890,7 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             };
             ("GET", path, None)
         }
+        CtlCommand::TransferCancel { id } => ("POST", format!("/v1/transfers/{id}/cancel"), None),
         CtlCommand::Refresh { apex, force, axfr } => (
             "POST",
             format!("/v1/zones/{}/refresh", enc_apex(apex)),

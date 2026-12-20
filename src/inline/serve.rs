@@ -8,10 +8,10 @@ use crate::inline::diff::SignedDiff;
 use crate::inline::dnsmsg::{
     append_opt, build_error, build_error_with_ede, build_response, has_edns, ixfr_messages,
     parse_message, query_requests_zoneversion, OptOptions, ParsedMessage, Question,
-    ZoneversionData, CLASS_IN, EDE_PROHIBITED, EDE_ZONE_BLOCKED_TEXT, OPCODE_NOTIFY, OPCODE_QUERY,
-    OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTAUTH,
-    RCODE_NOTIMP, RCODE_NXDOMAIN, RCODE_NXRRSET, RCODE_REFUSED, RCODE_SERVFAIL, RCODE_YXDOMAIN,
-    RCODE_YXRRSET, TYPE_ANY,
+    ZoneversionData, CLASS_IN, EDE_NOT_READY, EDE_PROHIBITED, EDE_XFR_IN_PROGRESS_TEXT,
+    EDE_ZONE_BLOCKED_TEXT, OPCODE_NOTIFY, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR,
+    QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_NXDOMAIN,
+    RCODE_NXRRSET, RCODE_REFUSED, RCODE_SERVFAIL, RCODE_YXDOMAIN, RCODE_YXRRSET, TYPE_ANY,
 };
 use crate::inline::egress;
 use crate::inline::ingress;
@@ -233,6 +233,9 @@ pub struct ZoneRuntime {
     pub offline_ksk: crate::inline::config::ResolvedOfflineKsk,
     /// Effective DNSSEC serving mode (`strip_resign` | `unsign`).
     pub dnssec_mode: crate::inline::dnssec_mode::DnssecMode,
+    /// Live outbound data AXFR/IXFR slot (`single_outgoing_xfr`). Shared so
+    /// Drop can release it after the zone mutex is gone.
+    pub out_xfr_busy: Arc<AtomicBool>,
 }
 
 impl ZoneRuntime {
@@ -1021,6 +1024,8 @@ pub struct ServeState {
     pub paths: ResolvedPaths,
     /// Current-RSS serving bound when set. Over-limit warns and keeps serving.
     pub memory_limit: Option<usize>,
+    /// At most one live outbound data AXFR/IXFR per zone.
+    pub single_outgoing_xfr: bool,
     /// Daemon-wide live state (`state.redb`); shared with control API keys.
     pub live_store: Option<Arc<crate::inline::live_state_store::LiveStateStore>>,
     /// Live control authz (platform groups + TOML tenant groups). Updated on reload.
@@ -1048,6 +1053,7 @@ impl ServeState {
             catalog_claims: crate::inline::catalog::CatalogClaimLedger::default(),
             paths: ResolvedPaths::default(),
             memory_limit: None,
+            single_outgoing_xfr: false,
             live_store: None,
             live_auth: Arc::new(std::sync::RwLock::new(
                 crate::inline::control::LiveControlAuth::default(),
@@ -1147,6 +1153,7 @@ impl ServeState {
                 multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
                 offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
                 dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
+                out_xfr_busy: Arc::new(AtomicBool::new(false)),
             })),
         );
         st
@@ -1264,6 +1271,54 @@ impl Drop for AxfrInflightGuard {
     }
 }
 
+/// Per-zone outbound data AXFR/IXFR slot when `single_outgoing_xfr` is set.
+struct ZoneOutXfrGuard {
+    slot: Option<Arc<AtomicBool>>,
+}
+
+impl ZoneOutXfrGuard {
+    fn idle() -> Self {
+        Self { slot: None }
+    }
+
+    fn try_acquire(rt: &ZoneRuntime, enabled: bool) -> Option<Self> {
+        if !enabled {
+            return Some(Self::idle());
+        }
+        let slot = Arc::clone(&rt.out_xfr_busy);
+        if slot
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return None;
+        }
+        Some(Self { slot: Some(slot) })
+    }
+}
+
+impl Drop for ZoneOutXfrGuard {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            slot.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Holds the per-zone slot and, for full-zone sends, the memory-cap AXFR slot.
+struct OutgoingXfrHold {
+    _zone: ZoneOutXfrGuard,
+    _memory: Option<AxfrInflightGuard>,
+}
+
+impl OutgoingXfrHold {
+    fn new(zone: ZoneOutXfrGuard, memory: Option<AxfrInflightGuard>) -> Self {
+        Self {
+            _zone: zone,
+            _memory: memory,
+        }
+    }
+}
+
 struct RefreshingGuard {
     zone: Arc<Mutex<ZoneRuntime>>,
 }
@@ -1295,6 +1350,8 @@ pub struct ServeOptions {
     pub memory_limit: Option<usize>,
     /// Max concurrent TCP DNS connections; `0` = unlimited.
     pub max_connections: usize,
+    /// At most one live outbound data AXFR/IXFR per zone.
+    pub single_outgoing_xfr: bool,
     /// TCP read/write idle timeout.
     pub tcp_idle: Duration,
     /// Max time to wait for in-flight TCP connections after stop-accept.
@@ -1324,6 +1381,7 @@ impl Default for ServeOptions {
             listen_udp: true,
             memory_limit: None,
             max_connections: 256,
+            single_outgoing_xfr: false,
             tcp_idle: Duration::from_secs(60),
             shutdown_drain: Duration::from_secs(60),
             review_listen: String::new(),
@@ -1384,6 +1442,7 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         st.running = Some(Arc::clone(&running));
         st.shutdown_complete.store(false, Ordering::SeqCst);
         st.memory_limit = opts.memory_limit;
+        st.single_outgoing_xfr = opts.single_outgoing_xfr;
         (
             Arc::clone(&st.conn_count),
             Arc::clone(&st.shutdown_complete),
@@ -1406,6 +1465,7 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
                 ("memory_limit", json!(opts.memory_limit.map(|n| n as u64))),
                 ("max_connections", json!(opts.max_connections as u64)),
                 ("tcp_idle_secs", json!(opts.tcp_idle.as_secs())),
+                ("single_outgoing_xfr", json!(opts.single_outgoing_xfr)),
             ],
         );
         let apexes: Vec<_> = st
@@ -1851,25 +1911,33 @@ fn serve_udp(listen: &str, state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
         match process_message(msg, &state, &conn) {
             Ok(replies) => {
                 for r in replies {
+                    if pending_out_cancelled() {
+                        break;
+                    }
                     if let Err(e) = sock.send_to(&r, peer) {
                         let mut ev = WideEvent::new("daemon.udp_reply_error");
                         ev.set_str("peer", peer.to_string());
                         ev.error(format!("{e}"));
                     } else {
                         PENDING_OUT_XFR.with(|slot| {
-                            if let Some(h) = slot.borrow().as_ref() {
-                                h.add_progress(0, r.len() as u64, 1, None);
+                            if let Some(p) = slot.borrow().as_ref() {
+                                p.handle.add_progress(0, r.len() as u64, 1, None);
                             }
                         });
                     }
                 }
-                if let Some(h) = take_out_xfr() {
-                    h.finish("ok", None);
+                if let Some(p) = take_out_xfr() {
+                    if p.handle.is_cancelled() {
+                        p.handle
+                            .finish("cancelled", Some("cancelled by operator".into()));
+                    } else {
+                        p.handle.finish("ok", None);
+                    }
                 }
             }
             Err(e) => {
-                if let Some(h) = take_out_xfr() {
-                    h.finish("error", Some(format!("{e:#}")));
+                if let Some(p) = take_out_xfr() {
+                    finish_xfr_error(p.handle, format!("{e:#}"));
                 }
                 let mut ev = WideEvent::new(EVENT_DNS_REQUEST);
                 ev.set_str("peer", peer.to_string());
@@ -2583,29 +2651,41 @@ pub(crate) fn handle_connection(
         let replies = match process_message(&msg, &state, &ctx) {
             Ok(r) => r,
             Err(e) => {
-                if let Some(h) = take_out_xfr() {
-                    h.finish("error", Some(format!("{e:#}")));
+                if let Some(p) = take_out_xfr() {
+                    finish_xfr_error(p.handle, format!("{e:#}"));
                 }
                 return Err(e);
             }
         };
         for r in replies {
+            if pending_out_cancelled() {
+                if let Some(p) = take_out_xfr() {
+                    p.handle
+                        .finish("cancelled", Some("cancelled by operator".into()));
+                }
+                return Ok(());
+            }
             let t0 = Instant::now();
             if let Err(e) = write_tcp_msg(stream, &r) {
-                if let Some(h) = take_out_xfr() {
-                    h.finish("error", Some(format!("{e:#}")));
+                if let Some(p) = take_out_xfr() {
+                    finish_xfr_error(p.handle, format!("{e:#}"));
                 }
                 return Err(e);
             }
             PENDING_OUT_XFR.with(|slot| {
-                if let Some(h) = slot.borrow().as_ref() {
-                    h.add_blocked_io(t0.elapsed());
-                    h.add_progress(0, r.len() as u64, 1, None);
+                if let Some(p) = slot.borrow().as_ref() {
+                    p.handle.add_blocked_io(t0.elapsed());
+                    p.handle.add_progress(0, r.len() as u64, 1, None);
                 }
             });
         }
-        if let Some(h) = take_out_xfr() {
-            h.finish("ok", None);
+        if let Some(p) = take_out_xfr() {
+            if p.handle.is_cancelled() {
+                p.handle
+                    .finish("cancelled", Some("cancelled by operator".into()));
+            } else {
+                p.handle.finish("ok", None);
+            }
         }
     }
 }
@@ -2670,19 +2750,44 @@ fn start_out_xfr(
     })
 }
 
+struct PendingOutXfr {
+    handle: crate::inline::xfr_session::XfrHandle,
+    _hold: OutgoingXfrHold,
+}
+
 thread_local! {
-    static PENDING_OUT_XFR: std::cell::RefCell<Option<crate::inline::xfr_session::XfrHandle>> =
+    static PENDING_OUT_XFR: std::cell::RefCell<Option<PendingOutXfr>> =
         const { std::cell::RefCell::new(None) };
 }
 
-fn stash_out_xfr(handle: crate::inline::xfr_session::XfrHandle) {
+fn stash_out_xfr(handle: crate::inline::xfr_session::XfrHandle, hold: OutgoingXfrHold) {
     PENDING_OUT_XFR.with(|slot| {
-        *slot.borrow_mut() = Some(handle);
+        *slot.borrow_mut() = Some(PendingOutXfr {
+            handle,
+            _hold: hold,
+        });
     });
 }
 
-fn take_out_xfr() -> Option<crate::inline::xfr_session::XfrHandle> {
+fn take_out_xfr() -> Option<PendingOutXfr> {
     PENDING_OUT_XFR.with(|slot| slot.borrow_mut().take())
+}
+
+fn finish_xfr_error(handle: crate::inline::xfr_session::XfrHandle, err: impl std::fmt::Display) {
+    if handle.is_cancelled() {
+        handle.finish("cancelled", Some("cancelled by operator".into()));
+    } else {
+        handle.finish("error", Some(format!("{err}")));
+    }
+}
+
+fn pending_out_cancelled() -> bool {
+    PENDING_OUT_XFR.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|p| p.handle.is_cancelled())
+            .unwrap_or(false)
+    })
 }
 
 fn note_connections(n: usize) {
@@ -2760,14 +2865,26 @@ fn stream_axfr_if_requested(
     // Demux under ServeState, capture under the zone lock, then stream unlocked
     // so a slow secondary cannot stall other zones.
     let result = (|| -> Result<&'static str> {
-        let (snap, apex, memory_limit, handle, _slot) = {
-            let (zone, memory_limit, axfr_inflight, xfr) = {
+        enum StreamAxfrPrep {
+            Busy,
+            Ready(Box<StreamAxfrReady>),
+        }
+        struct StreamAxfrReady {
+            snap: AxfrSnapshot,
+            apex: String,
+            memory_limit: Option<usize>,
+            handle: crate::inline::xfr_session::XfrHandle,
+            hold: OutgoingXfrHold,
+        }
+        let prep = 'prep: {
+            let (zone, memory_limit, single_outgoing_xfr, axfr_inflight, xfr) = {
                 let st = lock_state(state);
                 let memory_limit = st.memory_limit;
+                let single_outgoing_xfr = st.single_outgoing_xfr;
                 let axfr_inflight = Arc::clone(&st.axfr_inflight);
                 let xfr = Arc::clone(&st.xfr);
                 let zone = st.zone_for_qname(&q.name);
-                (zone, memory_limit, axfr_inflight, xfr)
+                (zone, memory_limit, single_outgoing_xfr, axfr_inflight, xfr)
             };
             let Some(zone) = zone else {
                 let reply = maybe_sign_tcp_reply(
@@ -2829,9 +2946,7 @@ fn stream_axfr_if_requested(
             if memory_limit.is_some() {
                 sample_memory_limit(memory_limit);
             }
-            let Some(slot) =
-                AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit)
-            else {
+            let Some(zone_slot) = ZoneOutXfrGuard::try_acquire(&rt, single_outgoing_xfr) else {
                 if let Some(m) = observe_metrics() {
                     m.record_xfr_out(rt.apex(), "axfr", "busy");
                 }
@@ -2846,12 +2961,27 @@ fn stream_axfr_if_requested(
                     catalog,
                 )
                 .finish("busy", None);
-                let reply = maybe_sign_tcp_reply(
-                    build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
-                    tsig_ctx.as_ref(),
-                )?;
-                write_tcp_msg(stream, &reply)?;
-                return Ok("SERVFAIL");
+                break 'prep StreamAxfrPrep::Busy;
+            };
+            let Some(mem_slot) =
+                AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit)
+            else {
+                drop(zone_slot);
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_out(rt.apex(), "axfr", "busy");
+                }
+                start_out_xfr(
+                    &xfr,
+                    ctx,
+                    rt.apex(),
+                    crate::inline::xfr_session::XfrKind::Axfr,
+                    tsig_key,
+                    Some(serial),
+                    None,
+                    catalog,
+                )
+                .finish("busy", None);
+                break 'prep StreamAxfrPrep::Busy;
             };
             let handle = start_out_xfr(
                 &xfr,
@@ -2867,11 +2997,36 @@ fn stream_axfr_if_requested(
             let snap = match capture_axfr_snapshot(&rt) {
                 Ok(s) => s,
                 Err(e) => {
-                    handle.finish("error", Some(format!("{e:#}")));
+                    finish_xfr_error(handle, format!("{e:#}"));
                     return Err(e);
                 }
             };
-            (snap, rt.apex().to_string(), memory_limit, handle, slot)
+            StreamAxfrPrep::Ready(Box::new(StreamAxfrReady {
+                snap,
+                apex: rt.apex().to_string(),
+                memory_limit,
+                handle,
+                hold: OutgoingXfrHold::new(zone_slot, Some(mem_slot)),
+            }))
+        };
+
+        let (snap, apex, memory_limit, handle, _hold) = match prep {
+            StreamAxfrPrep::Busy => {
+                ev.set_str("axfr", "busy");
+                let reply = maybe_sign_tcp_reply(xfr_busy_error(&parsed, q)?, tsig_ctx.as_ref())?;
+                write_tcp_msg(stream, &reply)?;
+                return Ok("SERVFAIL");
+            }
+            StreamAxfrPrep::Ready(ready) => {
+                let StreamAxfrReady {
+                    snap,
+                    apex,
+                    memory_limit,
+                    handle,
+                    hold,
+                } = *ready;
+                (snap, apex, memory_limit, handle, hold)
+            }
         };
 
         handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
@@ -2886,6 +3041,9 @@ fn stream_axfr_if_requested(
             parsed.id,
             q,
             &mut |msg| {
+                if handle.is_cancelled() {
+                    bail!("cancelled by operator");
+                }
                 let out = if let (Some(tc), Some(p)) = (tsig_ctx.as_ref(), prior.as_mut()) {
                     let (signed, mac) = sign_response(msg, tc, p, continued)?;
                     *p = mac;
@@ -2909,9 +3067,10 @@ fn stream_axfr_if_requested(
                 handle.finish("ok", None);
             }
             Err(e) => {
-                handle.finish("error", Some(format!("{e:#}")));
+                let cancelled = handle.is_cancelled();
+                finish_xfr_error(handle, format!("{e:#}"));
                 if let Some(m) = observe_metrics() {
-                    m.record_xfr_out(&apex, "axfr", "error");
+                    m.record_xfr_out(&apex, "axfr", if cancelled { "cancelled" } else { "error" });
                 }
                 return Err(e);
             }
@@ -3211,7 +3370,7 @@ fn handle_query(
             None,
         )?]);
     };
-    let (zone, memory_limit, axfr_inflight, xfr) = {
+    let (zone, memory_limit, single_outgoing_xfr, axfr_inflight, xfr) = {
         let st = lock_state(state);
         let Some(zone) = st.zone_for_qname(&q.name) else {
             return Ok(vec![build_error(
@@ -3224,6 +3383,7 @@ fn handle_query(
         (
             zone,
             st.memory_limit,
+            st.single_outgoing_xfr,
             Arc::clone(&st.axfr_inflight),
             Arc::clone(&st.xfr),
         )
@@ -3267,7 +3427,7 @@ fn handle_query(
             Ok(msgs)
         }
         QTYPE_AXFR => {
-            let (snap, apex, zv, handle, _slot) = {
+            let (snap, apex, zv, handle, hold) = {
                 let rt = lock_zone(&zone);
                 ev.set_str("zone", rt.apex());
                 ev.set_str("qtype_name", "AXFR");
@@ -3317,9 +3477,7 @@ fn handle_query(
                 if memory_limit.is_some() {
                     sample_memory_limit(memory_limit);
                 }
-                let Some(slot) =
-                    AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit)
-                else {
+                let Some(zone_slot) = ZoneOutXfrGuard::try_acquire(&rt, single_outgoing_xfr) else {
                     ev.set_str("axfr", "busy");
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(rt.apex(), "axfr", "busy");
@@ -3335,12 +3493,28 @@ fn handle_query(
                         catalog,
                     )
                     .finish("busy", None);
-                    return Ok(vec![build_error(
-                        parsed.id,
-                        OPCODE_QUERY,
-                        RCODE_SERVFAIL,
-                        Some(q),
-                    )?]);
+                    return Ok(vec![xfr_busy_error(parsed, q)?]);
+                };
+                let Some(mem_slot) =
+                    AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit)
+                else {
+                    drop(zone_slot);
+                    ev.set_str("axfr", "busy");
+                    if let Some(m) = observe_metrics() {
+                        m.record_xfr_out(rt.apex(), "axfr", "busy");
+                    }
+                    start_out_xfr(
+                        &xfr,
+                        conn,
+                        rt.apex(),
+                        crate::inline::xfr_session::XfrKind::Axfr,
+                        tsig_key,
+                        Some(serial),
+                        None,
+                        catalog,
+                    )
+                    .finish("busy", None);
+                    return Ok(vec![xfr_busy_error(parsed, q)?]);
                 };
                 let zv = zoneversion_opts(&rt, parsed);
                 let handle = start_out_xfr(
@@ -3357,11 +3531,17 @@ fn handle_query(
                 let snap = match capture_axfr_snapshot(&rt) {
                     Ok(s) => s,
                     Err(e) => {
-                        handle.finish("error", Some(format!("{e:#}")));
+                        finish_xfr_error(handle, format!("{e:#}"));
                         return Err(e);
                     }
                 };
-                (snap, rt.apex().to_string(), zv, handle, slot)
+                (
+                    snap,
+                    rt.apex().to_string(),
+                    zv,
+                    handle,
+                    OutgoingXfrHold::new(zone_slot, Some(mem_slot)),
+                )
             };
             handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
             let out = snap.emit_buffered_tracked(parsed.id, q, Some(&handle));
@@ -3379,20 +3559,20 @@ fn handle_query(
                     if let Some(k) = tsig_key {
                         ev.set_str("tsig_key", k);
                     }
-                    stash_out_xfr(handle);
+                    stash_out_xfr(handle, hold);
                     Ok(msgs)
                 }
                 Err(e) => {
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(&apex, "axfr", "error");
                     }
-                    handle.finish("error", Some(format!("{e:#}")));
+                    finish_xfr_error(handle, format!("{e:#}"));
                     Err(e)
                 }
             }
         }
         QTYPE_IXFR => {
-            let (prepared, zv, handle) = {
+            let (prepared, zv, handle, zone_slot) = {
                 let rt = lock_zone(&zone);
                 ev.set_str("zone", rt.apex());
                 ev.set_str("qtype_name", "IXFR");
@@ -3440,6 +3620,30 @@ fn handle_query(
                     return Ok(vec![refuse_zone_blocked(parsed, q)?]);
                 }
                 let zv = zoneversion_opts(&rt, parsed);
+                let client_serial = ixfr_client_serial(parsed)?;
+                let zone_slot = if client_serial == serial {
+                    ZoneOutXfrGuard::idle()
+                } else {
+                    let Some(slot) = ZoneOutXfrGuard::try_acquire(&rt, single_outgoing_xfr) else {
+                        ev.set_str("ixfr", "busy");
+                        if let Some(m) = observe_metrics() {
+                            m.record_xfr_out(rt.apex(), "ixfr", "busy");
+                        }
+                        start_out_xfr(
+                            &xfr,
+                            conn,
+                            rt.apex(),
+                            crate::inline::xfr_session::XfrKind::Ixfr,
+                            tsig_key,
+                            Some(serial),
+                            None,
+                            catalog,
+                        )
+                        .finish("busy", None);
+                        return Ok(vec![xfr_busy_error(parsed, q)?]);
+                    };
+                    slot
+                };
                 let handle = start_out_xfr(
                     &xfr,
                     conn,
@@ -3450,7 +3654,13 @@ fn handle_query(
                     None,
                     catalog,
                 );
-                (prepare_ixfr(parsed, q, &rt, ev)?, zv, handle)
+                match prepare_ixfr(parsed, q, &rt, ev) {
+                    Ok(prepared) => (prepared, zv, handle, zone_slot),
+                    Err(e) => {
+                        finish_xfr_error(handle, format!("{e:#}"));
+                        return Err(e);
+                    }
+                }
             };
             match &prepared {
                 PreparedIxfr::Uptodate { .. } => {
@@ -3471,7 +3681,7 @@ fn handle_query(
                     handle.set_kind(crate::inline::xfr_session::XfrKind::Axfr, true);
                 }
             }
-            let _ixfr_slot = if matches!(prepared, PreparedIxfr::AxfrFallback { .. })
+            let mem_slot = if matches!(prepared, PreparedIxfr::AxfrFallback { .. })
                 && memory_limit.is_some()
             {
                 match AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit) {
@@ -3482,22 +3692,18 @@ fn handle_query(
                             m.record_xfr_out(&q.name, "axfr", "busy");
                         }
                         handle.finish("busy", None);
-                        return Ok(vec![build_error(
-                            parsed.id,
-                            OPCODE_QUERY,
-                            RCODE_SERVFAIL,
-                            Some(q),
-                        )?]);
+                        return Ok(vec![xfr_busy_error(parsed, q)?]);
                     }
                 }
             } else {
                 None
             };
+            let hold = OutgoingXfrHold::new(zone_slot, mem_slot);
             handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
             let mut msgs = match finish_ixfr(parsed, q, prepared, ev) {
                 Ok(m) => m,
                 Err(e) => {
-                    handle.finish("error", Some(format!("{e:#}")));
+                    finish_xfr_error(handle, format!("{e:#}"));
                     return Err(e);
                 }
             };
@@ -3512,7 +3718,7 @@ fn handle_query(
             if let Some(k) = tsig_key {
                 ev.set_str("tsig_key", k);
             }
-            stash_out_xfr(handle);
+            stash_out_xfr(handle, hold);
             Ok(msgs)
         }
         _ => Ok(vec![build_error(
@@ -3522,6 +3728,26 @@ fn handle_query(
             Some(q),
         )?]),
     }
+}
+
+/// SERVFAIL + optional EDE 14 when another outbound transfer is already live.
+fn xfr_busy_error(parsed: &ParsedMessage, q: &Question) -> Result<Vec<u8>> {
+    let ede = if has_edns(parsed) {
+        Some((EDE_NOT_READY, EDE_XFR_IN_PROGRESS_TEXT))
+    } else {
+        None
+    };
+    build_error_with_ede(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q), ede)
+}
+
+fn ixfr_client_serial(parsed: &ParsedMessage) -> Result<u32> {
+    parsed
+        .authority
+        .iter()
+        .find(|r| r.rtype == types::T_SOA)
+        .map(|r| soa_serial_from_rdata(&r.rdata))
+        .transpose()
+        .map(|s| s.unwrap_or(0))
 }
 
 /// REFUSED + optional EDE 18 when the zone is blocked.
@@ -5757,6 +5983,7 @@ ns.other.example. 3600 IN A 192.0.2.2
                 multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
                 offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
                 dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
+                out_xfr_busy: Arc::new(AtomicBool::new(false)),
             })
             .unwrap();
             // Keep TempDir alive via leak — keys already loaded into memory.

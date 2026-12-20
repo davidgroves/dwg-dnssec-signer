@@ -14,6 +14,15 @@ Parse/load failure leaves the running state unchanged. Soft reload never
 rebinds listen/control/metrics sockets. Classification of settings:
 [Soft reload](../configure/soft-reload.md).
 
+## Stalled outbound transfers
+
+A secondary that stops reading can leave an AXFR/IXFR live until
+`tcp_idle_secs` or the peer disconnects. List sessions with `ctl transfers`,
+then abort a live outbound send with `ctl transfer-cancel <ID>` or
+**Cancel** on the Transfers page. With `[daemon].single_outgoing_xfr = true`,
+that abort is what frees the zone for the next distribution pull. Changing
+`single_outgoing_xfr` requires a daemon restart.
+
 ## Clean shutdown
 
 Preferred: `SIGTERM` / `SIGINT`, or `ctl shutdown` / `POST /v1/shutdown`.

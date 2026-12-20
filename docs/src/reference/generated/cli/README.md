@@ -73,6 +73,7 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-ctl-skr-import`](inline-ctl-skr-import.md) | `dwg-dnssec-signer-inline ctl skr-import` | 3 |
 | [`inline-ctl-skr-show`](inline-ctl-skr-show.md) | `dwg-dnssec-signer-inline ctl skr-show` | 1 |
 | [`inline-ctl-status`](inline-ctl-status.md) | `dwg-dnssec-signer-inline ctl status` | 0 |
+| [`inline-ctl-transfer-cancel`](inline-ctl-transfer-cancel.md) | `dwg-dnssec-signer-inline ctl transfer-cancel` | 1 |
 | [`inline-ctl-transfer-watch`](inline-ctl-transfer-watch.md) | `dwg-dnssec-signer-inline ctl transfer-watch` | 2 |
 | [`inline-ctl-transfers`](inline-ctl-transfers.md) | `dwg-dnssec-signer-inline ctl transfers` | 3 |
 | [`inline-ctl-unblock`](inline-ctl-unblock.md) | `dwg-dnssec-signer-inline ctl unblock` | 1 |

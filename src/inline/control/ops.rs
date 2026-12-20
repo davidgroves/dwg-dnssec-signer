@@ -592,6 +592,26 @@ pub fn get_transfer(
     xfr.get(id)
 }
 
+pub fn live_transfer_zone_direction(
+    state: &Arc<Mutex<ServeState>>,
+    id: &str,
+) -> Option<(String, crate::inline::xfr_session::XfrDirection)> {
+    let id = crate::inline::xfr_session::parse_id(id)?;
+    let xfr = lock_state(state).xfr.clone();
+    xfr.live_zone_direction(id)
+}
+
+pub fn cancel_transfer(
+    state: &Arc<Mutex<ServeState>>,
+    id: &str,
+) -> crate::inline::xfr_session::CancelTransfer {
+    let Some(id) = crate::inline::xfr_session::parse_id(id) else {
+        return crate::inline::xfr_session::CancelTransfer::NotFound;
+    };
+    let xfr = lock_state(state).xfr.clone();
+    xfr.cancel_outbound(id)
+}
+
 pub fn zone_transfers(
     state: &Arc<Mutex<ServeState>>,
     apex: &str,

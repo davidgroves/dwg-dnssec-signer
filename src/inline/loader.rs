@@ -41,6 +41,7 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
     state.templates = cfg.templates.clone();
     state.paths = cfg.paths.clone();
     state.memory_limit = cfg.memory_limit;
+    state.single_outgoing_xfr = cfg.single_outgoing_xfr;
 
     let live_store = open_live_store(cfg)?;
     state.live_store = live_store.clone();
@@ -1320,6 +1321,7 @@ pub fn load_zone_runtime(
         multi_signer: z.multi_signer.clone(),
         offline_ksk: z.offline_ksk.clone(),
         dnssec_mode,
+        out_xfr_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     })
 }
 
@@ -1550,6 +1552,7 @@ fn load_zone_runtime_unsign(
         multi_signer: z.multi_signer.clone(),
         offline_ksk: z.offline_ksk.clone(),
         dnssec_mode,
+        out_xfr_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     })
 }
 
