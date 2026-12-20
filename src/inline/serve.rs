@@ -418,6 +418,7 @@ impl ZoneRuntime {
         match self.publish.mode {
             PublishMode::Stream => match kind {
                 MutationKind::Diff(mut diff) => {
+                    diff.coalesce();
                     if let Some(hash) = self.zonemd {
                         let dirty = crate::inline::zonemd::owners_from_changes(&diff.changes);
                         let mut zdiff = SignedDiff {
@@ -445,6 +446,7 @@ impl ZoneRuntime {
                                 let _ = self.zone.store.save_merkle3_blob(&st.encode());
                             }
                             diff.changes.extend(zdiff.changes);
+                            diff.coalesce();
                         }
                     }
                     if let Some(m) = observe_metrics() {
@@ -774,11 +776,12 @@ impl ZoneRuntime {
             published.journal.clear();
             None
         } else {
-            let d = SignedDiff {
+            let mut d = SignedDiff {
                 from_serial: from,
                 to_serial: to,
                 changes,
             };
+            d.coalesce();
             published.journal.push(d.clone());
             Some(d)
         };

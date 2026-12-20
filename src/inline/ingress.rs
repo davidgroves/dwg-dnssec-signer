@@ -1011,6 +1011,137 @@ mod tests {
     }
 
     #[test]
+    fn ixfr_apex_txt_rewrite_is_bind_applicable() {
+        use crate::denial::nsec3::Nsec3Record;
+        use crate::inline::bootstrap::bootstrap_from_zonefile_with;
+        use crate::inline::diff::{coalesce_changes, RrChange};
+        use crate::rr::types::{T_NSEC3, T_RRSIG, T_SOA};
+        use std::collections::HashSet;
+
+        type RrKey = (String, u16, u32, Vec<u8>);
+
+        fn key(owner: &str, rtype: u16, ttl: u32, rdata: &[u8]) -> RrKey {
+            (owner.to_string(), rtype, ttl, rdata.to_vec())
+        }
+
+        fn snapshot(zone: &InlineZone) -> HashSet<RrKey> {
+            let mut out = HashSet::new();
+            for (_k, data) in zone.store.iter_data().unwrap() {
+                for r in &data.records {
+                    out.insert(key(&data.owner, r.rtype, r.ttl, &r.rdata));
+                }
+            }
+            for (_k, sigs) in zone.store.iter_rrsigs().unwrap() {
+                for s in sigs {
+                    out.insert(key(&s.owner, T_RRSIG, s.ttl, &s.rdata));
+                }
+            }
+            if let Some(params) = zone.cfg.nsec3.as_ref() {
+                for (_h, node) in zone.store.iter_nsec3s().unwrap() {
+                    let rdata = Nsec3Record {
+                        owner: node.owner.clone(),
+                        params: params.clone(),
+                        next_hash: node.next_hash,
+                        bitmap: node.bitmap.clone(),
+                    }
+                    .rdata_wire();
+                    out.insert(key(&node.owner, T_NSEC3, node.ttl, &rdata));
+                }
+            }
+            out
+        }
+
+        fn bind_apply(
+            start: &HashSet<RrKey>,
+            changes: &[RrChange],
+        ) -> Result<HashSet<RrKey>, String> {
+            let mut cur = start.clone();
+            for ch in changes.iter().filter(|c| !c.add && c.rtype != T_SOA) {
+                let k = key(&ch.owner, ch.rtype, ch.ttl, &ch.rdata);
+                if !cur.remove(&k) {
+                    return Err(format!(
+                        "del not exact owner={} type={} ttl={}",
+                        ch.owner, ch.rtype, ch.ttl
+                    ));
+                }
+            }
+            for ch in changes.iter().filter(|c| c.add && c.rtype != T_SOA) {
+                cur.insert(key(&ch.owner, ch.rtype, ch.ttl, &ch.rdata));
+            }
+            Ok(cur)
+        }
+
+        let dir = TempDir::new().unwrap();
+        let keys = dir.path().join("keys");
+        fs::create_dir_all(&keys).unwrap();
+        generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys).unwrap();
+        let keys_loaded =
+            crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
+        let zonefile = dir.path().join("example.com.zone");
+        fs::write(
+            &zonefile,
+            "example.com. 3600 IN SOA ns.example.com. a.example.com. 1 7200 3600 1209600 3600\n\
+             example.com. 3600 IN NS ns.example.com.\n\
+             ns.example.com. 3600 IN A 192.0.2.1\n\
+             www.example.com. 300 IN A 192.0.2.80\n",
+        )
+        .unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let cfg = InlineConfig {
+            apex: "example.com.".into(),
+            denial: DenialMode::Nsec3,
+            nsec3: Some(crate::denial::nsec3::Nsec3Params {
+                hash_alg: 1,
+                flags: 1,
+                iterations: 0,
+                salt: Vec::new(),
+                apex: "example.com.".into(),
+            }),
+            nsec_ttl: 3600,
+            inception: (now - 3600) as u32,
+            expiration: (now + 14 * 86400) as u32,
+            sign_alg: Default::default(),
+        };
+        let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
+        let rules = vec![crate::apex_txt::ApexTxtRule::new(
+            "^#Unsigned_Serial:",
+            "#Unsigned_Serial: {serial}",
+            None,
+        )
+        .unwrap()];
+        bootstrap_from_zonefile_with(&mut zone, &zonefile, now, 3600, &rules).unwrap();
+        let start = snapshot(&zone);
+
+        let diff = apply_upstream_ixfr(
+            &mut zone,
+            &[UnsignedDelta::add(
+                "demo.example.com.",
+                T_A,
+                300,
+                vec![198, 51, 100, 1],
+            )],
+            2,
+            &rules,
+            false,
+        )
+        .unwrap();
+
+        assert!(
+            bind_apply(&start, &diff.changes).is_err(),
+            "raw same-serial rewrite must not be BIND-applicable"
+        );
+        let coalesced = coalesce_changes(&diff.changes);
+        let applied = bind_apply(&start, &coalesced).expect("coalesced IXFR must apply");
+        let end = snapshot(&zone);
+        let without_soa = |set: HashSet<RrKey>| {
+            set.into_iter()
+                .filter(|(_, rtype, _, _)| *rtype != T_SOA)
+                .collect::<HashSet<_>>()
+        };
+        assert_eq!(without_soa(applied), without_soa(end));
+    }
+
+    #[test]
     fn ixfr_ignores_ns_merge_owned_apex_ns() {
         use crate::inline::peer_ns::{PeerNs, PeerNsOrigin, LOCAL_PROVIDER};
         use crate::name::wire::to_wire_name;

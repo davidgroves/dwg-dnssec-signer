@@ -18,7 +18,8 @@ impl DiffJournal {
         }
     }
 
-    pub fn push(&mut self, diff: SignedDiff) {
+    pub fn push(&mut self, mut diff: SignedDiff) {
+        diff.coalesce();
         if self.entries.len() >= self.capacity {
             self.entries.pop_front();
         }
