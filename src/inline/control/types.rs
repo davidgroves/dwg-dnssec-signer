@@ -3,6 +3,10 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+pub use crate::inline::xfr_session::{
+    TransferDetail, TransferList, TransferSummary, ZoneTransferFacts,
+};
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HealthResponse {
     pub ok: bool,

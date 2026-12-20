@@ -1271,3 +1271,274 @@ privileges = ["view", "operate", "keyroll"]
     assert!(ctl_apex.iter().any(|a| a == "alpha.example."));
     assert!(!ctl_apex.iter().any(|a| a.starts_with("beta.")));
 }
+
+#[test]
+fn control_transfers_list_filter_and_auth() {
+    let d = DaemonBuilder::new()
+        .zone("example.com.")
+        .control("127.0.0.1:0", "test-token")
+        .metrics()
+        .start();
+    let url = d.control_url.as_ref().unwrap();
+    let token = d.control_token.as_ref().unwrap();
+    let auth = format!("Bearer {token}");
+    let agent = agent();
+
+    let unauth = agent.get(&format!("{url}/v1/transfers")).call().unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+
+    let _ = axfr_pull(&d.addr, "example.com.", None);
+
+    let mut listed = agent
+        .get(&format!("{url}/v1/transfers"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(listed.status().as_u16(), 200);
+    let body = read_json(&mut listed);
+    let rows = body["transfers"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|t| t["direction"] == "out" && t["kind"] == "axfr"),
+        "outbound AXFR should appear after a pull: {body}"
+    );
+    for t in rows {
+        if t["direction"] == "in" {
+            assert!(t.get("percent").is_none() || t["percent"].is_null());
+        }
+        assert!(t["started_unix_ms"].as_u64().unwrap_or(0) > 0, "{t}");
+        if t["live"] == true {
+            assert!(t.get("ended_unix_ms").is_none() || t["ended_unix_ms"].is_null());
+        } else {
+            assert!(
+                t["ended_unix_ms"].as_u64().unwrap_or(0) >= t["started_unix_ms"].as_u64().unwrap()
+            );
+        }
+    }
+
+    let mut axfrs = agent
+        .get(&format!("{url}/v1/transfers?type=axfr"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    let axfr_body = read_json(&mut axfrs);
+    for t in axfr_body["transfers"].as_array().unwrap() {
+        assert_eq!(t["kind"], "axfr");
+    }
+
+    let mut ixfrs = agent
+        .get(&format!("{url}/v1/transfers?type=ixfr"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    let ixfr_body = read_json(&mut ixfrs);
+    for t in ixfr_body["transfers"].as_array().unwrap() {
+        assert_eq!(t["kind"], "ixfr");
+        assert_ne!(t["ixfr_fallback"], true);
+    }
+
+    let id = rows.iter().find(|t| t["direction"] == "out").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut detail = agent
+        .get(&format!("{url}/v1/transfers/{id}"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(detail.status().as_u16(), 200);
+    let dbody = read_json(&mut detail);
+    assert_eq!(dbody["id"], id);
+    assert!(dbody["samples"].is_array());
+
+    let mut zone = agent
+        .get(&format!("{url}/v1/zones/example.com./transfers?type=axfr"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(zone.status().as_u16(), 200);
+    let zbody = read_json(&mut zone);
+    assert!(zbody["transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["kind"] == "axfr"));
+
+    let mut snap = agent
+        .get(&format!("{url}/v1/metrics/snapshot"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    let snap_body = read_json(&mut snap);
+    assert!(
+        snap_body["xfr_out_total"].as_u64().unwrap_or(0) >= 1,
+        "snapshot xfr_out_total should count the AXFR: {snap_body}"
+    );
+
+    let bin = assert_cmd::cargo::cargo_bin("dwg-dnssec-signer-inline");
+    let ctl = Command::new(&bin)
+        .args([
+            "ctl",
+            "--url",
+            url,
+            "--token",
+            token,
+            "transfers",
+            "--type",
+            "axfr",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ctl.status.success(),
+        "ctl transfers: {} {}",
+        String::from_utf8_lossy(&ctl.stdout),
+        String::from_utf8_lossy(&ctl.stderr)
+    );
+}
+
+#[test]
+fn control_transfers_tenant_scope() {
+    use dwg_dnssec_signer::test_support::inline_common::{
+        keygen_under_root, write_catalog_zone, write_zone_file,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let keys_root = dir.path().join("keys");
+    let zones_root = dir.path().join("zones");
+    fs::create_dir_all(&zones_root).unwrap();
+    for z in [
+        "alpha.catalog.",
+        "alpha.example.",
+        "beta.catalog.",
+        "beta.example.",
+    ] {
+        keygen_under_root(&keys_root, z);
+    }
+    write_catalog_zone(
+        &zones_root.join("alpha.catalog.zone"),
+        "alpha.catalog.",
+        1,
+        &[("m1", "alpha.example.", None)],
+    );
+    write_catalog_zone(
+        &zones_root.join("beta.catalog.zone"),
+        "beta.catalog.",
+        1,
+        &[("m1", "beta.example.", None)],
+    );
+    write_zone_file(&zones_root.join("alpha.example.zone"), "alpha.example.", 1);
+    write_zone_file(&zones_root.join("beta.example.zone"), "beta.example.", 1);
+
+    let cfg = dir.path().join("inline.toml");
+    fs::write(
+        &cfg,
+        r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = false
+log_level = "error"
+log_format = "text"
+metrics_listen = ""
+[daemon.proxy_auth]
+enabled = true
+[daemon.authz]
+admin_groups = ["platform-admin"]
+operator_groups = ["platform-ops"]
+read_groups = ["platform-read"]
+[paths]
+data_root = "data"
+keys_root = "keys"
+zones_root = "zones"
+[[templates]]
+name = "sec"
+[templates.denial]
+mode = "nsec"
+[[catalogs]]
+name = "alpha.catalog."
+template = "sec"
+bootstrap = "zones/alpha.catalog.zone"
+[catalogs.denial]
+mode = "nsec"
+[[catalogs]]
+name = "beta.catalog."
+template = "sec"
+bootstrap = "zones/beta.catalog.zone"
+[catalogs.denial]
+mode = "nsec"
+[[authz.groups]]
+name = "alpha"
+idp_groups = ["alpha-staff"]
+catalogs = ["alpha.catalog."]
+[[authz.groups.grants]]
+idp_group = "alpha-view"
+privileges = ["view"]
+[[authz.groups]]
+name = "beta"
+idp_groups = ["beta-ops"]
+catalogs = ["beta.catalog."]
+[[authz.groups.grants]]
+idp_group = "beta-ops"
+privileges = ["view", "operate"]
+"#,
+    )
+    .unwrap();
+
+    let d = DaemonBuilder::new()
+        .config(cfg)
+        .work_dir(dir)
+        .control("127.0.0.1:0", "tenant-token")
+        .start();
+    let url = d.control_url.as_ref().unwrap();
+    let bearer = format!("Bearer {}", d.control_token.as_ref().unwrap());
+    let agent = agent();
+
+    let mut minted_view = post_json(
+        &agent,
+        &format!("{url}/v1/api-keys"),
+        ("Authorization", &bearer),
+        r#"{"name":"alpha-view","groups":[{"name":"alpha","privileges":["view"]}]}"#,
+    );
+    assert_eq!(
+        minted_view.status().as_u16(),
+        200,
+        "{}",
+        read_json(&mut minted_view)
+    );
+    let secret = read_json(&mut minted_view)["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let _ = axfr_pull(&d.addr, "alpha.example.", None);
+    let _ = axfr_pull(&d.addr, "beta.example.", None);
+
+    let mut listed = agent
+        .get(&format!("{url}/v1/transfers"))
+        .header("X-API-Key", &secret)
+        .call()
+        .unwrap();
+    assert_eq!(listed.status().as_u16(), 200);
+    let body = read_json(&mut listed);
+    let rows = body["transfers"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|t| t["zone"].as_str().unwrap_or("").starts_with("alpha.")),
+        "tenant should see alpha transfers: {body}"
+    );
+    for t in rows {
+        let zone = t["zone"].as_str().unwrap_or("");
+        assert!(
+            !zone.starts_with("beta."),
+            "tenant must not see beta transfers: {body}"
+        );
+    }
+
+    let foreign = agent
+        .get(&format!("{url}/v1/zones/beta.example./transfers"))
+        .header("X-API-Key", &secret)
+        .call()
+        .unwrap();
+    assert_eq!(foreign.status().as_u16(), 404);
+}

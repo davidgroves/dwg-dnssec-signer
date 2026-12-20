@@ -13,6 +13,10 @@ to the control OpenAPI docs.
 | `inline_update_rr_changes` | histogram | `zone` |
 | `inline_xfr_out_total` | counter | `zone`, `type`, `outcome` |
 | `inline_xfr_in_total` | counter | `zone`, `type`, `outcome` |
+| `inline_xfr_inflight` | gauge | `direction` (`in` / `out`) |
+| `inline_xfr_bytes_total` | counter | `direction`, `type` |
+| `inline_xfr_duration_seconds` | histogram | `direction`, `type`; buckets past 5s |
+| `inline_connections` | gauge | live DNS TCP/TLS/QUIC connections |
 | `inline_notify_in_total` / `inline_notify_out_total` | counter | `zone`, `outcome` |
 | `inline_ddns_out_total` | counter | `zone`, `outcome` |
 | `inline_resign_examined` / `inline_resign_resigned` | counter | `zone` |
@@ -43,8 +47,8 @@ From `src/inline/observe/wide.rs` and related call sites:
 
 | Event | Meaning |
 |-------|---------|
-| `dns.request` | DNS message handling |
-| `zone.refresh` | Upstream refresh / XFR |
+| `dns.request` | DNS message handling (`transfer_id`, `bytes`, `records`, `transport`, `tsig_key` on AXFR/IXFR completion) |
+| `zone.refresh` | Upstream refresh / XFR (`transfer_id`, `records`, `bytes`) |
 | `zone.resign` | Resign tick |
 | `zone.publish` | Publish cutover |
 | `zone.review_rejected` | Review gate rejected |

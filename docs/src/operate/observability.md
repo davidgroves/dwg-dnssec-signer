@@ -36,7 +36,8 @@ metrics_listen = "127.0.0.1:9100"   # empty string disables
 
 `GET /metrics` on that listen address (plain HTTP). Series are prefixed
 `inline_` (registry namespace). Useful series include request rates, XFR in/out,
-resign counters, SOA serials, `publish_dirty`, `rss_bytes` /
+`inline_xfr_inflight`, `inline_xfr_bytes_total`, `inline_xfr_duration_seconds`,
+`inline_connections`, resign counters, SOA serials, `publish_dirty`, `rss_bytes` /
 `rss_limit_bytes`, and OTLP error/drop counters.
 
 Changing `metrics_listen` requires a restart.
@@ -58,9 +59,29 @@ Bounded queue; failures show up as `inline_otlp_export_errors_total` and
 
 With control enabled:
 
-- `GET /v1/metrics/snapshot` (tenant callers see only in-scope `per_zone` rows)
+- `GET /v1/metrics/snapshot` (tenant callers see only in-scope `per_zone` rows).
+  `xfr_in_total` / `xfr_out_total` are summed from the Prometheus counters.
 - `GET /v1/events` / `GET /v1/zones/{apex}/events/{name}`
 - SSE: `/v1/zones/{apex}/stream`, `…/rollover/stream`, `/v1/rollover/stream`
+- Transfers: `GET /v1/transfers`, `GET /v1/transfers/{id}`,
+  `GET /v1/zones/{apex}/transfers`, SSE `GET /v1/transfers/stream`.
+  Filter with `type=axfr|ixfr` (AXFR includes IXFR fallbacks), plus
+  `direction`, `zone`, `outcome`, and `live`. Tenant callers see only
+  in-scope zones.
+
+The Web UI **Transfers** view lists live and recent AXFR/IXFR sessions with
+phase, counters, and start/end times. A live row leaves the end time empty.
+**Pause view** freezes that list so rows stay put while you inspect them;
+**Resume view** starts live updates again. This pauses the page only.
+Transfers themselves keep running.
+Inbound refreshes that only compare SOA serials are omitted; a row appears
+once an IXFR or AXFR actually starts.
+Incoming transfers never show a percent. Outbound percent
+appears only when the local signed RR count is known. Path stats: Linux
+`TCP_INFO` plus `TCP_CONGESTION` (algorithm name such as `cubic` or `bbr`)
+for TCP/XoT; Quinn connection stats for DoQ. macOS TCP/XoT still shows
+application rates and progress. History is in-memory and does not survive a
+restart.
 
 Prometheus `metrics_listen` stays an unauthenticated scrape of every zone.
 Keep it on a management network; tenant groups do not filter that socket.

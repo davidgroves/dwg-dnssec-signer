@@ -70,6 +70,21 @@ dwg-dnssec-signer-inline ctl zone <APEX>
 
 Zone detail.
 
+### `transfers` / `transfer-watch`
+
+```text
+dwg-dnssec-signer-inline ctl transfers [--type axfr|ixfr] [--direction in|out] [--zone APEX]
+dwg-dnssec-signer-inline ctl transfer-watch [--type axfr|ixfr] [--interval-ms N]
+```
+
+List live and recent AXFR/IXFR sessions, or stream the same list until Ctrl-C.
+Inbound SOA-only refreshes are omitted. `type=axfr` includes IXFR fallbacks
+that became a full transfer. Incoming rows
+never include a percent. Each row includes `started_unix_ms`; completed rows
+also include `ended_unix_ms`. Live rows omit the end time. On Linux, TCP/XoT
+rows include `congestion_control` from `getsockopt(TCP_CONGESTION)` when the
+session still has a socket sample.
+
 ### `zonefile`
 
 ```text
@@ -392,7 +407,8 @@ operator notes can live in
 ## Web UI
 
 Embedded Alpine app at `/` on the control address (`ui/dist`; override with
-`--ui-dir` / `DWG_UI_DIR`). Zones, key roll (SSE), reviews, API key minting.
+`--ui-dir` / `DWG_UI_DIR`). Zones, Transfers (AXFR/IXFR list, progress, path
+stats), key roll (SSE), reviews, API key minting.
 
 ## REST shapes
 

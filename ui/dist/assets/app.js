@@ -24,6 +24,16 @@ function app() {
     csyncStatus: '',
     zoneLive: false,
     _zoneAbort: null,
+    transferList: null,
+    transferLive: false,
+    transferPaused: false,
+    _transferAbort: null,
+    transferDetail: null,
+    transferType: 'all',
+    transferLiveOnly: null,
+    transferDir: '',
+    transferZone: '',
+    zoneTransferFacts: null,
     zonesFetchedAt: 0,
     nowMs: Date.now(),
     _tick: null,
@@ -269,6 +279,11 @@ function app() {
         }
         if (this.view === 'settings') await this.loadKeys();
         if (this.view === 'reviews') await this.loadReviews();
+        if (this.view === 'transfers') {
+          this.transferZone = q.get('apex') || '';
+          await this.loadTransfers();
+          this.startTransferWatch();
+        }
         if (this.view === 'roll') {
           await this.loadZones();
           const apex = q.get('apex') || '';
@@ -302,6 +317,10 @@ function app() {
         this.zoneDetail = null;
       }
       if (next !== 'roll') this.stopRollStream();
+      if (next !== 'transfers') {
+        this.stopTransferStream();
+        this.transferPaused = false;
+      }
       // Key roll nav lands on the active-rolls index; deep links keep ?apex=.
       if (next === 'roll') {
         this.rollApex = '';
@@ -314,6 +333,10 @@ function app() {
       if (next === 'zones') this.loadZones();
       if (next === 'settings') this.loadKeys();
       if (next === 'reviews') this.loadReviews();
+      if (next === 'transfers') {
+        this.transferDetail = null;
+        this.loadTransfers().then(() => this.startTransferWatch());
+      }
       if (next === 'roll') {
         this.loadZones().then(() => this.startRollIndexWatch());
       }
@@ -367,6 +390,7 @@ function app() {
       if (this.view === 'roll') this.loadZones().then(() => this.startRollIndexWatch());
       if (this.view === 'reviews') this.loadReviews();
       if (this.view === 'settings') this.loadKeys();
+      if (this.view === 'transfers') this.loadTransfers().then(() => this.startTransferWatch());
     },
     filteredZones() {
       const q = (this.zoneFilter || '').trim().toLowerCase();
@@ -413,6 +437,11 @@ function app() {
         if (this.status && this.status.log_level) {
           this.logLevel = String(this.status.log_level).toLowerCase();
         }
+        try {
+          if (!(this.view === 'transfers' && this.transferPaused)) {
+            this.transferList = await this.api('/v1/transfers');
+          }
+        } catch (_) {}
       } catch (e) { this.error = String(e.message || e); }
     },
     async loadZones() {
@@ -430,11 +459,13 @@ function app() {
         this.view = 'zones';
         this.syncUrl({ apex });
         this.startZoneDetailWatch(apex);
+        this.loadZoneTransfers(apex);
       } catch (e) { this.error = String(e.message || e); }
     },
     closeZone() {
       this.stopZoneStream();
       this.zoneDetail = null;
+      this.zoneTransferFacts = null;
       this.zoneMoreOpen = false;
       this.mintOpen = false;
       this.view = 'zones';
@@ -551,6 +582,191 @@ function app() {
         this.rollStatus = body;
         this.rollError = '';
       }, { abortKey: '_rollAbort', liveKey: 'rollLive' });
+    },
+    transferQuery() {
+      const qs = new URLSearchParams();
+      if (this.transferType === 'axfr' || this.transferType === 'ixfr') qs.set('type', this.transferType);
+      if (this.transferLiveOnly === true) qs.set('live', 'true');
+      if (this.transferLiveOnly === false) qs.set('live', 'false');
+      if (this.transferDir) qs.set('direction', this.transferDir);
+      if (this.transferZone) qs.set('zone', this.transferZone);
+      const s = qs.toString();
+      return s ? ('?' + s) : '';
+    },
+    async loadTransfers() {
+      try {
+        const path = this.transferZone
+          ? ('/v1/zones/' + encodeURIComponent(this.transferZone) + '/transfers' + this.transferQuery())
+          : ('/v1/transfers' + this.transferQuery());
+        this.transferList = await this.api(path);
+      } catch (e) { this.error = String(e.message || e); }
+    },
+    startTransferWatch() {
+      if (this.transferPaused) return;
+      const qs = this.transferQuery();
+      const join = qs ? (qs + '&interval_ms=500') : '?interval_ms=500';
+      this.pumpSse('/v1/transfers/stream' + join, 'transfers', (body) => {
+        if (this.transferPaused) return;
+        if (this.transferZone && body && Array.isArray(body.transfers)) {
+          const apex = this.transferZone;
+          body.transfers = body.transfers.filter((t) => (t.zone || '').replace(/\.$/, '') === apex.replace(/\.$/, ''));
+          body.zones = (body.zones || []).filter((z) => (z.zone || '').replace(/\.$/, '') === apex.replace(/\.$/, ''));
+        }
+        this.transferList = body;
+        if (this.transferDetail && this.transferDetail.id) this.openTransfer(this.transferDetail.id, true);
+      }, { abortKey: '_transferAbort', liveKey: 'transferLive' });
+    },
+    stopTransferStream() {
+      this.stopSse('_transferAbort', 'transferLive');
+    },
+    toggleTransferPause() {
+      if (this.transferPaused) {
+        this.transferPaused = false;
+        this.loadTransfers().then(() => {
+          this.startTransferWatch();
+          if (this.transferDetail && this.transferDetail.id) {
+            this.openTransfer(this.transferDetail.id, true);
+          }
+        });
+        return;
+      }
+      this.transferPaused = true;
+      this.stopTransferStream();
+    },
+    setTransferType(t) {
+      this.transferType = t;
+      this.loadTransfers().then(() => this.startTransferWatch());
+    },
+    setTransferLiveOnly(v) {
+      this.transferLiveOnly = v;
+      this.loadTransfers().then(() => this.startTransferWatch());
+    },
+    setTransferDir(d) {
+      this.transferDir = d;
+      this.loadTransfers().then(() => this.startTransferWatch());
+    },
+    openTransfers(apex) {
+      this.transferZone = apex || '';
+      this.transferDetail = null;
+      this.go('transfers');
+      if (apex) this.syncUrl({ apex });
+    },
+    async openTransfer(id, quiet) {
+      try {
+        this.transferDetail = await this.api('/v1/transfers/' + encodeURIComponent(id));
+      } catch (e) {
+        if (!quiet) this.error = String(e.message || e);
+      }
+    },
+    closeTransfer() {
+      this.transferDetail = null;
+    },
+    async loadZoneTransfers(apex) {
+      try {
+        const body = await this.api('/v1/zones/' + encodeURIComponent(apex) + '/transfers');
+        this.zoneTransferFacts = ((body && body.zones) || [])[0] || null;
+        if (this.zoneTransferFacts && body.transfers) {
+          this.zoneTransferFacts.live = (body.transfers || []).filter((t) => t.live);
+        }
+      } catch (_) {
+        this.zoneTransferFacts = null;
+      }
+    },
+    zoneXfrFacts() {
+      return this.zoneTransferFacts;
+    },
+    transferProgress(t) {
+      if (!t) return '—';
+      const rec = (t.records || 0).toLocaleString() + ' records';
+      const bytes = this.fmtBytes(t.bytes || 0);
+      const applied = t.applied != null ? (' · ' + t.applied.toLocaleString() + ' applied') : '';
+      const owner = t.current_owner ? (' · ' + t.current_owner) : '';
+      return rec + ' · ' + bytes + applied + owner;
+    },
+    fmtMs(ms) {
+      const n = Number(ms || 0);
+      if (n < 1000) return n + ' ms';
+      return (n / 1000).toFixed(1) + ' s';
+    },
+    fmtXfrTime(ms) {
+      if (ms == null || ms === '') return '';
+      return this.fmtTs(Number(ms) / 1000);
+    },
+    transferPeerLine(t) {
+      if (!t) return '—';
+      const parts = [t.peer || '—'];
+      if (t.transport) parts.push(t.transport);
+      if (t.congestion_control) parts.push(t.congestion_control);
+      if (t.tsig_key) parts.push('TSIG ' + t.tsig_key);
+      if (t.tls_id) parts.push(t.tls_id);
+      if (t.phase) parts.push(t.phase);
+      return parts.join(' · ');
+    },
+    sparkPoints(samples, field) {
+      const rows = samples || [];
+      if (rows.length < 2) return '';
+      const vals = rows.map((s) => Number(s[field] || 0));
+      const max = Math.max(1, ...vals);
+      const w = 240, h = 36;
+      return vals.map((v, i) => {
+        const x = (i / (vals.length - 1)) * w;
+        const y = h - (v / max) * (h - 2) - 1;
+        return x.toFixed(1) + ',' + y.toFixed(1);
+      }).join(' ');
+    },
+    sparkPathPoints(samples, field) {
+      const rows = samples || [];
+      if (rows.length < 2) return '';
+      const vals = rows.map((s) => Number((s.path && s.path[field]) || 0));
+      const max = Math.max(1, ...vals);
+      const w = 240, h = 36;
+      return vals.map((v, i) => {
+        const x = (i / (vals.length - 1)) * w;
+        const y = h - (v / max) * (h - 2) - 1;
+        return x.toFixed(1) + ',' + y.toFixed(1);
+      }).join(' ');
+    },
+    hasPathField(detail, field) {
+      if (!detail) return false;
+      if (detail.path && detail.path[field] != null) return true;
+      return (detail.samples || []).some((s) => s.path && s.path[field] != null);
+    },
+    pathFactRows(path) {
+      if (!path) return [];
+      const labels = {
+        source: 'Source',
+        congestion_control: 'TCP congestion control',
+        rtt_us: 'RTT µs',
+        min_rtt_us: 'Min RTT µs',
+        cwnd: 'cwnd',
+        delivery_rate_bps: 'Delivery rate B/s',
+        total_retrans: 'Retransmits',
+        bytes_retrans: 'Bytes retransmitted',
+        lost: 'Kernel loss',
+        notsent_bytes: 'Not sent bytes',
+        rwnd_limited_us: 'rwnd limited µs',
+        lost_packets: 'Lost packets',
+        sent_packets: 'Sent packets',
+        lost_bytes: 'Lost bytes',
+        congestion_events: 'Congestion events',
+        current_mtu: 'MTU',
+        udp_tx_bytes: 'UDP tx bytes',
+        udp_rx_bytes: 'UDP rx bytes',
+      };
+      return Object.keys(labels).filter((k) => path[k] != null).map((k) => ({ k: labels[k], v: path[k] }));
+    },
+    notifyInLabel(z) {
+      if (!z || !z.last_notify_in_unix_ms) return '—';
+      return (z.last_notify_in_peer || 'peer') + ' · ' + new Date(z.last_notify_in_unix_ms).toISOString();
+    },
+    notifyOutLabel(z) {
+      if (!z || !z.last_notify_out_unix_ms) return '—';
+      return (z.last_notify_out_peer || 'peer') + ' · ' + (z.last_notify_out_outcome || '') + ' · ' + new Date(z.last_notify_out_unix_ms).toISOString();
+    },
+    peerLagLabel(z) {
+      const peers = (z && z.peers) || [];
+      if (!peers.length) return '—';
+      return peers.map((p) => p.peer + ' ' + p.serial + '/' + p.published_serial).join(', ');
     },
     startRollIndexWatch() {
       this.pumpSse('/v1/rollover/stream', 'rollover_index', (body) => {

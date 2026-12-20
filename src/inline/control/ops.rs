@@ -511,13 +511,127 @@ pub fn metrics_snapshot(state: &Arc<Mutex<ServeState>>) -> MetricsSnapshot {
 }
 
 fn counter_totals() -> (u64, u64, u64, u64, u64) {
-    // Prefer ServeState-derived dashboard fields; Prometheus scrape remains the
-    // detailed source. Totals stay zero when the metrics registry is not installed.
     let Some(m) = observe::metrics() else {
         return (0, 0, 0, 0, 0);
     };
-    let _ = m;
-    (0, 0, 0, 0, 0)
+    let mut dns = 0u64;
+    let mut xfr_out = 0u64;
+    let mut xfr_in = 0u64;
+    let mut examined = 0u64;
+    let mut resigned = 0u64;
+    for fam in m.registry.gather() {
+        let name = fam.name();
+        let sum: u64 = fam
+            .get_metric()
+            .iter()
+            .map(|metric| {
+                metric
+                    .get_counter()
+                    .as_ref()
+                    .map(|c| c.value() as u64)
+                    .unwrap_or(0)
+            })
+            .sum();
+        match name {
+            "inline_dns_requests_total" => dns = sum,
+            "inline_xfr_out_total" => xfr_out = sum,
+            "inline_xfr_in_total" => xfr_in = sum,
+            "inline_resign_examined" => examined = sum,
+            "inline_resign_resigned" => resigned = sum,
+            _ => {}
+        }
+    }
+    (dns, xfr_out, xfr_in, examined, resigned)
+}
+
+pub fn list_transfers(
+    state: &Arc<Mutex<ServeState>>,
+    filter: crate::inline::xfr_session::TransferFilter,
+) -> crate::inline::xfr_session::TransferList {
+    let (xfr, connections, axfr_inflight) = {
+        let st = lock_state(state);
+        (
+            Arc::clone(&st.xfr),
+            st.conn_count(),
+            st.axfr_inflight.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
+    let mut list = xfr.list(&filter);
+    list.connections = connections;
+    list.axfr_inflight = axfr_inflight;
+    let serials: Vec<(String, u32, usize)> = {
+        let st = lock_state(state);
+        st.zones
+            .iter()
+            .map(|(apex, arc)| {
+                let rt = lock_zone(arc);
+                (apex.clone(), rt.published_serial(), rt.serve_journal_len())
+            })
+            .collect()
+    };
+    for z in &mut list.zones {
+        if let Some((_, serial, depth)) = serials.iter().find(|(apex, _, _)| {
+            apex.trim_end_matches('.')
+                .eq_ignore_ascii_case(z.zone.trim_end_matches('.'))
+        }) {
+            z.journal_depth = *depth;
+            for p in &mut z.peers {
+                p.published_serial = *serial;
+            }
+        }
+    }
+    list
+}
+
+pub fn get_transfer(
+    state: &Arc<Mutex<ServeState>>,
+    id: &str,
+) -> Option<crate::inline::xfr_session::TransferDetail> {
+    let id = crate::inline::xfr_session::parse_id(id)?;
+    let xfr = lock_state(state).xfr.clone();
+    xfr.get(id)
+}
+
+pub fn zone_transfers(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    mut filter: crate::inline::xfr_session::TransferFilter,
+) -> Option<(
+    crate::inline::xfr_session::TransferList,
+    crate::inline::xfr_session::ZoneTransferFacts,
+)> {
+    let (xfr, serial, journal_depth, connections, axfr_inflight) = {
+        let st = lock_state(state);
+        let arc = st.get(apex)?;
+        let rt = lock_zone(&arc);
+        (
+            Arc::clone(&st.xfr),
+            rt.published_serial(),
+            rt.serve_journal_len(),
+            st.conn_count(),
+            st.axfr_inflight.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
+    filter.zone = Some(apex.to_string());
+    let mut list = xfr.list(&filter);
+    list.connections = connections;
+    list.axfr_inflight = axfr_inflight;
+    let mut facts = xfr.zone_facts(apex, serial);
+    facts.journal_depth = journal_depth;
+    if let Some(z) = list.zones.iter_mut().find(|z| {
+        z.zone.eq_ignore_ascii_case(apex)
+            || z.zone
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(apex.trim_end_matches('.'))
+    }) {
+        z.journal_depth = journal_depth;
+        for p in &mut z.peers {
+            p.published_serial = serial;
+        }
+    } else {
+        list.zones.push(facts.clone());
+    }
+    Some((list, facts))
 }
 
 pub fn request_shutdown(

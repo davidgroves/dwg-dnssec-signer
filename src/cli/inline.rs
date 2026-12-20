@@ -246,6 +246,25 @@ pub enum CtlCommand {
     Zones,
     /// Zone detail
     Zone { apex: String },
+    /// List live and recent AXFR/IXFR sessions
+    Transfers {
+        /// axfr or ixfr
+        #[arg(long)]
+        r#type: Option<String>,
+        /// in or out
+        #[arg(long)]
+        direction: Option<String>,
+        #[arg(long)]
+        zone: Option<String>,
+    },
+    /// Watch the transfer list SSE stream until Ctrl-C
+    TransferWatch {
+        #[arg(long, default_value_t = 250)]
+        interval_ms: u64,
+        /// axfr or ixfr
+        #[arg(long)]
+        r#type: Option<String>,
+    },
     /// Queue upstream refresh / transfer
     Refresh {
         apex: String,

@@ -109,12 +109,28 @@ impl AxfrSnapshot {
         q: &Question,
         emit: &mut dyn FnMut(Vec<u8>) -> Result<()>,
     ) -> Result<()> {
+        self.emit_tracked(id, q, emit, None)
+    }
+
+    pub fn emit_tracked(
+        &self,
+        id: u16,
+        q: &Question,
+        emit: &mut dyn FnMut(Vec<u8>) -> Result<()>,
+        progress: Option<&crate::inline::xfr_session::XfrHandle>,
+    ) -> Result<()> {
         let mut batcher = AxfrBatcher::new(id, q, &self.soa)?;
         let soa_owner = self.soa.owner.clone();
+        if let Some(h) = progress {
+            h.add_progress(1, 0, 0, Some(&soa_owner));
+        }
 
         let mut on_rr = |rr: WireRr| -> Result<bool> {
             if names_equal(&rr.owner, &soa_owner) && rr.rtype == types::T_SOA {
                 return Ok(true);
+            }
+            if let Some(h) = progress {
+                h.add_progress(1, 0, 0, Some(&rr.owner));
             }
             if let Some(msg) = batcher.push(&rr)? {
                 emit(msg)?;
@@ -126,15 +142,32 @@ impl AxfrSnapshot {
         for msg in batcher.finish()? {
             emit(msg)?;
         }
+        if let Some(h) = progress {
+            h.add_progress(1, 0, 0, Some(&soa_owner));
+        }
         Ok(())
     }
 
     pub fn emit_buffered(&self, id: u16, q: &Question) -> Result<Vec<Vec<u8>>> {
+        self.emit_buffered_tracked(id, q, None)
+    }
+
+    pub fn emit_buffered_tracked(
+        &self,
+        id: u16,
+        q: &Question,
+        progress: Option<&crate::inline::xfr_session::XfrHandle>,
+    ) -> Result<Vec<Vec<u8>>> {
         let mut msgs = Vec::new();
-        self.emit(id, q, &mut |msg| {
-            msgs.push(msg);
-            Ok(())
-        })?;
+        self.emit_tracked(
+            id,
+            q,
+            &mut |msg| {
+                msgs.push(msg);
+                Ok(())
+            },
+            progress,
+        )?;
         Ok(msgs)
     }
 }

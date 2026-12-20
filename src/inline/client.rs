@@ -36,6 +36,22 @@ impl Read for DnsStream {
     }
 }
 
+impl DnsStream {
+    fn path_probe(&self) -> Option<crate::inline::xfr_session::PathProbe> {
+        match self {
+            Self::Plain(s) => crate::inline::xfr_session::PathProbe::from_tcp(s),
+            Self::Tls(s) => crate::inline::xfr_session::PathProbe::from_tcp(s.get_ref()),
+        }
+    }
+
+    fn transport(&self) -> crate::inline::xfr_session::XfrTransport {
+        match self {
+            Self::Plain(_) => crate::inline::xfr_session::XfrTransport::Tcp,
+            Self::Tls(_) => crate::inline::xfr_session::XfrTransport::Xot,
+        }
+    }
+}
+
 impl Write for DnsStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
@@ -199,14 +215,37 @@ fn axfr_pull_each(
     opts: &ConnectOpts,
     mut on_rr: impl FnMut(WireRr) -> Result<()>,
 ) -> Result<usize> {
+    axfr_pull_each_progress(addr, zone, tsig, opts, None, &mut on_rr)
+}
+
+fn axfr_pull_each_progress(
+    addr: &str,
+    zone: &str,
+    tsig: Option<&TsigKey>,
+    opts: &ConnectOpts,
+    progress: Option<&crate::inline::xfr_session::XfrHandle>,
+    on_rr: &mut dyn FnMut(WireRr) -> Result<()>,
+) -> Result<usize> {
     let mut stream = connect(addr, opts)?;
+    if let Some(h) = progress {
+        if let Some(p) = stream.path_probe() {
+            h.set_path(p);
+        }
+        h.set_transport(stream.transport());
+        h.set_phase(crate::inline::xfr_session::XfrPhase::Fetching);
+    }
     let mut prior = send_query(&mut stream, 2, zone, QTYPE_AXFR, tsig)?;
 
     let mut n = 0usize;
     let mut saw_first_soa = false;
     let mut continued = false;
     loop {
+        let t0 = std::time::Instant::now();
         let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
+        if let Some(h) = progress {
+            h.add_blocked_io(t0.elapsed());
+            h.add_progress(0, 0, 1, None);
+        }
         ensure!(
             p.flags & 0x0f == RCODE_NOERROR as u16,
             "AXFR rcode {}",
@@ -217,7 +256,16 @@ fn axfr_pull_each(
                 continue;
             }
             let is_soa = rr.rtype == types::T_SOA;
-            on_rr(rr.to_wire_rr())?;
+            let wire = rr.to_wire_rr();
+            if let Some(h) = progress {
+                h.add_progress(
+                    1,
+                    wire.rdata.len() as u64 + wire.owner.len() as u64,
+                    0,
+                    Some(&wire.owner),
+                );
+            }
+            on_rr(wire)?;
             n = n.saturating_add(1);
             if is_soa {
                 if saw_first_soa {
@@ -254,8 +302,19 @@ pub fn axfr_pull_spool_opts(
     opts: &ConnectOpts,
     spool_dir: Option<&std::path::Path>,
 ) -> Result<crate::inline::xfr_spool::AxfrSpool> {
+    axfr_pull_spool_progress(addr, zone, tsig, opts, spool_dir, None)
+}
+
+pub fn axfr_pull_spool_progress(
+    addr: &str,
+    zone: &str,
+    tsig: Option<&TsigKey>,
+    opts: &ConnectOpts,
+    spool_dir: Option<&std::path::Path>,
+    progress: Option<&crate::inline::xfr_session::XfrHandle>,
+) -> Result<crate::inline::xfr_spool::AxfrSpool> {
     let mut spool = crate::inline::xfr_spool::AxfrSpoolWriter::create(spool_dir)?;
-    axfr_pull_each(addr, zone, tsig, opts, |rr| spool.push(&rr))?;
+    axfr_pull_each_progress(addr, zone, tsig, opts, progress, &mut |rr| spool.push(&rr))?;
     spool.finish()
 }
 
@@ -444,11 +503,40 @@ pub fn ixfr_pull_spool_opts(
     opts: &ConnectOpts,
     spool_dir: Option<&std::path::Path>,
 ) -> Result<IxfrSpoolResult> {
+    ixfr_pull_spool_progress(
+        addr,
+        zone,
+        client_serial,
+        current_soa_rdata,
+        tsig,
+        opts,
+        spool_dir,
+        None,
+    )
+}
+
+pub fn ixfr_pull_spool_progress(
+    addr: &str,
+    zone: &str,
+    client_serial: u32,
+    current_soa_rdata: &[u8],
+    tsig: Option<&TsigKey>,
+    opts: &ConnectOpts,
+    spool_dir: Option<&std::path::Path>,
+    progress: Option<&crate::inline::xfr_session::XfrHandle>,
+) -> Result<IxfrSpoolResult> {
     use crate::inline::apply::UnsignedDelta;
     use crate::inline::dnsmsg::QTYPE_IXFR;
     use crate::inline::xfr_spool::{for_each_spool_rr, load_spool, AxfrSpoolWriter};
 
     let mut stream = connect(addr, opts)?;
+    if let Some(h) = progress {
+        if let Some(p) = stream.path_probe() {
+            h.set_path(p);
+        }
+        h.set_transport(stream.transport());
+        h.set_phase(crate::inline::xfr_session::XfrPhase::Fetching);
+    }
     let q = Question {
         name: zone.to_string(),
         qtype: QTYPE_IXFR,
@@ -481,7 +569,12 @@ pub fn ixfr_pull_spool_opts(
     let mut soa_count = 0usize;
     let mut last_soa = false;
     loop {
+        let t0 = std::time::Instant::now();
         let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
+        if let Some(h) = progress {
+            h.add_blocked_io(t0.elapsed());
+            h.add_progress(0, 0, 1, None);
+        }
         ensure!(
             p.flags & 0x0f == RCODE_NOERROR as u16,
             "IXFR rcode {}",
@@ -495,7 +588,16 @@ pub fn ixfr_pull_spool_opts(
             if last_soa {
                 soa_count += 1;
             }
-            spool.push(&rr.to_wire_rr())?;
+            let wire = rr.to_wire_rr();
+            if let Some(h) = progress {
+                h.add_progress(
+                    1,
+                    wire.rdata.len() as u64 + wire.owner.len() as u64,
+                    0,
+                    Some(&wire.owner),
+                );
+            }
+            spool.push(&wire)?;
             n = n.saturating_add(1);
         }
         if soa_count >= 2 && last_soa {

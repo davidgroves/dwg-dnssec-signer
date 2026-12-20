@@ -44,6 +44,10 @@ pub struct MetricsHandle {
     pub spare_keys: IntGaugeVec,
     /// 1 when spare count is below configured `min_spare_*` for the zone.
     pub spare_under_stocked: IntGaugeVec,
+    pub xfr_inflight: IntGaugeVec,
+    pub xfr_bytes: IntCounterVec,
+    pub xfr_duration: HistogramVec,
+    pub connections: IntGauge,
 }
 
 impl MetricsHandle {
@@ -77,6 +81,26 @@ impl MetricsHandle {
         self.xfr_in
             .with_label_values(&[zone, xfr_type, outcome])
             .inc();
+    }
+
+    pub fn set_xfr_inflight(&self, direction: &str, n: i64) {
+        self.xfr_inflight.with_label_values(&[direction]).set(n);
+    }
+
+    pub fn record_xfr_bytes(&self, direction: &str, xfr_type: &str, bytes: u64) {
+        self.xfr_bytes
+            .with_label_values(&[direction, xfr_type])
+            .inc_by(bytes);
+    }
+
+    pub fn record_xfr_duration(&self, direction: &str, xfr_type: &str, secs: f64) {
+        self.xfr_duration
+            .with_label_values(&[direction, xfr_type])
+            .observe(secs);
+    }
+
+    pub fn set_connections(&self, n: i64) {
+        self.connections.set(n);
     }
 
     pub fn record_notify_in(&self, zone: &str, outcome: &str) {
@@ -357,6 +381,21 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         ),
         &["zone"],
     )?;
+    let xfr_inflight = IntGaugeVec::new(
+        Opts::new("xfr_inflight", "Live AXFR/IXFR sessions by direction"),
+        &["direction"],
+    )?;
+    let xfr_bytes = IntCounterVec::new(
+        Opts::new("xfr_bytes_total", "Application bytes transferred by XFR"),
+        &["direction", "type"],
+    )?;
+    let xfr_duration = HistogramVec::new(
+        HistogramOpts::new("xfr_duration_seconds", "Completed AXFR/IXFR wall time").buckets(vec![
+            0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0,
+        ]),
+        &["direction", "type"],
+    )?;
+    let connections = IntGauge::new("connections", "Live DNS TCP/TLS/QUIC connections")?;
 
     registry.register(Box::new(dns_requests.clone()))?;
     registry.register(Box::new(dns_duration.clone()))?;
@@ -387,6 +426,10 @@ pub fn install_metrics() -> Result<MetricsHandle> {
     registry.register(Box::new(otlp_dropped.clone()))?;
     registry.register(Box::new(spare_keys.clone()))?;
     registry.register(Box::new(spare_under_stocked.clone()))?;
+    registry.register(Box::new(xfr_inflight.clone()))?;
+    registry.register(Box::new(xfr_bytes.clone()))?;
+    registry.register(Box::new(xfr_duration.clone()))?;
+    registry.register(Box::new(connections.clone()))?;
 
     let handle = MetricsHandle {
         registry,
@@ -419,6 +462,10 @@ pub fn install_metrics() -> Result<MetricsHandle> {
         otlp_dropped,
         spare_keys,
         spare_under_stocked,
+        xfr_inflight,
+        xfr_bytes,
+        xfr_duration,
+        connections,
     };
     let _ = METRICS.set(handle.clone());
     Ok(handle)

@@ -27,6 +27,48 @@ fn outbound_axfr_nsec_bookends_and_denial() {
 }
 
 #[test]
+fn outbound_axfr_appears_in_transfers_api() {
+    let d = DaemonBuilder::new()
+        .zone("example.com.")
+        .control("127.0.0.1:0", "test-token")
+        .start();
+    let _ = axfr_pull(&d.addr, "example.com.", None);
+    let url = d.control_url.as_ref().unwrap();
+    let token = d.control_token.as_ref().unwrap();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut resp = agent
+        .get(&format!("{url}/v1/transfers"))
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let text = resp.body_mut().read_to_string().unwrap();
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let rows = body["transfers"].as_array().cloned().unwrap_or_default();
+    let hit = rows
+        .iter()
+        .find(|t| t["direction"] == "out" && t["kind"] == "axfr");
+    assert!(hit.is_some(), "AXFR should appear in /v1/transfers: {body}");
+    let row = hit.unwrap();
+    assert!(row.get("percent").is_none() || row["percent"].as_u64().is_some());
+    assert_eq!(row["zone"], "example.com.");
+
+    let mut ixfr = agent
+        .get(&format!("{url}/v1/transfers?type=ixfr"))
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .unwrap();
+    let ixfr_text = ixfr.body_mut().read_to_string().unwrap();
+    let ixfr_body: serde_json::Value = serde_json::from_str(&ixfr_text).unwrap();
+    for t in ixfr_body["transfers"].as_array().unwrap() {
+        assert_eq!(t["kind"], "ixfr");
+    }
+}
+
+#[test]
 fn outbound_axfr_nsec3_opt_out() {
     let d = DaemonBuilder::new()
         .zone("example.com.")
