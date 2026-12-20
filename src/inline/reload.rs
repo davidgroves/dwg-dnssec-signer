@@ -226,8 +226,6 @@ fn apply_resolved(
     }
 
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let memory_capped = boot.memory_limit.is_some();
-
     // Snapshot of desired static / catalog apexes.
     let desired_static: HashMap<String, ResolvedZone> = cfg
         .zones
@@ -299,7 +297,7 @@ fn apply_resolved(
             &cfg.tsig_keys,
             now,
             ZoneRole::Static,
-            memory_capped,
+            boot.memory_limit,
             live_store.clone(),
         )
         .with_context(|| format!("reload_invalid: loading new zone {apex}"))?;
@@ -311,7 +309,7 @@ fn apply_resolved(
             &cfg.tsig_keys,
             now,
             ZoneRole::Catalog,
-            memory_capped,
+            boot.memory_limit,
             live_store.clone(),
         )
         .with_context(|| format!("reload_invalid: loading new catalog {apex}"))?;

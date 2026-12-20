@@ -1,12 +1,9 @@
 //! Load an unsigned zonefile into an [`InlineZone`] and build denial chains.
 
-use crate::inline::keys::{sync_apex_dnssec, ApexDnssecPolicy};
 use crate::inline::nsec3_incr;
 use crate::inline::nsec_incr;
 use crate::inline::state::{InlineZone, OwnerData};
-use crate::inline::store::commit_redb_batch;
 use crate::rr::types;
-use crate::zonefile::{ZoneReader, ZoneReaderConfig};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 
@@ -60,73 +57,12 @@ fn bootstrap_from_zonefile_inner(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
 ) -> Result<()> {
-    zone.begin_write()?;
-    zone.store.clear_all()?;
-
-    let apex = zone.cfg.apex.clone();
-    let reader = ZoneReader::new(ZoneReaderConfig {
-        apex: apex.clone(),
-        chunk_size: 1 << 20,
-        threads: 1,
-    });
-    let mut inserted = 0usize;
-    reader
-        .parse_into(path, &mut |rec| {
-            if rec.strip
-                || types::is_dnssec_meta(rec.rtype)
-                || rec.rtype == crate::rr::types::T_ZONEMD
-            {
-                return Ok(());
-            }
-            let owner = InlineZone::normalize_owner(&rec.owner);
-            let key = zone.owner_key(&owner)?;
-            let mut entry = zone.store.get_data(&key)?.unwrap_or_else(|| OwnerData {
-                owner: owner.clone(),
-                records: Vec::new(),
-            });
-            entry.upsert_rr(rec.rtype, rec.ttl, rec.rdata);
-            zone.store.insert_data(key, entry)?;
-            commit_redb_batch(zone.store.as_mut(), &mut inserted)?;
-            Ok(())
-        })
-        .with_context(|| format!("parsing {}", path.display()))?;
-
-    let _ = sync_apex_dnssec(
-        zone,
-        now,
-        &ApexDnssecPolicy {
-            dnskey_ttl,
-            ..ApexDnssecPolicy::default()
-        },
-    )?;
-
-    let apex_key = zone.apex_key()?;
-    let Some(mut apex_data) = zone.store.get_data(&apex_key)? else {
-        bail!("zonefile has no apex records for {}", zone.cfg.apex);
-    };
-    let serial = read_soa_serial(&apex_data).context("reading apex SOA serial")?;
-    crate::inline::apex_txt::inject_into_owner_data(&mut apex_data, apex_txt, serial)?;
-    zone.store.insert_data(apex_key, apex_data)?;
-    if backend_version_rr {
-        crate::inline::backend_version::inject_into_zone(zone, serial)?;
-    }
-    zone.set_soa_serial(serial)?;
-    zone.set_unsigned_soa_serial(serial)?;
-
-    // Flush bulk inserts so denial rebuild can stream redb instead of merging
-    // a full staging overlay into RAM.
-    zone.store.commit_write()?;
-    zone.store.begin_write()?;
-
-    match zone.cfg.denial {
-        crate::inline::state::DenialMode::Nsec => {
-            let _ = nsec_incr::nsec_rebuild_all(zone)?;
-        }
-        crate::inline::state::DenialMode::Nsec3 | crate::inline::state::DenialMode::Nsec3OptOut => {
-            ensure_nsec3param(zone)?;
-            let _ = nsec3_incr::nsec3_rebuild_all(zone)?;
-        }
-    }
+    let mut opts = crate::inline::bulk::BulkSignOpts::new(now);
+    opts.dnskey_ttl = dnskey_ttl;
+    opts.apex_txt = apex_txt.to_vec();
+    opts.backend_version = backend_version_rr;
+    let serial = crate::inline::bulk::bulk_sign_unsigned_file(zone, path, &opts)
+        .with_context(|| format!("bulk signing {}", path.display()))?;
     zone.commit_write()?;
     if !apex_txt.is_empty() {
         crate::inline::apex_txt::note_inject(zone.cfg.apex.as_str(), serial);

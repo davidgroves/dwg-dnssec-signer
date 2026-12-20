@@ -2767,10 +2767,11 @@ fn stream_axfr_if_requested(
                 (zone, memory_limit, axfr_inflight, xfr)
             };
             let Some(zone) = zone else {
-                write_tcp_msg(
-                    stream,
-                    &build_error(parsed.id, OPCODE_QUERY, RCODE_NOTAUTH, Some(q))?,
+                let reply = maybe_sign_tcp_reply(
+                    build_error(parsed.id, OPCODE_QUERY, RCODE_NOTAUTH, Some(q))?,
+                    tsig_ctx.as_ref(),
                 )?;
+                write_tcp_msg(stream, &reply)?;
                 return Ok("NOTAUTH");
             };
             let rt = lock_zone(&zone);
@@ -2842,10 +2843,11 @@ fn stream_axfr_if_requested(
                     catalog,
                 )
                 .finish("busy", None);
-                write_tcp_msg(
-                    stream,
-                    &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
+                let reply = maybe_sign_tcp_reply(
+                    build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
+                    tsig_ctx.as_ref(),
                 )?;
+                write_tcp_msg(stream, &reply)?;
                 return Ok("SERVFAIL");
             };
             let handle = start_out_xfr(
@@ -3120,6 +3122,13 @@ fn rcode_name(rc: u8) -> &'static str {
         RCODE_NXRRSET => "NXRRSET",
         RCODE_NOTAUTH => "NOTAUTH",
         _ => "OTHER",
+    }
+}
+
+fn maybe_sign_tcp_reply(msg: Vec<u8>, ctx: Option<&TsigContext>) -> Result<Vec<u8>> {
+    match ctx {
+        Some(tc) => Ok(sign_replies(vec![msg], tc)?.into_iter().next().unwrap()),
+        None => Ok(msg),
     }
 }
 

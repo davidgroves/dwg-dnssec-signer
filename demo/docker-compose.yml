@@ -636,7 +636,9 @@ services:
       signer:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "dig +time=2 +tries=2 @127.0.0.1 demo SOA >/dev/null"]
+      # `dig` exits 0 on SERVFAIL; require a real SOA so a slave that has not
+      # transferred `demo` yet is not marked healthy.
+      test: ["CMD-SHELL", "test -n \"$$(dig +time=2 +tries=2 +short @127.0.0.1 demo SOA)\""]
       interval: 5s
       timeout: 5s
       retries: 30

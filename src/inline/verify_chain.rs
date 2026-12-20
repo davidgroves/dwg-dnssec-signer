@@ -3,7 +3,6 @@
 use crate::inline::classify::{classify_owner, in_nsec3_chain, in_nsec_chain};
 use crate::inline::state::{DenialMode, InlineZone};
 use anyhow::{bail, ensure, Result};
-use std::collections::BTreeSet;
 
 /// Verify NSEC/NSEC3 circularity and that every chain-eligible owner is present.
 pub fn verify_denial_chain(zone: &InlineZone) -> Result<()> {
@@ -15,118 +14,124 @@ pub fn verify_denial_chain(zone: &InlineZone) -> Result<()> {
 
 fn verify_nsec(zone: &InlineZone) -> Result<()> {
     ensure!(!zone.store.nsecs_is_empty()?, "NSEC chain is empty");
-    let mut expected = BTreeSet::new();
-    for (key, data) in zone.store.iter_data()? {
-        let class = classify_owner(zone, &data);
+    let mut expected = 0usize;
+    zone.store.for_each_data(&mut |key, data| {
+        let class = classify_owner(zone, data);
         if in_nsec_chain(class) {
-            expected.insert(key);
+            expected += 1;
+            ensure!(zone.store.contains_nsec(key)?, "missing NSEC for {key:?}");
         }
-    }
+        Ok(true)
+    })?;
     let nsec_len = zone.store.nsecs_len()?;
     ensure!(
-        nsec_len == expected.len(),
-        "NSEC size {nsec_len} != eligible owners {}",
-        expected.len()
+        nsec_len == expected,
+        "NSEC size {nsec_len} != eligible owners {expected}"
     );
-    for key in &expected {
-        ensure!(zone.store.contains_nsec(key)?, "missing NSEC for {key:?}");
-    }
 
     let start_key = zone.store.nsec_first_key()?.unwrap();
     let start_owner = zone.store.get_data(&start_key)?.unwrap().owner;
-    let mut cur = start_owner.clone();
+    let mut prev_next: Option<String> = None;
     let mut seen = 0usize;
-    loop {
-        let key = zone.owner_key(&cur)?;
-        let node = zone
+    let mut last_next = String::new();
+    zone.store.for_each_nsec(&mut |key, node| {
+        let owner = zone
             .store
-            .get_nsec(&key)?
-            .ok_or_else(|| anyhow::anyhow!("missing NSEC for {cur}"))?;
-        cur = node.next.clone();
-        seen += 1;
-        ensure!(
-            seen <= nsec_len,
-            "NSEC next pointer cycle too long / broken"
-        );
-        if cur == start_owner {
-            break;
+            .get_data(key)?
+            .ok_or_else(|| anyhow::anyhow!("NSEC without owner data {key:?}"))?
+            .owner;
+        if let Some(expect) = prev_next.as_ref() {
+            ensure!(
+                owner == *expect,
+                "NSEC next mismatch: got {owner}, expect {expect}"
+            );
+        } else {
+            ensure!(
+                owner == start_owner,
+                "NSEC walk start {owner} != first {start_owner}"
+            );
         }
-    }
+        prev_next = Some(node.next.clone());
+        last_next = node.next.clone();
+        seen += 1;
+        Ok(true)
+    })?;
     ensure!(
         seen == nsec_len,
         "NSEC walk saw {seen} nodes, chain has {nsec_len}"
     );
-
-    let keys: Vec<_> = zone
-        .store
-        .iter_nsecs()?
-        .into_iter()
-        .map(|(k, _)| k)
-        .collect();
-    for (i, key) in keys.iter().enumerate() {
-        let expect_next = if i + 1 < keys.len() {
-            zone.store.get_data(&keys[i + 1])?.unwrap().owner
-        } else {
-            zone.store.get_data(&keys[0])?.unwrap().owner
-        };
-        let got = zone.store.get_nsec(key)?.unwrap().next;
-        ensure!(
-            got == expect_next,
-            "NSEC next mismatch at {:?}: got {got}, expect {expect_next}",
-            key
-        );
-    }
+    ensure!(
+        last_next == start_owner,
+        "NSEC chain does not wrap to {start_owner}"
+    );
     Ok(())
 }
 
 fn verify_nsec3(zone: &InlineZone) -> Result<()> {
     ensure!(!zone.store.nsec3s_is_empty()?, "NSEC3 chain is empty");
     let opt_out = zone.cfg.denial.opt_out();
-    let mut required = BTreeSet::new();
-    for (_k, data) in zone.store.iter_data()? {
-        let class = classify_owner(zone, &data);
+    zone.store.for_each_data(&mut |_k, data| {
+        let class = classify_owner(zone, data);
         if in_nsec3_chain(class, opt_out) {
             let p = zone.cfg.nsec3.as_ref().unwrap();
             let h =
                 crate::denial::nsec3::hash::nsec3_hash_owner(&data.owner, &p.salt, p.iterations)?;
-            required.insert(h);
+            ensure!(
+                zone.store.contains_nsec3(&h)?,
+                "missing NSEC3 for hash {}",
+                hex::encode(h)
+            );
         }
-    }
-    for h in &required {
+        Ok(true)
+    })?;
+
+    let nsec3_len = zone.store.nsec3s_len()?;
+    let start = zone.store.next_nsec3_hash(None)?.context_empty_nsec3()?;
+    let mut prev_next: Option<[u8; 20]> = None;
+    let mut seen = 0usize;
+    let mut last_next = [0u8; 20];
+    zone.store.for_each_nsec3(&mut |h, node| {
+        if let Some(expect) = prev_next {
+            ensure!(
+                *h == expect,
+                "NSEC3 next mismatch at {}: got {}, expect {}",
+                hex::encode(h),
+                hex::encode(*h),
+                hex::encode(expect)
+            );
+        } else {
+            ensure!(*h == start, "NSEC3 walk start is not the first hash");
+        }
         ensure!(
-            zone.store.contains_nsec3(h)?,
-            "missing NSEC3 for hash {}",
+            node.next_hash != [0u8; 20] || nsec3_len == 1,
+            "NSEC3 next hash missing at {}",
             hex::encode(h)
         );
-    }
-
-    let hashes = zone.store.nsec3_keys()?;
-    for (i, h) in hashes.iter().enumerate() {
-        let expect = hashes[(i + 1) % hashes.len()];
-        let got = zone.store.get_nsec3(h)?.unwrap().next_hash;
-        ensure!(
-            got == expect,
-            "NSEC3 next mismatch at {}: got {}, expect {}",
-            hex::encode(h),
-            hex::encode(got),
-            hex::encode(expect)
-        );
-    }
-
-    let start = hashes[0];
-    let mut cur = start;
-    let mut seen = 0usize;
-    loop {
-        let node = zone.store.get_nsec3(&cur)?.unwrap();
-        cur = node.next_hash;
+        prev_next = Some(node.next_hash);
+        last_next = node.next_hash;
         seen += 1;
-        ensure!(seen <= hashes.len(), "NSEC3 walk broken");
-        if cur == start {
-            break;
-        }
-    }
-    ensure!(seen == hashes.len(), "NSEC3 walk incomplete");
+        Ok(true)
+    })?;
+    ensure!(
+        seen == nsec3_len,
+        "NSEC3 walk saw {seen} nodes, chain has {nsec3_len}"
+    );
+    ensure!(
+        last_next == start,
+        "NSEC3 chain does not wrap to {}",
+        hex::encode(start)
+    );
     Ok(())
+}
+
+trait EmptyNsec3 {
+    fn context_empty_nsec3(self) -> Result<[u8; 20]>;
+}
+
+impl EmptyNsec3 for Option<[u8; 20]> {
+    fn context_empty_nsec3(self) -> Result<[u8; 20]> {
+        self.ok_or_else(|| anyhow::anyhow!("NSEC3 chain is empty"))
+    }
 }
 
 /// Snapshot of denial structure for oracle compares (ignores RRSIG bytes).
@@ -139,18 +144,20 @@ pub struct DenialSnapshot {
 
 pub fn denial_snapshot(zone: &InlineZone) -> Result<DenialSnapshot> {
     let mut nsec = Vec::new();
-    for (key, node) in zone.store.iter_nsecs()? {
+    zone.store.for_each_nsec(&mut |key, node| {
         let owner = zone
             .store
-            .get_data(&key)?
+            .get_data(key)?
             .map(|d| d.owner)
             .unwrap_or_default();
         nsec.push((owner, node.next.clone(), node.bitmap.0.clone()));
-    }
+        Ok(true)
+    })?;
     let mut nsec3 = Vec::new();
-    for (h, node) in zone.store.iter_nsec3s()? {
-        nsec3.push((h, node.next_hash, node.bitmap.0.clone(), node.ent));
-    }
+    zone.store.for_each_nsec3(&mut |h, node| {
+        nsec3.push((*h, node.next_hash, node.bitmap.0.clone(), node.ent));
+        Ok(true)
+    })?;
     Ok(DenialSnapshot { nsec, nsec3 })
 }
 

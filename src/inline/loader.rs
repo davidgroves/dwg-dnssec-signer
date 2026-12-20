@@ -77,7 +77,7 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
             &cfg.tsig_keys,
             now,
             ZoneRole::Static,
-            cfg.memory_limit.is_some(),
+            cfg.memory_limit,
             live_store.clone(),
         )?;
         emit_lifecycle(
@@ -147,13 +147,12 @@ fn load_catalog(
     now: i64,
 ) -> Result<()> {
     let apex = cat.zone.name.clone();
-    let memory_capped = state.memory_limit.is_some();
     let rt = load_zone_runtime(
         &cat.zone,
         keys,
         now,
         ZoneRole::Catalog,
-        memory_capped,
+        state.memory_limit,
         state.live_store.clone(),
     )?;
     emit_lifecycle(
@@ -277,7 +276,6 @@ fn add_catalog_member(
         &rz,
     );
     let props_fingerprint = rz.props_fingerprint;
-    let memory_capped = state.memory_limit.is_some();
     let rt = load_zone_runtime(
         &rz,
         keys,
@@ -285,7 +283,7 @@ fn add_catalog_member(
         ZoneRole::CatalogMember {
             catalog: catalog_apex.to_string(),
         },
-        memory_capped,
+        state.memory_limit,
         state.live_store.clone(),
     )?;
     emit_lifecycle(
@@ -919,9 +917,10 @@ pub fn load_zone_runtime(
     keys: &crate::inline::tsig::TsigKeyStore,
     now: i64,
     role: ZoneRole,
-    memory_capped: bool,
+    memory_limit: Option<usize>,
     live_store: Option<Arc<LiveStateStore>>,
 ) -> Result<ZoneRuntime> {
+    let memory_capped = memory_limit.is_some();
     // Durable go-insecure / unsign override wins over TOML until cleared.
     let durable_mode = live_store
         .as_ref()
@@ -930,15 +929,7 @@ pub fn load_zone_runtime(
     let dnssec_mode = durable_mode.unwrap_or(z.ingress_dnssec);
 
     if dnssec_mode.is_unsign() {
-        return load_zone_runtime_unsign(
-            z,
-            keys,
-            now,
-            role,
-            memory_capped,
-            live_store,
-            dnssec_mode,
-        );
+        return load_zone_runtime_unsign(z, keys, now, role, memory_limit, live_store, dnssec_mode);
     }
 
     let dns_keys = load_zone_dns_keys(z).with_context(|| {
@@ -1011,6 +1002,7 @@ pub fn load_zone_runtime(
         InlineZone::new(icfg, dns_keys, now)?
     };
     zone.mtl_batch = z.mtl_batch;
+    zone.memory_limit = memory_limit;
     zone.skr = skr;
 
     // RFC 8901 Model 2: merge TOML peer ZSKs with API sidecar (TOML wins on tag).
@@ -1336,10 +1328,11 @@ fn load_zone_runtime_unsign(
     keys: &crate::inline::tsig::TsigKeyStore,
     now: i64,
     role: ZoneRole,
-    memory_capped: bool,
+    memory_limit: Option<usize>,
     live_store: Option<Arc<LiveStateStore>>,
     dnssec_mode: crate::inline::dnssec_mode::DnssecMode,
 ) -> Result<ZoneRuntime> {
+    let memory_capped = memory_limit.is_some();
     let icfg = z.inline_config(now)?;
     let mut zone = if let Some(dir) = &z.data_dir {
         std::fs::create_dir_all(dir)
@@ -1351,6 +1344,7 @@ fn load_zone_runtime_unsign(
         InlineZone::with_store_unsigned(icfg, Box::new(crate::inline::store::MemoryStore::new()))?
     };
     zone.mtl_batch = z.mtl_batch;
+    zone.memory_limit = memory_limit;
 
     let empty = zone.store.backend_is_empty()?;
     if empty || z.rebootstrap {

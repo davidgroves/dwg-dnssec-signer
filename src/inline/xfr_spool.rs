@@ -49,7 +49,7 @@ impl AxfrSpoolWriter {
     pub fn push(&mut self, rr: &WireRr) -> Result<()> {
         write_rr(&mut self.writer, rr)?;
         self.records = self.records.saturating_add(1);
-        if self.records > 10_000_000 {
+        if self.records > 250_000_000 {
             bail!("AXFR too large");
         }
         Ok(())

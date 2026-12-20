@@ -103,6 +103,17 @@ pub fn check_rss(limit: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Fail when **current** RSS is over `limit`.
+///
+/// Process `VmHWM` never falls, so a long-lived daemon must not use
+/// [`check_rss`] after an earlier zone has already peaked.
+pub fn check_current_rss(limit: usize) -> anyhow::Result<()> {
+    if limit >= ENFORCE_FROM {
+        admit(limit, current_rss())?;
+    }
+    Ok(())
+}
+
 /// Process CPU time (user + system) in seconds from `/proc/self/stat`.
 #[cfg(not(target_os = "macos"))]
 pub fn cpu_time_seconds() -> f64 {
