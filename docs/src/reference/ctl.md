@@ -407,8 +407,8 @@ operator notes can live in
 ## Web UI
 
 Embedded Alpine app at `/` on the control address (`ui/dist`; override with
-`--ui-dir` / `DWG_UI_DIR`). Zones, Transfers (AXFR/IXFR list, progress, path
-stats), key roll (SSE), reviews, API key minting.
+`--ui-dir` / `DWG_UI_DIR`). Zones, Transfers (AXFR/IXFR list and
+`?view=transfers&id=` detail), key roll (SSE), reviews, API key minting.
 
 ## REST shapes
 

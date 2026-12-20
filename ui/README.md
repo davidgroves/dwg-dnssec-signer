@@ -43,7 +43,8 @@ npm run test:e2e:check    # lab precheck only (UI_E2E_SKIP_IF_DOWN=1 => skip wit
 `ui/playwright-report/` and `ui/test-results/` (gitignored).
 
 Specs live in `ui/e2e/` (`auth`, `zones`, `zones-ops`, `routing`, `rollover`,
-`ksk-drive`, `live`, `reviews`, `settings`, `apikeys`, `multi-signer`).
+`ksk-drive`, `live`, `reviews`, `settings`, `apikeys`, `transfers`,
+`multi-signer`).
 Config: serial, one worker; default project Chromium (`--project=firefox` opt-in).
 Selectors use `data-testid` hooks in `ui/dist/index.html`; keep them when editing
 the markup.

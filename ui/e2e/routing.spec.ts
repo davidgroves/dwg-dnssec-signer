@@ -3,6 +3,7 @@ import { ensureLoggedIn, uiConfig } from './helpers';
 
 const VIEW_TESTID: Record<string, string> = {
   zones: 'view-zones',
+  transfers: 'view-transfers',
   roll: 'view-roll',
   reviews: 'view-reviews',
   settings: 'view-settings',
@@ -14,7 +15,7 @@ test.describe('routing (?view= / ?apex= / ?q=)', () => {
     await expect(page.getByTestId('view-zones')).toBeVisible();
   });
 
-  for (const view of ['settings', 'roll', 'reviews']) {
+  for (const view of ['settings', 'transfers', 'roll', 'reviews']) {
     test(`deep link ?view=${view}`, async ({ page }) => {
       await ensureLoggedIn(page, `/?view=${view}`);
       await expect(page.getByTestId(VIEW_TESTID[view])).toBeVisible();
