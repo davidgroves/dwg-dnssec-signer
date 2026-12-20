@@ -102,7 +102,7 @@ for alg in $ALGS; do
     -o "$LIVE_DIR/zone.zone" \
     --progress
 
-  LIVE_DAEMON_EXTRA='metrics_listen = "0.0.0.0:9100"'
+  LIVE_METRICS_LISTEN='0.0.0.0:9100'
   live_write_config "$ZONE" <<'EOF'
 [zones.denial]
 mode = "nsec3optout"

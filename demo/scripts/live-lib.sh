@@ -91,7 +91,9 @@ EOF
 live_write_config() {
   # live_write_config <zone> — standard daemon header; extra zone tables on stdin
   # ([zones.denial], [zones.signing], [zones.review], …). Extra [daemon] keys (e.g.
-  # review_listen) go in $LIVE_DAEMON_EXTRA.
+  # review_listen) go in $LIVE_DAEMON_EXTRA. Override metrics with
+  # $LIVE_METRICS_LISTEN (default empty = metrics off). Do not also set
+  # metrics_listen in LIVE_DAEMON_EXTRA — TOML rejects duplicate keys.
   local zone="$1" extra
   extra="$(cat)"
   cat >"$LIVE_DIR/inline.toml" <<EOF
@@ -102,7 +104,7 @@ listen = "0.0.0.0:53"
 listen_udp = true
 log_level = "info"
 log_format = "json"
-metrics_listen = ""
+metrics_listen = "${LIVE_METRICS_LISTEN:-}"
 control_listen = "0.0.0.0:9101"
 control_token_file = "/secrets/control.token"
 ${LIVE_DAEMON_EXTRA:-}
