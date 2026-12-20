@@ -378,6 +378,9 @@ pub struct DaemonSection {
     /// TCP read/write idle timeout seconds (default 60).
     #[serde(default = "default_tcp_idle_secs")]
     pub tcp_idle_secs: u64,
+    /// Allow at most one live outbound data AXFR/IXFR per zone. Restart to change.
+    #[serde(default)]
+    pub single_outgoing_xfr: bool,
     /// TCP listen for roll-candidate AXFR (Cascade-style review server). Empty = disabled.
     #[serde(default)]
     pub review_listen: String,
@@ -483,6 +486,7 @@ impl Default for DaemonSection {
             memory_limit: String::new(),
             max_connections: default_max_connections(),
             tcp_idle_secs: default_tcp_idle_secs(),
+            single_outgoing_xfr: false,
             review_listen: String::new(),
             review_allow_transfer: Vec::new(),
             review_tls: false,
@@ -1435,6 +1439,8 @@ pub struct ResolvedConfig {
     pub max_connections: usize,
     /// TCP idle timeout seconds.
     pub tcp_idle_secs: u64,
+    /// At most one live outbound data AXFR/IXFR per zone.
+    pub single_outgoing_xfr: bool,
     /// Empty = roll-candidate AXFR listener disabled.
     pub review_listen: String,
     /// Peer ACL for candidate AXFR (default loopback).
@@ -1690,6 +1696,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         memory_limit,
         max_connections: raw.daemon.max_connections,
         tcp_idle_secs: raw.daemon.tcp_idle_secs.max(1),
+        single_outgoing_xfr: raw.daemon.single_outgoing_xfr,
         review_listen: raw.daemon.review_listen,
         review_allow_transfer,
         review_tls,

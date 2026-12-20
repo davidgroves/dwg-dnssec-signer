@@ -77,6 +77,7 @@ pub fn apply_boot_daemon_to_file(raw: &mut FileConfig, boot: &BootDaemonSnapshot
     } else {
         raw.daemon.memory_limit.clear();
     }
+    raw.daemon.single_outgoing_xfr = boot.single_outgoing_xfr;
     raw.daemon.otlp.endpoint = boot.otlp_endpoint.clone();
     raw.daemon.otlp.service_name = boot.otlp_service_name.clone();
 }
@@ -368,6 +369,7 @@ mod tests {
             control_token: "boot-token".into(),
             metrics_listen: "127.0.0.1:9100".into(),
             memory_limit: Some(4 * 1024 * 1024 * 1024),
+            single_outgoing_xfr: false,
             log_format: "json".into(),
             otlp_endpoint: None,
             otlp_service_name: None,

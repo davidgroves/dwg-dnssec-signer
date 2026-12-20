@@ -487,6 +487,7 @@ mod tests {
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
             dnssec_mode: crate::inline::dnssec_mode::DnssecMode::StripResign,
+            out_xfr_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 

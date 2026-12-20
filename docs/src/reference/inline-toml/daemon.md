@@ -21,6 +21,7 @@ Controls global listeners, observability, control plane, and resource caps.
 | `memory_limit` | string | `""` (uncapped) | Current-RSS serving bound (`auto`, `8G`, …). Requires redb `data_dir` for all zones; catalogs need `paths.data_root`. Exceeding the cap logs `memory.limit_exceeded` (`action=serving`) and keeps answering SOA / IXFR / AXFR. This is not a peak-RSS kill switch; the cgroup / container limit must stay above `memory_limit`. |
 | `max_connections` | usize | `256` | Concurrent TCP DNS connections; `0` = unlimited |
 | `tcp_idle_secs` | u64 | `60` | TCP idle timeout (clamped ≥ 1) |
+| `single_outgoing_xfr` | bool | `false` | At most one live outbound data AXFR/IXFR per zone. A second request gets SERVFAIL (`busy`). Restart `serve` to change. |
 | `review_listen` | string | `""` | TCP listener for roll-candidate AXFR |
 | `review_allow_transfer` | [string] | `[]` → loopback | CIDR ACL for candidate AXFR |
 | `review_tls` | bool | `false` | Wrap review listener in TLS (needs `[daemon.tls]`) |

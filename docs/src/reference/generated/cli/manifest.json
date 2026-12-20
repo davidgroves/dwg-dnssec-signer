@@ -269,6 +269,9 @@
     "apex"
   ],
   "inline-ctl-status": [],
+  "inline-ctl-transfer-cancel": [
+    "id"
+  ],
   "inline-ctl-transfer-watch": [
     "interval-ms",
     "type"

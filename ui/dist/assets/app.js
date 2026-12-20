@@ -713,6 +713,14 @@ function app() {
         if (!quiet) this.error = String(e.message || e);
       }
     },
+    async cancelTransfer(id) {
+      if (!id) return;
+      try {
+        await this.api('/v1/transfers/' + encodeURIComponent(id) + '/cancel', { method: 'POST' });
+        this.loadTransfers();
+        if (this.transferId === String(id)) this.openTransfer(id, true);
+      } catch (e) { this.error = String(e.message || e); }
+    },
     closeTransfer() {
       this.transferDetail = null;
       this.transferId = '';
@@ -819,6 +827,7 @@ function app() {
       const o = t.outcome || '';
       if (o === 'ok') return 'The session finished normally.';
       if (o === 'busy') return 'The signer refused or deferred this send because an AXFR slot or similar limit was already in use.';
+      if (o === 'cancelled') return 'An operator cancelled this outbound transfer.';
       if (o) return 'How the session ended: ' + o + '.';
       return 'How the session ended.';
     },

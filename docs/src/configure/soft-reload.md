@@ -9,7 +9,7 @@ Soft reload never rebinds listen / control / metrics sockets.
 | Class | Examples | Soft reload | How to apply |
 |-------|----------|-------------|--------------|
 | Soft | add/remove static zones, templates, TSIG keys, refresh/notify/DDNS peers, ACLs, resign timers, `signing.serial_policy`, `signing.publish_interval` (same periodic mode), log level, `[daemon.proxy_auth]`, `[daemon.authz]`, `[[authz.groups]]`, `[daemon].hostname_target_dnssec` | Applied live | — |
-| Daemon restart | `listen`, `control_listen`, `metrics_listen`, `memory_limit`, `max_connections`, `tcp_idle_secs`, `log_format`, OTLP | Skipped (WARN) | Restart `serve` |
+| Daemon restart | `listen`, `control_listen`, `metrics_listen`, `memory_limit`, `single_outgoing_xfr`, `max_connections`, `tcp_idle_secs`, `log_format`, OTLP | Skipped (WARN) | Restart `serve` |
 | Zone-disruptive | `data_dir`, denial/NSEC3 params, `key_dir`, `publish_mode`, `rebootstrap` on non-empty store | Skipped (WARN) | Restart; for denial/store rebuild set `rebootstrap = true` (or clear `data_dir`) first |
 
 Skipped settings appear in the reload JSON (`skipped[].class` / `setting` /

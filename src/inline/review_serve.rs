@@ -284,6 +284,9 @@ fn handle_review_stream(
         parsed.id,
         &q,
         &mut |msg| {
+            if handle.is_cancelled() {
+                anyhow::bail!("cancelled by operator");
+            }
             write_tcp_msg(stream, &msg)?;
             handle.add_progress(0, msg.len() as u64, 1, None);
             Ok(())
@@ -294,7 +297,11 @@ fn handle_review_stream(
     match emit {
         Ok(()) => handle.finish("ok", None),
         Err(e) => {
-            handle.finish("error", Some(format!("{e:#}")));
+            if handle.is_cancelled() {
+                handle.finish("cancelled", Some("cancelled by operator".into()));
+            } else {
+                handle.finish("error", Some(format!("{e:#}")));
+            }
             return Err(e);
         }
     }

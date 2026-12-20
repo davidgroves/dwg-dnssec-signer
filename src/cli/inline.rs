@@ -257,6 +257,11 @@ pub enum CtlCommand {
         #[arg(long)]
         zone: Option<String>,
     },
+    /// Cancel a live outbound AXFR/IXFR
+    TransferCancel {
+        /// Transfer session id from `ctl transfers`
+        id: String,
+    },
     /// Watch the transfer list SSE stream until Ctrl-C
     TransferWatch {
         #[arg(long, default_value_t = 250)]
