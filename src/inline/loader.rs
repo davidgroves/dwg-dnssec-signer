@@ -1323,6 +1323,7 @@ pub fn load_zone_runtime(
         review_bypass_once: false,
         pending_candidate: None,
         working_gen: 0,
+        refreshing: false,
         live_store,
         multi_signer: z.multi_signer.clone(),
         offline_ksk: z.offline_ksk.clone(),
@@ -1550,6 +1551,7 @@ fn load_zone_runtime_unsign(
         review_bypass_once: false,
         pending_candidate: None,
         working_gen: 0,
+        refreshing: false,
         live_store,
         multi_signer: z.multi_signer.clone(),
         offline_ksk: z.offline_ksk.clone(),
@@ -1580,6 +1582,7 @@ fn bootstrap_from_upstreams_with(
             local_serial: ingress::ingress_serial(zone),
             local_soa_rdata: Vec::new(),
             spool_dir: z.data_dir.clone(),
+            working_gen: None,
         };
         match ingress::fetch_from_upstream(
             &plan,

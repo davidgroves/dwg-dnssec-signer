@@ -1,7 +1,8 @@
-use crate::inline::client::patch_soa_serial;
+use crate::inline::client::{patch_soa_serial, soa_serial_from_rdata};
 use crate::inline::dnsmsg::{
     build_response, encode_name, encode_rr, parse_message, ParsedRr, Question, CLASS_IN,
-    OPCODE_NOTIFY, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_IXFR, QTYPE_SOA, RCODE_NOERROR, TYPE_ANY,
+    OPCODE_NOTIFY, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR, QTYPE_SOA, RCODE_NOERROR,
+    TYPE_ANY,
 };
 use crate::inline::tsig::{self, TsigKey};
 use crate::inline::view::WireRr;
@@ -11,7 +12,10 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
-use super::{CLASS_ANY, CLASS_NONE};
+#[cfg(unix)]
+use std::os::fd::FromRawFd;
+
+use super::{assert_axfr_bookends, CLASS_ANY, CLASS_NONE};
 
 pub fn tcp_exchange(addr: &str, req: &[u8]) -> Vec<u8> {
     let mut s = TcpStream::connect(addr).unwrap();
@@ -300,6 +304,272 @@ pub fn ixfr_query_raw(zone: &str, client_serial: u32, soa_rdata: &[u8]) -> Vec<u
 pub fn rcode_of(msg: &[u8]) -> u8 {
     let p = parse_message(msg).unwrap();
     (p.flags & 0x0f) as u8
+}
+
+/// Open AXFR, keep the TCP stream, and return the first DNS message plus parsed RRs.
+pub struct AxfrSession {
+    pub stream: TcpStream,
+    pub first: Vec<WireRr>,
+}
+
+pub fn set_small_rcvbuf(stream: &TcpStream) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let sz: libc::c_int = 256;
+        unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                &sz as *const _ as *const libc::c_void,
+                std::mem::size_of_val(&sz) as libc::socklen_t,
+            );
+        }
+    }
+    let _ = stream;
+}
+
+/// Connect after shrinking `SO_RCVBUF` so a large AXFR cannot hide in the kernel window.
+pub fn tcp_connect_small_rcvbuf(addr: &str) -> TcpStream {
+    #[cfg(unix)]
+    {
+        let sa: SocketAddr = addr.parse().expect("tcp addr");
+        if let SocketAddr::V4(v4) = sa {
+            unsafe {
+                let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+                assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+                let sz: libc::c_int = 256;
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_RCVBUF,
+                    &sz as *const _ as *const libc::c_void,
+                    std::mem::size_of_val(&sz) as libc::socklen_t,
+                );
+                let mut raw: libc::sockaddr_in = std::mem::zeroed();
+                raw.sin_family = libc::AF_INET as libc::sa_family_t;
+                raw.sin_port = v4.port().to_be();
+                raw.sin_addr = libc::in_addr {
+                    s_addr: u32::from_ne_bytes(v4.ip().octets()),
+                };
+                let rc = libc::connect(
+                    fd,
+                    &raw as *const _ as *const libc::sockaddr,
+                    std::mem::size_of_val(&raw) as libc::socklen_t,
+                );
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    libc::close(fd);
+                    panic!("connect {addr}: {err}");
+                }
+                return TcpStream::from_raw_fd(fd);
+            }
+        }
+    }
+    let stream = TcpStream::connect(addr).unwrap();
+    set_small_rcvbuf(&stream);
+    stream
+}
+
+/// True when the peer has closed or reset the connection.
+pub fn tcp_peer_closed(stream: &TcpStream) -> bool {
+    let mut buf = [0u8; 1];
+    let _ = stream.set_nonblocking(true);
+    let closed = match stream.peek(&mut buf) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(_) => true,
+    };
+    let _ = stream.set_nonblocking(false);
+    closed
+}
+
+fn answers_to_wire(msg: &[u8]) -> (u8, Vec<WireRr>) {
+    let p = parse_message(msg).unwrap();
+    let rcode = (p.flags & 0x0f) as u8;
+    let rrs = p
+        .answers
+        .iter()
+        .filter(|r| r.rtype != tsig::T_TSIG)
+        .map(|r| r.to_wire_rr())
+        .collect();
+    (rcode, rrs)
+}
+
+/// Send AXFR and keep the TCP stream open without reading the reply.
+pub fn axfr_send_keep_open(addr: &str, zone: &str) -> TcpStream {
+    let mut stream = tcp_connect_small_rcvbuf(addr);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let req = query_bytes(2, zone, QTYPE_AXFR);
+    write_tcp_msg(&mut stream, &req);
+    stream
+}
+
+/// Send AXFR and read exactly one TCP DNS message, leaving the stream open.
+pub fn axfr_open_and_read_first(addr: &str, zone: &str) -> AxfrSession {
+    let mut stream = tcp_connect_small_rcvbuf(addr);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let req = query_bytes(2, zone, QTYPE_AXFR);
+    write_tcp_msg(&mut stream, &req);
+    let body = read_tcp_msg(&mut stream);
+    let (rcode, first) = answers_to_wire(&body);
+    assert_eq!(rcode, RCODE_NOERROR, "AXFR first message rcode={rcode}");
+    assert!(!first.is_empty(), "AXFR first message had no answers");
+    assert_eq!(first[0].rtype, T_SOA, "AXFR must start with SOA");
+    AxfrSession { stream, first }
+}
+
+/// Finish an in-progress AXFR. Returns every RR, including bookend SOAs.
+pub fn axfr_drain(session: AxfrSession) -> Vec<WireRr> {
+    let AxfrSession { mut stream, first } = session;
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    let mut all = first;
+    loop {
+        let soa_count = all.iter().filter(|r| r.rtype == T_SOA).count();
+        if soa_count >= 2 && all.last().map(|r| r.rtype) == Some(T_SOA) {
+            break;
+        }
+        let body = match try_read_tcp_msg(&mut stream) {
+            Ok(b) => b,
+            Err(_) => break,
+        };
+        let (rcode, more) = answers_to_wire(&body);
+        assert_eq!(rcode, RCODE_NOERROR, "AXFR drain rcode={rcode}");
+        all.extend(more);
+        if all.len() > 10_000_000 {
+            panic!("AXFR drain too large");
+        }
+    }
+    all
+}
+
+fn try_read_tcp_msg(s: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut lenb = [0u8; 2];
+    s.read_exact(&mut lenb)?;
+    let mut body = vec![0u8; u16::from_be_bytes(lenb) as usize];
+    s.read_exact(&mut body)?;
+    Ok(body)
+}
+
+pub fn axfr_soa_serials(rrs: &[WireRr]) -> (u32, u32) {
+    assert_axfr_bookends(rrs);
+    let open = soa_serial_from_rdata(&rrs[0].rdata).unwrap();
+    let close = soa_serial_from_rdata(&rrs.last().unwrap().rdata).unwrap();
+    (open, close)
+}
+
+/// Opening SOA serial equals closing SOA serial, then in-tree (and optional BIND) verify.
+pub fn assert_axfr_one_generation(zone: &str, rrs: &[WireRr]) {
+    let (open, close) = axfr_soa_serials(rrs);
+    assert_eq!(
+        open, close,
+        "AXFR opening SOA serial {open} != closing SOA serial {close}"
+    );
+    super::assert_axfr_verifies(zone, rrs);
+}
+
+pub fn query_soa_timeout(
+    addr: &str,
+    zone: &str,
+    timeout: Duration,
+) -> std::io::Result<(Vec<u8>, u32)> {
+    let mut s = TcpStream::connect_timeout(&addr.parse().unwrap(), timeout)?;
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))?;
+    let req = query_bytes(1, zone, QTYPE_SOA);
+    s.write_all(&(req.len() as u16).to_be_bytes())?;
+    s.write_all(&req)?;
+    s.flush()?;
+    let body = {
+        let mut lenb = [0u8; 2];
+        s.read_exact(&mut lenb)?;
+        let mut body = vec![0u8; u16::from_be_bytes(lenb) as usize];
+        s.read_exact(&mut body)?;
+        body
+    };
+    let p = parse_message(&body).map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+    if (p.flags & 0x0f) as u8 != RCODE_NOERROR {
+        return Err(std::io::Error::other(format!(
+            "SOA rcode {}",
+            p.flags & 0x0f
+        )));
+    }
+    let soa = p
+        .answers
+        .iter()
+        .find(|r| r.rtype == T_SOA)
+        .ok_or_else(|| std::io::Error::other("no SOA"))?;
+    let serial =
+        soa_serial_from_rdata(&soa.rdata).map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+    Ok((soa.rdata.clone(), serial))
+}
+
+pub fn udp_query(
+    addr: &str,
+    zone: &str,
+    qtype: u16,
+    timeout: Duration,
+) -> std::io::Result<Vec<u8>> {
+    let sock = UdpSocket::bind("127.0.0.1:0")?;
+    sock.set_read_timeout(Some(timeout))?;
+    let req = query_bytes(7, zone, qtype);
+    sock.send_to(&req, addr)?;
+    let mut buf = vec![0u8; 65535];
+    let (n, _) = sock.recv_from(&mut buf)?;
+    buf.truncate(n);
+    Ok(buf)
+}
+
+pub fn ixfr_pull_raw(addr: &str, zone: &str, client_serial: u32, soa_rdata: &[u8]) -> Vec<u8> {
+    let req = ixfr_query_raw(zone, client_serial, soa_rdata);
+    tcp_exchange(addr, &req)
+}
+
+pub fn collect_tcp_answers(addr: &str, req: &[u8]) -> (u8, Vec<WireRr>) {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+    write_tcp_msg(&mut s, req);
+    let mut all = Vec::new();
+    let mut rcode = RCODE_NOERROR;
+    while let Ok(body) = try_read_tcp_msg(&mut s) {
+        let (rc, more) = answers_to_wire(&body);
+        rcode = rc;
+        if rc != RCODE_NOERROR {
+            return (rcode, more);
+        }
+        let more_empty = more.is_empty();
+        all.extend(more);
+        let soa_count = all.iter().filter(|r| r.rtype == T_SOA).count();
+        if soa_count >= 2 && all.last().map(|r| r.rtype) == Some(T_SOA) {
+            break;
+        }
+        if all.len() == 1 && all[0].rtype == T_SOA {
+            break;
+        }
+        if more_empty {
+            break;
+        }
+    }
+    (rcode, all)
+}
+
+pub fn name_in_axfr(rrs: &[WireRr], owner: &str, rtype: u16) -> bool {
+    let owner = super::normalize_apex(owner);
+    rrs.iter()
+        .any(|r| super::normalize_apex(&r.owner) == owner && r.rtype == rtype)
 }
 
 /// UDP sink that records inbound NOTIFY datagrams.

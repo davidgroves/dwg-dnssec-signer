@@ -65,12 +65,12 @@ pub struct RollCandidate {
 impl RollCandidate {
     pub fn axfr_snapshot(&self) -> Result<AxfrSnapshot> {
         if let Some(redb) = &self.redb {
-            Ok(AxfrSnapshot::from_working(
+            AxfrSnapshot::from_working(
                 redb.clone(),
                 self.denial,
                 self.nsec3.clone(),
                 self.soa.clone(),
-            ))
+            )
         } else if let Some(mem) = &self.memory {
             Ok(AxfrSnapshot::from_memory_arc(
                 Arc::clone(mem),
@@ -287,6 +287,9 @@ pub fn promote_candidate_into_live(
 
     if let Some(pub_view) = published.as_mut() {
         refresh_published_store(pub_view, live.store.as_mut())?;
+        // Candidate promote is not a journalled signed diff; secondaries must AXFR.
+        pub_view.journal.clear();
+        live.store.save_journal(&pub_view.journal)?;
     }
     Ok(())
 }

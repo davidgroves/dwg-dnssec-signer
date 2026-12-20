@@ -9,6 +9,16 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 #[derive(Clone, Default)]
+struct MemoryUndo {
+    data: BTreeMap<SortKey, OwnerData>,
+    nsecs: BTreeMap<SortKey, NsecNode>,
+    nsec3s: BTreeMap<[u8; 20], Nsec3Node>,
+    rrsigs: BTreeMap<(SortKey, RrType), Vec<StoredRrsig>>,
+    soa_serial: u32,
+    unsigned_soa_serial: u32,
+}
+
+#[derive(Clone, Default)]
 pub struct MemoryStore {
     pub(crate) data: BTreeMap<SortKey, OwnerData>,
     pub(crate) nsecs: BTreeMap<SortKey, NsecNode>,
@@ -17,26 +27,50 @@ pub struct MemoryStore {
     pub(crate) soa_serial: u32,
     pub(crate) unsigned_soa_serial: u32,
     writing: bool,
+    undo: Option<MemoryUndo>,
 }
 
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
     }
+
+    fn snapshot_undo(&self) -> MemoryUndo {
+        MemoryUndo {
+            data: self.data.clone(),
+            nsecs: self.nsecs.clone(),
+            nsec3s: self.nsec3s.clone(),
+            rrsigs: self.rrsigs.clone(),
+            soa_serial: self.soa_serial,
+            unsigned_soa_serial: self.unsigned_soa_serial,
+        }
+    }
 }
 
 impl ZoneStore for MemoryStore {
     fn begin_write(&mut self) -> Result<()> {
-        self.writing = true;
+        if !self.writing {
+            self.undo = Some(self.snapshot_undo());
+            self.writing = true;
+        }
         Ok(())
     }
 
     fn commit_write(&mut self) -> Result<()> {
+        self.undo = None;
         self.writing = false;
         Ok(())
     }
 
     fn abort_write(&mut self) {
+        if let Some(undo) = self.undo.take() {
+            self.data = undo.data;
+            self.nsecs = undo.nsecs;
+            self.nsec3s = undo.nsec3s;
+            self.rrsigs = undo.rrsigs;
+            self.soa_serial = undo.soa_serial;
+            self.unsigned_soa_serial = undo.unsigned_soa_serial;
+        }
         self.writing = false;
     }
 

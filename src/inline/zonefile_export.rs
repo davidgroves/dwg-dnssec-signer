@@ -560,6 +560,7 @@ mod tests {
             review_bypass_once: false,
             pending_candidate: None,
             working_gen: 0,
+            refreshing: false,
             live_store: None,
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),

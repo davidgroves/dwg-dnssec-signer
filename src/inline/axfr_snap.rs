@@ -3,10 +3,9 @@
 use crate::denial::nsec3::Nsec3Params;
 use crate::inline::dnsmsg::{AxfrBatcher, Question};
 use crate::inline::state::DenialMode;
-use crate::inline::store::{snapshot_memory, MemoryStore, SharedRedb, ZoneStore};
+use crate::inline::store::{snapshot_memory, MemoryStore, RedbSnap, SharedRedb, ZoneStore};
 use crate::inline::view::{
-    for_each_published_signed_rr_shared, for_each_signed_rr, for_each_working_signed_rr_shared,
-    WireRr,
+    for_each_published_signed_rr_snap, for_each_signed_rr, for_each_working_signed_rr_snap, WireRr,
 };
 use crate::rr::types;
 use anyhow::Result;
@@ -15,10 +14,10 @@ use std::sync::Arc;
 enum AxfrData {
     /// Periodic memory publish (or frozen MemoryStore stream-mode snapshot).
     Memory(Arc<MemoryStore>),
-    /// Periodic durable publish — shared redb handle, published tables only.
-    Durable(SharedRedb),
-    /// Stream mode with redb — iterate committed working tables (no RAM freeze).
-    Working(SharedRedb),
+    /// Periodic durable publish — one redb read txn, published tables only.
+    Durable(RedbSnap),
+    /// Stream mode with redb — one redb read txn over committed working tables.
+    Working(RedbSnap),
 }
 
 /// Everything needed to emit an AXFR after dropping the serve lock.
@@ -49,13 +48,13 @@ impl AxfrSnapshot {
         denial: DenialMode,
         nsec3: Option<Nsec3Params>,
         soa: WireRr,
-    ) -> Self {
-        Self {
-            data: AxfrData::Durable(redb),
+    ) -> Result<Self> {
+        Ok(Self {
+            data: AxfrData::Durable(redb.begin_snap()?),
             denial,
             nsec3,
             soa,
-        }
+        })
     }
 
     /// Stream-mode AXFR from committed redb working tables (RSS-safe under memory_limit).
@@ -64,13 +63,13 @@ impl AxfrSnapshot {
         denial: DenialMode,
         nsec3: Option<Nsec3Params>,
         soa: WireRr,
-    ) -> Self {
-        Self {
-            data: AxfrData::Working(redb),
+    ) -> Result<Self> {
+        Ok(Self {
+            data: AxfrData::Working(redb.begin_snap()?),
             denial,
             nsec3,
             soa,
-        }
+        })
     }
 
     /// Freeze working-zone content for stream-mode AXFR on MemoryStore only.
@@ -91,11 +90,11 @@ impl AxfrSnapshot {
     /// Stream every signed RR in this snapshot (including SOA) without DNS framing.
     pub fn for_each_rr(&self, f: &mut dyn FnMut(WireRr) -> Result<bool>) -> Result<()> {
         match &self.data {
-            AxfrData::Durable(redb) => {
-                for_each_published_signed_rr_shared(redb, self.denial, self.nsec3.as_ref(), f)
+            AxfrData::Durable(snap) => {
+                for_each_published_signed_rr_snap(snap, self.denial, self.nsec3.as_ref(), f)
             }
-            AxfrData::Working(redb) => {
-                for_each_working_signed_rr_shared(redb, self.denial, self.nsec3.as_ref(), f)
+            AxfrData::Working(snap) => {
+                for_each_working_signed_rr_snap(snap, self.denial, self.nsec3.as_ref(), f)
             }
             AxfrData::Memory(store) => {
                 for_each_signed_rr(store.as_ref(), self.denial, self.nsec3.as_ref(), f)

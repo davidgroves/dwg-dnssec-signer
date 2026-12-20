@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -353,14 +354,24 @@ fn deliver_one(ep: &HookEndpoint, body: &[u8]) -> Result<()> {
             if let Some(mut stdin) = child.stdin.take() {
                 stdin.write_all(body)?;
             }
-            // Best-effort wait; ureq has timeouts, exec uses a simple wait.
-            // For long hooks, callers should ack asynchronously.
-            let _ = timeout_ms;
-            let status = child.wait().context("wait hook")?;
-            if !status.success() {
-                bail!("exit {status}");
+            let timeout = Duration::from_millis((*timeout_ms).max(1));
+            let deadline = Instant::now() + timeout;
+            loop {
+                match child.try_wait().context("wait hook")? {
+                    Some(status) => {
+                        if !status.success() {
+                            bail!("exit {status}");
+                        }
+                        return Ok(());
+                    }
+                    None if Instant::now() >= deadline => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        bail!("exec hook timed out after {timeout_ms}ms");
+                    }
+                    None => thread::sleep(Duration::from_millis(10)),
+                }
             }
-            Ok(())
         }
     }
 }

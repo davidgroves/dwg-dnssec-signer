@@ -10,9 +10,9 @@ use crate::rr::types::T_SOA;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::normalize_apex;
 
@@ -54,16 +54,51 @@ struct MockState {
     ixfr_mode: IxfrMode,
 }
 
+struct XfrStall {
+    hold: Mutex<bool>,
+    waiting: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl XfrStall {
+    fn new() -> Self {
+        Self {
+            hold: Mutex::new(false),
+            waiting: Mutex::new(false),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn wait_if_held(&self) {
+        let mut hold = self.hold.lock().unwrap();
+        if !*hold {
+            return;
+        }
+        *self.waiting.lock().unwrap() = true;
+        while *hold {
+            hold = self.cv.wait(hold).unwrap();
+        }
+        *self.waiting.lock().unwrap() = false;
+    }
+
+    fn release(&self) {
+        *self.hold.lock().unwrap() = false;
+        self.cv.notify_all();
+    }
+}
+
 /// Scriptable unsigned primary for ingress tests.
 pub struct MockPrimary {
     pub addr: String,
     state: Arc<Mutex<MockState>>,
+    stall: Arc<XfrStall>,
     _join: Option<JoinHandle<()>>,
     stop: Arc<Mutex<bool>>,
 }
 
 impl Drop for MockPrimary {
     fn drop(&mut self) {
+        self.stall.release();
         if let Ok(mut s) = self.stop.lock() {
             *s = true;
         }
@@ -95,8 +130,10 @@ impl MockPrimary {
             ixfr_mode,
         }));
         let stop = Arc::new(Mutex::new(false));
+        let stall = Arc::new(XfrStall::new());
         let state_c = Arc::clone(&state);
         let stop_c = Arc::clone(&stop);
+        let stall_c = Arc::clone(&stall);
         let join = thread::spawn(move || {
             listener.set_nonblocking(true).ok();
             loop {
@@ -106,7 +143,8 @@ impl MockPrimary {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let st = Arc::clone(&state_c);
-                        thread::spawn(move || handle_client(stream, st));
+                        let stall = Arc::clone(&stall_c);
+                        thread::spawn(move || handle_client(stream, st, stall));
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10));
@@ -118,9 +156,35 @@ impl MockPrimary {
         Self {
             addr,
             state,
+            stall,
             _join: Some(join),
             stop,
         }
+    }
+
+    /// Pause the next AXFR/IXFR response until [`Self::release_xfr`].
+    pub fn hold_xfr(&self) {
+        *self.stall.hold.lock().unwrap() = true;
+    }
+
+    pub fn release_xfr(&self) {
+        self.stall.release();
+    }
+
+    /// True once a client is blocked in an AXFR/IXFR response.
+    pub fn xfr_is_held(&self) -> bool {
+        *self.stall.waiting.lock().unwrap()
+    }
+
+    pub fn wait_xfr_held(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.xfr_is_held() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("MockPrimary XFR was not held within {timeout:?}");
     }
 
     pub fn set_ixfr_mode(&self, mode: IxfrMode) {
@@ -208,7 +272,7 @@ impl MockPrimary {
     }
 }
 
-fn handle_client(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
+fn handle_client(mut stream: TcpStream, state: Arc<Mutex<MockState>>, stall: Arc<XfrStall>) {
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
     loop {
@@ -270,8 +334,14 @@ fn handle_client(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
                         .unwrap(),
                 ]
             }
-            QTYPE_AXFR => build_axfr(parsed.id, &q, &zone),
-            QTYPE_IXFR => build_ixfr(parsed.id, &q, &zone, &parsed, &st.ixfr_mode),
+            QTYPE_AXFR => {
+                stall.wait_if_held();
+                build_axfr(parsed.id, &q, &zone)
+            }
+            QTYPE_IXFR => {
+                stall.wait_if_held();
+                build_ixfr(parsed.id, &q, &zone, &parsed, &st.ixfr_mode)
+            }
             _ => vec![build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(&q)).unwrap()],
         };
         let replies = sign_replies(replies, ctx.as_ref());

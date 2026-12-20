@@ -124,7 +124,8 @@ fn parse_event_listen(logs: &str, event: &str) -> Option<String> {
 }
 
 fn wait_for_event_listen(child: &mut Child, logs: &Arc<Mutex<String>>, event: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Large debug-build bootstraps can exceed 15s on a loaded CI runner.
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         if let Some(addr) = parse_event_listen(&logs.lock().expect("daemon log lock"), event) {
             return addr;
@@ -140,7 +141,8 @@ fn wait_for_event_listen(child: &mut Child, logs: &Arc<Mutex<String>>, event: &s
     }
     let _ = child.kill();
     panic!(
-        "timeout waiting for {event}; logs={}",
+        "timeout waiting for {event}; stderr={}; logs={}",
+        take_stderr(child),
         logs.lock().expect("daemon log lock")
     );
 }

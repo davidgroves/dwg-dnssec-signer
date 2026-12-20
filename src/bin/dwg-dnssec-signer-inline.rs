@@ -565,6 +565,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             review_bypass_once: false,
             pending_candidate: None,
             working_gen: 0,
+            refreshing: false,
             live_store: None,
             multi_signer: dwg_dnssec_signer::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: dwg_dnssec_signer::inline::config::ResolvedOfflineKsk::default(),

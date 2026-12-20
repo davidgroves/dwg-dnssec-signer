@@ -223,6 +223,8 @@ pub struct ZoneRuntime {
     pub pending_candidate: Option<crate::inline::candidate::RollCandidate>,
     /// Bumped on every working-zone mutation; used to invalidate candidates.
     pub working_gen: u64,
+    /// True from upstream fetch-plan capture until apply finishes.
+    pub refreshing: bool,
     /// Shared daemon live-state DB (`state.redb`); `None` → JSON sidecars / store meta.
     pub live_store: Option<std::sync::Arc<crate::inline::live_state_store::LiveStateStore>>,
     /// Multi-signer config (peer nameservers / CDS scope); peer keys live on [`Self::zone`].
@@ -1137,6 +1139,7 @@ impl ServeState {
                 review_bypass_once: false,
                 pending_candidate: None,
                 working_gen: 0,
+                refreshing: false,
                 live_store: None,
                 multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
                 offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
@@ -1221,6 +1224,51 @@ pub fn lock_state(state: &Mutex<ServeState>) -> std::sync::MutexGuard<'_, ServeS
 /// Lock a per-zone runtime (poison-recovering).
 pub fn lock_zone(zone: &Mutex<ZoneRuntime>) -> std::sync::MutexGuard<'_, ZoneRuntime> {
     zone.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// AXFR slot under `memory_limit` (CAS 0→1) or a simple counter otherwise.
+/// Drop always releases a slot this request actually took.
+struct AxfrInflightGuard {
+    counter: Arc<AtomicUsize>,
+    taken: bool,
+}
+
+impl AxfrInflightGuard {
+    fn try_acquire(counter: Arc<AtomicUsize>, memory_limit: Option<usize>) -> Option<Self> {
+        if memory_limit.is_some() {
+            if counter
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return None;
+            }
+        } else {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(Self {
+            counter,
+            taken: true,
+        })
+    }
+}
+
+impl Drop for AxfrInflightGuard {
+    fn drop(&mut self) {
+        if self.taken {
+            self.counter.fetch_sub(1, Ordering::SeqCst);
+            self.taken = false;
+        }
+    }
+}
+
+struct RefreshingGuard {
+    zone: Arc<Mutex<ZoneRuntime>>,
+}
+
+impl Drop for RefreshingGuard {
+    fn drop(&mut self) {
+        lock_zone(&self.zone).refreshing = false;
+    }
 }
 
 /// Brief ServeState lock → clone zone Arc → drop shell → run `f` under the zone mutex.
@@ -1396,6 +1444,7 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
             None
         };
         let review_tls_names = opts.review_tls_names.clone();
+        let review_max = opts.max_connections;
         let run = Arc::clone(&running);
         thread::spawn(move || {
             if let Err(e) = crate::inline::review_serve::serve_review_tcp(
@@ -1405,6 +1454,7 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
                 review_tls_names,
                 st,
                 run,
+                review_max,
             ) {
                 let mut ev = WideEvent::new("daemon.review_stop");
                 ev.error(format!("{e:#}"));
@@ -1525,8 +1575,22 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         }
         conn_count.fetch_add(1, Ordering::Relaxed);
         note_connections(conn_count.load(Ordering::Relaxed));
-        let st = Arc::clone(&state);
         let idle = opts.tcp_idle;
+        if let Err(e) = stream.set_read_timeout(Some(idle)) {
+            let mut ev = WideEvent::new("daemon.connection_error");
+            ev.error(format!("set read timeout: {e}"));
+            conn_count.fetch_sub(1, Ordering::Relaxed);
+            drop(stream);
+            continue;
+        }
+        if let Err(e) = stream.set_write_timeout(Some(idle)) {
+            let mut ev = WideEvent::new("daemon.connection_error");
+            ev.error(format!("set write timeout: {e}"));
+            conn_count.fetch_sub(1, Ordering::Relaxed);
+            drop(stream);
+            continue;
+        }
+        let st = Arc::clone(&state);
         let counter = Arc::clone(&conn_count);
         let ctx = ConnCtx {
             peer: stream.peer_addr().ok(),
@@ -1719,13 +1783,23 @@ fn install_shutdown_handler(running: Arc<AtomicBool>) {
 }
 
 fn refresh_zone_gauges(st: &ServeState) {
+    let zones: Vec<_> = st.zones.values().cloned().collect();
+    let catalogs: Vec<_> = st
+        .catalogs
+        .iter()
+        .map(|(cat, rt)| (cat.clone(), rt.members.len() as i64))
+        .collect();
+    refresh_zone_gauges_from(&zones, &catalogs);
+}
+
+fn refresh_zone_gauges_from(zones: &[Arc<Mutex<ZoneRuntime>>], catalogs: &[(String, i64)]) {
     let Some(m) = observe_metrics() else {
         return;
     };
     let mut static_n = 0i64;
     let mut catalog_n = 0i64;
     let mut member_n = 0i64;
-    for z in st.zones.values() {
+    for z in zones {
         let z = lock_zone(z);
         match &z.role {
             ZoneRole::Static => static_n += 1,
@@ -1741,8 +1815,8 @@ fn refresh_zone_gauges(st: &ServeState) {
     m.set_zones("static", static_n);
     m.set_zones("catalog", catalog_n);
     m.set_zones("member", member_n);
-    for (cat, rt) in &st.catalogs {
-        m.set_catalog_members(cat, rt.members.len() as i64);
+    for (cat, n) in catalogs {
+        m.set_catalog_members(cat, *n);
     }
 }
 
@@ -1813,22 +1887,26 @@ fn resign_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool
     let tick = Duration::from_secs(1);
     while running.load(Ordering::Relaxed) {
         thread::sleep(tick);
-        let (apexes, memory_limit) = {
+        let (zones, memory_limit) = {
             let st = lock_state(&state);
-            let apexes = st
+            let zones = st
                 .zones
                 .iter()
-                .filter_map(|(a, z)| {
-                    let rt = lock_zone(z);
-                    if rt.resign.enabled {
-                        Some(a.clone())
-                    } else {
-                        None
-                    }
-                })
+                .map(|(a, z)| (a.clone(), Arc::clone(z)))
                 .collect::<Vec<_>>();
-            (apexes, st.memory_limit)
+            (zones, st.memory_limit)
         };
+        let apexes = zones
+            .into_iter()
+            .filter_map(|(a, z)| {
+                let rt = lock_zone(&z);
+                if rt.resign.enabled {
+                    Some(a)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
         sample_memory_limit(memory_limit);
         for apex in apexes {
             if !running.load(Ordering::Relaxed) {
@@ -1847,22 +1925,26 @@ fn publish_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
     let tick = Duration::from_secs(1);
     while running.load(Ordering::Relaxed) {
         thread::sleep(tick);
-        let (apexes, memory_limit) = {
+        let (zones, memory_limit) = {
             let st = lock_state(&state);
-            let apexes = st
+            let zones = st
                 .zones
                 .iter()
-                .filter_map(|(a, z)| {
-                    let rt = lock_zone(z);
-                    if rt.publish.is_periodic() && rt.pending.dirty {
-                        Some(a.clone())
-                    } else {
-                        None
-                    }
-                })
+                .map(|(a, z)| (a.clone(), Arc::clone(z)))
                 .collect::<Vec<_>>();
-            (apexes, st.memory_limit)
+            (zones, st.memory_limit)
         };
+        let apexes = zones
+            .into_iter()
+            .filter_map(|(a, z)| {
+                let rt = lock_zone(&z);
+                if rt.publish.is_periodic() && rt.pending.dirty {
+                    Some(a)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
         sample_memory_limit(memory_limit);
         for apex in apexes {
             if !running.load(Ordering::Relaxed) {
@@ -2132,38 +2214,77 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
             None => return Ok(()),
         }
     };
-    let (upstream_owned, plan, apex_txt, backend_version_rr, is_catalog, upstream_summary, catalog) = {
-        let rt = lock_zone(&zone);
+    let (
+        upstream_owned,
+        plan,
+        apex_txt,
+        backend_version_rr,
+        is_catalog,
+        upstream_summary,
+        catalog,
+        _refreshing,
+    ) = {
+        let mut rt = lock_zone(&zone);
         if !rt.has_upstream() {
             return Ok(());
         }
-        let upstream_owned = rt.upstreams.clone();
-        let upstream_summary = upstream_owned
-            .iter()
-            .map(|u| u.addr.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
-        let local_serial = ingress::ingress_serial(&rt.zone);
-        let plan = ingress::RefreshFetchPlan {
-            apex: rt.apex().to_string(),
-            empty: rt.zone.store.backend_is_empty()?,
-            local_serial,
-            local_soa_rdata: if rt.zone.soa_serial() > 0 {
-                soa_rr(&rt.zone)?.rdata
-            } else {
-                Vec::new()
-            },
-            spool_dir: rt.data_dir.clone(),
-        };
-        (
-            upstream_owned,
-            plan,
-            rt.apex_txt.clone(),
-            rt.backend_version_rr_enabled(),
-            matches!(rt.role, ZoneRole::Catalog),
-            upstream_summary,
-            catalog_of(&rt),
-        )
+        rt.refreshing = true;
+        let captured = (|| -> Result<_> {
+            let upstream_owned = rt.upstreams.clone();
+            let upstream_summary = upstream_owned
+                .iter()
+                .map(|u| u.addr.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            let local_serial = ingress::ingress_serial(&rt.zone);
+            let plan = ingress::RefreshFetchPlan {
+                apex: rt.apex().to_string(),
+                empty: rt.zone.store.backend_is_empty()?,
+                local_serial,
+                local_soa_rdata: if rt.zone.soa_serial() > 0 {
+                    soa_rr(&rt.zone)?.rdata
+                } else {
+                    Vec::new()
+                },
+                spool_dir: rt.data_dir.clone(),
+                working_gen: Some(rt.working_gen),
+            };
+            Ok((
+                upstream_owned,
+                plan,
+                rt.apex_txt.clone(),
+                rt.backend_version_rr_enabled(),
+                matches!(rt.role, ZoneRole::Catalog),
+                upstream_summary,
+                catalog_of(&rt),
+            ))
+        })();
+        match captured {
+            Ok((
+                upstream_owned,
+                plan,
+                apex_txt,
+                backend_version_rr,
+                is_catalog,
+                upstream_summary,
+                catalog,
+            )) => (
+                upstream_owned,
+                plan,
+                apex_txt,
+                backend_version_rr,
+                is_catalog,
+                upstream_summary,
+                catalog,
+                RefreshingGuard {
+                    zone: Arc::clone(&zone),
+                },
+            ),
+            Err(e) => {
+                rt.refreshing = false;
+                return Err(e);
+            }
+        }
     };
 
     let mut ev = WideEvent::new(EVENT_ZONE_REFRESH);
@@ -2229,6 +2350,15 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
     let mut egress = EgressPlan::none();
     let changed = {
         let mut rt = lock_zone(&zone);
+        if let Some(g) = plan.working_gen {
+            if rt.working_gen != g {
+                inbound.discard();
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_in(apex, "xfr", "stale");
+                }
+                return Ok(());
+            }
+        }
         let dnssec = rt.dnssec_mode;
         let outcome = match ingress::apply_fetched_xfr_progress(
             &mut rt.zone,
@@ -2627,20 +2757,21 @@ fn stream_axfr_if_requested(
     // Demux under ServeState, capture under the zone lock, then stream unlocked
     // so a slow secondary cannot stall other zones.
     let result = (|| -> Result<&'static str> {
-        let (snap, apex, memory_limit, axfr_inflight, handle) = {
+        let (snap, apex, memory_limit, handle, _slot) = {
             let (zone, memory_limit, axfr_inflight, xfr) = {
                 let st = lock_state(state);
                 let memory_limit = st.memory_limit;
                 let axfr_inflight = Arc::clone(&st.axfr_inflight);
                 let xfr = Arc::clone(&st.xfr);
-                let Some(zone) = st.zone_for_qname(&q.name) else {
-                    write_tcp_msg(
-                        stream,
-                        &build_error(parsed.id, OPCODE_QUERY, RCODE_NOTAUTH, Some(q))?,
-                    )?;
-                    return Ok("NOTAUTH");
-                };
+                let zone = st.zone_for_qname(&q.name);
                 (zone, memory_limit, axfr_inflight, xfr)
+            };
+            let Some(zone) = zone else {
+                write_tcp_msg(
+                    stream,
+                    &build_error(parsed.id, OPCODE_QUERY, RCODE_NOTAUTH, Some(q))?,
+                )?;
+                return Ok("NOTAUTH");
             };
             let rt = lock_zone(&zone);
             let serial = rt.published_serial();
@@ -2693,33 +2824,30 @@ fn stream_axfr_if_requested(
             }
             if memory_limit.is_some() {
                 sample_memory_limit(memory_limit);
-                if axfr_inflight
-                    .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_err()
-                {
-                    if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "axfr", "busy");
-                    }
-                    start_out_xfr(
-                        &xfr,
-                        ctx,
-                        rt.apex(),
-                        crate::inline::xfr_session::XfrKind::Axfr,
-                        tsig_key,
-                        Some(serial),
-                        None,
-                        catalog,
-                    )
-                    .finish("busy", None);
-                    write_tcp_msg(
-                        stream,
-                        &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
-                    )?;
-                    return Ok("SERVFAIL");
-                }
-            } else {
-                axfr_inflight.fetch_add(1, Ordering::Relaxed);
             }
+            let Some(slot) =
+                AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit)
+            else {
+                if let Some(m) = observe_metrics() {
+                    m.record_xfr_out(rt.apex(), "axfr", "busy");
+                }
+                start_out_xfr(
+                    &xfr,
+                    ctx,
+                    rt.apex(),
+                    crate::inline::xfr_session::XfrKind::Axfr,
+                    tsig_key,
+                    Some(serial),
+                    None,
+                    catalog,
+                )
+                .finish("busy", None);
+                write_tcp_msg(
+                    stream,
+                    &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(q))?,
+                )?;
+                return Ok("SERVFAIL");
+            };
             let handle = start_out_xfr(
                 &xfr,
                 ctx,
@@ -2734,18 +2862,11 @@ fn stream_axfr_if_requested(
             let snap = match capture_axfr_snapshot(&rt) {
                 Ok(s) => s,
                 Err(e) => {
-                    axfr_inflight.fetch_sub(1, Ordering::SeqCst);
                     handle.finish("error", Some(format!("{e:#}")));
                     return Err(e);
                 }
             };
-            (
-                snap,
-                rt.apex().to_string(),
-                memory_limit,
-                axfr_inflight,
-                handle,
-            )
+            (snap, rt.apex().to_string(), memory_limit, handle, slot)
         };
 
         handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
@@ -2776,7 +2897,6 @@ fn stream_axfr_if_requested(
             },
             Some(&handle),
         );
-        axfr_inflight.fetch_sub(1, Ordering::SeqCst);
         match emit_result {
             Ok(()) => {
                 ev.set_u64("records", handle.records());
@@ -3135,7 +3255,7 @@ fn handle_query(
             Ok(msgs)
         }
         QTYPE_AXFR => {
-            let (snap, apex, zv, handle) = {
+            let (snap, apex, zv, handle, _slot) = {
                 let rt = lock_zone(&zone);
                 ev.set_str("zone", rt.apex());
                 ev.set_str("qtype_name", "AXFR");
@@ -3184,36 +3304,32 @@ fn handle_query(
                 }
                 if memory_limit.is_some() {
                     sample_memory_limit(memory_limit);
-                    // Serialize heavy AXFRs under a memory cap.
-                    if axfr_inflight
-                        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-                        .is_err()
-                    {
-                        ev.set_str("axfr", "busy");
-                        if let Some(m) = observe_metrics() {
-                            m.record_xfr_out(rt.apex(), "axfr", "busy");
-                        }
-                        start_out_xfr(
-                            &xfr,
-                            conn,
-                            rt.apex(),
-                            crate::inline::xfr_session::XfrKind::Axfr,
-                            tsig_key,
-                            Some(serial),
-                            None,
-                            catalog,
-                        )
-                        .finish("busy", None);
-                        return Ok(vec![build_error(
-                            parsed.id,
-                            OPCODE_QUERY,
-                            RCODE_SERVFAIL,
-                            Some(q),
-                        )?]);
-                    }
-                } else {
-                    axfr_inflight.fetch_add(1, Ordering::Relaxed);
                 }
+                let Some(slot) =
+                    AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit)
+                else {
+                    ev.set_str("axfr", "busy");
+                    if let Some(m) = observe_metrics() {
+                        m.record_xfr_out(rt.apex(), "axfr", "busy");
+                    }
+                    start_out_xfr(
+                        &xfr,
+                        conn,
+                        rt.apex(),
+                        crate::inline::xfr_session::XfrKind::Axfr,
+                        tsig_key,
+                        Some(serial),
+                        None,
+                        catalog,
+                    )
+                    .finish("busy", None);
+                    return Ok(vec![build_error(
+                        parsed.id,
+                        OPCODE_QUERY,
+                        RCODE_SERVFAIL,
+                        Some(q),
+                    )?]);
+                };
                 let zv = zoneversion_opts(&rt, parsed);
                 let handle = start_out_xfr(
                     &xfr,
@@ -3226,12 +3342,17 @@ fn handle_query(
                     catalog,
                 );
                 handle.set_phase(crate::inline::xfr_session::XfrPhase::Snapshot);
-                let snap = capture_axfr_snapshot(&rt)?;
-                (snap, rt.apex().to_string(), zv, handle)
+                let snap = match capture_axfr_snapshot(&rt) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        handle.finish("error", Some(format!("{e:#}")));
+                        return Err(e);
+                    }
+                };
+                (snap, rt.apex().to_string(), zv, handle, slot)
             };
             handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
             let out = snap.emit_buffered_tracked(parsed.id, q, Some(&handle));
-            axfr_inflight.fetch_sub(1, Ordering::SeqCst);
             match out {
                 Ok(mut msgs) => {
                     attach_zoneversion(&mut msgs, &zv)?;
@@ -3338,6 +3459,28 @@ fn handle_query(
                     handle.set_kind(crate::inline::xfr_session::XfrKind::Axfr, true);
                 }
             }
+            let _ixfr_slot = if matches!(prepared, PreparedIxfr::AxfrFallback { .. })
+                && memory_limit.is_some()
+            {
+                match AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit) {
+                    Some(slot) => Some(slot),
+                    None => {
+                        ev.set_str("axfr", "busy");
+                        if let Some(m) = observe_metrics() {
+                            m.record_xfr_out(&q.name, "axfr", "busy");
+                        }
+                        handle.finish("busy", None);
+                        return Ok(vec![build_error(
+                            parsed.id,
+                            OPCODE_QUERY,
+                            RCODE_SERVFAIL,
+                            Some(q),
+                        )?]);
+                    }
+                }
+            } else {
+                None
+            };
             handle.set_phase(crate::inline::xfr_session::XfrPhase::Streaming);
             let mut msgs = match finish_ixfr(parsed, q, prepared, ev) {
                 Ok(m) => m,
@@ -3434,7 +3577,7 @@ pub(crate) fn capture_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnapshot> {
                 .store
                 .as_redb()
                 .context("durable published AXFR requires redb")?;
-            Ok(AxfrSnapshot::from_durable(redb.share(), denial, nsec3, soa))
+            AxfrSnapshot::from_durable(redb.share(), denial, nsec3, soa)
         }
         Some(p) => {
             let store = p
@@ -3452,7 +3595,7 @@ pub(crate) fn capture_working_axfr_snapshot(rt: &ZoneRuntime) -> Result<AxfrSnap
     let denial = rt.zone.cfg.denial;
     let nsec3 = rt.zone.cfg.nsec3.clone();
     if let Some(redb) = rt.zone.store.as_redb() {
-        Ok(AxfrSnapshot::from_working(redb.share(), denial, nsec3, soa))
+        AxfrSnapshot::from_working(redb.share(), denial, nsec3, soa)
     } else {
         AxfrSnapshot::freeze_working(rt.zone.store.as_ref(), denial, nsec3, soa)
     }
@@ -3470,7 +3613,7 @@ enum PreparedIxfr {
         apex: String,
     },
     AxfrFallback {
-        snap: AxfrSnapshot,
+        snap: Box<AxfrSnapshot>,
         apex: String,
     },
 }
@@ -3506,7 +3649,7 @@ fn prepare_ixfr(
             apex,
         }),
         None => Ok(PreparedIxfr::AxfrFallback {
-            snap: capture_axfr_snapshot(rt)?,
+            snap: Box::new(capture_axfr_snapshot(rt)?),
             apex,
         }),
     }
@@ -3665,6 +3808,16 @@ fn handle_update(
         }
     };
     let mut rt = lock_zone(&zone);
+
+    if rt.refreshing {
+        ev.set_str("update", "refreshing");
+        return Ok(vec![build_error(
+            parsed.id,
+            OPCODE_UPDATE,
+            RCODE_REFUSED,
+            Some(q),
+        )?]);
+    }
 
     if let Some(addr) = peer {
         if !rt.allow_update.allows(addr.ip()) {
@@ -5587,6 +5740,7 @@ ns.other.example. 3600 IN A 192.0.2.2
                 review_bypass_once: false,
                 pending_candidate: None,
                 working_gen: 0,
+                refreshing: false,
                 live_store: None,
                 multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
                 offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),

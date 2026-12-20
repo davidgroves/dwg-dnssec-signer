@@ -243,3 +243,6 @@ pub fn wait_until(deadline_secs: u64, mut pred: impl FnMut() -> bool) {
     }
     panic!("condition not met within {deadline_secs}s");
 }
+
+/// Extra owners so a signed AXFR spills past the first 12 000-byte TCP message.
+pub const LARGE_ZONE_EXTRA_OWNERS: usize = 400;
