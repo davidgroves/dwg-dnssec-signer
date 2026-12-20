@@ -37,8 +37,9 @@ need a pre-provisioned `--successor`.
 ## KMIP (Cosmian / Eviden KMS)
 
 Cosmian’s KMIP **socket** requires TLS **and** client-certificate auth. The
-provision script mints a lab CA + server/client PEMs under `demo/hsm/kmip/`,
-rewrites `cosmian.toml`, starts `kms`, and runs `keygen --engine kmip`.
+provision script signs server/client PEMs with the shared lab CA in
+`demo/tls/`, copies that CA to `demo/hsm/kmip/ca.crt`, rewrites
+`cosmian.toml`, starts `kms`, and runs `keygen --engine kmip`.
 
 1. `./demo/scripts/12-hsm-kmip.sh` (also from bootstrap)
 2. Compose: `kms` on `10.66.0.80`, HTTP `:19998`, KMIP `:15696` → `5696`

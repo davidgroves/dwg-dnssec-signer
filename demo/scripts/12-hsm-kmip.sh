@@ -15,38 +15,11 @@ KMIP_HOST_PORT="${COSMIAN_KMIP_PORT:-15696}"
 mkdir -p "$CERTS" "$KEYS"
 
 echo "==> Lab KMIP mTLS certs ($CERTS)"
-if [[ ! -f "$CERTS/ca.crt" || ! -f "$CERTS/server.crt" || ! -f "$CERTS/client.crt" ]]; then
-  command -v openssl >/dev/null || {
-    echo "openssl required to mint Cosmian lab certs" >&2
-    exit 1
-  }
-  openssl genrsa -out "$CERTS/ca.key" 2048 2>/dev/null
-  openssl req -x509 -new -nodes -key "$CERTS/ca.key" -sha256 -days 3650 \
-    -subj "/CN=dwg-lab-kms-ca" -out "$CERTS/ca.crt"
-
-  openssl genrsa -out "$CERTS/server.key" 2048 2>/dev/null
-  openssl req -new -key "$CERTS/server.key" -subj "/CN=kms" -out "$CERTS/server.csr"
-  cat >"$CERTS/server.ext" <<EOF
-subjectAltName = DNS:kms,DNS:localhost,IP:127.0.0.1,IP:10.66.0.80
-extendedKeyUsage = serverAuth
-EOF
-  openssl x509 -req -in "$CERTS/server.csr" -CA "$CERTS/ca.crt" -CAkey "$CERTS/ca.key" \
-    -CAcreateserial -out "$CERTS/server.crt" -days 825 -sha256 -extfile "$CERTS/server.ext"
-
-  # Cosmian uses client cert CN as the authenticated username.
-  openssl genrsa -out "$CERTS/client.key" 2048 2>/dev/null
-  openssl req -new -key "$CERTS/client.key" -subj "/CN=dwg-lab" -out "$CERTS/client.csr"
-  cat >"$CERTS/client.ext" <<EOF
-extendedKeyUsage = clientAuth
-EOF
-  openssl x509 -req -in "$CERTS/client.csr" -CA "$CERTS/ca.crt" -CAkey "$CERTS/ca.key" \
-    -CAcreateserial -out "$CERTS/client.crt" -days 825 -sha256 -extfile "$CERTS/client.ext"
-  rm -f "$CERTS"/*.csr "$CERTS"/*.ext "$CERTS"/*.srl
-  chmod 600 "$CERTS"/*.key
-  echo "    minted CA + server + client certs"
-else
-  echo "    keep existing certs"
-fi
+TLS="$DEMO/tls"
+# shellcheck source=lab-tls-lib.sh
+source "$DEMO/scripts/lab-tls-lib.sh"
+# Cosmian uses client cert CN as the authenticated username.
+lab_tls_ensure_kmip "$TLS" "$CERTS"
 
 # Cosmian server config (mounted read-only at /etc/cosmian/kms.toml).
 cat >"$DEMO/config/hsm/cosmian.toml" <<EOF

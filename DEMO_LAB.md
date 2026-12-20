@@ -141,7 +141,7 @@ flowchart TB
 | `tools` | BIND 9.21 CLI container |
 | `kms` | Cosmian KMIP for `kmip` zone keys (mTLS) |
 | SoftHSM | Host-side PKCS#11 token for `pkcs11` zone |
-| `demo/tls/` | Lab CA + signer leaf for Knot `ca-file` / cert-hostname |
+| `demo/tls/` | Shared lab CA + signer leaf/fullchain for Knot `ca-file` / cert-hostname; KMIP leaves under `demo/hsm/kmip/` use the same CA |
 
 ## Transports
 

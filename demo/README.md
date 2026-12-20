@@ -29,8 +29,11 @@ Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
 lab-only — never reuse outside this compose stack**). Bootstrap generates
 file CSKs plus SoftHSM PKCS#11 (`pkcs11`) and Cosmian KMIP
 (`kmip`) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
-key includes from `xfer.b64`, and writes self-signed XoT/DoQ PEMs under
-`demo/tls/` (`server.crt` / `server.key` / `ca.crt`).
+key includes from `xfer.b64`, and keeps the shared lab CA under
+`demo/tls/` (`ca.crt` / `ca.key`, signer `server.crt` / `server.key` /
+`fullchain.pem`). The same CA signs KMIP PEMs under `demo/hsm/kmip/`.
+Re-running bootstrap keeps existing files; remint with
+`demo/scripts/rotate-lab-tls.sh`.
 
 ## Quick start
 
@@ -154,7 +157,8 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 
 | Script | What you learn |
 |--------|----------------|
-| `00-bootstrap.sh` | TSIG (HMAC-SHA512), Ed25519 CSKs, TLD KSK+ZSK for roll parents, alg 19 CSKs, lab root TA |
+| `00-bootstrap.sh` | TSIG (HMAC-SHA512), Ed25519 CSKs, TLD KSK+ZSK for roll parents, alg 19 CSKs, lab root TA, shared lab CA |
+| `rotate-lab-tls.sh` | Remint the shared lab CA and recreate KMS, signer, Knot XoT/DoQ |
 | `01-soa-and-axfr.sh` | SOA at each hop; signed AXFR; `#Unsigned_Serial` apex TXT |
 | `02-update-via-nsupdate.sh` | TSIG UPDATE on the signer (**UNRECOMMENDED** ingest); confirm via AXFR |
 | `38-ddns-out.sh` | DDNS in on `ddnslab.` then signed DDNS out to `ddns-sink` (**UNRECOMMENDED**; prefer AXFR/IXFR) |
@@ -257,8 +261,9 @@ docker compose exec tools bash
 | `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `mtl` / `sigtag.mtl` = alg 19) |
 | `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
-| `hsm/` | SoftHSM token + KMIP mTLS certs (gitignored; from HSM scripts) |
-| `secrets/xfer.b64` | Generated TSIG secret (gitignored) |
+| `hsm/` | SoftHSM token (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |
+| `tls/` | Shared lab CA + signer leaf/fullchain (committed lab fixtures) |
+| `secrets/xfer.b64` | Lab TSIG secret (committed, lab-only) |
 
 ## Troubleshooting
 
