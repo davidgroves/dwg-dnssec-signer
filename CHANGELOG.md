@@ -94,6 +94,21 @@ The project remains **Experimental** and not for production use; see
 - Inline TCP AXFR NOTAUTH and busy SERVFAIL replies are TSIG-signed when
   the request used TSIG, so secondaries report the real rcode.
 
+### Notes
+
+- Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
+  and `.com` signed and verified under 8 GiB (sign peak 1.87 GiB, verify
+  peak 2.87 GiB). IXFR E2E completed rapid, grow, and mixed without a
+  break.
+- Versus `release-baselines/v0.6.2.json`, two 1 GiB stress cells exceeded
+  the default +10% peak-RSS compare on the clean run
+  (`tmp/release-reports/20261220T135052Z`): nsec3/glue=False +11.9%
+  (511.0 → 571.9 MiB) and nsec/glue=True +12.8% (474.5 → 535.1 MiB).
+  A same-tree remesure measured nsec3/glue=False at 579.0 MiB (+13.3%)
+  and nsec/glue=True at 486.8 MiB (+2.6%). Absolute `--memory-limit`
+  gates held; this cut records those baseline-compare numbers and
+  proceeds on that basis.
+
 ## [0.6.2] — 2026-12-19
 
 ### Added
