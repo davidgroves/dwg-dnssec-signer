@@ -16,6 +16,13 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Added
+
+- Offline `sign --axfr-from ADDRESS:PORT` AXFRs `--zone` over TCP and signs
+  the transfer. `--tsig-file` is the preferred BIND-style TSIG key file;
+  `--tsig-algo` / `--tsig-name` / `--tsig-value` remain available but are
+  hidden from `--help`.
+
 ## [0.7.0] — 2026-12-20
 
 ### Added

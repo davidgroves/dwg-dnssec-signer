@@ -108,6 +108,6 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`offline-rollover-start`](offline-rollover-start.md) | `dwg-dnssec-signer rollover start` | 15 |
 | [`offline-rollover-status`](offline-rollover-status.md) | `dwg-dnssec-signer rollover status` | 2 |
 | [`offline-settime`](offline-settime.md) | `dwg-dnssec-signer settime` | 5 |
-| [`offline-sign`](offline-sign.md) | `dwg-dnssec-signer sign` | 54 |
+| [`offline-sign`](offline-sign.md) | `dwg-dnssec-signer sign` | 56 |
 | [`offline-verify`](offline-verify.md) | `dwg-dnssec-signer verify` | 14 |
 | [`parent-agent`](parent-agent.md) | `dwg-dnssec-parent-agent` | 21 |

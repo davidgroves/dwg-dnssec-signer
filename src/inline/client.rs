@@ -165,17 +165,39 @@ fn read_answer(
     prior_mac: &mut Vec<u8>,
     continued: &mut bool,
 ) -> Result<crate::inline::dnsmsg::ParsedMessage> {
+    read_answer_signed(stream, tsig, prior_mac, continued).map(|(p, _)| p)
+}
+
+/// Read one TCP DNS message. When TSIG is in use, the first response must be
+/// signed; later AXFR/IXFR messages may omit TSIG (RFC 8945 / BIND). Unsigned
+/// intermediates leave `prior_mac` unchanged so the next signed message still
+/// chains from the last MAC.
+fn read_answer_signed(
+    stream: &mut impl Read,
+    tsig: Option<&TsigKey>,
+    prior_mac: &mut Vec<u8>,
+    continued: &mut bool,
+) -> Result<(crate::inline::dnsmsg::ParsedMessage, bool)> {
     let body = read_msg(stream)?;
+    let mut signed = false;
     let body = if let Some(key) = tsig {
         ensure!(!prior_mac.is_empty(), "missing request MAC for TSIG verify");
-        let (stripped, mac) = tsig::verify_response(&body, key, prior_mac, *continued)?;
-        *prior_mac = mac;
-        *continued = true;
-        stripped
+        if tsig::message_has_tsig(&body)? {
+            signed = true;
+            let (stripped, mac) = tsig::verify_response(&body, key, prior_mac, *continued)?;
+            *prior_mac = mac;
+            stripped
+        } else {
+            ensure!(*continued, "response missing TSIG");
+            body
+        }
     } else {
         body
     };
-    parse_message(&body)
+    if tsig.is_some() {
+        *continued = true;
+    }
+    Ok((parse_message(&body)?, signed))
 }
 
 /// Fetch current SOA serial from upstream over TCP (or XoT).
@@ -212,7 +234,28 @@ pub fn axfr_pull(addr: &str, zone: &str, tsig: Option<&TsigKey>) -> Result<Vec<W
     axfr_pull_opts(addr, zone, tsig, &ConnectOpts::default())
 }
 
-fn axfr_pull_each(
+/// Stream a TCP AXFR, invoking `on_rr` for each answer RR (including bookend SOAs).
+///
+/// One DNS message is held in RAM at a time. TSIG, when set, signs the query
+/// and verifies signed responses (BIND may omit TSIG on intermediate messages).
+pub fn axfr_pull_each(
+    addr: &str,
+    zone: &str,
+    tsig: Option<&TsigKey>,
+    mut on_rr: impl FnMut(WireRr) -> Result<()>,
+) -> Result<usize> {
+    axfr_pull_each_progress(
+        addr,
+        zone,
+        tsig,
+        &ConnectOpts::default(),
+        None,
+        crate::inline::xfr_spool::MAX_SPOOL_XFR_RECORDS,
+        &mut on_rr,
+    )
+}
+
+fn axfr_pull_each_in_memory(
     addr: &str,
     zone: &str,
     tsig: Option<&TsigKey>,
@@ -254,7 +297,7 @@ fn axfr_pull_each_progress(
     let mut continued = false;
     loop {
         let t0 = std::time::Instant::now();
-        let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
+        let (p, signed) = read_answer_signed(&mut stream, tsig, &mut prior, &mut continued)?;
         if let Some(h) = progress {
             h.add_blocked_io(t0.elapsed());
             h.add_progress(0, 0, 1, None);
@@ -264,6 +307,7 @@ fn axfr_pull_each_progress(
             "AXFR rcode {}",
             p.flags & 0x0f
         );
+        let mut closed = false;
         for rr in p.answers {
             if rr.rtype == tsig::T_TSIG {
                 continue;
@@ -282,10 +326,17 @@ fn axfr_pull_each_progress(
             n = n.saturating_add(1);
             if is_soa {
                 if saw_first_soa {
-                    return Ok(n);
+                    closed = true;
+                    break;
                 }
                 saw_first_soa = true;
             }
+        }
+        if closed {
+            if tsig.is_some() {
+                ensure!(signed, "final AXFR response missing TSIG");
+            }
+            return Ok(n);
         }
         if n > max_records {
             bail!("AXFR too large");
@@ -300,7 +351,7 @@ pub fn axfr_pull_opts(
     opts: &ConnectOpts,
 ) -> Result<Vec<WireRr>> {
     let mut out = Vec::new();
-    axfr_pull_each(addr, zone, tsig, opts, |rr| {
+    axfr_pull_each_in_memory(addr, zone, tsig, opts, |rr| {
         out.push(rr);
         Ok(())
     })?;

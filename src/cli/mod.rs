@@ -80,7 +80,7 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 #[allow(clippy::large_enum_variant)] // CLI parse-once enum; boxing adds churn
 pub enum Commands {
-    /// Sign a zone file
+    /// Sign a zone file or AXFR
     Sign(SignArgs),
     /// Verify a signed zone
     Verify(VerifyArgs),
@@ -500,9 +500,57 @@ pub struct SignArgs {
     #[arg(long)]
     pub zone: String,
 
-    /// Input zone file
-    #[arg(long)]
-    pub input: PathBuf,
+    /// Input zone file (required unless `--axfr-from`)
+    #[arg(
+        long,
+        required_unless_present = "axfr_from",
+        conflicts_with = "axfr_from"
+    )]
+    pub input: Option<PathBuf>,
+
+    /// TCP AXFR source `<ADDRESS>:<PORT>` (IPv6 as `[ADDR]:PORT`). QNAME is `--zone`
+    #[arg(
+        long = "axfr-from",
+        value_name = "ADDRESS:PORT",
+        conflicts_with = "input"
+    )]
+    pub axfr_from: Option<String>,
+
+    /// BIND-style TSIG key file (preferred; argv TSIG secrets appear in process lists)
+    #[arg(
+        long = "tsig-file",
+        value_name = "FILE",
+        requires = "axfr_from",
+        conflicts_with_all = ["tsig_algo", "tsig_name", "tsig_value"]
+    )]
+    pub tsig_file: Option<PathBuf>,
+
+    /// Discouraged: TSIG algorithm (prefer `--tsig-file`; secret on argv is visible in `ps`)
+    #[arg(
+        long = "tsig-algo",
+        value_name = "ALG",
+        hide = true,
+        requires_all = ["axfr_from", "tsig_name", "tsig_value"]
+    )]
+    pub tsig_algo: Option<String>,
+
+    /// Discouraged: TSIG key name (prefer `--tsig-file`)
+    #[arg(
+        long = "tsig-name",
+        value_name = "NAME",
+        hide = true,
+        requires_all = ["axfr_from", "tsig_algo", "tsig_value"]
+    )]
+    pub tsig_name: Option<String>,
+
+    /// Discouraged: base64 TSIG secret (prefer `--tsig-file`; visible in process lists)
+    #[arg(
+        long = "tsig-value",
+        value_name = "BASE64",
+        hide = true,
+        requires_all = ["axfr_from", "tsig_algo", "tsig_name"]
+    )]
+    pub tsig_value: Option<String>,
 
     /// Output signed zone file
     #[arg(long)]
