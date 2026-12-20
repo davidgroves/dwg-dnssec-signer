@@ -419,6 +419,110 @@ impl RedbStore {
 }
 
 impl RedbStore {
+    fn for_each_data_merged(
+        &self,
+        st: &Staging,
+        f: &mut dyn FnMut(&SortKey, &OwnerData) -> Result<bool>,
+    ) -> Result<()> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_DATA)?;
+        let mut db_iter = table.iter()?;
+        let mut db_next = next_data_item(&mut db_iter)?;
+        let mut ov_iter = st.mem.data.iter();
+        let mut ov_next = ov_iter.next();
+        loop {
+            match (&db_next, ov_next) {
+                (None, None) => break,
+                (Some((dk, dv)), None) => {
+                    if !st.del_data.contains(dk) && !f(dk, dv)? {
+                        break;
+                    }
+                    db_next = next_data_item(&mut db_iter)?;
+                }
+                (None, Some((ok, ov))) => {
+                    if !f(ok, ov)? {
+                        break;
+                    }
+                    ov_next = ov_iter.next();
+                }
+                (Some((dk, dv)), Some((ok, ov))) => match dk.cmp(ok) {
+                    std::cmp::Ordering::Less => {
+                        if !st.del_data.contains(dk) && !f(dk, dv)? {
+                            break;
+                        }
+                        db_next = next_data_item(&mut db_iter)?;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        if !f(ok, ov)? {
+                            break;
+                        }
+                        ov_next = ov_iter.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        if !f(ok, ov)? {
+                            break;
+                        }
+                        db_next = next_data_item(&mut db_iter)?;
+                        ov_next = ov_iter.next();
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+
+    fn for_each_nsec3_merged(
+        &self,
+        st: &Staging,
+        f: &mut dyn FnMut(&[u8; 20], &Nsec3Node) -> Result<bool>,
+    ) -> Result<()> {
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSEC3S)?;
+        let mut db_iter = table.iter()?;
+        let mut db_next = next_nsec3_item(&mut db_iter)?;
+        let mut ov_iter = st.mem.nsec3s.iter();
+        let mut ov_next = ov_iter.next();
+        loop {
+            match (&db_next, ov_next) {
+                (None, None) => break,
+                (Some((dh, dn)), None) => {
+                    if !st.del_nsec3s.contains(dh) && !f(dh, dn)? {
+                        break;
+                    }
+                    db_next = next_nsec3_item(&mut db_iter)?;
+                }
+                (None, Some((oh, on))) => {
+                    if !f(oh, on)? {
+                        break;
+                    }
+                    ov_next = ov_iter.next();
+                }
+                (Some((dh, dn)), Some((oh, on))) => match dh.cmp(oh) {
+                    std::cmp::Ordering::Less => {
+                        if !st.del_nsec3s.contains(dh) && !f(dh, dn)? {
+                            break;
+                        }
+                        db_next = next_nsec3_item(&mut db_iter)?;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        if !f(oh, on)? {
+                            break;
+                        }
+                        ov_next = ov_iter.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        if !f(oh, on)? {
+                            break;
+                        }
+                        db_next = next_nsec3_item(&mut db_iter)?;
+                        ov_next = ov_iter.next();
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
@@ -664,14 +768,55 @@ impl RedbStore {
 
 fn clear_table(txn: &redb::WriteTransaction, def: TableDefinition<'_, &[u8], &[u8]>) -> Result<()> {
     let mut table = txn.open_table(def)?;
-    let keys: Vec<Vec<u8>> = table
-        .iter()?
-        .map(|r| r.map(|(k, _)| k.value().to_vec()))
-        .collect::<std::result::Result<_, _>>()?;
-    for k in keys {
-        let _ = table.remove(k.as_slice())?;
+    const BATCH: usize = 8192;
+    loop {
+        let mut keys = Vec::with_capacity(BATCH);
+        for item in table.iter()? {
+            let (k, _) = item?;
+            keys.push(k.value().to_vec());
+            if keys.len() >= BATCH {
+                break;
+            }
+        }
+        if keys.is_empty() {
+            break;
+        }
+        for k in keys {
+            let _ = table.remove(k.as_slice())?;
+        }
     }
     Ok(())
+}
+
+fn next_data_item(
+    iter: &mut redb::Range<'_, &[u8], &[u8]>,
+) -> Result<Option<(SortKey, OwnerData)>> {
+    match iter.next() {
+        Some(item) => {
+            let (k, v) = item?;
+            Ok(Some((
+                SortKey(k.value().to_vec()),
+                decode_owner_data(v.value())?,
+            )))
+        }
+        None => Ok(None),
+    }
+}
+
+fn next_nsec3_item(
+    iter: &mut redb::Range<'_, &[u8], &[u8]>,
+) -> Result<Option<([u8; 20], Nsec3Node)>> {
+    match iter.next() {
+        Some(item) => {
+            let (k, v) = item?;
+            let kb = k.value();
+            ensure_hash(kb)?;
+            let mut hash = [0u8; 20];
+            hash.copy_from_slice(kb);
+            Ok(Some((hash, decode_nsec3_node(v.value())?)))
+        }
+        None => Ok(None),
+    }
 }
 
 impl ZoneStore for RedbStore {
@@ -794,30 +939,10 @@ impl ZoneStore for RedbStore {
                 return st.mem.for_each_data(f);
             }
         }
-        // When staging overlays exist, fall back to merged map (small batches only).
+        // Merge DB + staging in key order without cloning the whole table.
         if let Some(st) = &self.staging {
             if !st.del_data.is_empty() || !st.mem.data.is_empty() {
-                let mut map: BTreeMap<SortKey, OwnerData> = BTreeMap::new();
-                {
-                    let txn = self.db.begin_read()?;
-                    let table = txn.open_table(T_DATA)?;
-                    for item in table.iter()? {
-                        let (k, v) = item?;
-                        map.insert(SortKey(k.value().to_vec()), decode_owner_data(v.value())?);
-                    }
-                }
-                for k in &st.del_data {
-                    map.remove(k);
-                }
-                for (k, v) in &st.mem.data {
-                    map.insert(k.clone(), v.clone());
-                }
-                for (k, v) in &map {
-                    if !f(k, v)? {
-                        break;
-                    }
-                }
-                return Ok(());
+                return self.for_each_data_merged(st, f);
             }
         }
         let txn = self.db.begin_read()?;
@@ -1227,6 +1352,41 @@ impl ZoneStore for RedbStore {
             }
         }
         Ok(map.into_iter().collect())
+    }
+
+    fn for_each_nsec3(
+        &self,
+        f: &mut dyn FnMut(&[u8; 20], &Nsec3Node) -> Result<bool>,
+    ) -> Result<()> {
+        if let Some(st) = &self.staging {
+            if st.clear_all || st.clear_nsec3s {
+                return st.mem.for_each_nsec3(f);
+            }
+            if !st.del_nsec3s.is_empty() || !st.mem.nsec3s.is_empty() {
+                return self.for_each_nsec3_merged(st, f);
+            }
+        }
+        let txn = self.db.begin_read()?;
+        let table = txn.open_table(T_NSEC3S)?;
+        for item in table.iter()? {
+            let (k, v) = item?;
+            let kb = k.value();
+            ensure_hash(kb)?;
+            let mut hash = [0u8; 20];
+            hash.copy_from_slice(kb);
+            let node = decode_nsec3_node(v.value())?;
+            if !f(&hash, &node)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn for_each_rrsig(
+        &self,
+        f: &mut dyn FnMut(&(SortKey, RrType), &[StoredRrsig]) -> Result<bool>,
+    ) -> Result<()> {
+        self.for_each_rrsig_from(None, f)
     }
 
     fn nsec3_predecessor(&self, hash: &[u8; 20]) -> Result<Option<[u8; 20]>> {

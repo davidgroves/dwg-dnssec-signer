@@ -274,7 +274,7 @@ fn axfr_pull_each_progress(
                 saw_first_soa = true;
             }
         }
-        if n > 10_000_000 {
+        if n > 250_000_000 {
             bail!("AXFR too large");
         }
     }
@@ -606,7 +606,7 @@ pub fn ixfr_pull_spool_progress(
         if n == 1 && last_soa {
             return Ok(IxfrSpoolResult::UpToDate);
         }
-        if n > 10_000_000 {
+        if n > 250_000_000 {
             bail!("IXFR too large");
         }
         if p.answers.is_empty() {

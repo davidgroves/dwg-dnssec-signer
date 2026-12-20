@@ -138,6 +138,8 @@ pub struct InlineZone {
     pub mtl_batch: usize,
     /// Opt-in imported SKR when using Engine: offline KSKs.
     pub skr: Option<crate::crypto::offline_ksk::Skr>,
+    /// Daemon `[daemon].memory_limit` for bulk sign / ingest spill.
+    pub memory_limit: Option<usize>,
 }
 
 impl InlineZone {
@@ -185,6 +187,7 @@ impl InlineZone {
             sign_queue: SignQueue::default(),
             mtl_batch: crate::inline::sign_queue::BATCH_LIMIT,
             skr: None,
+            memory_limit: None,
         })
     }
 
@@ -202,6 +205,7 @@ impl InlineZone {
             sign_queue: SignQueue::default(),
             mtl_batch: crate::inline::sign_queue::BATCH_LIMIT,
             skr: None,
+            memory_limit: None,
         })
     }
 

@@ -11,6 +11,7 @@ pub mod axfr_snap;
 pub mod backend_version;
 pub mod backup;
 pub mod bootstrap;
+pub mod bulk;
 pub mod candidate;
 pub mod catalog;
 pub mod classify;

@@ -76,6 +76,8 @@ pub struct SignConfig {
     pub skr: Option<crate::crypto::offline_ksk::Skr>,
     /// Which algorithms produce RRSIGs (RFC 4035 all vs multi-alg-rules).
     pub sign_alg: SignAlgOpts,
+    /// Daemon bulk sign: enforce current RSS, not process-lifetime `VmHWM`.
+    pub rss_current: bool,
 }
 
 /// Where a generated record's TTL comes from.
@@ -424,7 +426,16 @@ impl SignConfig {
             segment_bytes,
             skr,
             sign_alg,
+            rss_current: false,
         })
+    }
+}
+
+fn check_sign_rss(cfg: &SignConfig) -> Result<()> {
+    if cfg.rss_current {
+        crate::mem::check_current_rss(cfg.budget.hard_limit())
+    } else {
+        crate::mem::check_rss(cfg.budget.hard_limit())
     }
 }
 
@@ -1139,7 +1150,7 @@ impl SignPipeline {
                     &mut stats,
                 )?;
                 if owners_seen & 0x3ff == 0 {
-                    crate::mem::check_rss(self.cfg.budget.hard_limit())?;
+                    check_sign_rss(&self.cfg)?;
                     let total = owner_total.max(owners_seen);
                     progress.tick_frac(
                         owners_seen,
@@ -1500,7 +1511,7 @@ impl SignPipeline {
         let mut batch_units = 0usize;
         for (i, rec) in records.enumerate() {
             if i & 0x3fff == 0 {
-                crate::mem::check_rss(self.cfg.budget.hard_limit())?;
+                check_sign_rss(&self.cfg)?;
             }
             let job = self.prepare_nsec3_job(&rec?, window.next_seq());
             emitted += 1;
@@ -1801,7 +1812,7 @@ impl SignPipeline {
                 segment.push(block);
 
                 if owners_seen & 0x3ff == 0 {
-                    crate::mem::check_rss(self.cfg.budget.hard_limit())?;
+                    check_sign_rss(&self.cfg)?;
                     let total = owner_total.max(owners_seen);
                     progress.tick_frac(
                         owners_seen,

@@ -4,10 +4,7 @@ use crate::inline::apply::{apply_rr_delta_with, bump_soa_serial, ApplyOpts};
 use crate::inline::bootstrap::read_soa_serial;
 use crate::inline::client::{self, ConnectOpts, IxfrSpoolResult};
 use crate::inline::diff::SignedDiff;
-use crate::inline::keys::{sync_apex_dnssec, ApexDnssecPolicy};
-use crate::inline::nsec3_incr;
-use crate::inline::nsec_incr;
-use crate::inline::state::{DenialMode, InlineZone, OwnerData};
+use crate::inline::state::{InlineZone, OwnerData};
 use crate::inline::store::commit_redb_batch;
 use crate::inline::tls::ClientTlsOpts;
 use crate::inline::tsig::TsigKey;
@@ -687,6 +684,51 @@ fn load_axfr_with_source(
     progress: Option<&crate::inline::xfr_session::XfrHandle>,
 ) -> Result<()> {
     let published_before = zone.soa_serial();
+
+    if dnssec.signs() {
+        if let Some(h) = progress {
+            h.set_phase(crate::inline::xfr_session::XfrPhase::Signing);
+        }
+        let unsigned = tempfile::Builder::new()
+            .prefix("dwg-inline-axfr-")
+            .suffix(".zone")
+            .tempfile()
+            .context("AXFR unsigned dump")?;
+        let (stripped, serial) =
+            crate::inline::bulk::write_unsigned_from_source(unsigned.path(), source, None)?;
+        let published_to = published_serial_after_upstream(published_before, serial);
+        let mut opts = crate::inline::bulk::BulkSignOpts::new(now);
+        opts.apex_txt = apex_txt.to_vec();
+        opts.backend_version = backend_version_rr;
+        opts.published_serial = Some(serial);
+        crate::inline::bulk::bulk_sign_unsigned_file(zone, unsigned.path(), &opts)?;
+        if published_to != serial {
+            patch_published_soa(zone, published_to)?;
+        }
+        if zone.store.data_is_empty()? {
+            bail!("AXFR produced empty zone");
+        }
+        zone.commit_write()?;
+        if stripped > 0 {
+            crate::inline::observe::emit_lifecycle(
+                "zone.xfr_in",
+                &[
+                    ("zone", serde_json::json!(zone.cfg.apex.as_str())),
+                    ("warning", serde_json::json!("stripped_inbound_dnssec")),
+                    ("stripped_rr_count", serde_json::json!(stripped)),
+                    ("dnssec", serde_json::json!(dnssec.as_str())),
+                ],
+            );
+        }
+        if !apex_txt.is_empty() {
+            crate::inline::apex_txt::note_inject(zone.cfg.apex.as_str(), serial);
+        }
+        if backend_version_rr {
+            crate::inline::backend_version::note_inject(zone.cfg.apex.as_str(), serial);
+        }
+        return Ok(());
+    }
+
     zone.begin_write()?;
     zone.store.clear_all()?;
 
@@ -714,19 +756,11 @@ fn load_axfr_with_source(
         .store
         .get_data(&apex_key)?
         .context("AXFR missing apex")?;
-    // Belt-and-suspenders: apex key material may arrive without is_apex filter
-    // if an older client path injected it into OwnerData.
     entry.records.retain(|r| {
         !types::is_apex_dnssec_material(r.rtype)
             && r.rtype != types::T_ZONEMD
             && !types::is_dnssec_meta(r.rtype)
     });
-
-    if dnssec.signs() && zone.cfg.denial.is_nsec3() {
-        let p = zone.cfg.nsec3.as_ref().context("NSEC3 params")?.clone();
-        entry.records.retain(|r| r.rtype != types::T_NSEC3PARAM);
-        entry.upsert_rr(types::T_NSEC3PARAM, zone.cfg.nsec_ttl, p.nsec3param_rdata());
-    }
     let serial = read_soa_serial(&entry)?;
     let published_to = published_serial_after_upstream(published_before, serial);
     if published_to != serial {
@@ -736,8 +770,6 @@ fn load_axfr_with_source(
     }
     crate::inline::apex_txt::inject_into_owner_data(&mut entry, apex_txt, serial)?;
     zone.store.insert_data(apex_key.clone(), entry)?;
-    // ns_merge: seed local from apex if needed, then drop upstream apex NS
-    // (+ orphan glue); sync_apex_dnssec restores the ownership union.
     if zone.ns_merge {
         let _ = crate::inline::peer_ns::ensure_local_seeded(zone)?;
         crate::inline::peer_ns::strip_upstream_apex_ns(zone)?;
@@ -748,31 +780,10 @@ fn load_axfr_with_source(
 
     zone.set_soa_serial(published_to)?;
     zone.set_unsigned_soa_serial(serial)?;
-
-    zone.store.commit_write()?;
-    zone.store.begin_write()?;
-
-    if dnssec.signs() {
-        if let Some(h) = progress {
-            h.set_phase(crate::inline::xfr_session::XfrPhase::Signing);
-        }
-        // Default policy: CdsMode::None; sync_apex promotes to SepKeys when peer
-        // SEPs are present (Model 2 union CDS) and injects peer ZSKs into DNSKEY.
-        let _ = sync_apex_dnssec(zone, now, &ApexDnssecPolicy::default())?;
-        match zone.cfg.denial {
-            DenialMode::Nsec => {
-                let _ = nsec_incr::nsec_rebuild_all(zone)?;
-            }
-            DenialMode::Nsec3 | DenialMode::Nsec3OptOut => {
-                let _ = nsec3_incr::nsec3_rebuild_all(zone)?;
-            }
-        }
-    } else {
-        // Unsign: no local keys / denial / RRSIGs (clear_all already wiped tables).
-        zone.keys.clear();
-        zone.plan = crate::sign::rrsig::SigningPlan::empty_unsigned(&zone.cfg.apex)?;
-        crate::inline::sign_queue::clear(zone);
-    }
+    // Unsign: no local keys / denial / RRSIGs (clear_all already wiped tables).
+    zone.keys.clear();
+    zone.plan = crate::sign::rrsig::SigningPlan::empty_unsigned(&zone.cfg.apex)?;
+    crate::inline::sign_queue::clear(zone);
 
     if zone.store.data_is_empty()? {
         bail!("AXFR produced empty zone");
@@ -795,6 +806,30 @@ fn load_axfr_with_source(
     if backend_version_rr {
         crate::inline::backend_version::note_inject(zone.cfg.apex.as_str(), serial);
     }
+    Ok(())
+}
+
+fn patch_published_soa(zone: &mut InlineZone, published_to: u32) -> Result<()> {
+    zone.begin_write()?;
+    let apex_key = zone.apex_key()?;
+    let mut entry = zone
+        .store
+        .get_data(&apex_key)?
+        .context("apex missing after bulk AXFR")?;
+    if let Some(soa) = entry.records.iter_mut().find(|r| r.rtype == types::T_SOA) {
+        soa.rdata = crate::inline::client::patch_soa_serial(&soa.rdata, published_to)?;
+    }
+    zone.store.insert_data(apex_key, entry)?;
+    zone.set_soa_serial(published_to)?;
+    let mut diff = crate::inline::diff::SignedDiff {
+        from_serial: published_to,
+        to_serial: published_to,
+        changes: Vec::new(),
+    };
+    let apex = zone.cfg.apex.clone();
+    crate::inline::nsec_incr::resign_owner_data(zone, &mut diff, &apex)?;
+    crate::inline::sign_queue::flush_signatures(zone, &mut diff)?;
+    zone.commit_write()?;
     Ok(())
 }
 
@@ -828,6 +863,7 @@ mod tests {
     use crate::crypto::keygen::generate_key;
     use crate::inline::apply::UnsignedDelta;
     use crate::inline::bootstrap::bootstrap_from_zonefile;
+    use crate::inline::state::DenialMode;
     use crate::inline::state::InlineConfig;
     use crate::rr::types::T_A;
     use std::fs;
