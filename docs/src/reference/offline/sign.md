@@ -5,7 +5,7 @@ Sign a zone file from scratch under an explicit peak-RSS limit.
 ## Synopsis
 
 ```text
-dwg-dnssec-signer sign [OPTIONS] --zone <ZONE> --input <INPUT> --output <OUTPUT>
+dwg-dnssec-signer sign [OPTIONS] --zone <ZONE> --output <OUTPUT> (--input <INPUT> | --axfr-from <ADDRESS:PORT>)
 ```
 
 ## Description
@@ -14,6 +14,14 @@ Needs one apex SOA, apex NS, and usable keys for the chosen algorithms. The
 signer strips existing RRSIG / NSEC / NSEC3 / NSEC3PARAM and re-signs. Output is
 written beside the destination and renamed into place on success. The
 destination must be a writable regular file or absent (not a symlink).
+
+Unsigned input is either `--input` (zone file) or `--axfr-from` (TCP AXFR of
+`--zone`). Those two sources are mutually exclusive. AXFR streams into a scratch
+master under `--tmpdir` and then follows the same parse/sign path as a file.
+`--tsig-file` is the preferred way to authenticate the transfer (BIND `key`
+blocks). `--tsig-algo` / `--tsig-name` / `--tsig-value` also work but are hidden
+from `--help`: secrets on argv are visible in process lists. TSIG flags require
+`--axfr-from`. IPv6 sources use `[ADDRESS]:PORT`. IXFR is not used.
 
 Require `inception <= now < expiration`. `--jitter` adds a deterministic
 nonnegative offset to expiration; the total interval including jitter must be
@@ -48,6 +56,15 @@ dwg-dnssec-signer sign \
 `--tui` opens a full-screen progress dashboard for the signing process. See
 the [offline sign tutorial](../../tutorials/offline-sign.md) for a prerecorded
 `.com` example.
+
+```bash
+dwg-dnssec-signer sign \
+  --zone example. \
+  --axfr-from 192.0.2.53:53 \
+  --tsig-file keys/transfer.key \
+  --output zones/example.signed \
+  --key-dir keys/
+```
 
 <details>
 <summary>ZONEMD + verify-after + trust anchor</summary>

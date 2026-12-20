@@ -4,7 +4,9 @@
 | Option | Value | Default | Required | Description |
 |--------|-------|---------|----------|-------------|
 | `--zone` | `<ZONE>` | — | yes | Zone apex (e.g. com.) |
-| `--input` | `<INPUT>` | — | yes | Input zone file |
+| `--input` | `<INPUT>` | — | — | Input zone file (required unless `--axfr-from`) |
+| `--axfr-from` | `<ADDRESS:PORT>` | — | — | TCP AXFR source `<ADDRESS>:<PORT>` (IPv6 as `[ADDR]:PORT`). QNAME is `--zone` |
+| `--tsig-file` | `<FILE>` | — | — | BIND-style TSIG key file (preferred; argv TSIG secrets appear in process lists) |
 | `--output` | `<OUTPUT>` | — | yes | Output signed zone file |
 | `--key-dir` | `<KEY_DIR>` | — | — | Directory containing BIND K*.key / K*.private pairs |
 | `--key` | `<KEYS>` | — | — | Explicit key base path (may be repeated; without .key/.private suffix) |
@@ -57,6 +59,25 @@
 | `--progress-lines` | flag | `off` | — | Line-by-line progress on stderr (one update per line) |
 | `--tui` | flag | `off` | — | Full-screen TUI progress dashboard |
 | `--quiet` | flag | `off` | — | Suppress progress output |
+
+<details>
+<summary>Extended: `--axfr-from`</summary>
+
+TCP AXFR of `--zone` from `ADDRESS:PORT`. Mutually exclusive with `--input`.
+The QNAME is `--zone`. Records stream to a scratch master; a failed transfer
+does not publish a signed zone. IPv6: `[ADDRESS]:PORT`.
+
+</details>
+
+<details>
+<summary>Extended: `--tsig-file`</summary>
+
+BIND-style TSIG key file (`key "name" { algorithm hmac-sha256; secret "..."; };`).
+Preferred over `--tsig-algo` / `--tsig-name` / `--tsig-value`, which are hidden
+because argv secrets show up in process lists. Requires `--axfr-from`. The file
+must contain exactly one key. `hmac-md5` is not supported.
+
+</details>
 
 <details>
 <summary>Extended: `--denial`</summary>

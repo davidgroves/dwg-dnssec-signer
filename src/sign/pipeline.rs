@@ -377,7 +377,10 @@ impl SignConfig {
 
         Ok(Self {
             zone,
-            input: args.input.clone(),
+            input: args
+                .input
+                .clone()
+                .context("--input is required (or --axfr-from to fetch the zone)")?,
             output: args.output.clone(),
             keys,
             denial: args.denial,

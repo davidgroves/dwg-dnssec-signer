@@ -537,6 +537,8 @@
   "offline-sign": [
     "zone",
     "input",
+    "axfr-from",
+    "tsig-file",
     "output",
     "key-dir",
     "key",

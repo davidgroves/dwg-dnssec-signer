@@ -1,4 +1,4 @@
-//! TSIG (RFC 8945) for transfers and NOTIFY — HMAC-SHA256/384/512 via aws-lc-rs.
+//! TSIG (RFC 8945) for transfers and NOTIFY — HMAC-SHA1/256/384/512 via aws-lc-rs.
 
 use crate::inline::dnsmsg::{parse_message, skip_name};
 use crate::name::wire::to_wire_name;
@@ -17,6 +17,7 @@ pub const RCODE_BADTIME: u16 = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TsigAlgorithm {
+    HmacSha1,
     HmacSha256,
     HmacSha384,
     HmacSha512,
@@ -24,18 +25,29 @@ pub enum TsigAlgorithm {
 
 impl TsigAlgorithm {
     pub fn parse(s: &str) -> Result<Self> {
-        Ok(
-            match s.trim().trim_end_matches('.').to_ascii_lowercase().as_str() {
-                "hmac-sha256" | "hmac_sha256" => Self::HmacSha256,
-                "hmac-sha384" | "hmac_sha384" => Self::HmacSha384,
-                "hmac-sha512" | "hmac_sha512" => Self::HmacSha512,
-                other => bail!("unsupported TSIG algorithm {other}"),
-            },
-        )
+        let mut name = s
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if let Some(stripped) = name.strip_suffix(".sig-alg.reg.int") {
+            name = stripped.to_string();
+        }
+        Ok(match name.as_str() {
+            "hmac-sha1" | "hmac_sha1" => Self::HmacSha1,
+            "hmac-sha256" | "hmac_sha256" => Self::HmacSha256,
+            "hmac-sha384" | "hmac_sha384" => Self::HmacSha384,
+            "hmac-sha512" | "hmac_sha512" => Self::HmacSha512,
+            "hmac-md5" | "hmac_md5" => {
+                bail!("TSIG algorithm hmac-md5 is unsupported; use hmac-sha256 or stronger")
+            }
+            other => bail!("unsupported TSIG algorithm {other}"),
+        })
     }
 
     pub fn wire_name(self) -> &'static str {
         match self {
+            Self::HmacSha1 => "hmac-sha1.",
             Self::HmacSha256 => "hmac-sha256.",
             Self::HmacSha384 => "hmac-sha384.",
             Self::HmacSha512 => "hmac-sha512.",
@@ -44,6 +56,7 @@ impl TsigAlgorithm {
 
     fn hmac_alg(self) -> hmac::Algorithm {
         match self {
+            Self::HmacSha1 => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
             Self::HmacSha256 => hmac::HMAC_SHA256,
             Self::HmacSha384 => hmac::HMAC_SHA384,
             Self::HmacSha512 => hmac::HMAC_SHA512,
@@ -156,11 +169,56 @@ impl TsigKeyStore {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading TSIG key file {}", path.display()))?;
         let mut store = Self::new();
-        for key in parse_key_file(&text)? {
+        for key in parse_bind_key_file(&text)? {
             store.insert(key);
         }
         ensure!(!store.is_empty(), "no TSIG keys in {}", path.display());
         Ok(store)
+    }
+}
+
+/// Parse a BIND `named.conf` TSIG key file.
+///
+/// Accepts one or more `key "name" { algorithm ...; secret "..."; };` blocks,
+/// `#` / `//` comments, and common algorithm spellings (`hmac-sha256`,
+/// `hmac-sha256.`, `hmac-sha256.sig-alg.reg.int`).
+pub fn parse_bind_key_file(text: &str) -> Result<Vec<TsigKey>> {
+    let stripped = strip_bind_comments(text);
+    parse_key_file(&stripped)
+}
+
+fn strip_bind_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(strip_bind_comment_line(line));
+    }
+    out
+}
+
+fn strip_bind_comment_line(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_quote = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => in_quote = !in_quote,
+            b'#' if !in_quote => return line[..i].trim_end(),
+            b'/' if !in_quote && bytes.get(i + 1) == Some(&b'/') => return line[..i].trim_end(),
+            _ => {}
+        }
+        i += 1;
+    }
+    line
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&s[prefix.len()..])
+    } else {
+        None
     }
 }
 
@@ -175,6 +233,14 @@ fn parse_key_file(text: &str) -> Result<Vec<TsigKey>> {
         if !after.eq_ignore_ascii_case("key ") && !after.eq_ignore_ascii_case("key\t") {
             search = start + 1;
             continue;
+        }
+        // `key` must start a statement, not sit inside another token.
+        if start > 0 {
+            let prev = text.as_bytes()[start - 1];
+            if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' {
+                search = start + 1;
+                continue;
+            }
         }
         let Some(brace) = text[start..].find('{') else {
             break;
@@ -191,20 +257,19 @@ fn parse_key_file(text: &str) -> Result<Vec<TsigKey>> {
             .trim()
             .trim_matches(|c| c == '"' || c == '\'')
             .to_string();
+        ensure!(!name.is_empty(), "key block missing name");
         let body = &text[body_start..body_start + end_rel];
-        let mut algorithm = TsigAlgorithm::HmacSha256;
+        let mut algorithm = None;
         let mut secret = None;
         for line in body.lines() {
             let line = line.trim().trim_end_matches(';').trim();
-            let ll = line.to_ascii_lowercase();
-            if let Some(rest) = ll.strip_prefix("algorithm") {
-                algorithm = TsigAlgorithm::parse(rest.trim())?;
+            if line.is_empty() {
+                continue;
             }
-            if let Some(rest) = line
-                .strip_prefix("secret")
-                .or_else(|| line.strip_prefix("Secret"))
-            {
-                let s = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+            if let Some(rest) = strip_prefix_ignore_ascii_case(line, "algorithm") {
+                algorithm = Some(TsigAlgorithm::parse(rest.trim())?);
+            } else if let Some(rest) = strip_prefix_ignore_ascii_case(line, "secret") {
+                let s = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
                 secret = Some(
                     base64::engine::general_purpose::STANDARD
                         .decode(s)
@@ -212,11 +277,18 @@ fn parse_key_file(text: &str) -> Result<Vec<TsigKey>> {
                 );
             }
         }
+        let algorithm = algorithm.context("key block missing algorithm")?;
         let secret = secret.context("key block missing secret")?;
+        ensure!(!secret.is_empty(), "key block secret is empty");
         out.push(TsigKey::new(&name, algorithm, secret));
         search = body_start + end_rel + 1;
     }
     Ok(out)
+}
+
+/// True when `msg` carries a TSIG RR in the additional section.
+pub fn message_has_tsig(msg: &[u8]) -> Result<bool> {
+    Ok(find_tsig(msg)?.is_some())
 }
 
 #[derive(Clone, Debug)]
@@ -725,5 +797,74 @@ mod tests {
 
         // Continuation digested with full TSIG variables must not match.
         assert!(verify_response(&s2, &key, &mac1, false).is_err());
+    }
+
+    #[test]
+    fn bind_key_file_parses_comments_and_algorithm_names() {
+        let text = r#"
+# transfer key
+key "transfer-key" {
+    algorithm hmac-sha256.; // trailing dot
+    secret "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+};
+key sha1key {
+    algorithm HMAC-SHA1;
+    secret "c2VjcmV0";
+};
+key "sha384." {
+    algorithm hmac-sha384.sig-alg.reg.int.;
+    secret "c2VjcmV0";
+};
+"#;
+        let keys = parse_bind_key_file(text).unwrap();
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[0].name, "transfer-key.");
+        assert_eq!(keys[0].algorithm, TsigAlgorithm::HmacSha256);
+        assert_eq!(keys[1].algorithm, TsigAlgorithm::HmacSha1);
+        assert_eq!(keys[2].algorithm, TsigAlgorithm::HmacSha384);
+        assert!(TsigAlgorithm::parse("hmac-sha512").is_ok());
+        assert!(TsigAlgorithm::parse("hmac-sha256.").is_ok());
+        let md5 = TsigAlgorithm::parse("hmac-md5").unwrap_err().to_string();
+        assert!(md5.contains("hmac-md5"), "{md5}");
+    }
+
+    #[test]
+    fn bind_key_file_rejects_missing_fields_and_bad_base64() {
+        let missing_alg = r#"
+key "k" {
+    secret "c2VjcmV0";
+};
+"#;
+        let err = parse_bind_key_file(missing_alg).unwrap_err().to_string();
+        assert!(err.contains("algorithm"), "{err}");
+
+        let missing_secret = r#"
+key "k" {
+    algorithm hmac-sha256;
+};
+"#;
+        let err = parse_bind_key_file(missing_secret).unwrap_err().to_string();
+        assert!(err.contains("secret"), "{err}");
+
+        let missing_name = r#"
+key "" {
+    algorithm hmac-sha256;
+    secret "c2VjcmV0";
+};
+"#;
+        let err = parse_bind_key_file(missing_name).unwrap_err().to_string();
+        assert!(err.contains("name"), "{err}");
+
+        let bad_b64 = r#"
+key "k" {
+    algorithm hmac-sha256;
+    secret "not-valid-base64!!!";
+};
+"#;
+        let err = parse_bind_key_file(bad_b64).unwrap_err().to_string();
+        assert!(err.contains("base64") || err.contains("secret"), "{err}");
+
+        let unclosed = "key \"k\" {\n    algorithm hmac-sha256;\n";
+        assert!(parse_bind_key_file(unclosed).is_err());
     }
 }
