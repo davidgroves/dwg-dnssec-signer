@@ -18,6 +18,9 @@ The project remains **Experimental** and not for production use; see
 
 ### Fixed
 
+- Inline `[daemon].memory_limit` no longer serializes outbound AXFR
+  daemon-wide. Concurrent zone transfers can run together; per-zone
+  `busy` replies still apply only when `single_outgoing_xfr` is on.
 - Inline daemon no longer deadlocks when the Transfers view lists zones
   while an unchanged upstream refresh records its SOA check. Listing clones
   zone handles before locking a zone, and refresh keeps the transfer registry

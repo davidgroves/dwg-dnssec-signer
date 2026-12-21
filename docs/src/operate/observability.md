@@ -79,7 +79,10 @@ Use the green **DETAIL** button on the left of a row to open that transfer
 on its own page (`/?view=transfers&id=…`); copy that URL to share or reload
 the same session. The list refreshes once per second. Throughput, RTT, and
 loss sparklines appear only when the session lasts 10 seconds or more;
-shorter transfers show a note instead of empty charts. **Pause view** freezes
+shorter transfers show a note instead of empty charts. Click a sparkline to
+open that chart in a separate window that fills the screen, with axis units
+(throughput in B/s, KB/s, or MB/s; RTT in ms; loss as retransmits or packets;
+elapsed time in seconds). **Pause view** freezes
 the list so rows stay put while you inspect them; **Resume view** starts
 live updates again. This pauses the page only. Transfers themselves keep
 running.

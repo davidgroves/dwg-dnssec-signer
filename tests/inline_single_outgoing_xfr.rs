@@ -339,16 +339,17 @@ resign_enabled = false
 }
 
 #[test]
-fn memory_limit_still_serializes_axfr_across_zones_when_cap_on() {
-    let d = large_zone_daemon(true, Some("256M"), true);
+fn memory_limit_allows_concurrent_axfr_across_zones() {
+    let d = large_zone_daemon(false, Some("256M"), true);
     let first = stall_axfr(&d.addr, "a.example.");
     let req_b = query_bytes(4, "b.example.", QTYPE_AXFR);
-    let (rcode_b, _) = collect_tcp_answers(&d.addr, &req_b);
+    let (rcode_b, rrs_b) = collect_tcp_answers(&d.addr, &req_b);
     let _keep = first;
     assert_eq!(
-        rcode_b, RCODE_SERVFAIL,
-        "memory_limit must still allow only one full AXFR daemon-wide"
+        rcode_b, RCODE_NOERROR,
+        "memory_limit must not serialize outbound AXFR across zones"
     );
+    assert!(!rrs_b.is_empty());
 }
 
 #[test]

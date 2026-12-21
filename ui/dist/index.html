@@ -16,7 +16,7 @@
 </head>
 <body>
   <div id="app" x-data="app()" x-init="init()">
-    <header class="top">
+    <header class="top" x-show="!chartKind">
       <strong class="brand">dwg-dnssec-signer</strong>
       <nav data-testid="nav">
         <button type="button" data-testid="nav-zones" @click="go('zones')" :class="{on: view==='zones'}">Zones</button>
@@ -76,9 +76,9 @@
     </section>
 
     <template x-if="!needLogin">
-      <main data-testid="main">
-        <p class="err" data-testid="flash-err" x-show="error" x-text="error"></p>
-        <p class="ok" data-testid="flash-ok" x-show="okMsg" x-text="okMsg"></p>
+      <main data-testid="main" :class="{ 'chart-main': chartKind }">
+        <p class="err" data-testid="flash-err" x-show="error && !chartKind" x-text="error"></p>
+        <p class="ok" data-testid="flash-ok" x-show="okMsg && !chartKind" x-text="okMsg"></p>
 
         <div class="modal-backdrop" data-testid="confirm-modal" x-show="confirm" x-cloak @keydown.escape.window="confirmNo()">
           <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" @click.stop>
@@ -1158,7 +1158,7 @@
           <p class="muted" x-show="!(transferList?.transfers || []).length">No transfers match these filters.</p>
         </section>
 
-        <section x-show="view==='transfers' && transferId" class="panel panel-wide transfer-detail" data-testid="transfer-detail" x-cloak>
+        <section x-show="view==='transfers' && transferId && !chartKind" class="panel panel-wide transfer-detail" data-testid="transfer-detail" x-cloak>
           <button type="button" class="tip" data-testid="transfer-back" @click="closeTransfer()"
             data-tip="Return to the transfer list. The shareable URL for this session is the current address bar.">← Transfers</button>
           <p class="muted" x-show="!transferDetail && !transferMissing">Loading transfer <span x-text="transferId"></span>…</p>
@@ -1227,18 +1227,24 @@
               </p>
               <template x-if="transferShowsSparks(transferDetail)">
                 <div data-testid="spark-charts">
-                  <h2 class="tip" tabindex="0" data-tip="Sparkline of application bytes per second over the sampled lifetime of this session. Left is earlier; right is later.">Throughput</h2>
-                  <svg class="spark tip" tabindex="0" viewBox="0 0 240 36" data-testid="spark-bytes"
-                    data-tip="Each point is a sample of DNS payload throughput, about one per second. The chart is scaled to this session’s own peak.">
-                    <polyline fill="none" stroke="#3d9cf0" stroke-width="1.5" :points="sparkPoints(transferDetail.samples, 'bytes_per_sec')"></polyline>
-                  </svg>
+                  <h2 class="tip" tabindex="0" data-tip="Sparkline of application bytes per second over the sampled lifetime of this session. Left is earlier; right is later. Click the chart to open it full screen with units.">Throughput</h2>
+                  <a class="spark-open-link tip" data-testid="spark-bytes" :href="chartWindowHref('throughput')"
+                    target="_blank" aria-label="Open throughput chart in a new window"
+                    data-tip="Each point is a sample of DNS payload throughput, about one per second. Click to open a full-screen window with units.">
+                    <svg class="spark spark-open" viewBox="0 0 240 36" aria-hidden="true">
+                      <polyline fill="none" stroke="#3d9cf0" stroke-width="1.5" :points="sparkPoints(transferDetail.samples, 'bytes_per_sec')"></polyline>
+                    </svg>
+                  </a>
                   <template x-if="hasPathField(transferDetail, 'rtt_us')">
                     <div>
-                      <h2 class="tip" tabindex="0" data-tip="Round-trip time: how long a packet takes to reach the peer and get a reply. Lower is closer or less congested.">RTT</h2>
-                      <svg class="spark tip" tabindex="0" viewBox="0 0 240 36" data-testid="spark-rtt"
-                        data-tip="RTT samples in milliseconds from the kernel or QUIC stack. Spikes often mean queueing or a busy peer.">
-                        <polyline fill="none" stroke="#6dce9a" stroke-width="1.5" :points="sparkPathPoints(transferDetail.samples, 'rtt_us')"></polyline>
-                      </svg>
+                      <h2 class="tip" tabindex="0" data-tip="Round-trip time: how long a packet takes to reach the peer and get a reply. Lower is closer or less congested. Click the chart to open it full screen with units.">RTT</h2>
+                      <a class="spark-open-link tip" data-testid="spark-rtt" :href="chartWindowHref('rtt')"
+                        target="_blank" aria-label="Open RTT chart in a new window"
+                        data-tip="RTT samples in milliseconds from the kernel or QUIC stack. Click to open a full-screen window with units.">
+                        <svg class="spark spark-open" viewBox="0 0 240 36" aria-hidden="true">
+                          <polyline fill="none" stroke="#6dce9a" stroke-width="1.5" :points="sparkPathPoints(transferDetail.samples, 'rtt_us')"></polyline>
+                        </svg>
+                      </a>
                     </div>
                   </template>
                   <template x-if="hasPathField(transferDetail, 'total_retrans') || hasPathField(transferDetail, 'lost_packets')">
@@ -1246,11 +1252,14 @@
                       <h2 class="tip" tabindex="0"
                         :data-tip="transferDetail.path?.source==='quic' ? 'QUIC packets the stack counted as lost on this connection.' : 'TCP retransmits and packets the kernel currently thinks are lost.'"
                         x-text="transferDetail.path?.source==='quic' ? 'Lost packets' : 'Retransmits / kernel-detected loss'"></h2>
-                      <svg class="spark tip" tabindex="0" viewBox="0 0 240 36" data-testid="spark-loss"
-                        data-tip="Rising loss or retransmits usually means congestion, a flaky path, or a peer that is not keeping up.">
-                        <polyline fill="none" stroke="#f07178" stroke-width="1.5"
-                          :points="sparkPathPoints(transferDetail.samples, transferDetail.path?.source==='quic' ? 'lost_packets' : 'total_retrans')"></polyline>
-                      </svg>
+                      <a class="spark-open-link tip" data-testid="spark-loss" :href="chartWindowHref('loss')"
+                        target="_blank" aria-label="Open loss chart in a new window"
+                        data-tip="Rising loss or retransmits usually means congestion, a flaky path, or a peer that is not keeping up. Click to open a full-screen window with units.">
+                        <svg class="spark spark-open" viewBox="0 0 240 36" aria-hidden="true">
+                          <polyline fill="none" stroke="#f07178" stroke-width="1.5"
+                            :points="sparkPathPoints(transferDetail.samples, transferDetail.path?.source==='quic' ? 'lost_packets' : 'total_retrans')"></polyline>
+                        </svg>
+                      </a>
                     </div>
                   </template>
                 </div>
@@ -1265,6 +1274,30 @@
               </div>
             </div>
           </template>
+        </section>
+
+        <section class="chart-window" data-testid="chart-window" x-show="chartKind" x-cloak
+          @keydown.escape.window="chartKind && closeChartWindow()">
+          <div class="chart-window-bar">
+            <div>
+              <h1 data-testid="chart-title" x-text="chartModel()?.title || 'Chart'"></h1>
+              <p class="muted">
+                <span x-text="(transferDetail?.kind || '').toUpperCase()"></span>
+                · <span x-text="transferDetail?.zone || ''"></span>
+                · transfer <span x-text="transferId"></span>
+                <span class="live-pill" x-show="transferDetail?.live">Live</span>
+              </p>
+            </div>
+            <button type="button" data-testid="chart-close" @click="closeChartWindow()">Close</button>
+          </div>
+          <p class="muted" x-show="!transferDetail && !transferMissing">Loading transfer <span x-text="transferId"></span>…</p>
+          <p class="muted" x-show="transferMissing">This transfer is not in the current history.</p>
+          <p class="muted" x-show="transferDetail && !(chartModel()?.points || []).length">No samples for this chart yet.</p>
+          <div class="chart-window-plot" x-show="chartModel() && (chartModel().points || []).length">
+            <svg class="chart-plot" viewBox="0 0 1000 620" preserveAspectRatio="xMidYMid meet" data-testid="chart-plot"
+              role="img" :aria-label="(chartModel()?.title || 'Chart') + ' with units'"
+              x-html="chartSvgHtml()"></svg>
+          </div>
         </section>
       </main>
     </template>

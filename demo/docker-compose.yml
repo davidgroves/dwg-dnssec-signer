@@ -645,18 +645,251 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  # Default-on tc sidecar in the BIND distribution netns. Idle until slow-xfr-on.sh.
-  # Recreate with distribution: they share that network namespace.
-  distribution-impair:
+  # Dedicated BIND slaves for impaired AXFR demos. Main `distribution` stays unshaped.
+  distribution-slow:
+    <<: *bind_image
+    hostname: distribution-slow
+    networks:
+      lab:
+        ipv4_address: 10.66.0.37
+    volumes:
+      - ./config/distribution-slow/named.conf:/etc/bind/named.conf:ro
+      - ./secrets:/etc/bind/secrets:ro
+      - distribution-slow-data:/var/cache/bind
+    ports:
+      - "${DISTRIBUTION_SLOW_DNS_PORT:-15367}:53/tcp"
+      - "${DISTRIBUTION_SLOW_DNS_PORT:-15367}:53/udp"
+    depends_on:
+      signer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(dig +time=2 +tries=2 +short @127.0.0.1 slow SOA)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  distribution-lossy:
+    <<: *bind_image
+    hostname: distribution-lossy
+    networks:
+      lab:
+        ipv4_address: 10.66.0.38
+    volumes:
+      - ./config/distribution-lossy/named.conf:/etc/bind/named.conf:ro
+      - ./secrets:/etc/bind/secrets:ro
+      - distribution-lossy-data:/var/cache/bind
+    ports:
+      - "${DISTRIBUTION_LOSSY_DNS_PORT:-15368}:53/tcp"
+      - "${DISTRIBUTION_LOSSY_DNS_PORT:-15368}:53/udp"
+    depends_on:
+      signer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(dig +time=2 +tries=2 +short @127.0.0.1 lossy SOA)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  distribution-highlatency:
+    <<: *bind_image
+    hostname: distribution-highlatency
+    networks:
+      lab:
+        ipv4_address: 10.66.0.39
+    volumes:
+      - ./config/distribution-highlatency/named.conf:/etc/bind/named.conf:ro
+      - ./secrets:/etc/bind/secrets:ro
+      - distribution-highlatency-data:/var/cache/bind
+    ports:
+      - "${DISTRIBUTION_HIGHLATENCY_DNS_PORT:-15369}:53/tcp"
+      - "${DISTRIBUTION_HIGHLATENCY_DNS_PORT:-15369}:53/udp"
+    depends_on:
+      signer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(dig +time=2 +tries=2 +short @127.0.0.1 highlatency SOA)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  distribution-jittery:
+    <<: *bind_image
+    hostname: distribution-jittery
+    networks:
+      lab:
+        ipv4_address: 10.66.0.43
+    volumes:
+      - ./config/distribution-jittery/named.conf:/etc/bind/named.conf:ro
+      - ./secrets:/etc/bind/secrets:ro
+      - distribution-jittery-data:/var/cache/bind
+    ports:
+      - "${DISTRIBUTION_JITTERY_DNS_PORT:-15370}:53/tcp"
+      - "${DISTRIBUTION_JITTERY_DNS_PORT:-15370}:53/udp"
+    depends_on:
+      signer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(dig +time=2 +tries=2 +short @127.0.0.1 jittery SOA)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  distribution-slow-impair:
     build:
       context: .
       dockerfile: Dockerfile.impair
-    network_mode: "service:distribution"
+    network_mode: "service:distribution-slow"
     cap_add:
       - NET_ADMIN
     depends_on:
-      distribution:
+      distribution-slow:
         condition: service_started
+    restart: unless-stopped
+
+  distribution-lossy-impair:
+    build:
+      context: .
+      dockerfile: Dockerfile.impair
+    network_mode: "service:distribution-lossy"
+    cap_add:
+      - NET_ADMIN
+    depends_on:
+      distribution-lossy:
+        condition: service_started
+    restart: unless-stopped
+
+  distribution-highlatency-impair:
+    build:
+      context: .
+      dockerfile: Dockerfile.impair
+    network_mode: "service:distribution-highlatency"
+    cap_add:
+      - NET_ADMIN
+    depends_on:
+      distribution-highlatency:
+        condition: service_started
+    restart: unless-stopped
+
+  distribution-jittery-impair:
+    build:
+      context: .
+      dockerfile: Dockerfile.impair
+    network_mode: "service:distribution-jittery"
+    cap_add:
+      - NET_ADMIN
+    depends_on:
+      distribution-jittery:
+        condition: service_started
+    restart: unless-stopped
+
+  slow-xfr:
+    build:
+      context: .
+      dockerfile: Dockerfile.impair
+    network_mode: "service:distribution-slow"
+    cap_add:
+      - NET_ADMIN
+    entrypoint: ["/bin/bash", "/scripts/slow-xfr-loop.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+    environment:
+      SLOW_XFR_PROFILE: ${SLOW_XFR_PROFILE:-slow30}
+      SLOW_XFR_ZONE: slow
+      SLOW_XFR_LOOP_GAP: ${SLOW_XFR_LOOP_GAP:-5}
+      SLOW_XFR_SIGNER: signer
+      TSIG_SECRET_FILE: /secrets/xfer.b64
+      TSIG_NAME: xfer.lab.
+    depends_on:
+      distribution-slow:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  lossy-xfr:
+    build:
+      context: .
+      dockerfile: Dockerfile.impair
+    network_mode: "service:distribution-lossy"
+    cap_add:
+      - NET_ADMIN
+    entrypoint: ["/bin/bash", "/scripts/slow-xfr-loop.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+    environment:
+      SLOW_XFR_PROFILE: lossy
+      SLOW_XFR_ZONE: lossy
+      SLOW_XFR_LOOP_GAP: ${SLOW_XFR_LOOP_GAP:-5}
+      SLOW_XFR_SIGNER: signer
+      TSIG_SECRET_FILE: /secrets/xfer.b64
+      TSIG_NAME: xfer.lab.
+    depends_on:
+      distribution-lossy:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  highlatency-xfr:
+    build:
+      context: .
+      dockerfile: Dockerfile.impair
+    network_mode: "service:distribution-highlatency"
+    cap_add:
+      - NET_ADMIN
+    entrypoint: ["/bin/bash", "/scripts/slow-xfr-loop.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+    environment:
+      SLOW_XFR_PROFILE: highlatency
+      SLOW_XFR_ZONE: highlatency
+      SLOW_XFR_RATE: ${SLOW_XFR_CHART_RATE:-128kbit}
+      SLOW_XFR_LOOP_GAP: ${SLOW_XFR_LOOP_GAP:-5}
+      SLOW_XFR_SIGNER: signer
+      TSIG_SECRET_FILE: /secrets/xfer.b64
+      TSIG_NAME: xfer.lab.
+    depends_on:
+      distribution-highlatency:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  jittery-xfr:
+    build:
+      context: .
+      dockerfile: Dockerfile.impair
+    network_mode: "service:distribution-jittery"
+    cap_add:
+      - NET_ADMIN
+    entrypoint: ["/bin/bash", "/scripts/slow-xfr-loop.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+    environment:
+      SLOW_XFR_PROFILE: jittery
+      SLOW_XFR_ZONE: jittery
+      SLOW_XFR_RATE: ${SLOW_XFR_CHART_RATE:-128kbit}
+      SLOW_XFR_LOOP_GAP: ${SLOW_XFR_LOOP_GAP:-5}
+      SLOW_XFR_SIGNER: signer
+      TSIG_SECRET_FILE: /secrets/xfer.b64
+      TSIG_NAME: xfer.lab.
+    depends_on:
+      distribution-jittery:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
     restart: unless-stopped
 
   # Knot slaves for encrypted XFR interop; validator + dnskey_evidence stay on BIND distribution.
@@ -985,6 +1218,10 @@ volumes:
   dual-signer0-data:
   dual-signer1-data:
   distribution-data:
+  distribution-slow-data:
+  distribution-lossy-data:
+  distribution-highlatency-data:
+  distribution-jittery-data:
   distribution-dual0-data:
   distribution-dual1-data:
   distribution-knot-xot-data:

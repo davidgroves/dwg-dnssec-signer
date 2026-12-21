@@ -1,0 +1,13 @@
+$TTL 3600
+@	IN SOA	ns.jittery. admin.jittery. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.jittery.
+ns.jittery.		A	10.66.0.43
+www.jittery.	A	192.0.2.85
+; Same size as slow.; the hop also rate-limits so the jittery AXFR lasts long enough for charts.
+$GENERATE 0-799 host$.jittery. A 192.0.2.1

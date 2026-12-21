@@ -1030,7 +1030,7 @@ pub struct ServeState {
     pub live_store: Option<Arc<crate::inline::live_state_store::LiveStateStore>>,
     /// Live control authz (platform groups + TOML tenant groups). Updated on reload.
     pub live_auth: Arc<std::sync::RwLock<crate::inline::control::LiveControlAuth>>,
-    /// In-flight AXFR count (bounded under a memory limit).
+    /// In-flight outbound AXFR count.
     pub(crate) axfr_inflight: Arc<AtomicUsize>,
     /// Cleared when the TCP accept loop exits; used to stop refresh threads.
     running: Option<Arc<AtomicBool>>,
@@ -1240,29 +1240,19 @@ pub fn lock_zone(zone: &Mutex<ZoneRuntime>) -> std::sync::MutexGuard<'_, ZoneRun
     zone.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// AXFR slot under `memory_limit` (CAS 0→1) or a simple counter otherwise.
-/// Drop always releases a slot this request actually took.
+/// Counts a live outbound AXFR. Drop releases a slot this request took.
 struct AxfrInflightGuard {
     counter: Arc<AtomicUsize>,
     taken: bool,
 }
 
 impl AxfrInflightGuard {
-    fn try_acquire(counter: Arc<AtomicUsize>, memory_limit: Option<usize>) -> Option<Self> {
-        if memory_limit.is_some() {
-            if counter
-                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
-                return None;
-            }
-        } else {
-            counter.fetch_add(1, Ordering::Relaxed);
-        }
-        Some(Self {
+    fn acquire(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self {
             counter,
             taken: true,
-        })
+        }
     }
 }
 
@@ -1308,7 +1298,7 @@ impl Drop for ZoneOutXfrGuard {
     }
 }
 
-/// Holds the per-zone slot and, for full-zone sends, the memory-cap AXFR slot.
+/// Holds the per-zone slot and, for full-zone sends, the AXFR inflight count.
 struct OutgoingXfrHold {
     _zone: ZoneOutXfrGuard,
     _memory: Option<AxfrInflightGuard>,
@@ -2974,26 +2964,7 @@ fn stream_axfr_if_requested(
                 .finish("busy", None);
                 break 'prep StreamAxfrPrep::Busy;
             };
-            let Some(mem_slot) =
-                AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit)
-            else {
-                drop(zone_slot);
-                if let Some(m) = observe_metrics() {
-                    m.record_xfr_out(rt.apex(), "axfr", "busy");
-                }
-                start_out_xfr(
-                    &xfr,
-                    ctx,
-                    rt.apex(),
-                    crate::inline::xfr_session::XfrKind::Axfr,
-                    tsig_key,
-                    Some(serial),
-                    None,
-                    catalog,
-                )
-                .finish("busy", None);
-                break 'prep StreamAxfrPrep::Busy;
-            };
+            let mem_slot = AxfrInflightGuard::acquire(Arc::clone(&axfr_inflight));
             let handle = start_out_xfr(
                 &xfr,
                 ctx,
@@ -3506,27 +3477,7 @@ fn handle_query(
                     .finish("busy", None);
                     return Ok(vec![xfr_busy_error(parsed, q)?]);
                 };
-                let Some(mem_slot) =
-                    AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit)
-                else {
-                    drop(zone_slot);
-                    ev.set_str("axfr", "busy");
-                    if let Some(m) = observe_metrics() {
-                        m.record_xfr_out(rt.apex(), "axfr", "busy");
-                    }
-                    start_out_xfr(
-                        &xfr,
-                        conn,
-                        rt.apex(),
-                        crate::inline::xfr_session::XfrKind::Axfr,
-                        tsig_key,
-                        Some(serial),
-                        None,
-                        catalog,
-                    )
-                    .finish("busy", None);
-                    return Ok(vec![xfr_busy_error(parsed, q)?]);
-                };
+                let mem_slot = AxfrInflightGuard::acquire(Arc::clone(&axfr_inflight));
                 let zv = zoneversion_opts(&rt, parsed);
                 let handle = start_out_xfr(
                     &xfr,
@@ -3692,20 +3643,8 @@ fn handle_query(
                     handle.set_kind(crate::inline::xfr_session::XfrKind::Axfr, true);
                 }
             }
-            let mem_slot = if matches!(prepared, PreparedIxfr::AxfrFallback { .. })
-                && memory_limit.is_some()
-            {
-                match AxfrInflightGuard::try_acquire(Arc::clone(&axfr_inflight), memory_limit) {
-                    Some(slot) => Some(slot),
-                    None => {
-                        ev.set_str("axfr", "busy");
-                        if let Some(m) = observe_metrics() {
-                            m.record_xfr_out(&q.name, "axfr", "busy");
-                        }
-                        handle.finish("busy", None);
-                        return Ok(vec![xfr_busy_error(parsed, q)?]);
-                    }
-                }
+            let mem_slot = if matches!(prepared, PreparedIxfr::AxfrFallback { .. }) {
+                Some(AxfrInflightGuard::acquire(Arc::clone(&axfr_inflight)))
             } else {
                 None
             };

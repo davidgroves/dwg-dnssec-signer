@@ -1,8 +1,12 @@
-# Lab sidecar: Linux tc/netem in the BIND distribution network namespace.
+# Lab sidecar: Linux tc/netem and BIND rndc/dig in the distribution netns.
 FROM debian:bookworm-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends iproute2 \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        bind9-dnsutils \
+        bind9-utils \
+        iproute2 \
     && rm -rf /var/lib/apt/lists/*
 
 CMD ["sleep", "infinity"]

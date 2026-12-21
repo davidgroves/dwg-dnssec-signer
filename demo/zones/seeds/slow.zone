@@ -7,7 +7,7 @@ $TTL 3600
 			3600       ; minimum
 			)
 		NS	ns.slow.
-ns.slow.		A	10.66.0.30
+ns.slow.		A	10.66.0.37
 www.slow.	A	192.0.2.82
 ; Modest owner set so Transfers percent moves; duration comes from tc rate limit.
 $GENERATE 0-799 host$.slow. A 192.0.2.1

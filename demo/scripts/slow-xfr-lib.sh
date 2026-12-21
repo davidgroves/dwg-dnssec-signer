@@ -1,23 +1,62 @@
 # shellcheck shell=bash
 # Shared tc helpers for BIND distribution AXFR impairment.
-# Sidecar distribution-impair shares the distribution netns.
+# Each impaired hop has its own BIND slave netns and loop container.
 
 SLOW_XFR_SIGNER_IP="${SLOW_XFR_SIGNER_IP:-10.66.0.20}"
+SLOW_XFR_SIDECAR="${SLOW_XFR_SIDECAR:-distribution-slow-impair}"
+SLOW_XFR_ZONE="${SLOW_XFR_ZONE:-slow}"
+SLOW_XFR_BIND="${SLOW_XFR_BIND:-distribution-slow}"
 SLOW_XFR_IFACE="${SLOW_XFR_IFACE:-}"
 SLOW_XFR_RATE="${SLOW_XFR_RATE:-}"
 SLOW_XFR_BURST="${SLOW_XFR_BURST:-4kb}"
 SLOW_XFR_DELAY_MS="${SLOW_XFR_DELAY_MS:-80}"
 SLOW_XFR_LOSS="${SLOW_XFR_LOSS:-1%}"
+SLOW_XFR_LOSSY="${SLOW_XFR_LOSSY:-50%}"
+SLOW_XFR_HIGH_DELAY_MS="${SLOW_XFR_HIGH_DELAY_MS:-1000}"
+SLOW_XFR_JITTER_MIN_MS="${SLOW_XFR_JITTER_MIN_MS:-50}"
+SLOW_XFR_JITTER_MAX_MS="${SLOW_XFR_JITTER_MAX_MS:-500}"
 
 slow_xfr_impair() {
-  compose exec -T distribution-impair "$@"
+  # Host scripts exec into the sidecar. The compose loop sets SLOW_XFR_LOCAL=1
+  # and runs tc in the shared distribution netns.
+  if [[ "${SLOW_XFR_LOCAL:-0}" == "1" ]]; then
+    "$@"
+  else
+    compose exec -T "$SLOW_XFR_SIDECAR" "$@"
+  fi
 }
 
 slow_xfr_require_sidecar() {
-  if ! compose ps --status running --services 2>/dev/null | grep -qx distribution-impair; then
-    echo "distribution-impair is not running; docker compose up -d distribution-impair" >&2
+  if [[ "${SLOW_XFR_LOCAL:-0}" == "1" ]]; then
+    return 0
+  fi
+  if ! compose ps --status running --services 2>/dev/null | grep -qx "$SLOW_XFR_SIDECAR"; then
+    echo "$SLOW_XFR_SIDECAR is not running; docker compose up -d $SLOW_XFR_SIDECAR" >&2
     exit 1
   fi
+}
+
+# Host on/off scripts own the impairment profile. Stop the default compose
+# loop first so it does not keep retransferring under a replaced profile.
+slow_xfr_stop_compose_loop() {
+  if [[ "${SLOW_XFR_LOCAL:-0}" == "1" ]]; then
+    return 0
+  fi
+  local svc="${1:-}"
+  if [[ -z "$svc" ]]; then
+    svc="${SLOW_XFR_ZONE}-xfr"
+    [[ "$SLOW_XFR_ZONE" == "slow" ]] && svc="slow-xfr"
+  fi
+  if compose ps --status running --services 2>/dev/null | grep -qx "$svc"; then
+    compose stop "$svc" >/dev/null
+  fi
+}
+
+slow_xfr_stop_all_compose_loops() {
+  local svc
+  for svc in slow-xfr lossy-xfr highlatency-xfr jittery-xfr; do
+    slow_xfr_stop_compose_loop "$svc"
+  done
 }
 
 slow_xfr_detect_iface() {
@@ -142,8 +181,39 @@ slow_xfr_apply() {
       slow_xfr_shape_egress "$iface" delay "${SLOW_XFR_DELAY_MS}ms" loss "$SLOW_XFR_LOSS"
       echo "profile wan on $iface rate=$rate delay=${SLOW_XFR_DELAY_MS}ms loss=$SLOW_XFR_LOSS"
       ;;
+    lossy)
+      # Drop AXFR payload toward BIND. Leave ACKs intact so 50% loss can
+      # still complete; TCP retransmits still show on the signer charts.
+      slow_xfr_ensure_ifb "$iface"
+      slow_xfr_shape_ifb "" loss "$SLOW_XFR_LOSSY"
+      echo "profile lossy on $iface loss=$SLOW_XFR_LOSSY"
+      ;;
+    highlatency)
+      slow_xfr_ensure_ifb "$iface"
+      rate="${SLOW_XFR_RATE}"
+      slow_xfr_shape_ifb "$rate" delay "${SLOW_XFR_HIGH_DELAY_MS}ms" limit 10000
+      slow_xfr_shape_egress "$iface" delay "${SLOW_XFR_HIGH_DELAY_MS}ms" limit 10000
+      echo "profile highlatency on $iface delay=${SLOW_XFR_HIGH_DELAY_MS}ms${rate:+ rate=$rate}"
+      ;;
+    jittery)
+      local jmin jmax jmid jspread
+      jmin="$SLOW_XFR_JITTER_MIN_MS"
+      jmax="$SLOW_XFR_JITTER_MAX_MS"
+      if ! [[ "$jmin" =~ ^[0-9]+$ && "$jmax" =~ ^[0-9]+$ ]] || (( jmax <= jmin )); then
+        echo "SLOW_XFR_JITTER_MIN_MS/MAX_MS must be whole milliseconds with max > min" >&2
+        exit 1
+      fi
+      # netem delay TIME JITTER is TIME ± JITTER, so midpoint ± half-span.
+      jmid=$(( (jmin + jmax) / 2 ))
+      jspread=$(( (jmax - jmin) / 2 ))
+      rate="${SLOW_XFR_RATE}"
+      slow_xfr_ensure_ifb "$iface"
+      slow_xfr_shape_ifb "$rate" delay "${jmid}ms" "${jspread}ms" limit 10000
+      slow_xfr_shape_egress "$iface" delay "${jmid}ms" "${jspread}ms" limit 10000
+      echo "profile jittery on $iface delay=${jmin}ms..${jmax}ms${rate:+ rate=$rate}"
+      ;;
     *)
-      echo "usage: slow-xfr-on.sh slow30|latency|loss|wan" >&2
+      echo "usage: slow-xfr-on.sh [slow30|latency|loss|wan|lossy|highlatency|jittery] [--loop]" >&2
       exit 1
       ;;
   esac

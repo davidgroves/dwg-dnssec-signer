@@ -5,9 +5,7 @@
 
 use super::apply::{apply_rr_delta, UnsignedDelta};
 use super::config::load_file;
-use super::dnsmsg::{
-    parse_message, Question, CLASS_IN, QTYPE_AXFR, QTYPE_SOA, RCODE_NOERROR, RCODE_SERVFAIL,
-};
+use super::dnsmsg::{parse_message, Question, CLASS_IN, QTYPE_AXFR, QTYPE_SOA, RCODE_NOERROR};
 use super::loader::serve_state_from_config;
 use super::publish::PublishedView;
 use super::serve::{
@@ -547,15 +545,15 @@ resign_enabled = true
     let _ = state.lock().unwrap().request_shutdown();
 }
 
-/// T9 in-process: IXFR AXFR-fallback must honour the memory-cap AXFR gate.
+/// T9 in-process: IXFR AXFR-fallback must proceed while axfr_inflight is already live.
 #[test]
-fn t9_ixfr_fallback_honours_axfr_gate() {
+fn t9_ixfr_fallback_proceeds_under_memory_limit() {
     let dir = TempDir::new().unwrap();
     let state = materialize_stream_redb(&dir, LARGE_ZONE_EXTRA_OWNERS);
     {
         let mut st = state.lock().unwrap();
         st.memory_limit = Some(64 << 20);
-        // Occupy the CAS 0→1 gate the same way a live AXFR would.
+        // Count a live AXFR the same way a real send would; this must not refuse.
         st.axfr_inflight
             .store(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -569,8 +567,8 @@ fn t9_ixfr_fallback_honours_axfr_gate() {
     let p = parse_message(&resp).unwrap();
     assert_eq!(
         p.flags & 0x0f,
-        RCODE_SERVFAIL as u16,
-        "IXFR AXFR-fallback must honour the memory-cap AXFR gate (rcode={})",
+        RCODE_NOERROR as u16,
+        "IXFR AXFR-fallback must not be busy under memory_limit (rcode={})",
         p.flags & 0x0f
     );
 }
@@ -599,8 +597,8 @@ fn t8_axfr_inflight_drops_on_capture_failure() {
         let opts = ServeOptions {
             listen: listen_c,
             listen_udp: true,
-            // serve_tcp copies opts.memory_limit onto ServeState; without this
-            // the CAS 0→1 gate never arms and a leaked inflight stays invisible.
+            // serve_tcp copies opts.memory_limit onto ServeState so this path
+            // matches the lab daemon's redb / streaming AXFR setup.
             memory_limit: Some(64 << 20),
             ..ServeOptions::default()
         };

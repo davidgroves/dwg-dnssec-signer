@@ -52,19 +52,18 @@ Loopback recipe (no compose): [Multi-signer example](../examples/multi-signer.md
 
 ### Slow / impaired BIND AXFR (`slow.`)
 
-`slow.` is slaved only by BIND `distribution`. The default stack includes
-`distribution-impair`, a `tc` sidecar that stays idle until:
+Impaired AXFR demos are separate zones, each slaved by its own BIND
+distribution server: `slow.` (`slow30`), `lossy.` (50% loss),
+`highlatency.` (1000ms), and `jittery.` (50–500ms). The default stack
+starts those hops and a loop that retransfers with a 5 second gap:
 
 ```bash
-./demo/scripts/slow-xfr-on.sh slow30
+docker compose logs -f slow-xfr lossy-xfr highlatency-xfr jittery-xfr
 ./demo/scripts/slow-xfr-off.sh
 ```
 
-`slow30` rate-limits the BIND AXFR to about 30 seconds so the Transfers UI
-(`http://127.0.0.1:19180/` → **Transfers**) can show a live outbound
-session and sparklines. `latency`, `loss`, and `wan` add delay and packet
-loss on the same hop. Leave the profile on only while you watch; the same
-filter also paces BIND catch-up of `demo.`. Details:
+`demo.` stays on the unshaped `distribution` slave. Watch the Transfers UI
+(`http://127.0.0.1:19180/` → **Transfers**). Details:
 [`demo/README.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/demo/README.md#slow--impaired-bind-axfr).
 
 ### DDNS lab path (`ddnslab.`)

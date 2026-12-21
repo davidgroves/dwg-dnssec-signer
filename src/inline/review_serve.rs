@@ -240,25 +240,11 @@ fn handle_review_stream(
         }
     };
 
-    let (axfr_inflight, memory_limit) = {
+    let axfr_inflight = {
         let st = lock_state(state);
-        (Arc::clone(&st.axfr_inflight), st.memory_limit)
+        Arc::clone(&st.axfr_inflight)
     };
-    if memory_limit.is_some() {
-        if axfr_inflight
-            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            write_tcp_msg(
-                stream,
-                &build_error(parsed.id, OPCODE_QUERY, RCODE_SERVFAIL, Some(&q))?,
-            )?;
-            ev.set_str("rcode", "SERVFAIL");
-            return Ok(());
-        }
-    } else {
-        axfr_inflight.fetch_add(1, Ordering::Relaxed);
-    }
+    axfr_inflight.fetch_add(1, Ordering::SeqCst);
 
     let handle =
         crate::inline::serve::xfr_registry(state).start(crate::inline::xfr_session::StartXfr {
