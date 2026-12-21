@@ -20,6 +20,7 @@ Controls global listeners, observability, control plane, and resource caps.
 | `resign_interval_secs` | u64 | `60` | Default seconds between signature-refresh ticks |
 | `memory_limit` | string | `""` (uncapped) | Current-RSS serving bound (`auto`, `8G`, …). Requires redb `data_dir` for all zones; catalogs need `paths.data_root`. Exceeding the cap logs `memory.limit_exceeded` (`action=serving`) and keeps answering SOA / IXFR / AXFR. This is not a peak-RSS kill switch and does not serialize outbound AXFR; the cgroup / container limit must stay above `memory_limit`. |
 | `max_connections` | usize | `256` | Concurrent TCP DNS connections; `0` = unlimited |
+| `transfer_sample_cap` | usize | `3600` | Max 1 Hz samples kept per transfer connection (about one hour at the default). Must be at least 1. Soft reload applies a new cap and drops older samples. |
 | `tcp_idle_secs` | u64 | `60` | TCP idle timeout (clamped ≥ 1) |
 | `single_outgoing_xfr` | bool | `false` | At most one live outbound data AXFR/IXFR per zone. A second request gets SERVFAIL (`busy`). Restart `serve` to change. |
 | `review_listen` | string | `""` | TCP listener for roll-candidate AXFR |

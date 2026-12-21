@@ -42,6 +42,12 @@ The project remains **Experimental** and not for production use; see
   stats show TCP `cwnd` as packets × MSS, `SND_WSCALE` / `RCV_WSCALE`,
   RTT in milliseconds, and delivery rate in bit/s. Sparklines appear only
   for sessions of 10 seconds or more.
+- Web UI Transfers Cancel is compact and red, and asks for confirmation
+  unless Shift-clicked. Live and finished sessions sample at 1 Hz for the
+  sparklines; hover or click a chart to read the nearest sample, and click
+  through to a full-screen view with units, axes, and a sample tooltip.
+  History length is `[daemon].transfer_sample_cap` (default 3600, about
+  one hour; soft reload).
 
 ## [0.7.0] — 2026-12-20
 

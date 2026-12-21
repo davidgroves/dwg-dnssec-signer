@@ -15,6 +15,8 @@ listen_udp = true
 # Concurrent TCP DNS connections (0 = unlimited) and idle timeout
 # max_connections = 256
 # tcp_idle_secs = 60
+# Per-connection transfer chart history at 1 Hz (default 3600 ≈ 1 hour)
+# transfer_sample_cap = 3600
 # At most one live outbound AXFR/IXFR per zone (restart to change)
 # single_outgoing_xfr = false
 # Default interval between per-zone signature-refresh ticks

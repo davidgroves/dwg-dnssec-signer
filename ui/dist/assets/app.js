@@ -31,7 +31,15 @@ function app() {
     transferDetail: null,
     transferId: '',
     transferMissing: false,
-    chartKind: '',
+    sparkPinned: '',
+    sparkFull: '',
+    sparkHoverLabel: '',
+    sparkTipLeft: 0,
+    sparkTipTop: 0,
+    sparkTipFlip: false,
+    sparkTipBelow: false,
+    sparkCrossX: 0,
+    sparkCrossY: 0,
     transferType: 'all',
     transferLiveOnly: null,
     transferDir: '',
@@ -275,7 +283,6 @@ function app() {
       if (this.view === 'transfers') {
         this.transferZone = q.get('apex') || '';
         this.transferId = q.get('id') || '';
-        this.chartKind = this.normalizeChartKind(q.get('chart') || '');
       }
       await this.loadConfig();
       if (!this.needLogin) {
@@ -289,7 +296,6 @@ function app() {
         if (this.view === 'reviews') await this.loadReviews();
         if (this.view === 'transfers') {
           this.transferZone = q.get('apex') || '';
-          this.chartKind = this.normalizeChartKind(q.get('chart') || '');
           await this.loadTransfers();
           const tid = q.get('id') || '';
           if (tid) await this.openTransfer(tid);
@@ -316,45 +322,7 @@ function app() {
       const extra = {};
       if (this.transferZone) extra.apex = this.transferZone;
       if (this.transferId) extra.id = this.transferId;
-      if (this.chartKind) extra.chart = this.chartKind;
       return extra;
-    },
-    normalizeChartKind(kind) {
-      return (kind === 'throughput' || kind === 'rtt' || kind === 'loss') ? kind : '';
-    },
-    chartWindowHref(kind) {
-      const chart = this.normalizeChartKind(kind);
-      if (!chart || !this.transferId) return '#';
-      const params = new URLSearchParams({ view: 'transfers', id: this.transferId, chart });
-      return (this.basePath || '') + '/?' + params.toString();
-    },
-    openChartWindow(kind) {
-      const chart = this.normalizeChartKind(kind);
-      if (!chart || !this.transferId) return;
-      const path = this.chartWindowHref(chart);
-      const w = Math.max(960, window.screen?.availWidth || window.innerWidth || 1280);
-      const h = Math.max(640, window.screen?.availHeight || window.innerHeight || 800);
-      const win = window.open(
-        path,
-        'dwg-transfer-chart-' + chart,
-        'popup=yes,width=' + w + ',height=' + h + ',left=0,top=0'
-      );
-      if (win) {
-        try { win.moveTo(0, 0); win.resizeTo(w, h); } catch (e) { /* ignore blocked resize */ }
-        win.focus();
-        return;
-      }
-      this.chartKind = chart;
-      this.syncUrl(this.transferUrlExtra());
-    },
-    closeChartWindow() {
-      if (window.opener && !window.opener.closed) {
-        window.close();
-        return;
-      }
-      window.close();
-      this.chartKind = '';
-      this.syncUrl(this.transferUrlExtra());
     },
     syncUrl(extra = {}) {
       const params = { view: this.view };
@@ -385,7 +353,6 @@ function app() {
         this.transferDetail = null;
         this.transferId = '';
         this.transferMissing = false;
-        this.chartKind = '';
       }
       // Key roll nav lands on the active-rolls index; deep links keep ?apex=.
       if (next === 'roll') {
@@ -733,6 +700,10 @@ function app() {
       const nextId = String(id);
       const switched = this.transferId !== nextId;
       this.transferId = nextId;
+      if (switched) {
+        this.sparkPinned = '';
+        this.sparkFull = '';
+      }
       if (!quiet) {
         if (switched) {
           this.transferDetail = null;
@@ -755,6 +726,20 @@ function app() {
         if (!quiet) this.error = String(e.message || e);
       }
     },
+    requestCancelTransfer(id, ev) {
+      if (!id) return;
+      if (ev && ev.shiftKey) {
+        this.cancelTransfer(id);
+        return;
+      }
+      this.askConfirm({
+        title: 'Cancel this transfer?',
+        detail: 'This aborts the live outbound send and shuts down the peer socket. Shift-click Cancel to skip this confirmation.',
+        confirmLabel: 'Cancel transfer',
+        danger: true,
+        run: () => this.cancelTransfer(id),
+      });
+    },
     async cancelTransfer(id) {
       if (!id) return;
       try {
@@ -767,7 +752,8 @@ function app() {
       this.transferDetail = null;
       this.transferId = '';
       this.transferMissing = false;
-      this.chartKind = '';
+      this.sparkPinned = '';
+      this.sparkFull = '';
       this.view = 'transfers';
       this.syncUrl(this.transferUrlExtra());
       this.loadTransfers().then(() => this.startTransferWatch());
@@ -823,150 +809,228 @@ function app() {
     transferShowsSparks(detail) {
       return !!(detail && Number(detail.elapsed_ms || 0) >= 10000);
     },
-    sparkPoints(samples, field) {
+    sparkPoints(samples, field, w, h) {
       const rows = samples || [];
       if (rows.length < 2) return '';
       const vals = rows.map((s) => Number(s[field] || 0));
       const max = Math.max(1, ...vals);
-      const w = 240, h = 36;
+      w = w || 240;
+      h = h || 36;
       return vals.map((v, i) => {
         const x = (i / (vals.length - 1)) * w;
-        const y = h - (v / max) * (h - 2) - 1;
+        const y = h - (v / max) * (h - 4) - 2;
         return x.toFixed(1) + ',' + y.toFixed(1);
       }).join(' ');
     },
-    sparkPathPoints(samples, field) {
+    sparkPathPoints(samples, field, w, h) {
       const rows = samples || [];
       if (rows.length < 2) return '';
       const vals = rows.map((s) => Number((s.path && s.path[field]) || 0));
       const max = Math.max(1, ...vals);
-      const w = 240, h = 36;
+      w = w || 240;
+      h = h || 36;
       return vals.map((v, i) => {
         const x = (i / (vals.length - 1)) * w;
-        const y = h - (v / max) * (h - 2) - 1;
+        const y = h - (v / max) * (h - 4) - 2;
         return x.toFixed(1) + ',' + y.toFixed(1);
       }).join(' ');
-    },
-    niceChartMax(max) {
-      const n = Number(max);
-      if (!Number.isFinite(n) || n <= 0) return 1;
-      const exp = Math.floor(Math.log10(n));
-      const base = 10 ** exp;
-      const f = n / base;
-      const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10;
-      return nice * base;
-    },
-    chartSampleValue(sample, kind, detail) {
-      if (!sample) return 0;
-      if (kind === 'throughput') return Number(sample.bytes_per_sec || 0);
-      const path = sample.path || {};
-      if (kind === 'rtt') return Number(path.rtt_us || 0) / 1000;
-      const field = detail?.path?.source === 'quic' ? 'lost_packets' : 'total_retrans';
-      return Number(path[field] || 0);
-    },
-    chartModel() {
-      const detail = this.transferDetail;
-      const kind = this.normalizeChartKind(this.chartKind);
-      if (!detail || !kind) return null;
-      const samples = detail.samples || [];
-      const padL = 92, padR = 976, padT = 28, plotB = 548;
-      const plotW = padR - padL;
-      const plotH = plotB - padT;
-      let title = 'Throughput';
-      let color = '#3d9cf0';
-      let yUnit = 'B/s';
-      let scale = 1;
-      if (kind === 'rtt') {
-        title = 'RTT';
-        color = '#6dce9a';
-        yUnit = 'ms';
-      } else if (kind === 'loss') {
-        const quic = detail.path?.source === 'quic';
-        title = quic ? 'Lost packets' : 'Retransmits / kernel-detected loss';
-        color = '#f07178';
-        yUnit = quic ? 'packets' : 'retransmits';
-      }
-      const raw = samples.map((s) => this.chartSampleValue(s, kind, detail));
-      const rawMax = Math.max(0, ...raw, 0);
-      if (kind === 'throughput') {
-        if (rawMax >= 1024 * 1024) { scale = 1024 * 1024; yUnit = 'MB/s'; }
-        else if (rawMax >= 1024) { scale = 1024; yUnit = 'KB/s'; }
-      }
-      const vals = raw.map((v) => v / scale);
-      const floor = kind === 'throughput' ? (1 / scale) : 1;
-      const yMax = this.niceChartMax(Math.max(floor, ...vals, 0));
-      const t0 = Number(samples[0]?.t_ms || 0);
-      const t1 = Number(samples[samples.length - 1]?.t_ms || t0);
-      const span = Math.max(1, t1 - t0);
-      const points = samples.map((s, i) => {
-        const x = padL + ((Number(s.t_ms || 0) - t0) / span) * plotW;
-        const y = plotB - (vals[i] / yMax) * plotH;
-        return { x, y, t: Number(s.t_ms || 0), v: vals[i] };
-      });
-      const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
-        const v = yMax * f;
-        let label = kind === 'loss' ? String(Math.round(v))
-          : (v === 0 ? '0' : (v >= 10 ? v.toFixed(0) : v.toFixed(v >= 1 ? 1 : 2)));
-        if (kind !== 'loss') label = label.replace(/\.0$/, '');
-        return { y: plotB - f * plotH, label };
-      });
-      const xTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
-        const ms = t0 + span * f;
-        const sec = ms / 1000;
-        return { x: padL + f * plotW, label: (sec >= 10 ? sec.toFixed(0) : sec.toFixed(1)) + ' s' };
-      });
-      return {
-        title,
-        color,
-        yUnit,
-        xUnit: 'elapsed time (s)',
-        padL,
-        padT,
-        plotR: padR,
-        plotB,
-        points,
-        yTicks,
-        xTicks,
-        polyline: points.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' '),
-      };
-    },
-    chartSvgHtml() {
-      const m = this.chartModel();
-      if (!m) return '';
-      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-      }[c]));
-      const yMid = (m.padT + m.plotB) / 2;
-      const parts = [];
-      for (const tick of m.yTicks || []) {
-        parts.push('<line class="chart-grid" x1="' + m.padL + '" x2="' + m.plotR
-          + '" y1="' + tick.y + '" y2="' + tick.y + '"></line>');
-        parts.push('<text class="chart-tick" data-testid="chart-y-tick" text-anchor="end" x="'
-          + (m.padL - 10) + '" y="' + (tick.y + 4) + '">' + esc(tick.label) + '</text>');
-      }
-      for (const tick of m.xTicks || []) {
-        parts.push('<line class="chart-grid" x1="' + tick.x + '" x2="' + tick.x
-          + '" y1="' + m.padT + '" y2="' + m.plotB + '"></line>');
-        parts.push('<text class="chart-tick" data-testid="chart-x-tick" text-anchor="middle" x="'
-          + tick.x + '" y="' + (m.plotB + 22) + '">' + esc(tick.label) + '</text>');
-      }
-      parts.push('<line class="chart-axis" x1="' + m.padL + '" x2="' + m.padL
-        + '" y1="' + m.padT + '" y2="' + m.plotB + '"></line>');
-      parts.push('<line class="chart-axis" x1="' + m.padL + '" x2="' + m.plotR
-        + '" y1="' + m.plotB + '" y2="' + m.plotB + '"></line>');
-      parts.push('<polyline fill="none" stroke="' + esc(m.color || '#3d9cf0')
-        + '" stroke-width="2.5" points="' + esc(m.polyline || '') + '"></polyline>');
-      parts.push('<text class="chart-axis-label" data-testid="chart-y-unit" text-anchor="middle"'
-        + ' transform="rotate(-90 22 ' + yMid + ')" x="22" y="' + yMid + '">'
-        + esc(m.yUnit || '') + '</text>');
-      parts.push('<text class="chart-axis-label" data-testid="chart-x-unit" text-anchor="middle" x="'
-        + ((m.padL + m.plotR) / 2) + '" y="608">' + esc(m.xUnit || '') + '</text>');
-      return parts.join('');
     },
     hasPathField(detail, field) {
       if (!detail) return false;
       if (detail.path && detail.path[field] != null) return true;
       return (detail.samples || []).some((s) => s.path && s.path[field] != null);
+    },
+    sparkSampleLabel(sample, kind, detail) {
+      if (!sample) return '';
+      const t = ((Number(sample.t_ms) || 0) / 1000).toFixed(1) + ' s';
+      if (kind === 'bytes') return t + ' · ' + this.fmtBytes(sample.bytes_per_sec || 0) + '/s';
+      if (kind === 'rtt') {
+        const us = sample.path && sample.path.rtt_us;
+        return t + ' · ' + (us == null ? '—' : this.fmtRttMs(us) + ' ms');
+      }
+      const quic = detail && detail.path && detail.path.source === 'quic';
+      const field = quic ? 'lost_packets' : 'total_retrans';
+      const n = sample.path && sample.path[field];
+      return t + ' · ' + (n == null ? '—' : n) + (quic ? ' lost' : ' retransmits');
+    },
+    sparkSampleIndexAt(ev, samples) {
+      const rows = samples || [];
+      if (!rows.length) return -1;
+      const host = ev.currentTarget;
+      const svg = host.querySelector('svg') || host;
+      const rect = svg.getBoundingClientRect();
+      const x = Math.min(Math.max(ev.clientX - rect.left, 0), rect.width || 1);
+      return rows.length === 1 ? 0 : Math.round((x / (rect.width || 1)) * (rows.length - 1));
+    },
+    sparkInspect(ev, kind, pin) {
+      const host = ev.currentTarget;
+      const samples = this.transferDetail && this.transferDetail.samples;
+      const idx = this.sparkSampleIndexAt(ev, samples);
+      const sample = idx >= 0 ? samples[idx] : null;
+      const label = this.sparkSampleLabel(sample, kind, this.transferDetail);
+      if (label) host.setAttribute('data-tip', label);
+      if (this.sparkFull) {
+        this.sparkHoverLabel = label;
+        this.sparkFocusSample(ev, idx);
+      }
+      if (pin) {
+        const unpin = this.sparkPinned === kind;
+        document.querySelectorAll('.spark-wrap.pinned').forEach((el) => {
+          el.classList.remove('pinned');
+          const base = el.getAttribute('data-tip-base');
+          if (base) el.setAttribute('data-tip', base);
+        });
+        this.sparkPinned = unpin ? '' : kind;
+        if (this.sparkPinned) {
+          host.classList.add('pinned');
+          if (label) host.setAttribute('data-tip', label);
+        } else {
+          this.sparkReset(ev, kind);
+        }
+      }
+    },
+    sparkReset(ev, kind) {
+      if (this.sparkPinned === kind) return;
+      const host = ev.currentTarget;
+      const base = host.getAttribute('data-tip-base');
+      if (base) host.setAttribute('data-tip', base);
+      host.classList.remove('pinned');
+      if (this.sparkFull) this.sparkHoverLabel = '';
+    },
+    openSparkFull(kind) {
+      if (!kind) return;
+      this.sparkPinned = '';
+      this.sparkHoverLabel = '';
+      this.sparkTipLeft = 0;
+      this.sparkTipTop = 0;
+      this.sparkCrossX = 0;
+      this.sparkCrossY = 0;
+      this.sparkFull = kind;
+    },
+    closeSparkFull() {
+      this.sparkFull = '';
+      this.sparkPinned = '';
+      this.sparkHoverLabel = '';
+      this.sparkTipLeft = 0;
+      this.sparkTipTop = 0;
+      this.sparkCrossX = 0;
+      this.sparkCrossY = 0;
+    },
+    sparkFullSampleValue(sample) {
+      if (!sample) return 0;
+      if (this.sparkFull === 'bytes') return Number(sample.bytes_per_sec || 0);
+      if (this.sparkFull === 'rtt') return Number((sample.path && sample.path.rtt_us) || 0);
+      const field = this.transferDetail?.path?.source === 'quic' ? 'lost_packets' : 'total_retrans';
+      return Number((sample.path && sample.path[field]) || 0);
+    },
+    sparkFocusSample(ev, idx) {
+      const host = ev.currentTarget;
+      const rows = (this.transferDetail && this.transferDetail.samples) || [];
+      if (!host || idx < 0 || !rows[idx]) return;
+      const svg = host.querySelector('svg') || host;
+      const hostRect = host.getBoundingClientRect();
+      const rect = svg.getBoundingClientRect();
+      const x = (rows.length === 1 ? 0 : (idx / (rows.length - 1)) * rect.width) + (rect.left - hostRect.left);
+      const max = Math.max(1, this.sparkFullRawMax());
+      const value = this.sparkFullSampleValue(rows[idx]);
+      const svgY = 400 - (value / max) * (400 - 4) - 2;
+      const y = (svgY / 400) * rect.height + (rect.top - hostRect.top);
+      this.sparkCrossX = x;
+      this.sparkCrossY = y;
+      this.sparkTipFlip = x > hostRect.width * 0.62;
+      this.sparkTipBelow = y < 72;
+      this.sparkTipLeft = this.sparkTipFlip ? x - 14 : x + 14;
+      this.sparkTipTop = this.sparkTipBelow ? y + 16 : y - 12;
+    },
+    sparkCrossHStyle() {
+      return 'top:' + this.sparkCrossY + 'px;width:' + this.sparkCrossX + 'px';
+    },
+    sparkCrossVStyle() {
+      return 'left:' + this.sparkCrossX + 'px;top:' + this.sparkCrossY + 'px';
+    },
+    sparkDotStyle() {
+      return 'left:' + this.sparkCrossX + 'px;top:' + this.sparkCrossY + 'px';
+    },
+    sparkTipStyle() {
+      const tx = this.sparkTipFlip ? '-100%' : '0';
+      const ty = this.sparkTipBelow ? '0' : '-100%';
+      return 'left:' + this.sparkTipLeft + 'px;top:' + this.sparkTipTop + 'px;transform:translate(' + tx + ', ' + ty + ')';
+    },
+    sparkFullTitle() {
+      if (this.sparkFull === 'rtt') return 'RTT';
+      if (this.sparkFull === 'loss') {
+        return this.transferDetail?.path?.source === 'quic' ? 'Lost packets' : 'Retransmits / kernel-detected loss';
+      }
+      return 'Throughput';
+    },
+    sparkFullColor() {
+      if (this.sparkFull === 'rtt') return '#6dce9a';
+      if (this.sparkFull === 'loss') return '#f07178';
+      return '#3d9cf0';
+    },
+    sparkFullPoints() {
+      const samples = this.transferDetail && this.transferDetail.samples;
+      if (this.sparkFull === 'bytes') return this.sparkPoints(samples, 'bytes_per_sec', 1000, 400);
+      if (this.sparkFull === 'rtt') return this.sparkPathPoints(samples, 'rtt_us', 1000, 400);
+      if (this.sparkFull === 'loss') {
+        const field = this.transferDetail?.path?.source === 'quic' ? 'lost_packets' : 'total_retrans';
+        return this.sparkPathPoints(samples, field, 1000, 400);
+      }
+      return '';
+    },
+    sparkFullRawMax() {
+      const rows = (this.transferDetail && this.transferDetail.samples) || [];
+      if (!rows.length) return 0;
+      if (this.sparkFull === 'bytes') {
+        return Math.max(0, ...rows.map((s) => Number(s.bytes_per_sec || 0)));
+      }
+      if (this.sparkFull === 'rtt') {
+        return Math.max(0, ...rows.map((s) => Number((s.path && s.path.rtt_us) || 0)));
+      }
+      const field = this.transferDetail?.path?.source === 'quic' ? 'lost_packets' : 'total_retrans';
+      return Math.max(0, ...rows.map((s) => Number((s.path && s.path[field]) || 0)));
+    },
+    sparkFullFormatY(value) {
+      if (this.sparkFull === 'bytes') return this.fmtBytes(value) + '/s';
+      if (this.sparkFull === 'rtt') return this.fmtRttMs(value) + ' ms';
+      const n = Math.round(Number(value) || 0);
+      const quic = this.transferDetail?.path?.source === 'quic';
+      return n + (quic ? ' lost' : ' retransmits');
+    },
+    sparkFullYTicks() {
+      const max = this.sparkFullRawMax();
+      return [1, 0.75, 0.5, 0.25, 0].map((frac) => this.sparkFullFormatY(max * frac));
+    },
+    sparkFullXTicks() {
+      const rows = (this.transferDetail && this.transferDetail.samples) || [];
+      if (!rows.length) return ['0.0 s'];
+      const t0 = (Number(rows[0].t_ms) || 0) / 1000;
+      const t1 = (Number(rows[rows.length - 1].t_ms) || 0) / 1000;
+      const n = Math.min(9, Math.max(5, rows.length));
+      if (t1 <= t0) return [t0.toFixed(1) + ' s'];
+      const ticks = [];
+      for (let i = 0; i < n; i++) {
+        ticks.push((t0 + ((t1 - t0) * i) / (n - 1)).toFixed(1) + ' s');
+      }
+      return ticks;
+    },
+    sparkFullPeak() {
+      return this.sparkFullFormatY(this.sparkFullRawMax());
+    },
+    sparkFullSampleRate() {
+      const rows = (this.transferDetail && this.transferDetail.samples) || [];
+      if (rows.length < 2) return '—';
+      const dt = ((Number(rows[rows.length - 1].t_ms) || 0) - (Number(rows[0].t_ms) || 0)) / 1000;
+      if (!(dt > 0)) return '—';
+      const rate = (rows.length - 1) / dt;
+      return (rate >= 10 ? rate.toFixed(0) : rate.toFixed(1)) + ' samples/s';
+    },
+    sparkFullMeta() {
+      const d = this.transferDetail;
+      if (!d) return '';
+      const n = (d.samples || []).length;
+      const state = d.live ? 'Live' : (d.outcome || 'Finished');
+      return state + ' · ' + n + ' samples · ' + this.sparkFullSampleRate() + ' · peak ' + this.sparkFullPeak();
     },
     transferDirectionTip(t) {
       if (!t) return '';

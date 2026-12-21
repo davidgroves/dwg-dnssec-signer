@@ -375,6 +375,9 @@ pub struct DaemonSection {
     /// Max concurrent TCP DNS connections (default 256). `0` = unlimited.
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
+    /// Max 1 Hz transfer samples kept per connection (default 3600, about one hour).
+    #[serde(default = "default_transfer_sample_cap")]
+    pub transfer_sample_cap: usize,
     /// TCP read/write idle timeout seconds (default 60).
     #[serde(default = "default_tcp_idle_secs")]
     pub tcp_idle_secs: u64,
@@ -463,6 +466,10 @@ fn default_max_connections() -> usize {
     256
 }
 
+fn default_transfer_sample_cap() -> usize {
+    3600
+}
+
 fn default_tcp_idle_secs() -> u64 {
     60
 }
@@ -485,6 +492,7 @@ impl Default for DaemonSection {
             resign_interval_secs: default_resign_interval(),
             memory_limit: String::new(),
             max_connections: default_max_connections(),
+            transfer_sample_cap: default_transfer_sample_cap(),
             tcp_idle_secs: default_tcp_idle_secs(),
             single_outgoing_xfr: false,
             review_listen: String::new(),
@@ -1437,6 +1445,8 @@ pub struct ResolvedConfig {
     pub memory_limit: Option<usize>,
     /// Max concurrent TCP DNS connections; `0` = unlimited.
     pub max_connections: usize,
+    /// Max 1 Hz transfer samples kept per connection.
+    pub transfer_sample_cap: usize,
     /// TCP idle timeout seconds.
     pub tcp_idle_secs: u64,
     /// At most one live outbound data AXFR/IXFR per zone.
@@ -1578,6 +1588,10 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         !zones.is_empty() || !catalogs.is_empty(),
         "config must list at least one [[zones]] or [[catalogs]] entry"
     );
+    ensure!(
+        raw.daemon.transfer_sample_cap > 0,
+        "daemon.transfer_sample_cap must be at least 1"
+    );
 
     validate_tsig_refs(&tsig_keys, &zones, &templates, &catalogs)?;
 
@@ -1695,6 +1709,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         resign_interval_secs: raw.daemon.resign_interval_secs,
         memory_limit,
         max_connections: raw.daemon.max_connections,
+        transfer_sample_cap: raw.daemon.transfer_sample_cap,
         tcp_idle_secs: raw.daemon.tcp_idle_secs.max(1),
         single_outgoing_xfr: raw.daemon.single_outgoing_xfr,
         review_listen: raw.daemon.review_listen,
@@ -3337,6 +3352,7 @@ notify = ["192.0.2.54:53"]
             r.zones[0].serial_policy,
             crate::serial::SerialPolicy::Increment
         );
+        assert_eq!(r.transfer_sample_cap, 3600);
     }
 
     #[test]
@@ -3836,6 +3852,51 @@ mtl_batch = 0
         .unwrap();
         let err = load_file(&cfg_path).unwrap_err().to_string();
         assert!(err.contains("mtl_batch"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn parse_transfer_sample_cap_override() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[daemon]
+transfer_sample_cap = 120
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.transfer_sample_cap, 120);
+    }
+
+    #[test]
+    fn parse_transfer_sample_cap_zero_refused() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[daemon]
+transfer_sample_cap = 0
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+"#,
+        )
+        .unwrap();
+        let err = load_file(&cfg_path).unwrap_err().to_string();
+        assert!(
+            err.contains("transfer_sample_cap"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
