@@ -42,6 +42,7 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
     state.paths = cfg.paths.clone();
     state.memory_limit = cfg.memory_limit;
     state.single_outgoing_xfr = cfg.single_outgoing_xfr;
+    state.xfr.set_sample_cap(cfg.transfer_sample_cap);
 
     let live_store = open_live_store(cfg)?;
     state.live_store = live_store.clone();

@@ -3,14 +3,15 @@
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use utoipa::ToSchema;
 
 const COMPLETED_CAP: usize = 512;
 const PER_ZONE_CAP: usize = 8;
-const SAMPLE_CAP: usize = 60;
+/// Default 1 Hz samples kept per connection: about one hour.
+pub const DEFAULT_TRANSFER_SAMPLE_CAP: usize = 3600;
 const STALL_AFTER: Duration = Duration::from_secs(10);
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 
@@ -455,6 +456,7 @@ pub fn global() -> Option<Arc<XfrRegistry>> {
 /// Daemon-wide transfer registry. Clone the [`Arc`] onto DNS threads.
 pub struct XfrRegistry {
     next_id: AtomicU64,
+    sample_cap: AtomicUsize,
     inner: Mutex<Inner>,
 }
 
@@ -466,8 +468,13 @@ impl Default for XfrRegistry {
 
 impl XfrRegistry {
     pub fn new() -> Self {
+        Self::with_sample_cap(DEFAULT_TRANSFER_SAMPLE_CAP)
+    }
+
+    pub fn with_sample_cap(cap: usize) -> Self {
         Self {
             next_id: AtomicU64::new(1),
+            sample_cap: AtomicUsize::new(cap.max(1)),
             inner: Mutex::new(Inner {
                 live: HashMap::new(),
                 completed: VecDeque::new(),
@@ -475,6 +482,26 @@ impl XfrRegistry {
                 facts: HashMap::new(),
             }),
         }
+    }
+
+    /// Update the per-connection sample cap and drop samples above the new limit.
+    pub fn set_sample_cap(&self, cap: usize) {
+        let cap = cap.max(1);
+        self.sample_cap.store(cap, Ordering::Relaxed);
+        let mut g = self.lock();
+        for s in g.live.values_mut() {
+            trim_samples(&mut s.samples, cap);
+        }
+        for c in &mut g.completed {
+            if c.samples.len() > cap {
+                let drop = c.samples.len() - cap;
+                c.samples.drain(..drop);
+            }
+        }
+    }
+
+    fn sample_cap(&self) -> usize {
+        self.sample_cap.load(Ordering::Relaxed).max(1)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -606,9 +633,7 @@ impl XfrRegistry {
                 records_per_sec: s.records_per_sec,
                 path: s.last_path.clone(),
             });
-            while s.samples.len() > SAMPLE_CAP {
-                s.samples.pop_front();
-            }
+            trim_samples(&mut s.samples, self.sample_cap());
         }
     }
 
@@ -1160,6 +1185,12 @@ fn apex_eq(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(b.trim_end_matches('.'))
 }
 
+fn trim_samples(samples: &mut VecDeque<XfrSample>, cap: usize) {
+    while samples.len() > cap {
+        samples.pop_front();
+    }
+}
+
 fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1381,6 +1412,72 @@ mod tests {
         });
         assert_eq!(ixfrs.transfers.len(), 1);
         assert!(!ixfrs.transfers[0].ixfr_fallback);
+    }
+
+    #[test]
+    fn sample_ring_keeps_last_hour_at_1hz() {
+        let cap = DEFAULT_TRANSFER_SAMPLE_CAP;
+        let mut samples = VecDeque::new();
+        for i in 0..(cap + 25) {
+            samples.push_back(XfrSample {
+                t_ms: i as u64 * 1000,
+                records: i as u64,
+                bytes: i as u64,
+                bytes_per_sec: 1,
+                records_per_sec: 1,
+                path: None,
+            });
+            trim_samples(&mut samples, cap);
+        }
+        assert_eq!(samples.len(), cap);
+        assert_eq!(samples.front().map(|s| s.t_ms), Some(25_000));
+        assert_eq!(
+            samples.back().map(|s| s.t_ms),
+            Some((cap as u64 + 24) * 1000)
+        );
+    }
+
+    #[test]
+    fn sample_cap_change_trims_completed_history() {
+        let reg = Arc::new(XfrRegistry::with_sample_cap(4));
+        let h = start_out(&reg, XfrKind::Axfr);
+        {
+            let mut g = reg.lock();
+            let s = g.live.get_mut(&h.id()).unwrap();
+            for i in 0..4 {
+                s.samples.push_back(XfrSample {
+                    t_ms: i * 1000,
+                    records: i,
+                    bytes: i,
+                    bytes_per_sec: 1,
+                    records_per_sec: 1,
+                    path: None,
+                });
+            }
+        }
+        h.finish("ok", None);
+        reg.set_sample_cap(2);
+        let done = reg.get(1).expect("completed");
+        assert_eq!(done.samples.len(), 2);
+        assert_eq!(done.samples[0].t_ms, 2000);
+        assert_eq!(done.samples[1].t_ms, 3000);
+    }
+
+    #[test]
+    fn sample_live_honours_registry_cap() {
+        let reg = Arc::new(XfrRegistry::with_sample_cap(2));
+        let h = start_out(&reg, XfrKind::Axfr);
+        for _ in 0..4 {
+            {
+                let mut g = reg.lock();
+                let s = g.live.get_mut(&h.id()).unwrap();
+                s.last_sample = Instant::now() - SAMPLE_EVERY;
+            }
+            reg.sample_live();
+        }
+        let live = reg.get(h.id()).expect("live");
+        assert_eq!(live.samples.len(), 2);
+        h.finish("ok", None);
     }
 
     #[test]

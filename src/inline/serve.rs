@@ -1493,6 +1493,11 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         let run = Arc::clone(&running);
         thread::spawn(move || publish_maintainer_loop(st_arc, run));
     }
+    {
+        let st_arc = Arc::clone(&state);
+        let run = Arc::clone(&running);
+        thread::spawn(move || xfr_sample_loop(st_arc, run));
+    }
 
     if !opts.review_listen.trim().is_empty() {
         let st = Arc::clone(&state);
@@ -1990,6 +1995,14 @@ fn resign_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool
                 ev.error(format!("{e:#}"));
             }
         }
+    }
+}
+
+fn xfr_sample_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool>) {
+    let tick = Duration::from_secs(1);
+    while running.load(Ordering::Relaxed) {
+        thread::sleep(tick);
+        xfr_registry(&state).sample_live();
     }
 }
 

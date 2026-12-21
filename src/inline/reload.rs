@@ -211,6 +211,7 @@ fn apply_resolved(
 
     {
         let st = lock_state(serve);
+        st.xfr.set_sample_cap(cfg.transfer_sample_cap);
         let mut live = st.live_auth.write().expect("live_auth");
         live.proxy = crate::inline::control::ProxyAuthConfig {
             enabled: cfg.proxy_auth.enabled,
@@ -1236,6 +1237,7 @@ mod tests {
             resign_interval_secs: 30,
             memory_limit: None,
             max_connections: 256,
+            transfer_sample_cap: 3600,
             tcp_idle_secs: 60,
             single_outgoing_xfr: false,
             review_listen: String::new(),
@@ -1283,6 +1285,7 @@ mod tests {
             resign_interval_secs: 30,
             memory_limit: None,
             max_connections: 256,
+            transfer_sample_cap: 3600,
             tcp_idle_secs: 60,
             single_outgoing_xfr: true,
             review_listen: String::new(),

@@ -106,7 +106,7 @@ test.describe('transfers', () => {
     }
   });
 
-  test('sparkline opens a full-screen chart window with units', async ({ page, request }) => {
+  test('sparkline opens a full-screen chart with units', async ({ page, request }) => {
     const list = await request.get('/v1/transfers');
     expect(list.ok()).toBeTruthy();
     const body = await list.json();
@@ -117,17 +117,14 @@ test.describe('transfers', () => {
     }
     await ensureLoggedIn(page, `/?view=transfers&id=${encodeURIComponent(long.id)}`);
     await expect(page.getByTestId('spark-bytes')).toBeVisible({ timeout: 15_000 });
-    const popupPromise = page.waitForEvent('popup');
     await page.getByTestId('spark-bytes').click();
-    const popup = await popupPromise;
-    await expect(popup.getByTestId('chart-window')).toBeVisible({ timeout: 15_000 });
-    await expect(popup.getByTestId('chart-title')).toHaveText('Throughput');
-    await expect(popup.getByTestId('chart-y-unit')).toHaveText(/B\/s|KB\/s|MB\/s/);
-    await expect(popup.getByTestId('chart-x-unit')).toHaveText('elapsed time (s)');
-    await expect(popup.getByTestId('chart-y-tick').first()).toHaveText(/\d/);
-    await expect(popup.getByTestId('chart-x-tick').first()).toHaveText(/s/);
-    await expect(popup.getByTestId('chart-plot')).toBeVisible();
-    await popup.getByTestId('chart-close').click();
+    await expect(page.getByTestId('spark-full')).toBeVisible();
+    await expect(page.getByTestId('spark-full-title')).toHaveText('Throughput');
+    await expect(page.getByTestId('spark-full-y')).toContainText(/\/s/);
+    await expect(page.getByTestId('spark-full-x')).toContainText(/s/);
+    await expect(page.getByTestId('spark-full-chart')).toBeVisible();
+    await page.getByTestId('spark-full-close').click();
+    await expect(page.getByTestId('spark-full')).toBeHidden();
   });
 
   test('unknown transfer id shows a missing state', async ({ page }) => {
