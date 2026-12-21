@@ -31,6 +31,7 @@ function app() {
     transferDetail: null,
     transferId: '',
     transferMissing: false,
+    chartKind: '',
     transferType: 'all',
     transferLiveOnly: null,
     transferDir: '',
@@ -274,6 +275,7 @@ function app() {
       if (this.view === 'transfers') {
         this.transferZone = q.get('apex') || '';
         this.transferId = q.get('id') || '';
+        this.chartKind = this.normalizeChartKind(q.get('chart') || '');
       }
       await this.loadConfig();
       if (!this.needLogin) {
@@ -287,6 +289,7 @@ function app() {
         if (this.view === 'reviews') await this.loadReviews();
         if (this.view === 'transfers') {
           this.transferZone = q.get('apex') || '';
+          this.chartKind = this.normalizeChartKind(q.get('chart') || '');
           await this.loadTransfers();
           const tid = q.get('id') || '';
           if (tid) await this.openTransfer(tid);
@@ -313,7 +316,45 @@ function app() {
       const extra = {};
       if (this.transferZone) extra.apex = this.transferZone;
       if (this.transferId) extra.id = this.transferId;
+      if (this.chartKind) extra.chart = this.chartKind;
       return extra;
+    },
+    normalizeChartKind(kind) {
+      return (kind === 'throughput' || kind === 'rtt' || kind === 'loss') ? kind : '';
+    },
+    chartWindowHref(kind) {
+      const chart = this.normalizeChartKind(kind);
+      if (!chart || !this.transferId) return '#';
+      const params = new URLSearchParams({ view: 'transfers', id: this.transferId, chart });
+      return (this.basePath || '') + '/?' + params.toString();
+    },
+    openChartWindow(kind) {
+      const chart = this.normalizeChartKind(kind);
+      if (!chart || !this.transferId) return;
+      const path = this.chartWindowHref(chart);
+      const w = Math.max(960, window.screen?.availWidth || window.innerWidth || 1280);
+      const h = Math.max(640, window.screen?.availHeight || window.innerHeight || 800);
+      const win = window.open(
+        path,
+        'dwg-transfer-chart-' + chart,
+        'popup=yes,width=' + w + ',height=' + h + ',left=0,top=0'
+      );
+      if (win) {
+        try { win.moveTo(0, 0); win.resizeTo(w, h); } catch (e) { /* ignore blocked resize */ }
+        win.focus();
+        return;
+      }
+      this.chartKind = chart;
+      this.syncUrl(this.transferUrlExtra());
+    },
+    closeChartWindow() {
+      if (window.opener && !window.opener.closed) {
+        window.close();
+        return;
+      }
+      window.close();
+      this.chartKind = '';
+      this.syncUrl(this.transferUrlExtra());
     },
     syncUrl(extra = {}) {
       const params = { view: this.view };
@@ -344,6 +385,7 @@ function app() {
         this.transferDetail = null;
         this.transferId = '';
         this.transferMissing = false;
+        this.chartKind = '';
       }
       // Key roll nav lands on the active-rolls index; deep links keep ?apex=.
       if (next === 'roll') {
@@ -725,6 +767,7 @@ function app() {
       this.transferDetail = null;
       this.transferId = '';
       this.transferMissing = false;
+      this.chartKind = '';
       this.view = 'transfers';
       this.syncUrl(this.transferUrlExtra());
       this.loadTransfers().then(() => this.startTransferWatch());
@@ -803,6 +846,122 @@ function app() {
         const y = h - (v / max) * (h - 2) - 1;
         return x.toFixed(1) + ',' + y.toFixed(1);
       }).join(' ');
+    },
+    niceChartMax(max) {
+      const n = Number(max);
+      if (!Number.isFinite(n) || n <= 0) return 1;
+      const exp = Math.floor(Math.log10(n));
+      const base = 10 ** exp;
+      const f = n / base;
+      const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10;
+      return nice * base;
+    },
+    chartSampleValue(sample, kind, detail) {
+      if (!sample) return 0;
+      if (kind === 'throughput') return Number(sample.bytes_per_sec || 0);
+      const path = sample.path || {};
+      if (kind === 'rtt') return Number(path.rtt_us || 0) / 1000;
+      const field = detail?.path?.source === 'quic' ? 'lost_packets' : 'total_retrans';
+      return Number(path[field] || 0);
+    },
+    chartModel() {
+      const detail = this.transferDetail;
+      const kind = this.normalizeChartKind(this.chartKind);
+      if (!detail || !kind) return null;
+      const samples = detail.samples || [];
+      const padL = 92, padR = 976, padT = 28, plotB = 548;
+      const plotW = padR - padL;
+      const plotH = plotB - padT;
+      let title = 'Throughput';
+      let color = '#3d9cf0';
+      let yUnit = 'B/s';
+      let scale = 1;
+      if (kind === 'rtt') {
+        title = 'RTT';
+        color = '#6dce9a';
+        yUnit = 'ms';
+      } else if (kind === 'loss') {
+        const quic = detail.path?.source === 'quic';
+        title = quic ? 'Lost packets' : 'Retransmits / kernel-detected loss';
+        color = '#f07178';
+        yUnit = quic ? 'packets' : 'retransmits';
+      }
+      const raw = samples.map((s) => this.chartSampleValue(s, kind, detail));
+      const rawMax = Math.max(0, ...raw, 0);
+      if (kind === 'throughput') {
+        if (rawMax >= 1024 * 1024) { scale = 1024 * 1024; yUnit = 'MB/s'; }
+        else if (rawMax >= 1024) { scale = 1024; yUnit = 'KB/s'; }
+      }
+      const vals = raw.map((v) => v / scale);
+      const floor = kind === 'throughput' ? (1 / scale) : 1;
+      const yMax = this.niceChartMax(Math.max(floor, ...vals, 0));
+      const t0 = Number(samples[0]?.t_ms || 0);
+      const t1 = Number(samples[samples.length - 1]?.t_ms || t0);
+      const span = Math.max(1, t1 - t0);
+      const points = samples.map((s, i) => {
+        const x = padL + ((Number(s.t_ms || 0) - t0) / span) * plotW;
+        const y = plotB - (vals[i] / yMax) * plotH;
+        return { x, y, t: Number(s.t_ms || 0), v: vals[i] };
+      });
+      const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+        const v = yMax * f;
+        let label = kind === 'loss' ? String(Math.round(v))
+          : (v === 0 ? '0' : (v >= 10 ? v.toFixed(0) : v.toFixed(v >= 1 ? 1 : 2)));
+        if (kind !== 'loss') label = label.replace(/\.0$/, '');
+        return { y: plotB - f * plotH, label };
+      });
+      const xTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+        const ms = t0 + span * f;
+        const sec = ms / 1000;
+        return { x: padL + f * plotW, label: (sec >= 10 ? sec.toFixed(0) : sec.toFixed(1)) + ' s' };
+      });
+      return {
+        title,
+        color,
+        yUnit,
+        xUnit: 'elapsed time (s)',
+        padL,
+        padT,
+        plotR: padR,
+        plotB,
+        points,
+        yTicks,
+        xTicks,
+        polyline: points.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' '),
+      };
+    },
+    chartSvgHtml() {
+      const m = this.chartModel();
+      if (!m) return '';
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+      }[c]));
+      const yMid = (m.padT + m.plotB) / 2;
+      const parts = [];
+      for (const tick of m.yTicks || []) {
+        parts.push('<line class="chart-grid" x1="' + m.padL + '" x2="' + m.plotR
+          + '" y1="' + tick.y + '" y2="' + tick.y + '"></line>');
+        parts.push('<text class="chart-tick" data-testid="chart-y-tick" text-anchor="end" x="'
+          + (m.padL - 10) + '" y="' + (tick.y + 4) + '">' + esc(tick.label) + '</text>');
+      }
+      for (const tick of m.xTicks || []) {
+        parts.push('<line class="chart-grid" x1="' + tick.x + '" x2="' + tick.x
+          + '" y1="' + m.padT + '" y2="' + m.plotB + '"></line>');
+        parts.push('<text class="chart-tick" data-testid="chart-x-tick" text-anchor="middle" x="'
+          + tick.x + '" y="' + (m.plotB + 22) + '">' + esc(tick.label) + '</text>');
+      }
+      parts.push('<line class="chart-axis" x1="' + m.padL + '" x2="' + m.padL
+        + '" y1="' + m.padT + '" y2="' + m.plotB + '"></line>');
+      parts.push('<line class="chart-axis" x1="' + m.padL + '" x2="' + m.plotR
+        + '" y1="' + m.plotB + '" y2="' + m.plotB + '"></line>');
+      parts.push('<polyline fill="none" stroke="' + esc(m.color || '#3d9cf0')
+        + '" stroke-width="2.5" points="' + esc(m.polyline || '') + '"></polyline>');
+      parts.push('<text class="chart-axis-label" data-testid="chart-y-unit" text-anchor="middle"'
+        + ' transform="rotate(-90 22 ' + yMid + ')" x="22" y="' + yMid + '">'
+        + esc(m.yUnit || '') + '</text>');
+      parts.push('<text class="chart-axis-label" data-testid="chart-x-unit" text-anchor="middle" x="'
+        + ((m.padL + m.plotR) / 2) + '" y="608">' + esc(m.xUnit || '') + '</text>');
+      return parts.join('');
     },
     hasPathField(detail, field) {
       if (!detail) return false;

@@ -32,6 +32,9 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/bench" \
   "$KEYS/ixfrstress" \
   "$KEYS/slow" \
+  "$KEYS/lossy" \
+  "$KEYS/highlatency" \
+  "$KEYS/jittery" \
   "$KEYS/manual-zsk-roll" \
   "$KEYS/manual-ksk-roll" \
   "$KEYS/manual-csk-roll" \
@@ -124,7 +127,7 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo slow catalog member newmember churn1 churn2 bench ixfrstress ddnslab \
+for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench ixfrstress ddnslab \
   alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta; do
   dir="$KEYS/$zone"
   mkdir -p "$dir"
@@ -456,6 +459,9 @@ KMIP_DS="$(ds_line_for_keydir "$KEYS/kmip" kmip)"
 BENCH_DS="$(ds_line_for_keydir "$KEYS/bench" bench)"
 IXFR_DS="$(ds_line_for_keydir "$KEYS/ixfrstress" ixfrstress)"
 SLOW_DS="$(ds_line_for_keydir "$KEYS/slow" slow)"
+LOSSY_DS="$(ds_line_for_keydir "$KEYS/lossy" lossy)"
+HIGHLATENCY_DS="$(ds_line_for_keydir "$KEYS/highlatency" highlatency)"
+JITTERY_DS="$(ds_line_for_keydir "$KEYS/jittery" jittery)"
 FASTROLL_DS="$(ds_line_for_keydir "$KEYS/fastroll" fastroll)"
 VFROLL_DS="$(ds_line_for_keydir "$KEYS/veryfastroll" veryfastroll)"
 ALGCYCLE_DS="$(ds_line_for_keydir "$KEYS/algcycle" algcycle)"
@@ -483,8 +489,17 @@ demo.			NS	ns.demo.
 ns.demo.		A	${DIST_A}
 $DS
 slow.			NS	ns.slow.
-ns.slow.		A	${DIST_A}
+ns.slow.		A	10.66.0.37
 $SLOW_DS
+lossy.			NS	ns.lossy.
+ns.lossy.		A	10.66.0.38
+$LOSSY_DS
+highlatency.		NS	ns.highlatency.
+ns.highlatency.		A	10.66.0.39
+$HIGHLATENCY_DS
+jittery.		NS	ns.jittery.
+ns.jittery.		A	10.66.0.43
+$JITTERY_DS
 ; Alg 19 MTL TLD → mtl-mode-nsd (not BIND distribution).
 mtl.			NS	ns.mtl.
 ns.mtl.			A	10.66.0.41

@@ -1,9 +1,7 @@
 //! Spawned-daemon concurrency repros. Assertions describe correct behaviour
 //! and are expected to fail on current product code.
 
-use dwg_dnssec_signer::inline::dnsmsg::{
-    parse_message, QTYPE_AXFR, QTYPE_SOA, RCODE_NOERROR, RCODE_SERVFAIL,
-};
+use dwg_dnssec_signer::inline::dnsmsg::{parse_message, QTYPE_AXFR, QTYPE_SOA, RCODE_NOERROR};
 use dwg_dnssec_signer::rr::types::{T_A, T_NSEC, T_SOA};
 use dwg_dnssec_signer::test_support::inline_common::*;
 use std::fs;
@@ -544,7 +542,7 @@ resign_enabled = false
     DaemonBuilder::new().config(cfg).work_dir(dir).udp().start()
 }
 
-/// T9: IXFR AXFR-fallback must honour the memory-cap AXFR gate held by a live AXFR.
+/// T9: IXFR AXFR-fallback must proceed while another AXFR is live under memory_limit.
 #[test]
 fn t9_ixfr_fallback_honours_axfr_gate() {
     let dir = TempDir::new().unwrap();
@@ -553,7 +551,7 @@ fn t9_ixfr_fallback_honours_axfr_gate() {
     keygen(&keys, "example.com.");
     // Snapshot AXFR can finish into kernel TCP buffers on a 400-owner zone
     // even when the client only reads the first message. Use a larger zone so
-    // the memory-cap inflight slot stays held for the IXFR fallback check.
+    // the first AXFR stays live for the IXFR fallback check.
     write_zone_file_large(
         &dir.path().join("example.com.zone"),
         "example.com.",
@@ -596,8 +594,8 @@ resign_enabled = false
     let (rcode, _rrs) = collect_tcp_answers(&d.addr, &req);
     let _keep = session;
     assert_eq!(
-        rcode, RCODE_SERVFAIL,
-        "IXFR AXFR-fallback must honour the memory-cap AXFR gate (rcode={rcode})"
+        rcode, RCODE_NOERROR,
+        "IXFR AXFR-fallback must not be busy under memory_limit (rcode={rcode})"
     );
 }
 

@@ -1,0 +1,13 @@
+$TTL 3600
+@	IN SOA	ns.highlatency. admin.highlatency. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.highlatency.
+ns.highlatency.		A	10.66.0.39
+www.highlatency.	A	192.0.2.84
+; Same size as slow.; the hop also rate-limits so the 1000ms AXFR lasts long enough for charts.
+$GENERATE 0-799 host$.highlatency. A 192.0.2.1

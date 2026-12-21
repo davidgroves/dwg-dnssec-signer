@@ -1,0 +1,13 @@
+$TTL 3600
+@	IN SOA	ns.lossy. admin.lossy. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.lossy.
+ns.lossy.		A	10.66.0.38
+www.lossy.	A	192.0.2.83
+; Same size as slow. so the 50% loss AXFR stays visible on Transfers.
+$GENERATE 0-799 host$.lossy. A 192.0.2.1
