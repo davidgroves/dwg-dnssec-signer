@@ -44,7 +44,7 @@ jobs:
         run: ./scripts/arm_evidence.sh
 
       - name: Upload evidence artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arm-evidence
           path: tmp/arm-evidence/ci/
