@@ -125,7 +125,7 @@ libc = "0.2"
 
 [dev-dependencies]
 assert_cmd = "2"
-clap_mangen = "0.2"
+clap_mangen = "0.3"
 criterion = { version = "0.8", features = ["html_reports"] }
 proptest = "1"
 sha1 = "0.11"
