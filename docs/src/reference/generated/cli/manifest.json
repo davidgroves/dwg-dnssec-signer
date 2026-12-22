@@ -157,7 +157,8 @@
     "apex",
     "key",
     "presentation",
-    "provider"
+    "provider",
+    "publish-cds"
   ],
   "inline-ctl-peer-dnskey-list": [
     "apex"

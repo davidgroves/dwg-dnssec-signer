@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Restore demo/zones/primary from committed seeds and drop BIND journals.
 # Safe to run with the lab stopped; BIND will rewrite journals on next UPDATE.
+# SOA serials are set to unix time so a still-running signer (unsigned serial
+# kept in live state) will AXFR the restored zone instead of ignoring serial 1.
 #
 #   ./demo/scripts/reset-primary-zones.sh
 set -euo pipefail
@@ -22,6 +24,20 @@ for src in "$SEEDS"/*.zone; do
   base="$(basename "$src")"
   cp -f -- "$src" "$PRIMARY/$base"
   echo "    $base"
+done
+# Seeds ship serial 1. Live state on the signer does not rewind with the files.
+SERIAL="$(date +%s)"
+echo "==> Setting restored SOA serials to $SERIAL"
+for zf in "$PRIMARY"/*.zone; do
+  awk -v s="$SERIAL" '
+    BEGIN { done = 0 }
+    !done && $0 ~ /;[[:space:]]*serial/ {
+      sub(/[0-9]+/, s)
+      done = 1
+    }
+    { print }
+  ' "$zf" >"${zf}.tmp"
+  mv "${zf}.tmp" "$zf"
 done
 # Drop journals / inline-signing artifacts before chmod — often owned by BIND uid.
 for jnl in "$PRIMARY"/*.jnl "$PRIMARY"/*.signed "$PRIMARY"/*.signed.jnl; do

@@ -12,6 +12,7 @@ use crate::crypto::rollover::{
 };
 use crate::crypto::settime::{set_key_timing, KeyTimingUpdate};
 use crate::crypto::{Algorithm, DnssecKey};
+use crate::inline::diff::SignedDiff;
 use crate::inline::keys::{
     keyset_sweep_shard, policy_for_roll, reload_keys, update_roll_resign_progress,
     ApexDnssecPolicy, KeysetSweepStats,
@@ -368,7 +369,11 @@ pub fn strategy_clear_override(
 }
 
 /// Run strategy-driven auto-advance and/or scheduled start for one zone.
-/// Returns true if keys were reloaded (caller may want to refresh plans).
+/// Returns the key-reload diff when apex DNSSEC records changed.
+///
+/// Callers must publish that diff. Marking the zone dirty without the RR
+/// changes lets periodic durable publish copy new apex RDATA while leaving
+/// the previous RRSIGs in place.
 ///
 /// When `candidate_pending` is true, auto-advance is skipped so a parked
 /// propose/commit candidate is not raced by the strategy tick.
@@ -381,14 +386,14 @@ pub fn zone_strategy_tick(
     candidate_pending: bool,
     dnskey_evidence: Option<&crate::inline::dnskey_evidence::DnskeyEvidenceConfig>,
     dnskey_tsig: Option<&crate::inline::tsig::TsigKey>,
-) -> Result<bool> {
+) -> Result<Option<SignedDiff>> {
     if key_dir.as_os_str().is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let strategy = effective_strategy(configured, key_dir)?.0;
     // Keep finished-roll history bounded (lab_fast demos roll often).
     let _ = trim_roll_history(key_dir, strategy.history_max);
-    let mut reloaded = false;
+    let mut reload_diff = None;
 
     if let Some(roll) = load_roll_state(key_dir)? {
         if !roll.phase.is_terminal() {
@@ -409,8 +414,20 @@ pub fn zone_strategy_tick(
                     _ => true,
                 };
                 if !dnskey_ok {
-                    // Timer clear but successor DNSKEY not yet observed — wait.
-                    return Ok(reloaded);
+                    // Timer clear but successor DNSKEY not yet observed.
+                    // Still reload so a newly minted successor can publish;
+                    // returning first deadlocks double-sign on the live check.
+                    let policy = apex_policy_from_strategy(&strategy);
+                    if let Ok((_, Some(diff))) = zone_reload_keys(
+                        zone,
+                        key_dir,
+                        now,
+                        policy,
+                        crate::serial::SerialPolicy::Increment,
+                    ) {
+                        reload_diff = Some(diff);
+                    }
+                    return Ok(reload_diff);
                 }
                 match advance_rollover(
                     key_dir,
@@ -431,15 +448,15 @@ pub fn zone_strategy_tick(
                             || new_state.phase != crate::crypto::rollover::RolloverPhase::RemoveOld
                         {
                             let policy = apex_policy_from_strategy(&strategy);
-                            let _ = zone_reload_keys(
+                            let (_, diff) = zone_reload_keys(
                                 zone,
                                 key_dir,
                                 now,
                                 policy,
                                 crate::serial::SerialPolicy::Increment,
                             )?;
+                            reload_diff = diff;
                         }
-                        reloaded = true;
                     }
                     Err(e) => {
                         let mut ev = WideEvent::new("rollover.auto_advance_failed");
@@ -448,8 +465,29 @@ pub fn zone_strategy_tick(
                         ev.finish();
                     }
                 }
+            } else if strategy.auto_advance {
+                // Parent waits skip auto-advance so acks are never forged. Re-fire
+                // the hook so a parent-agent that timed out or restarted can finish.
+                let _ = crate::crypto::rollover::nudge_waiting_parent_hooks(
+                    key_dir,
+                    now,
+                    roll.resign_percent.max(strategy.resign_percent),
+                    hooks,
+                );
+                // Re-apply CDS overlay: a restart or a reload that missed live
+                // state can republish a withdrawn SEP and pin the parent wait.
+                let policy = apex_policy_from_strategy(&strategy);
+                if let Ok((_, Some(diff))) = zone_reload_keys(
+                    zone,
+                    key_dir,
+                    now,
+                    policy,
+                    crate::serial::SerialPolicy::Increment,
+                ) {
+                    reload_diff = Some(diff);
+                }
             }
-            return Ok(reloaded);
+            return Ok(reload_diff);
         }
     }
 
@@ -498,14 +536,14 @@ pub fn zone_strategy_tick(
                 );
                 ev.finish();
                 let policy = apex_policy_from_strategy(&strategy);
-                let _ = zone_reload_keys(
+                let (_, diff) = zone_reload_keys(
                     zone,
                     key_dir,
                     now,
                     policy,
                     crate::serial::SerialPolicy::Increment,
                 )?;
-                reloaded = true;
+                reload_diff = diff;
             }
             Err(e) => {
                 let mut ev = WideEvent::new("rollover.scheduled_start_failed");
@@ -517,7 +555,7 @@ pub fn zone_strategy_tick(
     }
     // Refresh spare inventory gauges (and under-stock alert) after each tick.
     refresh_spare_metrics(&zone.cfg.apex, &zone.keys, &strategy);
-    Ok(reloaded)
+    Ok(reload_diff)
 }
 
 fn refresh_spare_metrics(apex: &str, keys: &[DnssecKey], strategy: &RolloverStrategy) {

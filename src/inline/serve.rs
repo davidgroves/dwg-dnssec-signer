@@ -293,6 +293,33 @@ impl ZoneRuntime {
         })
     }
 
+    /// Reload keys and apply the active roll CDS overlay from live state.
+    ///
+    /// Inline roll JSON lives in `state.redb`, not `key_dir` sidecars. Callers
+    /// that skip [`Self::with_live`] make [`crate::inline::keys::policy_for_roll`]
+    /// miss the roll and republish every SEP in CDS.
+    pub fn reload_keys_for_roll(
+        &mut self,
+        now: i64,
+    ) -> anyhow::Result<(
+        crate::crypto::rollover::ZoneKeyStatus,
+        Option<crate::inline::diff::SignedDiff>,
+    )> {
+        let key_dir = self.key_dir.clone();
+        let policy = self.apex_dnssec_policy();
+        let serial_policy = self.serial_policy;
+        let live = self.zone_live();
+        crate::crypto::rollover::with_zone_live_state(live, || {
+            crate::inline::rollover_api::zone_reload_keys(
+                &mut self.zone,
+                &key_dir,
+                now,
+                policy,
+                serial_policy,
+            )
+        })
+    }
+
     /// Apex DNSKEY/CDS TTL from rollover timing (`ttl_dnskey`), else 3600.
     pub fn apex_dnssec_policy(&self) -> crate::inline::keys::ApexDnssecPolicy {
         let ttl = self
@@ -482,6 +509,7 @@ impl ZoneRuntime {
                     MutationKind::Diff(diff) => self.pending.note_diff(diff),
                     MutationKind::IngressReplace => self.pending.note_ingress_replace(),
                 }
+                let _ = self.zone.store.save_publish_dirty(true);
                 if let Some(m) = observe_metrics() {
                     m.set_working_soa_serial(self.apex(), self.zone.soa_serial());
                     m.set_publish_dirty(self.apex(), self.pending.dirty);
@@ -790,6 +818,7 @@ impl ZoneRuntime {
         };
         let journal_depth = published.journal.len();
         let _ = self.zone.store.save_journal(&published.journal);
+        let _ = self.zone.store.save_publish_dirty(false);
         if let Ok(n) = signed_rr_count(self) {
             if let Some(r) = crate::inline::xfr_session::global() {
                 r.note_signed_rrs(self.apex(), self.published_serial(), n);
@@ -2098,16 +2127,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
         if !rt.key_dir.as_os_str().is_empty() {
             if let Some(wake) = crate::inline::keys::next_key_wake(&rt.zone.keys, now) {
                 if wake <= now {
-                    let key_dir = rt.key_dir.clone();
-                    let policy = rt.apex_dnssec_policy();
-                    let serial_policy = rt.serial_policy;
-                    if let Ok((_, Some(diff))) = crate::inline::rollover_api::zone_reload_keys(
-                        &mut rt.zone,
-                        &key_dir,
-                        now,
-                        policy,
-                        serial_policy,
-                    ) {
+                    if let Ok((_, Some(diff))) = rt.reload_keys_for_roll(now) {
                         egress = rt.after_mutation(MutationKind::Diff(diff));
                     }
                 }
@@ -2178,7 +2198,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                 } else {
                     None
                 };
-                let _ = crate::inline::rollover_api::zone_strategy_tick(
+                let tick_diff = crate::inline::rollover_api::zone_strategy_tick(
                     &mut rt_mut.zone,
                     &key_dir,
                     &configured,
@@ -2187,8 +2207,8 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                     candidate_pending,
                     Some(&dnskey_evidence),
                     dnskey_tsig.as_ref(),
-                );
-                Ok::<_, anyhow::Error>(ks)
+                )?;
+                Ok::<_, anyhow::Error>((ks, tick_diff))
             });
             // Go-insecure: strip outside the live-state scope (avoids re-entry).
             if let Ok(Some(roll)) =
@@ -2206,11 +2226,21 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                 }
             }
             match sweep_result {
-                Ok(Some((ks_diff, ks_stats))) => {
-                    ev.set_u64("keyset_examined", ks_stats.examined as u64);
-                    ev.set_u64("keyset_resigned", ks_stats.resigned as u64);
-                    ev.set_u64("keyset_mismatched", ks_stats.mismatched as u64);
-                    if let Some(diff) = ks_diff {
+                Ok((ks, tick_diff)) => {
+                    if let Some((ks_diff, ks_stats)) = ks {
+                        ev.set_u64("keyset_examined", ks_stats.examined as u64);
+                        ev.set_u64("keyset_resigned", ks_stats.resigned as u64);
+                        ev.set_u64("keyset_mismatched", ks_stats.mismatched as u64);
+                        if let Some(diff) = ks_diff {
+                            let more = rt_mut.after_mutation(MutationKind::Diff(diff));
+                            if egress.is_empty() {
+                                egress = more;
+                            } else {
+                                more.execute();
+                            }
+                        }
+                    }
+                    if let Some(diff) = tick_diff {
                         let more = rt_mut.after_mutation(MutationKind::Diff(diff));
                         if egress.is_empty() {
                             egress = more;
@@ -2219,7 +2249,6 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                         }
                     }
                 }
-                Ok(None) => {}
                 Err(e) => return Err(e),
             }
         }

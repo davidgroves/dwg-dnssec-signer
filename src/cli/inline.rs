@@ -517,6 +517,10 @@ pub enum CtlCommand {
         /// Optional provider label
         #[arg(long)]
         provider: Option<String>,
+        /// SEP peers: advertise CDS/CDNSKEY (default true). Use false when the
+        /// peer has withdrawn CDS but the DNSKEY is still published.
+        #[arg(long)]
+        publish_cds: Option<bool>,
     },
     /// Remove an API-managed peer DNSKEY by key tag
     PeerDnskeyRemove {

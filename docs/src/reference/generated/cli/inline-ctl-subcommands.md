@@ -286,6 +286,7 @@ _No options or arguments._
 | `--key` | `<KEY>` | — | — | Path to a BIND `.key` file |
 | `--presentation` | `<PRESENTATION>` | — | — | `flags protocol algorithm base64…` |
 | `--provider` | `<PROVIDER>` | — | — | Optional provider label |
+| `--publish-cds` | `true` \| `false` | — | — | SEP peers: advertise CDS/CDNSKEY (default true). Use false when the peer has withdrawn CDS but the DNSKEY is still published |
 
 ### `peer-dnskey-list`
 

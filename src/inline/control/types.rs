@@ -144,6 +144,8 @@ pub struct PeerDnskeySummary {
     pub source: Option<String>,
     /// DNSKEY RDATA as `flags protocol algorithm base64`.
     pub presentation: String,
+    /// SEP peers: whether this key is currently advertised in CDS/CDNSKEY.
+    pub publish_cds: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -239,6 +241,9 @@ pub struct PeerDnskeyAddBody {
     pub presentation: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
+    /// SEP peers only: publish CDS/CDNSKEY (default true). False keeps DNSKEY union.
+    #[serde(default)]
+    pub publish_cds: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

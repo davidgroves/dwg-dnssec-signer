@@ -2,7 +2,7 @@
 
 use crate::crypto::algorithm::Algorithm;
 use crate::crypto::keyfile::{compute_key_tag, DnssecKey};
-use crate::crypto::multi_alg::{selective_signing_allowed, SignAlgOpts, SignCoverage};
+use crate::crypto::multi_alg::{SignAlgOpts, SignCoverage};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -34,10 +34,18 @@ pub struct PeerDnskey {
     pub source: Option<PathBuf>,
     #[serde(default = "default_origin_api")]
     pub origin: PeerDnskeyOrigin,
+    /// When false, keep the peer SEP in the DNSKEY union but omit its CDS/CDNSKEY.
+    /// Used while the peer has withdrawn CDS for a KSK that is still published.
+    #[serde(default = "default_publish_cds")]
+    pub publish_cds: bool,
 }
 
 fn default_origin_api() -> PeerDnskeyOrigin {
     PeerDnskeyOrigin::Api
+}
+
+fn default_publish_cds() -> bool {
+    true
 }
 
 impl PeerDnskey {
@@ -73,6 +81,7 @@ impl PeerDnskey {
             provider,
             source,
             origin,
+            publish_cds: true,
         })
     }
 
@@ -230,11 +239,16 @@ pub fn merge_peer_dnskeys(toml_peers: &[PeerDnskey], api_peers: &[PeerDnskey]) -
 /// Under [`SignCoverage::All`] (default), every peer algorithm must match a
 /// published local algorithm (classic Model 2 same-algorithm coupling).
 ///
-/// Under [`SignCoverage::MultiAlgRules`], when selective signing is allowed for
-/// the DS/TA set (default: published local algorithms), peers may use a
-/// **different** algorithm. Local still signs only its own keys; peer public
-/// keys are apex/CDS ballast for the multi-signer union. Disjoint peers
-/// require explicit `multi-alg-rules` — they are rejected under `all`.
+/// Under [`SignCoverage::MultiAlgRules`], peers may use a **different**
+/// algorithm even when the local published set is NEVER-UNIVERSAL (alg 14/15/16).
+/// Local still signs only its own keys; peer public keys are apex/CDS ballast
+/// for the multi-signer union. Disjoint peers require explicit `multi-alg-rules`
+/// — they are rejected under `all`.
+///
+/// Selective RRSIG coverage is a separate signing-plan check. Tying peer import
+/// to [`selective_signing_allowed`] strands a coordinated algorithm roll: after
+/// the UNIVERSAL algorithm is retired, leftover peer keys of that algorithm
+/// fail reload and the successor DNSKEY never publishes.
 pub fn validate_peers_against_local(
     local: &[DnssecKey],
     peers: &[PeerDnskey],
@@ -253,9 +267,7 @@ pub fn validate_peers_against_local(
             local_algs.insert(k.algorithm.number());
         }
     }
-    let ds = opts.ds_algorithms.as_ref().unwrap_or(&local_algs);
-    let allow_disjoint =
-        opts.coverage == SignCoverage::MultiAlgRules && selective_signing_allowed(ds);
+    let allow_disjoint = opts.coverage == SignCoverage::MultiAlgRules;
 
     for p in peers {
         ensure!(
@@ -357,6 +369,39 @@ mod tests {
             3,
             8, // RSASHA256 — UNIVERSAL, different from local 13
             vec![0u8; 256],
+            Some("peer".into()),
+            None,
+            PeerDnskeyOrigin::Api,
+        )
+        .unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        assert!(validate_peers_against_local(
+            std::slice::from_ref(&local),
+            std::slice::from_ref(&peer),
+            now,
+            &SignAlgOpts::all(),
+        )
+        .is_err());
+        validate_peers_against_local(
+            std::slice::from_ref(&local),
+            std::slice::from_ref(&peer),
+            now,
+            &SignAlgOpts::multi_alg_rules(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn multi_alg_rules_allows_universal_peer_when_local_is_not_universal() {
+        let dir = tempdir().unwrap();
+        let base =
+            keygen::generate_key("example.com.", Algorithm::Ed25519, true, 0, dir.path()).unwrap();
+        let local = crate::crypto::load_key_pair(&base).unwrap();
+        let peer = PeerDnskey::from_parts(
+            256,
+            3,
+            13,
+            vec![0u8; 64],
             Some("peer".into()),
             None,
             PeerDnskeyOrigin::Api,

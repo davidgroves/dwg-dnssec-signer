@@ -1235,6 +1235,7 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             key,
             presentation,
             provider,
+            publish_cds,
         } => {
             let mut body = json!({});
             if let Some(p) = key {
@@ -1245,6 +1246,9 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             }
             if let Some(p) = provider {
                 body["provider"] = json!(p);
+            }
+            if let Some(v) = publish_cds {
+                body["publish_cds"] = json!(v);
             }
             (
                 "POST",
