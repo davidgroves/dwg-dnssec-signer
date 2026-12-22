@@ -78,7 +78,7 @@ itoa = "1"
 # Native KMIP client (TLS via rustls/aws-lc-rs). Prefer over domain-kmip to
 # avoid pulling a second `domain` + OpenSSL into the feature graph.
 kmip-protocol = { version = "0.5.2", default-features = false, features = ["tls-with-rustls", "aws-lc-rs"], optional = true }
-lz4_flex = "0.11"
+lz4_flex = "0.14"
 memchr = "2"
 rayon = "1"
 redb = "5"
