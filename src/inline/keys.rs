@@ -210,10 +210,15 @@ pub fn sync_apex_dnssec(
     let after_types: BTreeSet<_> = extra.iter().map(|(t, _, _)| *t).collect();
 
     // Unchanged published set — nothing to write (avoid resign/serial churn).
-    let before_set: BTreeSet<(u16, Vec<u8>)> =
-        before.iter().map(|(t, _, r)| (*t, r.clone())).collect();
-    let after_set: BTreeSet<(u16, Vec<u8>)> =
-        extra.iter().map(|(t, _, r)| (*t, r.clone())).collect();
+    // TTL is part of the published RRset: a timing change must rewrite DNSKEY/CDS.
+    let before_set: BTreeSet<(u16, u32, Vec<u8>)> = before
+        .iter()
+        .map(|(t, ttl, r)| (*t, *ttl, r.clone()))
+        .collect();
+    let after_set: BTreeSet<(u16, u32, Vec<u8>)> = extra
+        .iter()
+        .map(|(t, ttl, r)| (*t, *ttl, r.clone()))
+        .collect();
     if before_set == after_set {
         return Ok(SignedDiff {
             from_serial: serial,
@@ -228,12 +233,12 @@ pub fn sync_apex_dnssec(
         changes: Vec::new(),
     };
     for (rtype, ttl, rdata) in &before {
-        if !after_set.contains(&(*rtype, rdata.clone())) {
+        if !after_set.contains(&(*rtype, *ttl, rdata.clone())) {
             diff.push_delete(apex_owner.clone(), *rtype, *ttl, rdata.clone());
         }
     }
     for (rtype, ttl, rdata) in &extra {
-        if !before_set.contains(&(*rtype, rdata.clone())) {
+        if !before_set.contains(&(*rtype, *ttl, rdata.clone())) {
             diff.push_add(apex_owner.clone(), *rtype, *ttl, rdata.clone());
         }
     }

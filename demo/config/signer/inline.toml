@@ -616,6 +616,19 @@ refresh_secs = 2
 [zones.egress]
 notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
+# No scheduled rolls on the parent TLD; timing still sets DNSKEY/CDS TTL so
+# validators do not cache DNSKEY for 3600s while RRSIGs last ~45s.
+[zones.rollover]
+strategy = "manual"
+[zones.rollover.timing]
+ttl_dnskey = 2
+ttl_ds = 2
+ttl_data = 2
+propagation_delay = 2
+publish_safety = 1
+signature_validity = 8
+retire_safety = 1
+parent_registration_delay = 0
 [zones.parent_ds]
 servers = ["fake-root:53"]
 parent_zone = "."
@@ -655,6 +668,17 @@ refresh_secs = 2
 [zones.egress]
 notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
+[zones.rollover]
+strategy = "manual"
+[zones.rollover.timing]
+ttl_dnskey = 2
+ttl_ds = 2
+ttl_data = 2
+propagation_delay = 2
+publish_safety = 1
+signature_validity = 8
+retire_safety = 1
+parent_registration_delay = 0
 [zones.parent_ds]
 servers = ["fake-root:53"]
 parent_zone = "."
@@ -694,6 +718,17 @@ refresh_secs = 2
 [zones.egress]
 notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
+[zones.rollover]
+strategy = "manual"
+[zones.rollover.timing]
+ttl_dnskey = 2
+ttl_ds = 2
+ttl_data = 2
+propagation_delay = 2
+publish_safety = 1
+signature_validity = 8
+retire_safety = 1
+parent_registration_delay = 0
 [zones.parent_ds]
 servers = ["fake-root:53"]
 parent_zone = "."
@@ -823,6 +858,7 @@ history_max = 10
 [zones.rollover.timing]
 ttl_dnskey = 2
 ttl_ds = 2
+ttl_data = 2
 propagation_delay = 2
 publish_safety = 1
 signature_validity = 8
@@ -966,6 +1002,7 @@ method_zsk = "zsk_pre_publication"
 [zones.rollover.timing]
 ttl_dnskey = 10
 ttl_ds = 10
+ttl_data = 10
 propagation_delay = 10
 publish_safety = 10
 signature_validity = 10
@@ -1010,6 +1047,7 @@ method_ksk = "ksk_double_ds"
 [zones.rollover.timing]
 ttl_dnskey = 10
 ttl_ds = 10
+ttl_data = 10
 propagation_delay = 10
 publish_safety = 10
 signature_validity = 10
@@ -1076,6 +1114,7 @@ method_ksk = "csk"
 [zones.rollover.timing]
 ttl_dnskey = 10
 ttl_ds = 10
+ttl_data = 10
 propagation_delay = 10
 publish_safety = 10
 signature_validity = 10

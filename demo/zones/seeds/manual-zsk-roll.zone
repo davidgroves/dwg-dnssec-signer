@@ -1,10 +1,10 @@
-$TTL 60
+$TTL 10
 @	IN SOA	ns.manual-zsk-roll. admin.manual-zsk-roll. (
 			1          ; serial
-			120        ; refresh
-			60         ; retry
-			3600       ; expire
-			60         ; minimum
+			30         ; refresh
+			10         ; retry
+			300        ; expire
+			10         ; minimum
 			)
 		NS	ns.manual-zsk-roll.
 ns.manual-zsk-roll.	A	10.66.0.30

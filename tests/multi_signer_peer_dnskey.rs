@@ -645,3 +645,96 @@ fn reload_keys_keeps_csync_serial_aligned_with_soa() {
     );
     assert_eq!(zone.soa_serial(), soa);
 }
+
+#[test]
+fn sync_apex_dnssec_rewrites_dnskey_ttl() {
+    let dir = tempdir().unwrap();
+    let keys_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&keys_dir).unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        true,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let keys = load_keys_from_dir(&keys_dir, "example.com.").unwrap();
+    let cfg = InlineConfig {
+        apex: "example.com.".into(),
+        denial: DenialMode::Nsec,
+        nsec3: None,
+        nsec_ttl: 3600,
+        inception: (now - 60) as u32,
+        expiration: (now + 3600) as u32,
+        sign_alg: Default::default(),
+    };
+    let mut zone = InlineZone::new(cfg, keys, now).unwrap();
+    let apex_key = zone.apex_key().unwrap();
+    zone.store
+        .insert_data(
+            apex_key.clone(),
+            dwg_dnssec_signer::inline::state::OwnerData {
+                owner: "example.com.".into(),
+                records: vec![
+                    dwg_dnssec_signer::rr::RecordRef {
+                        rtype: types::T_SOA,
+                        ttl: 3600,
+                        rdata: {
+                            let mut rd = Vec::new();
+                            rd.extend_from_slice(b"\x02ns\x07example\x03com\x00");
+                            rd.extend_from_slice(b"\x05admin\x07example\x03com\x00");
+                            rd.extend_from_slice(&1u32.to_be_bytes());
+                            rd.extend_from_slice(&7200u32.to_be_bytes());
+                            rd.extend_from_slice(&3600u32.to_be_bytes());
+                            rd.extend_from_slice(&1_209_600u32.to_be_bytes());
+                            rd.extend_from_slice(&3600u32.to_be_bytes());
+                            rd
+                        },
+                    },
+                    dwg_dnssec_signer::rr::RecordRef {
+                        rtype: types::T_NS,
+                        ttl: 3600,
+                        rdata: b"\x02ns\x07example\x03com\x00".to_vec(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+    zone.begin_write().unwrap();
+    sync_apex_dnssec(&mut zone, now, &ApexDnssecPolicy::default()).unwrap();
+    zone.commit_write().unwrap();
+    let apex = zone.store.get_data(&apex_key).unwrap().unwrap();
+    assert!(
+        apex.records
+            .iter()
+            .any(|r| r.rtype == types::T_DNSKEY && r.ttl == 3600),
+        "default DNSKEY TTL"
+    );
+
+    let short = ApexDnssecPolicy {
+        dnskey_ttl: 2,
+        ..ApexDnssecPolicy::default()
+    };
+    zone.begin_write().unwrap();
+    let diff = sync_apex_dnssec(&mut zone, now, &short).unwrap();
+    zone.commit_write().unwrap();
+    assert!(
+        !diff.is_empty(),
+        "DNSKEY TTL change must produce a published diff"
+    );
+    let apex = zone.store.get_data(&apex_key).unwrap().unwrap();
+    assert!(
+        apex.records
+            .iter()
+            .filter(|r| r.rtype == types::T_DNSKEY)
+            .all(|r| r.ttl == 2),
+        "DNSKEY TTL must follow the new policy"
+    );
+}

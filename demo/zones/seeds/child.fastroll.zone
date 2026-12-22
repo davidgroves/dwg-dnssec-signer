@@ -1,10 +1,10 @@
-$TTL 2
+$TTL 10
 @	IN SOA	ns.child.fastroll. admin.child.fastroll. (
 			1          ; serial
 			30         ; refresh
 			10         ; retry
 			300        ; expire
-			2          ; minimum
+			10         ; minimum
 			)
 		NS	ns.child.fastroll.
 ns.child.fastroll.	A	10.66.0.30

@@ -504,6 +504,7 @@ $JITTERY_DS
 mtl.			NS	ns.mtl.
 ns.mtl.			A	10.66.0.41
 $MTL_DS
+\$TTL 10
 manual-zsk-roll.	NS	ns.manual-zsk-roll.
 ns.manual-zsk-roll.	A	${DIST_A}
 $ZSKROLL_DS
@@ -513,6 +514,7 @@ $KSK_DS
 manual-csk-roll.	NS	ns.manual-csk-roll.
 ns.manual-csk-roll.	A	${DIST_A}
 $CSK_DS
+\$TTL 60
 pkcs11.			NS	ns.pkcs11.
 ns.pkcs11.		A	${DIST_A}
 $PKCS11_DS
@@ -551,10 +553,13 @@ ns.beta.catalog.	A	${PRIM_A}
 shop.beta.		NS	ns.shop.beta.
 ns.shop.beta.		A	${PRIM_A}
 ; Model 2 dual. — deliberate incomplete NS (CSYNC poll repairs to ns0/ns1).
+; Delegation TTL matches dual. data / DNSKEY / DS timing (10s).
+\$TTL 10
 dual.			NS	ns-stale.dual.
 ns-stale.dual.		A	10.66.0.11
 $D0_DS
 $D1_DS
+\$TTL 60
 ; RFC 9859 DSYNC (TYPE66): parent-agent-dual0/1 listen UDP+TCP :5359.
 ; Child-specific + catch-all point at dual0; signers also static-notify both agents.
 dsync-dual0.root.lab.	A	10.66.0.35
@@ -566,6 +571,8 @@ dual._dsync.		TYPE66	\# 27 003e0114ef0b6473796e632d6475616c3004726f6f74036c61620
 *._dsync.		TYPE66	\# 27 003b0114ef0b6473796e632d6475616c3004726f6f74036c616200
 *._dsync.		TYPE66	\# 27 003e0114ef0b6473796e632d6475616c3004726f6f74036c616200
 ; TLD parents signed by the inline signer; public authoritative is distribution.
+; Delegation TTL matches the parent zone data TTL (2s) so DS updates are visible quickly.
+\$TTL 2
 fastroll.		NS	ns.fastroll.
 ns.fastroll.		A	${DIST_A}
 $FASTROLL_DS
@@ -575,6 +582,7 @@ $VFROLL_DS
 algcycle.		NS	ns.algcycle.
 ns.algcycle.		A	${DIST_A}
 $ALGCYCLE_DS
+\$TTL 60
 EOF
 echo "    wrote $FAKE_ROOT/root.zone (serial $ROOT_SERIAL)"
 chmod a+rw "$FAKE_ROOT/root.zone" || true
