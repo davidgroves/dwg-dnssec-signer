@@ -159,7 +159,7 @@ board and coarse ETAs:
 
 | Need | Notes |
 |------|--------|
-| Rust 1.89+, C toolchain | Locked deps; `build-essential` / Xcode CLT (or `SYSTEM_TESTS_BUILD_INSIDE=1`) |
+| Rust 1.100+, C toolchain | Locked deps; `build-essential` / Xcode CLT (or `SYSTEM_TESTS_BUILD_INSIDE=1`) |
 | Python 3.9+, `cmp` | Stress and measurement scripts |
 | Docker or Podman | Cargo BIND container + **systest image** (`dwg/dnssec-signer-systest`) |
 | [nektos/act](https://nektosact.com) | Runs [`integration-tests/system-tests.yml`](integration-tests/system-tests.yml) locally |

@@ -63,7 +63,8 @@ Export **public** `.key` files for the peer (never the peer’s `.private`):
 cp "$ROOT/a/keys/example."/Kexample.+013+*.key "$ROOT/b/peers/"
 cp "$ROOT/b/keys/example."/Kexample.+013+*.key "$ROOT/a/peers/"
 # Optionally keep only the ZSK (flags 256) for DNSKEY and the KSK (257) for CDS —
-# peer-dnskey-add accepts either; SEP presentation feeds CDS/CDNSKEY.
+# peer-dnskey-add accepts either; SEP presentation feeds CDS/CDNSKEY
+# unless --publish-cds false (SEP stays in DNSKEY, CDS/CDNSKEY omitted).
 ```
 
 ## 4. Config — provider A
@@ -220,7 +221,7 @@ dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9101 \
 | Event on A | What B must do |
 |------------|----------------|
 | New ZSK published | `peer-dnskey-add` A’s new ZSK; later `peer-dnskey-remove` retired tag |
-| New KSK / SEP | Import new SEP into B’s peer set (CDS union); parent adds DS |
+| New KSK / SEP | Import new SEP into B’s peer set (CDS union); parent adds DS. After A withdraws CDS, re-add with `--publish-cds false` until the old SEP leaves DNSKEY |
 | Algorithm change | Coordinate; use `multi_alg_policy = "multi-alg-rules"` if algorithms differ |
 
 ```bash

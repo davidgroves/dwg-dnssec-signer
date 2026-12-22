@@ -31,6 +31,9 @@ Also valid as `[templates.rollover]` (a **table**, not `[[templates.rollover]]`)
 `signature_validity`, `propagation_delay`, `publish_safety`, `retire_safety`,
 `parent_registration_delay`.
 
+Inline apex DNSKEY, CDS, and CDNSKEY use `ttl_dnskey` (default 3600 when
+timing is unset). A TTL-only change publishes and resigns those RRsets.
+
 **Gates** (optional policy strings per stage): `start`, `propagation`,
 `resign`, `parent_ds`, `parent_ds_remove`, `trust_anchor`, `remove_old`,
 `skr` (opt-in offline KSK coverage).
@@ -97,6 +100,10 @@ Exactly one of `path` or `presentation` is required.
 | `path` | path | BIND `.key` public DNSKEY |
 | `presentation` | string | `flags protocol algorithm base64…` |
 | `provider` | string | Optional label |
+
+TOML seeds always advertise peer SEP CDS/CDNSKEY. To keep a SEP in DNSKEY
+after the peer withdraws CDS, import it with `ctl peer-dnskey-add
+--publish-cds false` (or REST `publish_cds: false`).
 
 ```toml
 [zones.multi_signer]

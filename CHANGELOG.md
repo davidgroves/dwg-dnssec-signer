@@ -16,27 +16,17 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
-### Fixed
-
-- Inline `[daemon].memory_limit` no longer serializes outbound AXFR
-  daemon-wide. Concurrent zone transfers can run together; per-zone
-  `busy` replies still apply only when `single_outgoing_xfr` is on.
-- Inline daemon no longer deadlocks when the Transfers view lists zones
-  while an unchanged upstream refresh records its SOA check. Listing clones
-  zone handles before locking a zone, and refresh keeps the transfer registry
-  it cloned before the apply lock.
-
 ### Added
 
+- Offline `sign --axfr-from ADDRESS:PORT` AXFRs `--zone` over TCP and signs
+  the transfer. `--tsig-file` is the preferred BIND-style TSIG key file;
+  `--tsig-algo` / `--tsig-name` / `--tsig-value` remain available but are
+  hidden from `--help`.
 - Inline `[daemon].single_outgoing_xfr` (default false, restart to change)
   allows at most one live outbound data AXFR/IXFR per zone. A second request
   gets SERVFAIL (`busy`). Operators can abort a live outbound transfer with
   `ctl transfer-cancel`, `POST /v1/transfers/{id}/cancel`, or **Cancel** on
   the Transfers page.
-- Offline `sign --axfr-from ADDRESS:PORT` AXFRs `--zone` over TCP and signs
-  the transfer. `--tsig-file` is the preferred BIND-style TSIG key file;
-  `--tsig-algo` / `--tsig-name` / `--tsig-value` remain available but are
-  hidden from `--help`.
 - Web UI Transfers: green **DETAIL** opens a shareable
   `?view=transfers&id=` page. The list refreshes once per second. Path
   stats show TCP `cwnd` as packets × MSS, `SND_WSCALE` / `RCV_WSCALE`,
@@ -48,6 +38,36 @@ The project remains **Experimental** and not for production use; see
   through to a full-screen view with units, axes, and a sample tooltip.
   History length is `[daemon].transfer_sample_cap` (default 3600, about
   one hour; soft reload).
+- `ctl peer-dnskey-add --publish-cds true|false` (REST `publish_cds`) keeps
+  a peer SEP in the DNSKEY union while omitting its CDS/CDNSKEY after the
+  peer has withdrawn CDS.
+- Demo lab: one shared CA for XoT, DoQ, and KMIP; dedicated `slow.` /
+  `lossy.` / `highlatency.` / `jittery.` BIND slaves with optional AXFR
+  impairment so Transfers can show a live outbound session.
+
+### Changed
+
+- Inline `[daemon].memory_limit` no longer serializes outbound AXFR
+  daemon-wide. Concurrent zone transfers can run together; per-zone
+  `busy` replies still apply only when `single_outgoing_xfr` is on.
+- Apex DNSKEY/CDS TTL follows `[zones.rollover.timing] ttl_dnskey` (else
+  3600). Changing that TTL now publishes even when the RDATA is unchanged.
+
+### Fixed
+
+- Inline daemon no longer deadlocks when the Transfers view lists zones
+  while an unchanged upstream refresh records its SOA check. Listing clones
+  zone handles before locking a zone, and refresh keeps the transfer registry
+  it cloned before the apply lock.
+- Key reload keeps CDS overlay, CSYNC serial, and peer `publish_cds`
+  consistent through control, soft reload, and strategy ticks. Periodic
+  zones persist `publish_dirty` and full-copy the working set after restart
+  when the in-RAM pending diff was lost.
+- Multi-signer peer import accepts a remaining UNIVERSAL algorithm after a
+  retired algorithm leaves the local set. Retired peer keys stay in the
+  dual-signer union. Parent-DS hooks re-fire while a roll waits.
+- Demo lab roll zones align `$TTL`, SOA MINIMUM, DNSKEY TTL, and fake-root
+  delegation TTLs with the configured rollover cache lifetimes.
 
 ## [0.7.0] — 2026-12-20
 
