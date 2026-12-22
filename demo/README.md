@@ -340,6 +340,9 @@ Listen TSIG is required when keys are configured. Use `-y hmac-sha512:xfer.lab.:
 **Distribution stuck on old serial**  
 Re-run `04-distribution-catchup.sh`, or `docker compose restart distribution`. Confirm signer `egress.notify` reaches `distribution:53`. After renaming from the old `secondary` service, drop stale volumes (`docker compose down -v` or remove `…_secondary-data`) so serials bootstrap cleanly. If a slow-AXFR profile is still on, `./scripts/slow-xfr-off.sh` first; the same filter also paces BIND catch-up of `demo.`.
 
+**Parent DS rolls stuck (`still has old DS` / missing new tag)**  
+`reset-primary-zones.sh` used to restore SOA serial 1 while the signer kept a higher unsigned serial, so DS UPDATEs on `fastroll.` / `veryfastroll.` / `algcycle.` never transferred. Reset now stamps unix-time serials; restart primary afterwards. If a live lab is already stuck, bump those parent SOA serials above the signer's unsigned serial and `ctl refresh` the parent zones.
+
 **Impaired AXFR loop fails or a demo zone never retransfers**  
 Confirm the hop's BIND slave, impair sidecar, and xfr loop are running. After recreating a dedicated distribution container, recreate its impair sidecar and loop too. `docker compose logs slow-xfr` (or `lossy-xfr`, `highlatency-xfr`, `jittery-xfr`) shows each retransfer. `docker compose exec distribution-slow-impair tc qdisc show` should list `ifb0` while that hop is shaped. Host kernels need the `ifb` / `sch_ingress` / `act_mirred` modules. BIND rndc on these hops uses the lab-only `rndc-key`; the loop writes a matching `/tmp/rndc.conf` inside that netns.
 

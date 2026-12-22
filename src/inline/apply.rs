@@ -346,6 +346,24 @@ pub(crate) fn bump_soa_serial(
     soa.rdata[i..i + 4].copy_from_slice(&new_serial.to_be_bytes());
     diff.push_delete(apex_owner.clone(), types::T_SOA, old.ttl, old.rdata);
     diff.push_add(apex_owner.clone(), types::T_SOA, soa.ttl, soa.rdata.clone());
+    // RFC 7477: CSYNC SOA Serial tracks the live SOA. A lag of one serial makes
+    // the next apex sync look like a real change and bumps SOA again.
+    if let Some(desire) = zone.csync.as_ref() {
+        let new_rd = desire.to_rdata(new_serial)?;
+        if let Some(csync) = data.records.iter_mut().find(|r| r.rtype == types::T_CSYNC) {
+            if csync.rdata != new_rd {
+                let old_csync = csync.clone();
+                csync.rdata = new_rd.clone();
+                diff.push_delete(
+                    apex_owner.clone(),
+                    types::T_CSYNC,
+                    old_csync.ttl,
+                    old_csync.rdata,
+                );
+                diff.push_add(apex_owner.clone(), types::T_CSYNC, csync.ttl, new_rd);
+            }
+        }
+    }
     zone.store.insert_data(apex_key, data)?;
     nsec_incr::resign_owner_data(zone, diff, &apex_owner)?;
     Ok(())

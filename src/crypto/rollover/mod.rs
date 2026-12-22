@@ -25,9 +25,9 @@ pub use live::{with_zone_live_state, SidecarLiveState, ZoneLiveState};
 pub use method::RolloverMethod;
 pub use orchestrator::{
     abort_rollover, ack_rollover, advance_rollover, apply_proposed_timings_to_keys,
-    commit_proposed_advance, current_blocker, plan_phase_transition, propose_advance_rollover,
-    reconcile_rollover, rollback_rollover, safe_abort_rollover, start_rollover,
-    suggest_ds_for_roll, PhasePlan, ProposedAdvance, StartRolloverOpts,
+    commit_proposed_advance, current_blocker, nudge_waiting_parent_hooks, plan_phase_transition,
+    propose_advance_rollover, reconcile_rollover, rollback_rollover, safe_abort_rollover,
+    start_rollover, suggest_ds_for_roll, PhasePlan, ProposedAdvance, StartRolloverOpts,
 };
 pub use phase::{phase_path, RolloverPhase};
 #[cfg(test)]

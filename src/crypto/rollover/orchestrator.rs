@@ -1292,6 +1292,49 @@ pub fn apply_proposed_timings_to_keys(
     Ok(())
 }
 
+/// Re-deliver parent-DS / trust-anchor hooks while a roll is waiting for an ack.
+///
+/// Auto-advance does not call [`advance_rollover`] on these blockers, so a
+/// parent-agent that exhausts its confirm timeout (or restarts) would otherwise
+/// leave the roll stuck until an operator advances by hand. This never forges
+/// an ack.
+pub fn nudge_waiting_parent_hooks(
+    key_dir: &Path,
+    now: i64,
+    resign_percent: u8,
+    hooks: Option<&HookConfig>,
+) -> Result<bool> {
+    let Some(mut state) = load_roll_state(key_dir)? else {
+        return Ok(false);
+    };
+    if state.phase.is_terminal() {
+        return Ok(false);
+    }
+    refresh_blocker(&mut state, now, resign_percent)?;
+    let ev = match state.blocker {
+        Some(Blocker::WaitingParentDs) if !state.parent_ds_acked => {
+            HookEvent::RolloverParentDsNeeded
+        }
+        Some(Blocker::WaitingParentDsRemove) if !state.parent_ds_remove_acked => {
+            HookEvent::RolloverParentDsRemoveNeeded
+        }
+        Some(Blocker::WaitingParentDsRollback) if !state.parent_ds_rollback_acked => {
+            HookEvent::RolloverParentDsRollbackNeeded
+        }
+        Some(Blocker::WaitingParentDsRemoveRollback) if !state.parent_ds_remove_rollback_acked => {
+            HookEvent::RolloverParentDsRemoveRollbackNeeded
+        }
+        Some(Blocker::WaitingTrustAnchor) if !state.trust_anchor_acked => {
+            HookEvent::RolloverBlocked
+        }
+        _ => return Ok(false),
+    };
+    let keys = load_roll_keys(&state)?;
+    emit_roll_hook(hooks, ev, &mut state, &keys, now);
+    save_roll_state(key_dir, &state)?;
+    Ok(true)
+}
+
 /// Live blocker for `now` (does not persist). Uses `resign_percent` as the
 /// operator would pass to advance (UI sends 100).
 pub fn current_blocker(state: &RollState, now: i64, resign_percent: u8) -> Option<Blocker> {
@@ -2106,7 +2149,9 @@ mod tests {
         let s = advance_rollover(dir.path(), t, 100, None, None).unwrap();
         assert_eq!(s.phase, RolloverPhase::WaitParentDs);
         assert!(advance_rollover(dir.path(), t, 100, None, None).is_err());
+        assert!(nudge_waiting_parent_hooks(dir.path(), t, 100, None).unwrap());
         ack_rollover(dir.path(), AckKind::ParentDsSeen, t, None).unwrap();
+        assert!(!nudge_waiting_parent_hooks(dir.path(), t, 100, None).unwrap());
         // ids = DprpP(1) + TTLds(1) + registration(0) + publish_safety(1) = 3
         assert!(
             advance_rollover(dir.path(), t, 100, None, None).is_err(),

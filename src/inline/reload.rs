@@ -761,15 +761,7 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
             need_reload = true;
         }
         if need_reload {
-            let policy = rt.apex_dnssec_policy();
-            let serial_policy = rt.serial_policy;
-            let _ = crate::inline::keys::reload_keys(
-                &mut rt.zone,
-                &rt.key_dir,
-                now,
-                &policy,
-                serial_policy,
-            );
+            let _ = rt.reload_keys_for_roll(now);
             changed = true;
         }
         rt.multi_signer = z.multi_signer.clone();

@@ -188,7 +188,10 @@ fn read_answer_signed(
             *prior_mac = mac;
             stripped
         } else {
-            ensure!(*continued, "response missing TSIG");
+            // Unsigned error replies (SERVFAIL/REFUSED) are not TSIG-signed.
+            // Surface the rcode instead of reporting a missing TSIG.
+            let rcode = if body.len() >= 4 { body[3] & 0x0f } else { 0 };
+            ensure!(*continued || rcode != 0, "response missing TSIG");
             body
         }
     } else {

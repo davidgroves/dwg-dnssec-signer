@@ -6,7 +6,8 @@ use dwg_dnssec_signer::crypto::keygen;
 use dwg_dnssec_signer::crypto::peer_dnskey::{
     validate_peers_against_local, PeerDnskey, PeerDnskeyOrigin,
 };
-use dwg_dnssec_signer::inline::keys::{sync_apex_dnssec, ApexDnssecPolicy};
+use dwg_dnssec_signer::inline::csync::CsyncDesire;
+use dwg_dnssec_signer::inline::keys::{reload_keys, sync_apex_dnssec, ApexDnssecPolicy};
 use dwg_dnssec_signer::inline::state::{DenialMode, InlineConfig, InlineZone};
 use dwg_dnssec_signer::rr::types;
 use std::path::PathBuf;
@@ -271,6 +272,22 @@ fn inline_peer_sep_emits_cds_not_dnskey() {
         apex.records.iter().any(|r| r.rtype == types::T_CDNSKEY),
         "expected CDNSKEY for peer SEP"
     );
+
+    let mut withdrawn = peer.clone();
+    withdrawn.publish_cds = false;
+    zone.peer_dnskeys = vec![withdrawn];
+    zone.begin_write().unwrap();
+    sync_apex_dnssec(&mut zone, now, &ApexDnssecPolicy::default()).unwrap();
+    zone.commit_write().unwrap();
+    let apex = zone.store.get_data(&apex_key).unwrap().unwrap();
+    let peer_tag = peer.key_tag.to_be_bytes();
+    assert!(
+        !apex
+            .records
+            .iter()
+            .any(|r| { r.rtype == types::T_CDS && r.rdata.len() >= 2 && r.rdata[..2] == peer_tag }),
+        "withdrawn peer SEP must leave the CDS union"
+    );
 }
 
 #[test]
@@ -523,4 +540,108 @@ fn inline_csync_publish_and_clear() {
     assert!(!diff.is_empty());
     let apex = zone.store.get_data(&apex_key).unwrap().unwrap();
     assert!(!apex.records.iter().any(|r| r.rtype == types::T_CSYNC));
+}
+
+#[test]
+fn reload_keys_keeps_csync_serial_aligned_with_soa() {
+    let dir = tempdir().unwrap();
+    let keys_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&keys_dir).unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        true,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
+    keygen::generate_key(
+        "example.com.",
+        Algorithm::Ecdsap256sha256,
+        false,
+        0,
+        &keys_dir,
+    )
+    .unwrap();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let keys = load_keys_from_dir(&keys_dir, "example.com.").unwrap();
+    let cfg = InlineConfig {
+        apex: "example.com.".into(),
+        denial: DenialMode::Nsec,
+        nsec3: None,
+        nsec_ttl: 3600,
+        inception: (now - 60) as u32,
+        expiration: (now + 3600) as u32,
+        sign_alg: Default::default(),
+    };
+    let mut zone = InlineZone::new(cfg, keys, now).unwrap();
+    let apex_key = zone.apex_key().unwrap();
+    zone.store
+        .insert_data(
+            apex_key.clone(),
+            dwg_dnssec_signer::inline::state::OwnerData {
+                owner: "example.com.".into(),
+                records: vec![
+                    dwg_dnssec_signer::rr::RecordRef {
+                        rtype: types::T_SOA,
+                        ttl: 3600,
+                        rdata: {
+                            let mut rd = Vec::new();
+                            rd.extend_from_slice(b"\x02ns\x07example\x03com\x00");
+                            rd.extend_from_slice(b"\x05admin\x07example\x03com\x00");
+                            rd.extend_from_slice(&7u32.to_be_bytes());
+                            rd.extend_from_slice(&7200u32.to_be_bytes());
+                            rd.extend_from_slice(&3600u32.to_be_bytes());
+                            rd.extend_from_slice(&1_209_600u32.to_be_bytes());
+                            rd.extend_from_slice(&3600u32.to_be_bytes());
+                            rd
+                        },
+                    },
+                    dwg_dnssec_signer::rr::RecordRef {
+                        rtype: types::T_NS,
+                        ttl: 3600,
+                        rdata: b"\x02ns\x07example\x03com\x00".to_vec(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+    zone.set_soa_serial(7).unwrap();
+    zone.csync = Some(CsyncDesire::default());
+
+    let (_, diff) = reload_keys(
+        &mut zone,
+        &keys_dir,
+        now,
+        &ApexDnssecPolicy::default(),
+        dwg_dnssec_signer::serial::SerialPolicy::Increment,
+    )
+    .unwrap();
+    assert!(diff.is_some(), "first reload should publish DNSKEY/CSYNC");
+    let soa = zone.soa_serial();
+    let apex = zone.store.get_data(&apex_key).unwrap().unwrap();
+    let csync = apex
+        .records
+        .iter()
+        .find(|r| r.rtype == types::T_CSYNC)
+        .expect("CSYNC published");
+    assert_eq!(&csync.rdata[0..4], &soa.to_be_bytes());
+
+    let (_, again) = reload_keys(
+        &mut zone,
+        &keys_dir,
+        now,
+        &ApexDnssecPolicy::default(),
+        dwg_dnssec_signer::serial::SerialPolicy::Increment,
+    )
+    .unwrap();
+    assert!(
+        again.is_none(),
+        "steady reload must not bump SOA for CSYNC lag"
+    );
+    assert_eq!(zone.soa_serial(), soa);
 }

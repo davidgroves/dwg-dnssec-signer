@@ -175,7 +175,10 @@ pub fn sync_apex_dnssec(
             {
                 extra.push((types::T_DNSKEY, policy.dnskey_ttl, rd));
             }
-        } else if peer.is_sep() && matches!(policy.cds_mode, CdsMode::SepKeys { .. }) {
+        } else if peer.is_sep()
+            && peer.publish_cds
+            && matches!(policy.cds_mode, CdsMode::SepKeys { .. })
+        {
             if policy.emit_cdnskey
                 && !extra
                     .iter()

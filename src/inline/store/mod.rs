@@ -209,6 +209,15 @@ pub trait ZoneStore: Send + Sync {
         Ok(())
     }
 
+    /// True when periodic working content was unpublished at last persist.
+    fn load_publish_dirty(&self) -> Result<bool> {
+        Ok(false)
+    }
+    /// Persist the periodic unpublished flag. Default: no-op (memory backend).
+    fn save_publish_dirty(&mut self, _dirty: bool) -> Result<()> {
+        Ok(())
+    }
+
     /// Persist MERKLE3 leaf index. Default: no-op.
     fn save_merkle3_blob(&mut self, _bytes: &[u8]) -> Result<()> {
         Ok(())

@@ -10,7 +10,6 @@ use crate::inline::rollover_api::{
     ds_suggest_payload, list_keys_with_strategy, parse_ack, parse_method, rollover_abort,
     rollover_ack, rollover_advance, rollover_reconcile, rollover_rollback, rollover_safe_abort,
     rollover_start, strategy_clear_override, strategy_set_override, strategy_view,
-    zone_reload_keys,
 };
 use crate::inline::serve::{
     lock_state, lock_zone, CatalogRuntime, RefreshRequest, ServeState, ZoneRole, ZoneRuntime,
@@ -869,10 +868,7 @@ pub fn keys_reload(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<KeysRel
     if rt.key_dir.as_os_str().is_empty() {
         bail!("no_key_dir");
     }
-    let key_dir = rt.key_dir.clone();
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let (status, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let (status, diff) = rt.reload_keys_for_roll(now)?;
     let egress = match diff {
         Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
         None => crate::inline::serve::EgressPlan::none(),
@@ -1192,9 +1188,7 @@ pub fn rollover_start_zone(
     };
     let hooks = rt.hooks.clone();
     let roll = rt.with_live(|| rollover_start(&apex, &key_dir, now, opts, hooks.as_ref()))?;
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let (_, diff) = rt.reload_keys_for_roll(now)?;
     let egress = match diff {
         Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
         None => crate::inline::serve::EgressPlan::none(),
@@ -1291,9 +1285,7 @@ pub fn rollover_advance_zone(
     } else if rt.is_unsign() {
         crate::inline::serve::EgressPlan::none()
     } else {
-        let policy = rt.apex_dnssec_policy();
-        let serial_policy = rt.serial_policy;
-        let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+        let (_, diff) = rt.reload_keys_for_roll(now)?;
         match diff {
             Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
             None => crate::inline::serve::EgressPlan::none(),
@@ -1548,9 +1540,7 @@ pub fn rollover_ack_zone(
     if let Ok(mut cache) = parent_evidence_cache().lock() {
         cache.remove(&apex);
     }
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let _ = rt.reload_keys_for_roll(now)?;
     observe::emit_lifecycle(
         "zone.rollover_ack",
         &[
@@ -1580,9 +1570,7 @@ pub fn rollover_abort_zone(
     let key_dir = rt.key_dir.clone();
     let hooks = rt.hooks.clone();
     let roll = rt.with_live(|| rollover_abort(&key_dir, now, hooks.as_ref()))?;
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let _ = rt.reload_keys_for_roll(now)?;
     Ok(serde_json::to_value(roll)?)
 }
 
@@ -1608,9 +1596,7 @@ pub fn rollover_rollback_zone(
     }
     let roll =
         rt.with_live(|| rollover_rollback(&key_dir, now, hooks.as_ref(), jfdi_reason.as_deref()))?;
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let _ = rt.reload_keys_for_roll(now)?;
     observe::emit_lifecycle(
         "zone.rollover_rollback",
         &[
@@ -1638,9 +1624,7 @@ pub fn rollover_safe_abort_zone(
     let key_dir = rt.key_dir.clone();
     let hooks = rt.hooks.clone();
     let roll = rt.with_live(|| rollover_safe_abort(&key_dir, now, hooks.as_ref()))?;
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let _ = rt.reload_keys_for_roll(now)?;
     observe::emit_lifecycle(
         "zone.rollover_safe_abort",
         &[
@@ -1668,9 +1652,7 @@ pub fn rollover_reconcile_zone(
     }
     let key_dir = rt.key_dir.clone();
     let roll = rt.with_live(|| rollover_reconcile(&key_dir, now))?;
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let _ = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let _ = rt.reload_keys_for_roll(now)?;
     observe::emit_lifecycle(
         "zone.rollover_reconcile",
         &[
@@ -1842,11 +1824,9 @@ pub fn keys_mint_zone(
             );
         }
     }
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
     let strategy = rt.effective_strategy();
     // Spare mints stay out of DNSKEY; still reload so inventory/status see them.
-    let (status, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let (status, diff) = rt.reload_keys_for_roll(now)?;
     if let Some(m) = observe::metrics() {
         let (zsk, ksk) = status
             .spares
@@ -1919,11 +1899,8 @@ pub fn keys_import_zone(
         &apex,
         policy,
     )?;
-    let key_dir = rt.key_dir.clone();
     let now = now_unix();
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let (status, _) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let (status, _) = rt.reload_keys_for_roll(now)?;
     Ok(serde_json::json!({
         "ok": true,
         "zone": apex,
@@ -2056,11 +2033,8 @@ pub fn keys_restore_zone(
         ConflictPolicy::Error
     };
     let report = restore_keys(&store, &bundle, &creds, policy)?;
-    let key_dir = rt.key_dir.clone();
     let now = now_unix();
-    let dnssec_policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let (status, _) = zone_reload_keys(&mut rt.zone, &key_dir, now, dnssec_policy, serial_policy)?;
+    let (status, _) = rt.reload_keys_for_roll(now)?;
     Ok(serde_json::json!({
         "ok": true,
         "zone": apex,
@@ -2332,6 +2306,7 @@ fn peer_summary(p: &crate::crypto::peer_dnskey::PeerDnskey) -> PeerDnskeySummary
         provider: p.provider.clone(),
         source: p.source.as_ref().map(|s| s.display().to_string()),
         presentation: format!("{} {} {} {}", p.flags, p.protocol, p.algorithm, b64),
+        publish_cds: p.publish_cds,
     }
 }
 
@@ -2360,7 +2335,7 @@ pub fn peer_dnskey_add(
     };
     let arc = zone_arc(state, apex).context("zone not found")?;
     let mut rt = lock_zone(&arc);
-    let peer = match (&body.path, &body.presentation) {
+    let mut peer = match (&body.path, &body.presentation) {
         (Some(path), None) => PeerDnskey::from_key_file(
             PathBuf::from(path).as_path(),
             body.provider.clone(),
@@ -2372,23 +2347,32 @@ pub fn peer_dnskey_add(
         (Some(_), Some(_)) => bail!("set path or presentation, not both"),
         (None, None) => bail!("need path or presentation"),
     };
+    if let Some(publish_cds) = body.publish_cds {
+        peer.publish_cds = publish_cds;
+    }
     let key_tag = peer.key_tag;
-    if rt.zone.peer_dnskeys.iter().any(|p| p.key_tag == key_tag)
-        || rt.zone.keys.iter().any(|k| k.key_tag == key_tag)
-    {
+    if rt.zone.keys.iter().any(|k| k.key_tag == key_tag) {
         bail!("keytag {key_tag} already present as local or peer DNSKEY");
     }
     let mut next = rt.zone.peer_dnskeys.clone();
-    next.push(peer);
+    if let Some(existing) = next.iter_mut().find(|p| p.key_tag == key_tag) {
+        if existing.origin == PeerDnskeyOrigin::Toml {
+            bail!("keytag {key_tag} already present as local or peer DNSKEY");
+        }
+        // Re-add updates CDS advertisement for an API peer (KSK withdraw).
+        existing.publish_cds = peer.publish_cds;
+        if peer.provider.is_some() {
+            existing.provider = peer.provider;
+        }
+    } else {
+        next.push(peer);
+    }
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     validate_peers_against_local(&rt.zone.keys, &next, now, &rt.zone.cfg.sign_alg)?;
     rt.zone.peer_dnskeys = next;
     save_peer_dnskeys_sidecar(&rt.key_dir, &rt.zone.peer_dnskeys)?;
     rt.multi_signer.enabled = true;
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let key_dir = rt.key_dir.clone();
-    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let (_, diff) = rt.reload_keys_for_roll(now)?;
     let apex_changed = diff.is_some();
     let egress = match diff {
         Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
@@ -2473,10 +2457,7 @@ pub fn csync_set(
     rt.zone.csync = Some(desire.clone());
     save_csync_sidecar(&rt.key_dir, Some(&desire))?;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let key_dir = rt.key_dir.clone();
-    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let (_, diff) = rt.reload_keys_for_roll(now)?;
     let apex_changed = diff.is_some();
     let serial = rt.zone.soa_serial();
     let presentation = desire.to_presentation(serial).ok();
@@ -2567,10 +2548,7 @@ pub fn peer_dnskey_remove(
     rt.zone.peer_dnskeys.remove(idx);
     save_peer_dnskeys_sidecar(&rt.key_dir, &rt.zone.peer_dnskeys)?;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let key_dir = rt.key_dir.clone();
-    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let (_, diff) = rt.reload_keys_for_roll(now)?;
     let apex_changed = diff.is_some();
     let egress = match diff {
         Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
@@ -2685,10 +2663,7 @@ pub fn skr_import(
             rt.offline_ksk.min_coverage_secs
         );
     }
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let key_dir = rt.key_dir.clone();
-    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let (_, diff) = rt.reload_keys_for_roll(now)?;
     let apex_changed = diff.is_some();
     let egress = match diff {
         Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
@@ -2745,10 +2720,7 @@ fn apply_ns_and_reload(
     }
     save_peer_ns_sidecar(&rt.key_dir, &rt.zone.peer_ns)?;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let policy = rt.apex_dnssec_policy();
-    let serial_policy = rt.serial_policy;
-    let key_dir = rt.key_dir.clone();
-    let (_, diff) = zone_reload_keys(&mut rt.zone, &key_dir, now, policy, serial_policy)?;
+    let (_, diff) = rt.reload_keys_for_roll(now)?;
     let apex_changed = diff.is_some();
     let egress = match diff {
         Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),

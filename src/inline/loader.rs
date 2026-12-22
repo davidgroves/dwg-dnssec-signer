@@ -1208,16 +1208,19 @@ pub fn load_zone_runtime(
         None
     };
 
-    // Unclean shutdown recovery (periodic + durable): working SOA can be ahead of
-    // the last published generation while in-RAM `pending.dirty` was lost. Remark
-    // dirty so the publish maintainer catches secondaries up promptly.
+    // Unclean shutdown recovery (periodic + durable): in-RAM pending diffs are
+    // lost across restart. Mark dirty and force a full working→published copy
+    // so a later mutation cannot diff-apply a partial change set onto a stale
+    // published generation (broken NSEC3 / mismatched apex RRSIGs).
     let mut pending = PendingPublish::default();
     if let Some(ref view) = published {
         let work = zone.soa_serial();
         let pub_serial = published_serial(view, zone.store.as_ref()).unwrap_or(work);
-        if work != pub_serial {
+        let dirty_saved = zone.store.load_publish_dirty().unwrap_or(false);
+        if work != pub_serial || denial_rebuilt || dirty_saved {
             let interval = std::time::Duration::from_secs(z.publish_interval_secs.max(1));
             pending.dirty = true;
+            pending.journal_reset = true;
             pending.dirty_since = Some(
                 std::time::Instant::now()
                     .checked_sub(interval)
@@ -1229,9 +1232,13 @@ pub fn load_zone_runtime(
                     ("zone", json!(z.name.as_str())),
                     ("working_serial", json!(work)),
                     ("published_serial", json!(pub_serial)),
+                    ("denial_rebuilt", json!(denial_rebuilt)),
+                    ("dirty_saved", json!(dirty_saved)),
                     (
                         "detail",
-                        json!("working ahead of published after restart; marked dirty for publish"),
+                        json!(
+                            "working generation unpublished after restart; full publish recovery"
+                        ),
                     ),
                 ],
             );
@@ -1263,7 +1270,7 @@ pub fn load_zone_runtime(
         _ => None,
     };
 
-    Ok(ZoneRuntime {
+    let mut rt = ZoneRuntime {
         zone,
         key_dir: z.key_dir.clone(),
         data_dir: z.data_dir.clone(),
@@ -1323,7 +1330,15 @@ pub fn load_zone_runtime(
         offline_ksk: z.offline_ksk.clone(),
         dnssec_mode,
         out_xfr_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    })
+    };
+    // Re-apply roll CDS overlay after restore. zone.redb may still hold a
+    // pre-restart CDS set, and sidecars no longer carry live roll state.
+    if !rt.key_dir.as_os_str().is_empty() && !rt.is_unsign() {
+        if let Ok((_, Some(diff))) = rt.reload_keys_for_roll(now) {
+            rt.pending.note_diff(diff);
+        }
+    }
+    Ok(rt)
 }
 
 fn load_zone_runtime_unsign(
@@ -1978,5 +1993,119 @@ mode = "nsec"
         let state = serve_state_from_config(&cfg).unwrap();
         assert_eq!(member_owner(&state, "member.example."), "static");
         assert!(state.zone_arc("member.example.").is_some());
+    }
+
+    #[test]
+    fn periodic_restart_full_publishes_unpublished_working_set() {
+        use crate::inline::apply::{apply_rr_delta_with, ApplyOpts, UnsignedDelta};
+        use crate::rr::types::T_A;
+
+        let dir = TempDir::new().unwrap();
+        let keys = dir.path().join("keys");
+        let zones = dir.path().join("zones");
+        fs::create_dir_all(&keys).unwrap();
+        fs::create_dir_all(&zones).unwrap();
+        fs::create_dir_all(dir.path().join("data")).unwrap();
+        keygen(&keys, "restart.example.");
+        write_zone(&zones.join("restart.example.zone"), "restart.example.", 1);
+        let cfg_path = dir.path().join("inline.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+listen_udp = false
+log_level = "error"
+metrics_listen = ""
+memory_limit = "256M"
+[paths]
+keys_root = "keys"
+zones_root = "zones"
+data_root = "data"
+[[zones]]
+name = "restart.example."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 16
+publish_mode = "periodic"
+publish_interval = "1h"
+resign_enabled = false
+"#,
+        )
+        .unwrap();
+        let cfg = load_file(&cfg_path).unwrap();
+
+        {
+            let state = serve_state_from_config(&cfg).unwrap();
+            let arc = state.zone_arc("restart.example.").unwrap();
+            let mut rt = lock_zone(&arc);
+            rt.publish_now_manual().unwrap();
+            let diff = apply_rr_delta_with(
+                &mut rt.zone,
+                &[UnsignedDelta::add(
+                    "pre.restart.example.",
+                    T_A,
+                    300,
+                    vec![192, 0, 2, 9],
+                )],
+                ApplyOpts {
+                    bump_serial: false,
+                    ..ApplyOpts::default()
+                },
+            )
+            .unwrap();
+            rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff));
+            assert!(rt.pending.dirty);
+            assert!(rt.zone.store.load_publish_dirty().unwrap());
+        }
+
+        let state = serve_state_from_config(&cfg).unwrap();
+        let arc = state.zone_arc("restart.example.").unwrap();
+        {
+            let mut rt = lock_zone(&arc);
+            assert!(
+                rt.pending.journal_reset,
+                "restart must full-copy published tables"
+            );
+            assert!(rt.pending.dirty);
+            // A post-restart mutation must not drop the full-copy recovery.
+            let diff = apply_rr_delta_with(
+                &mut rt.zone,
+                &[UnsignedDelta::add(
+                    "post.restart.example.",
+                    T_A,
+                    300,
+                    vec![192, 0, 2, 10],
+                )],
+                ApplyOpts {
+                    bump_serial: false,
+                    ..ApplyOpts::default()
+                },
+            )
+            .unwrap();
+            rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff));
+            assert!(rt.pending.journal_reset);
+            rt.publish_now_manual().unwrap();
+            assert!(!rt.zone.store.load_publish_dirty().unwrap());
+        }
+
+        let rt = lock_zone(&arc);
+        let redb = rt.zone.store.as_redb().expect("durable store");
+        let mut published = Vec::new();
+        redb.for_each_published_data(&mut |_, data| {
+            published.push(data.owner.clone());
+            Ok(true)
+        })
+        .unwrap();
+        assert!(
+            published.iter().any(|o| o == "pre.restart.example."),
+            "pre-restart owner missing from published: {published:?}"
+        );
+        assert!(
+            published.iter().any(|o| o == "post.restart.example."),
+            "post-restart owner missing from published: {published:?}"
+        );
     }
 }

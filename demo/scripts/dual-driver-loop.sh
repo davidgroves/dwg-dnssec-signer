@@ -83,28 +83,44 @@ sync_one_way() {
   _zf="/tmp/dual-zone-$$.json"
   _pf="/tmp/dual-peers-$$.json"
   _df="/tmp/dual-dnskey-$$.txt"
+  _cds="/tmp/dual-cds-$$.txt"
   _cf="/tmp/dual-sync-$$.cmds"
   $_src_ctl zone "$ZONE" >"$_zf" 2>/dev/null || true
   $_dst_ctl peer-dnskey-list "$ZONE" >"$_pf" 2>/dev/null || true
   dig +short +time=2 +tries=2 -y "$(tsig_y)" @"$_dist" "$ZONE" DNSKEY >"$_df" 2>/dev/null || true
+  dig +short +time=2 +tries=2 -y "$(tsig_y)" @"$_dist" "$ZONE" CDS >"$_cds" 2>/dev/null || true
   if [ ! -s "$_zf" ] || [ ! -s "$_pf" ]; then
-    rm -f "$_zf" "$_pf" "$_df"
+    rm -f "$_zf" "$_pf" "$_df" "$_cds"
     return 0
   fi
 
-  python3 - "$_zf" "$_pf" "$_provider" "$_df" >"$_cf" <<'PY' 2>/dev/null || true
+  python3 - "$_zf" "$_pf" "$_provider" "$_df" "$_cds" >"$_cf" <<'PY' 2>/dev/null || true
 import base64, json, sys
 zone = json.load(open(sys.argv[1], encoding="utf-8"))
 peers = json.load(open(sys.argv[2], encoding="utf-8"))
 provider = sys.argv[3]
 dnskey_txt = open(sys.argv[4], encoding="utf-8").read()
+cds_txt = open(sys.argv[5], encoding="utf-8").read()
 want = set()
 for k in zone.get("keys") or []:
     if k.get("origin") == "peer":
         continue
-    if k.get("state") not in ("published", "active", "future"):
+    # Retired keys stay in the DNSKEY RRset until remove_old. Dropping them
+    # from the peer union early leaves the other signer unable to verify
+    # signatures still produced by that ZSK.
+    if k.get("state") not in ("published", "active", "future", "retired"):
         continue
     want.add(int(k["key_tag"]))
+cds_tags = set()
+cds_seen = False
+for line in cds_txt.splitlines():
+    parts = line.split()
+    if parts:
+        try:
+            cds_tags.add(int(parts[0]))
+            cds_seen = True
+        except ValueError:
+            pass
 
 def keytag(flags, proto, alg, b64):
     rdata = flags.to_bytes(2, "big") + bytes([proto, alg]) + base64.b64decode(b64)
@@ -133,8 +149,20 @@ for line in dnskey_txt.splitlines():
 
 have = {int(p["key_tag"]): p for p in (peers.get("peers") or [])}
 for tag, presentation in sorted(pres.items()):
+    flags = int(presentation.split()[0])
+    publish = "true" if (flags & 1) == 0 or (not cds_seen) or tag in cds_tags else "false"
     if tag not in have:
-        print(f"ADD\t{tag}\t{presentation}")
+        print(f"ADD\t{tag}\t{publish}\t{presentation}")
+        continue
+    p = have[tag]
+    if p.get("provider") != provider or p.get("origin") == "toml":
+        continue
+    have_cds = p.get("publish_cds")
+    if have_cds is None:
+        have_cds = True
+    want_cds = publish == "true"
+    if bool(have_cds) != want_cds:
+        print(f"ADD\t{tag}\t{publish}\t{presentation}")
 for tag, p in sorted(have.items()):
     if p.get("provider") != provider:
         continue
@@ -146,11 +174,11 @@ PY
 
   _changed=0
   if [ -s "$_cf" ]; then
-    while IFS="$(printf '\t')" read -r op tag rest; do
+    while IFS="$(printf '\t')" read -r op tag publish rest; do
       [ -z "${op:-}" ] && continue
       if [ "$op" = "ADD" ]; then
-        log "sync +peer tag=$tag ($_provider)"
-        if $_dst_ctl peer-dnskey-add "$ZONE" --presentation "$rest" --provider "$_provider" >/dev/null 2>&1; then
+        log "sync +peer tag=$tag cds=$publish ($_provider)"
+        if $_dst_ctl peer-dnskey-add "$ZONE" --presentation "$rest" --provider "$_provider" --publish-cds "$publish" >/dev/null 2>&1; then
           _changed=1
         fi
       elif [ "$op" = "DEL" ]; then
@@ -164,7 +192,7 @@ PY
   if [ "$_changed" -eq 1 ]; then
     $_dst_ctl publish "$ZONE" >/dev/null 2>&1 || true
   fi
-  rm -f "$_zf" "$_pf" "$_df" "$_cf"
+  rm -f "$_zf" "$_pf" "$_df" "$_cds" "$_cf"
 }
 
 sync_peers() {
