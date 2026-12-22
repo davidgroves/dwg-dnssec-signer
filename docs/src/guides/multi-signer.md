@@ -44,7 +44,7 @@ Control / ctl:
 | Action | ctl | REST |
 |--------|-----|------|
 | List peers + owned SEP tags | `peer-dnskey-list` | `GET …/peer-dnskeys` |
-| Import public ZSK/SEP | `peer-dnskey-add --presentation …` | `POST …/peer-dnskeys` |
+| Import public ZSK/SEP | `peer-dnskey-add --presentation … [--publish-cds true\|false]` | `POST …/peer-dnskeys` (`publish_cds`, default true) |
 | Drop API-managed peer | `peer-dnskey-remove --key-tag N` | `DELETE …/peer-dnskeys/{tag}` |
 | Apex CSYNC | `csync-set` / `csync-clear` | `PUT/DELETE …/csync` |
 | NS merge status / recipe | `ms-status` | `GET …/multi-signer` |
@@ -92,7 +92,7 @@ See also `demo/scripts/32-dual-disjoint-alg-sketch.sh`.
 | Roll | Local peer | Other peer | Parent |
 |------|------------|------------|--------|
 | ZSK | `zsk_pre_publication` | Import new public ZSK; drop retired | No DS change |
-| KSK | `ksk_double_ds` + CDS | Import new SEP into peer CDS union | CDS-poll adds; removes only **owned** SEP tags |
+| KSK | `ksk_double_ds` + CDS | Import new SEP into peer CDS union. Re-import with `--publish-cds false` after the peer withdraws CDS and the SEP DNSKEY is still published | CDS-poll adds; removes only **owned** SEP tags |
 | Algorithm | Same-alg roll: coordinated start on all peers. Disjoint UNIVERSAL peers may run under `multi-alg-rules` without forcing the peer to dual-sign | Cross-import public keys; each side keeps its own signing algorithm | DS follows algorithm/KSK path; UNIVERSAL path must remain valid |
 
 `dwg-dnssec-parent-agent --cds-owned-tags …` bootstraps ownership; each CDS poll

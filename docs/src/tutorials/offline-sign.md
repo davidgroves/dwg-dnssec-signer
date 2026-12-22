@@ -31,6 +31,17 @@ with `--tui` is embedded below.
 `sign` writes beside the destination and renames into place on success.
 Destination must be a writable regular file or absent (not a symlink).
 
+Unsigned input is `--input` (zone file) or `--axfr-from ADDRESS:PORT` (TCP
+AXFR of `--zone`). Those two sources are mutually exclusive. Authenticate
+the transfer with `--tsig-file` (BIND `key` blocks). IXFR is not used.
+
+```bash
+dwg-dnssec-signer sign \
+  --zone example.com. --axfr-from 192.0.2.53:53 \
+  --tsig-file keys/transfer.key --output example.com.signed \
+  --key-dir keys/ --denial nsec3optout --memory-limit 8G
+```
+
 ## What `--tui` looks like
 
 <video controls width="100%" poster="../assets/offline-sign-tui-com-poster.png">

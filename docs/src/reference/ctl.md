@@ -344,17 +344,21 @@ dwg-dnssec-signer-inline ctl rollover-strategy-clear --zone <APEX>
 | Command | Synopsis | Description |
 |---------|----------|-------------|
 | `peer-dnskey-list` | `ctl peer-dnskey-list <APEX>` | List peer DNSKEYs (RFC 8901 Model 2) |
-| `peer-dnskey-add` | `ctl peer-dnskey-add <APEX> [--key PATH] [--presentation TEXT] [--provider LABEL]` | Add peer public ZSK (path **or** presentation) |
+| `peer-dnskey-add` | `ctl peer-dnskey-add <APEX> [--key PATH] [--presentation TEXT] [--provider LABEL] [--publish-cds true\|false]` | Add peer public ZSK/SEP (path **or** presentation). `--publish-cds false` keeps a SEP in DNSKEY and omits its CDS/CDNSKEY |
 | `peer-dnskey-remove` | `ctl peer-dnskey-remove <APEX> --key-tag <N>` | Remove API-managed peer by key tag |
 | `csync-get` | `ctl csync-get <APEX>` | Show signer-owned apex CSYNC |
 | `csync-set` | `ctl csync-set <APEX> [OPTIONS]` | Publish apex CSYNC |
 | `csync-clear` | `ctl csync-clear <APEX>` | Clear signer-owned apex CSYNC |
 
-`csync-set` flags: [clap inventory](#clap-option-inventory).
+`peer-dnskey-add` and `csync-set` flags: [clap inventory](#clap-option-inventory).
+`--publish-cds` defaults to true. Use `false` when the peer has withdrawn CDS
+but the SEP DNSKEY is still published.
 
 ```bash
 dwg-dnssec-signer-inline ctl peer-dnskey-add example. \
   --key peers/other.key --provider peer-a
+dwg-dnssec-signer-inline ctl peer-dnskey-add example. \
+  --presentation "257 3 13 <base64…>" --provider peer-a --publish-cds false
 dwg-dnssec-signer-inline ctl csync-set example. --types NS
 ```
 
