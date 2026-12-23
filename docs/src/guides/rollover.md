@@ -39,7 +39,8 @@ dwg-dnssec-signer-inline ctl rollover-watch --zone example.com.
 
 After start, the daemon resigns, emits phase-aware CDS, and can auto-advance
 timer/resign gates (`[zones.rollover]`). Parent DS still needs a human ack or
-`dwg-dnssec-parent-agent`. Web UI Key roll view drives the same surfaces.
+`dwg-dnssec-parent-agent` (pusher mode), or `[zones.parent_ds] auto_ack`. Web UI
+Key roll view drives the same surfaces.
 
 ### Watching a roll in the Web UI
 
@@ -68,10 +69,12 @@ successor key is minted; every active key is treated as "old". Phase path:
 - `wait_parent_ds_remove` needs the parent to remove **all** DS records.
   With `[zones.parent_ds]` evidence, the parent DS set must be empty;
   `ctl rollover-ack parent_ds_remove_seen` is the manual equivalent.
-- `dwg-dnssec-parent-agent --cds-poll` acts on the sentinel only when the
-  signer reports `method=go_insecure`, sends one RFC 2136 delete-all for DS,
-  confirms the DS set is empty, then acks. It refuses when
-  `--cds-owned-tags` / owned SEP scope is set (multi-signer).
+- A parental agent (`--mode parental`) honours the validated sentinel only
+  with `--allow-delete`, after `--delete-hold-down-secs`; it sends one
+  RFC 2136 delete-all for DS and confirms the DS set is empty (use signer
+  `auto_ack` for the ack). The legacy `--child-source axfr` path acts only when
+  the signer reports `method=go_insecure`, and refuses when `--cds-owned-tags`
+  / owned SEP scope is set (multi-signer).
 - `wait_rrsig_drain` soaks one drain interval after the parent DS is gone.
 - `remove_old` strips local DNSSEC (RRSIG/NSEC/NSEC3/DNSKEY/CDS), switches the
   zone to durable `ingress.dnssec=unsign` serving, then deletes the old keys

@@ -199,16 +199,19 @@ dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9102 publish example.
 dig @127.0.0.1 -p 5353 example. CSYNC +norecurse
 ```
 
-Pair with [`dwg-dnssec-parent-agent --csync-poll`](parent-agent.md) so the parent
-applies NS from CSYNC.
+Pair with a [`dwg-dnssec-parent-agent --mode parental`](parent-agent.md) agent
+so the parent applies NS from CSYNC once every provider serves it.
 
 ## 9. Parent DS
 
 Publish both SEPs at the parent (CDS-poll or manual). For automated CDS:
 
-- Run one parent-agent per provider (or one agent that understands owned tags).
-- `cds_poll_scope = "owned"` + agent `--cds-owned-tags` (refreshed from
-  `peer-dnskey-list` → `owned_sep_key_tags`) so a roll on A never deletes B’s DS.
+- Preferred: one parental agent (`--mode parental`, DNS source) run by the
+  parent. It requires the same validated CDS union on every provider's
+  nameserver, so a roll on A never deletes B’s DS. Signers set
+  `[zones.parent_ds] auto_ack = true`.
+- Legacy: one AXFR-source agent per provider with `cds_poll_scope = "owned"` +
+  `--cds-owned-tags` (refreshed from `peer-dnskey-list` → `owned_sep_key_tags`).
 
 ```bash
 # After a KSK roll on A, when status says waiting_on_parent:

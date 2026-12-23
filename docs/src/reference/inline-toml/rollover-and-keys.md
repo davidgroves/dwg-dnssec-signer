@@ -129,8 +129,8 @@ provider = "peer-a"
 ## `[zones.parent_ds]`
 
 Signer-side parent DS observation. Enabled when any of `servers`, `bootstrap`,
-`require_parent_evidence`, `validation`, `parent_zone`, `resolvers`, or
-`require_aa` is set.
+`require_parent_evidence`, `validation`, `parent_zone`, `resolvers`,
+`require_aa`, or `auto_ack` is set.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
@@ -143,6 +143,8 @@ Signer-side parent DS observation. Enabled when any of `servers`, `bootstrap`,
 | `require_aa` | bool | `false` | Reject DS answers without AA |
 | `validation` | `off` \| `not_bogus` | `off` | `not_bogus` requires `resolvers` |
 | `resolvers` | [`host:port`] | `[]` | Validating recursives for `not_bogus`. Names allowed, **not recommended** |
+| `auto_ack` | bool | `false` | Ack parent DS waits (incl. rollback waits) once parent evidence matches; for parents run by a parental agent that never calls the signer. Needs `servers` or `bootstrap` |
+| `auto_ack_interval_secs` | u64 | `10` | Minimum seconds between `auto_ack` parent probes per zone (min 1) |
 
 ---
 

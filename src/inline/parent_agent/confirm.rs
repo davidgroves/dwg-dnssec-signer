@@ -27,9 +27,28 @@ pub fn wait_for_ds(
     interval: Duration,
     tsig: Option<&TsigKey>,
 ) -> Result<Vec<ObservedDs>> {
+    wait_for_ds_with(
+        || query_parent_ds(parent, child, tsig),
+        child,
+        present,
+        absent,
+        timeout,
+        interval,
+    )
+}
+
+/// [`wait_for_ds`] with a caller-supplied observation (e.g. every parent NS).
+pub fn wait_for_ds_with(
+    observe: impl Fn() -> Result<Vec<ObservedDs>>,
+    child: &str,
+    present: &[DsSpec],
+    absent: &[DsSpec],
+    timeout: Duration,
+    interval: Duration,
+) -> Result<Vec<ObservedDs>> {
     let deadline = Instant::now() + timeout;
     loop {
-        let last: String = match query_parent_ds(parent, child, tsig) {
+        let last: String = match observe() {
             Ok(obs) => {
                 if ds_expectation_met(&obs, present, absent) {
                     return Ok(obs);

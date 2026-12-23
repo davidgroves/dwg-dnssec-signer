@@ -162,6 +162,7 @@ pub fn ds_suggest_payload(key_dir: &Path) -> Result<HookPayload> {
             "new_key_tags": state.new_key_tags,
             "ds_to_apply": ds_to_apply,
             "ds_to_remove": ds_to_remove,
+            "blocker": state.blocker.as_ref().map(|b| b.as_label()),
         }),
     ))
 }

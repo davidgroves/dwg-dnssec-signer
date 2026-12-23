@@ -16,6 +16,41 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Added
+
+- `dwg-dnssec-parent-agent --mode parental` (experimental) is an RFC 7344
+  parental agent run by the parent operator. It polls each child (`--child`,
+  repeatable, or `--children-file`) over DNS from every delegated nameserver,
+  requires them to agree, and validates DNSKEY against the parent DS and
+  CDS/CDNSKEY against a key in both, with continuity on the new DS set. Policy
+  flags: `--digest-types` (default `2,4`), `--algorithms`, `--cdnskey-digest`,
+  `--stable-polls`, `--allow-delete` with `--delete-hold-down-secs`. It never
+  calls the signer. `--child-source axfr --child-server` keeps the old
+  unvalidated AXFR path.
+- RFC 9615 authenticated bootstrap (`--bootstrap-resolver`, AD bit required,
+  in-bailiwick nameservers refused) and opt-in RFC 8078 accept-after-delay
+  (`--bootstrap-accept-after-secs`).
+- Validated CSYNC across all child nameservers: honours `immediate` and
+  `soaminimum`, NS type only, tracks each server's serial, and removes stale
+  glue.
+- Parent UPDATEs go to the SOA MNAME (`--parent-primary` to override) with an
+  RFC 2136 prerequisite on the observed DS/NS RRset; changes are confirmed on
+  every parent nameserver (`--confirm-server` to override).
+- `GET /status` on the agent reports per-child state; a DSYNC NOTIFY polls the
+  named managed child now and refuses others.
+- Inline `[zones.parent_ds] auto_ack` (with `auto_ack_interval_secs`) acks
+  parent DS waits, including rollback waits, once parent evidence matches.
+
+### Changed
+
+- Pusher mode (the default) verifies rollback hooks against the signer's
+  rollback blocker and DS suggestion before acting, and no longer accepts
+  `--cds-poll` / `--csync-poll` / `--dsync-listen` (use `--mode parental`).
+- Demo lab: `parent-agent-dual0` runs parental mode with the DNS source,
+  `parent-agent-dual1` the legacy AXFR source; dual signers use `auto_ack`
+  instead of hooks, and the fake-root `dual.` stale delegation now points at
+  real `dual.` servers.
+
 ## [0.8.0] — 2026-12-23
 
 ### Added

@@ -187,8 +187,32 @@ pub fn verify_task_against_signer(task: &ParentTask, signer: &HookPayload) -> Re
                 }
             }
         }
-        // Rollback compensating actions: phase stays on the forward step; trust hook DS lists.
-        ParentAction::RollbackRemoveNew | ParentAction::RollbackRestoreOld => {}
+        // Rollback: the phase stays on the forward step; the blocker names the
+        // compensating action. Remove-new undoes ds_to_apply; restore-old
+        // re-adds ds_to_remove.
+        ParentAction::RollbackRemoveNew | ParentAction::RollbackRestoreOld => {
+            let (blocker, key) = match task.action {
+                ParentAction::RollbackRemoveNew => ("waiting_parent_ds_rollback", "ds_to_apply"),
+                _ => ("waiting_parent_ds_remove_rollback", "ds_to_remove"),
+            };
+            match signer.extra.get("blocker").and_then(Value::as_str) {
+                Some(b) if b == blocker => {}
+                Some(b) => bail!(
+                    "signer blocker {b} does not match expected {blocker} for {}",
+                    task.action.as_str()
+                ),
+                None => bail!("signer /rollover/ds reports no rollback blocker"),
+            }
+            let allowed: Vec<DsSpec> = str_list(signer.extra.get(key))
+                .iter()
+                .filter_map(|l| DsSpec::parse_line(l).ok())
+                .collect();
+            for ds in &task.ds {
+                if !allowed.contains(ds) {
+                    bail!("hook DS {} not in signer {key} set", ds.presentation("."));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -252,6 +276,35 @@ mod tests {
         assert_eq!(t.action, ParentAction::Remove);
         assert_eq!(t.ds.len(), 1);
         assert_eq!(t.ds[0].key_tag, 20);
+    }
+
+    #[test]
+    fn rollback_checked_against_signer_blocker() {
+        let line = "example.com. 3600 IN DS 10 13 2 AABB";
+        let p = payload(
+            "rollover.parent_ds_rollback_needed",
+            json!({"action":"rollback_remove_new","ds_to_remove":[line]}),
+            vec![],
+        );
+        let t = task_from_payload(&p).unwrap().unwrap();
+        let signer = |blocker: &str, apply: &str| {
+            payload(
+                "rollover.parent_ds_needed",
+                json!({"blocker": blocker, "ds_to_apply": [apply], "ds_to_remove": []}),
+                vec![],
+            )
+        };
+        assert!(
+            verify_task_against_signer(&t, &signer("waiting_parent_ds_rollback", line)).is_ok()
+        );
+        // Not rolling back: refuse.
+        let e = verify_task_against_signer(&t, &signer("waiting_parent_ds", line)).unwrap_err();
+        assert!(e.to_string().contains("blocker"), "{e}");
+        // DS the signer never added: refuse.
+        let other = "example.com. 3600 IN DS 11 13 2 CCDD";
+        assert!(
+            verify_task_against_signer(&t, &signer("waiting_parent_ds_rollback", other)).is_err()
+        );
     }
 
     #[test]

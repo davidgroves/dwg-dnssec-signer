@@ -196,6 +196,18 @@ pub struct ParentDsSection {
     /// Validating recursive addresses for `validation = "not_bogus"`.
     #[serde(default)]
     pub resolvers: Vec<String>,
+    /// Ack parent-DS waits automatically once parent evidence matches (for
+    /// parents run by an RFC 7344 parental agent, which never calls the
+    /// signer). Needs `servers` or `bootstrap`.
+    #[serde(default)]
+    pub auto_ack: bool,
+    /// Seconds between auto-ack evidence probes.
+    #[serde(default = "default_auto_ack_interval_secs")]
+    pub auto_ack_interval_secs: u64,
+}
+
+fn default_auto_ack_interval_secs() -> u64 {
+    10
 }
 
 fn default_parent_ds_timeout_ms() -> u64 {
@@ -306,12 +318,16 @@ impl ParentDsSection {
             || validation != ParentDsValidation::Off
             || self.parent_zone.is_some()
             || !self.resolvers.is_empty()
-            || self.require_aa;
+            || self.require_aa
+            || self.auto_ack;
         if !enabled {
             return Ok(None);
         }
         if self.require_parent_evidence && self.servers.is_empty() && self.bootstrap.is_empty() {
             bail!("parent_ds.require_parent_evidence needs servers or bootstrap");
+        }
+        if self.auto_ack && self.servers.is_empty() && self.bootstrap.is_empty() {
+            bail!("parent_ds.auto_ack needs servers or bootstrap");
         }
         if validation == ParentDsValidation::NotBogus && self.resolvers.is_empty() {
             bail!("parent_ds.validation=not_bogus requires resolvers");
@@ -326,6 +342,8 @@ impl ParentDsSection {
             require_aa: self.require_aa,
             validation,
             resolvers: self.resolvers.clone(),
+            auto_ack: self.auto_ack,
+            auto_ack_interval_secs: self.auto_ack_interval_secs.max(1),
         }))
     }
 }
@@ -4071,6 +4089,51 @@ require_parent_evidence = true
             err.contains("servers or bootstrap"),
             "unexpected err: {err}"
         );
+    }
+
+    #[test]
+    fn parent_ds_auto_ack_loads_and_needs_servers() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("example.com.zone"),
+            "$ORIGIN example.com.\n@ 60 IN SOA ns. host. 1 1 1 1 1\n",
+        )
+        .unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        let write = |section: &str| {
+            fs::write(
+                &cfg_path,
+                format!(
+                    r#"
+version = 1
+[paths]
+keys_root = "keys"
+zones_root = "{}"
+[[zones]]
+name = "example.com."
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.parent_ds]
+{section}
+"#,
+                    dir.path().display()
+                ),
+            )
+            .unwrap();
+        };
+        write("auto_ack = true");
+        let err = format!("{:#}", load_file(&cfg_path).unwrap_err());
+        assert!(
+            err.contains("servers or bootstrap"),
+            "unexpected err: {err}"
+        );
+
+        write("auto_ack = true\nauto_ack_interval_secs = 0\nservers = [\"127.0.0.1:53\"]");
+        let cfg = load_file(&cfg_path).unwrap();
+        let pd = cfg.zones[0].parent_ds.as_ref().expect("parent_ds enabled");
+        assert!(pd.auto_ack);
+        assert_eq!(pd.auto_ack_interval_secs, 1);
     }
 
     #[test]

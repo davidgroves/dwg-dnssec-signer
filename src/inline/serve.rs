@@ -2108,6 +2108,17 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
         };
         name.and_then(|n| lock_state(state).tsig.get(&n).cloned())
     };
+    // Same for `[zones.parent_ds] auto_ack`.
+    let auto_ack = {
+        let cfg = lock_zone(&arc).parent_ds.clone().filter(|c| c.auto_ack);
+        match cfg {
+            Some(c) => {
+                let tsig = c.resolve_tsig(&lock_state(state).tsig).ok().flatten();
+                Some((c, tsig))
+            }
+            None => None,
+        }
+    };
     let mut egress = EgressPlan::none();
     {
         let mut rt = lock_zone(&arc);
@@ -2177,7 +2188,34 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
             let hooks = rt_mut.hooks.clone();
             let dnskey_evidence = rt_mut.dnskey_evidence.clone();
             let candidate_pending = rt_mut.pending_candidate.is_some();
+            let mut auto_acked = false;
             let sweep_result = crate::crypto::rollover::with_zone_live_state(live, || {
+                if let Some((cfg, tsig)) = auto_ack.as_ref() {
+                    match crate::inline::parent_ds::auto_ack_tick(
+                        apex,
+                        cfg,
+                        &key_dir,
+                        tsig.as_ref(),
+                        hooks.as_ref(),
+                        now,
+                    ) {
+                        Ok(Some(roll)) => {
+                            auto_acked = true;
+                            let mut ev = WideEvent::new("rollover.auto_ack");
+                            ev.set_str("zone", apex);
+                            ev.set_str("phase", roll.phase.as_str());
+                            ev.set_str("roll_id", roll.id.as_str());
+                            ev.finish();
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            let mut ev = WideEvent::new("rollover.auto_ack_failed");
+                            ev.set_str("zone", apex);
+                            ev.set_str("detail", format!("{e:#}"));
+                            ev.finish();
+                        }
+                    }
+                }
                 let roll = crate::crypto::rollover::load_roll_state(&key_dir)?;
                 let ks = if let Some(roll) = roll.as_ref() {
                     if !roll.phase.is_terminal() {
@@ -2210,6 +2248,16 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                 )?;
                 Ok::<_, anyhow::Error>((ks, tick_diff))
             });
+            if auto_acked {
+                if let Ok((_, Some(diff))) = rt_mut.reload_keys_for_roll(now) {
+                    let more = rt_mut.after_mutation(MutationKind::Diff(diff));
+                    if egress.is_empty() {
+                        egress = more;
+                    } else {
+                        more.execute();
+                    }
+                }
+            }
             // Go-insecure: strip outside the live-state scope (avoids re-entry).
             if let Ok(Some(roll)) =
                 crate::crypto::rollover::with_zone_live_state(rt_mut.zone_live(), || {

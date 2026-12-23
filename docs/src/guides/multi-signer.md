@@ -95,14 +95,19 @@ See also `demo/scripts/32-dual-disjoint-alg-sketch.sh`.
 | KSK | `ksk_double_ds` + CDS | Import new SEP into peer CDS union. Re-import with `--publish-cds false` after the peer withdraws CDS and the SEP DNSKEY is still published | CDS-poll adds; removes only **owned** SEP tags |
 | Algorithm | Same-alg roll: coordinated start on all peers. Disjoint UNIVERSAL peers may run under `multi-alg-rules` without forcing the peer to dual-sign | Cross-import public keys; each side keeps its own signing algorithm | DS follows algorithm/KSK path; UNIVERSAL path must remain valid |
 
-`dwg-dnssec-parent-agent --cds-owned-tags …` bootstraps ownership; each CDS poll
-**refreshes** tags from `GET …/peer-dnskeys` → `owned_sep_key_tags` so continuous
-KSK rolls stay correct. Adds still follow the full (union) CDS.
+A parental agent with the default `--child-source dns` needs no ownership
+hints: it acts only when every provider's nameserver serves the same validated
+CDS union, so one provider cannot remove another's DS. The legacy
+`--child-source axfr` path reads a single provider and needs
+`--cds-owned-tags …`; each poll **refreshes** tags from `GET …/peer-dnskeys` →
+`owned_sep_key_tags` so continuous KSK rolls stay correct. Adds still follow
+the full (union) CDS.
 
 ## Demo lab (`dual.`)
 
 Compose peers `dual-signer0` / `dual-signer1`, distributions, and
-`parent-agent-dual0` / `dual1` (CDS + CSYNC). UI:
+`parent-agent-dual0` (parental, DNS source) / `dual1` (parental, legacy
+AXFR source). Signers use `[zones.parent_ds] auto_ack` instead of hooks. UI:
 
 - http://127.0.0.1:19180/dual0/
 - http://127.0.0.1:19180/dual1/
