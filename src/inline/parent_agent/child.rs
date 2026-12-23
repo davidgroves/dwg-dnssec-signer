@@ -18,6 +18,7 @@ use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Apex types every view carries.
@@ -165,10 +166,30 @@ pub struct ChildView {
     pub servers: Vec<ServerView>,
     /// Per-server fetch failures; any entry makes the view inconsistent.
     pub errors: Vec<String>,
+    /// Delegated nameservers (or addresses) that did not answer. RFC 9975:
+    /// consistency is required across the responses received, so these do
+    /// not make the view inconsistent, but the parental scheduler retries
+    /// them with back-off and refuses to shrink the parent meanwhile.
+    pub unreachable: Vec<String>,
+    /// Delegated nameservers left out after being unreachable for longer
+    /// than the configured limit.
+    pub dropped: Vec<String>,
 }
 
+/// A delegated nameserver did not answer (RFC 9975 retry candidate).
+#[derive(Debug)]
+pub struct Unreachable(pub String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
 impl ChildView {
-    /// Require every server to answer and agree on child data.
+    /// Require every server that answered to agree on child data.
     ///
     /// DNSKEY / CDS / CDNSKEY / NS / glue RDATA must match exactly. SOA
     /// serials must match between servers that share an SOA MNAME (one
@@ -179,6 +200,13 @@ impl ChildView {
             bail!("child nameservers incomplete: {}", self.errors.join("; "));
         }
         let Some(first) = self.servers.first() else {
+            if !self.unreachable.is_empty() {
+                return Err(Unreachable(format!(
+                    "no child nameserver answered: {}",
+                    self.unreachable.join("; ")
+                ))
+                .into());
+            }
             bail!("no child nameservers answered");
         };
         let apex = normalize(&self.child);
@@ -278,6 +306,8 @@ impl ChildSource for AxfrChildSource {
         let view = ServerView::from_wire_rrs(&self.server, &rrs);
         Ok(ChildView {
             ns_names: view.ns_names(&child),
+            unreachable: Vec::new(),
+            dropped: Vec::new(),
             child,
             servers: vec![view],
             errors: Vec::new(),
@@ -300,19 +330,39 @@ pub struct DnsChildSource {
     pub parent_tsig: Option<TsigKey>,
     /// Port for nameservers found in the delegation (53 outside tests).
     pub port: u16,
+    /// Validating resolvers (RFC 9975 §3): every address of every delegated
+    /// nameserver is looked up here with the AD bit required. Empty keeps
+    /// the legacy glue / system-resolver lookup (tests only; the CLI
+    /// requires `--resolver`).
+    pub resolvers: Vec<String>,
+    /// Nameservers unreachable since (unix seconds), kept across polls.
+    pub unreachable_since: Mutex<BTreeMap<(String, String), i64>>,
+    /// Drop a nameserver from consideration after this long unreachable.
+    pub drop_after: Duration,
+}
+
+/// One delegated nameserver and every address to query.
+#[derive(Clone, Debug)]
+pub struct NsTarget {
+    pub name: String,
+    pub addrs: Vec<String>,
+}
+
+fn now_unix() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 impl DnsChildSource {
-    /// Nameserver names and `ip:port` targets from the parent's referral.
-    pub fn delegation(&self, child: &str) -> Result<(Vec<String>, Vec<String>)> {
-        let child = normalize(child);
+    /// Nameserver names from the parent's referral, with the glue the
+    /// parent offers (a hint only once resolvers are configured).
+    fn referral(&self, child: &str) -> Result<Vec<(String, BTreeSet<IpAddr>)>> {
         let opts = QueryOpts {
             dnssec_ok: false,
             recursion: false,
             timeout: self.timeout,
             tsig: self.parent_tsig.as_ref(),
         };
-        let resp = query(&self.parent, &child, T_NS, opts)
+        let resp = query(&self.parent, child, T_NS, opts)
             .with_context(|| format!("delegation NS for {child} at {}", self.parent))?;
         if rcode(&resp) != RCODE_NOERROR {
             bail!(
@@ -332,33 +382,132 @@ impl DnsChildSource {
         if names.is_empty() {
             bail!("parent {} has no delegation NS for {child}", self.parent);
         }
-        let mut targets = BTreeSet::new();
-        for ns in &names {
-            let mut addrs: BTreeSet<IpAddr> = resp
-                .additional
-                .iter()
-                .filter(|rr| normalize(&rr.owner) == *ns)
-                .filter_map(|rr| ip_from_rr(rr.rtype, &rr.rdata))
-                .collect();
-            if addrs.is_empty() {
-                if in_bailiwick(ns, &child) {
+        Ok(names
+            .into_iter()
+            .map(|ns| {
+                let glue = resp
+                    .additional
+                    .iter()
+                    .filter(|rr| normalize(&rr.owner) == ns)
+                    .filter_map(|rr| ip_from_rr(rr.rtype, &rr.rdata))
+                    .collect();
+                (ns, glue)
+            })
+            .collect())
+    }
+
+    /// Every A / AAAA address of `ns` from the validating resolvers; each
+    /// answer must carry the AD bit (RFC 9975 §3).
+    fn validated_addrs(&self, ns: &str) -> Result<BTreeSet<IpAddr>> {
+        let opts = QueryOpts {
+            dnssec_ok: true,
+            recursion: true,
+            timeout: self.timeout,
+            tsig: None,
+        };
+        let mut last = None;
+        for r in &self.resolvers {
+            let mut addrs = BTreeSet::new();
+            let mut ok = true;
+            for t in [T_A, T_AAAA] {
+                match query(r, ns, t, opts) {
+                    Ok(resp)
+                        if matches!(
+                            rcode(&resp),
+                            RCODE_NOERROR | crate::inline::dnsmsg::RCODE_NXDOMAIN
+                        ) =>
+                    {
+                        if !super::wire::is_authenticated_data(&resp) {
+                            bail!("resolver {r}: answer for {ns} lacks the AD bit");
+                        }
+                        addrs.extend(
+                            resp.answers
+                                .iter()
+                                .filter(|rr| rr.rtype == t && normalize(&rr.owner) == ns)
+                                .filter_map(|rr| ip_from_rr(rr.rtype, &rr.rdata)),
+                        );
+                    }
+                    Ok(resp) => {
+                        last = Some(format!("resolver {r}: rcode {} for {ns}", rcode(&resp)));
+                        ok = false;
+                        break;
+                    }
+                    Err(e) => {
+                        last = Some(format!("resolver {r}: {e:#}"));
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                return Ok(addrs);
+            }
+        }
+        bail!(last.unwrap_or_else(|| "no resolver configured".into()))
+    }
+
+    /// Nameserver names and `ip:port` targets from the parent's referral.
+    pub fn delegation(&self, child: &str) -> Result<(Vec<String>, Vec<String>)> {
+        let t = self.targets(child)?;
+        let names = t.iter().map(|n| n.name.clone()).collect();
+        let addrs = t.into_iter().flat_map(|n| n.addrs).collect::<BTreeSet<_>>();
+        Ok((names, addrs.into_iter().collect()))
+    }
+
+    /// Delegated nameservers with every address to query.
+    pub fn targets(&self, child: &str) -> Result<Vec<NsTarget>> {
+        let child = normalize(child);
+        let mut out = Vec::new();
+        for (ns, glue) in self.referral(&child)? {
+            let addrs: BTreeSet<IpAddr> = if !self.resolvers.is_empty() {
+                let a = self.validated_addrs(&ns)?;
+                if a.is_empty() {
+                    bail!("no validated address for child NS {ns}");
+                }
+                a
+            } else if !glue.is_empty() {
+                glue
+            } else {
+                if in_bailiwick(&ns, &child) {
                     bail!("in-bailiwick NS {ns} for {child} has no glue at the parent");
                 }
                 let spec = format!("{}:{}", ns.trim_end_matches('.'), self.port);
-                if let Ok(resolved) = crate::inline::dns_target::resolve_target(&spec, self.port) {
-                    addrs.extend(resolved.into_iter().map(|a| a.ip()));
-                }
-            }
+                crate::inline::dns_target::resolve_target(&spec, self.port)
+                    .map(|v| v.into_iter().map(|a| a.ip()).collect())
+                    .unwrap_or_default()
+            };
             if addrs.is_empty() {
                 bail!("no address for child NS {ns}");
             }
-            for ip in addrs {
-                targets.insert(crate::inline::dns_target::format_socket(SocketAddr::new(
-                    ip, self.port,
-                )));
-            }
+            out.push(NsTarget {
+                name: ns,
+                addrs: addrs
+                    .into_iter()
+                    .map(|ip| {
+                        crate::inline::dns_target::format_socket(SocketAddr::new(ip, self.port))
+                    })
+                    .collect(),
+            });
         }
-        Ok((names.into_iter().collect(), targets.into_iter().collect()))
+        Ok(out)
+    }
+
+    /// Nameservers still unreachable past `drop_after` are left out.
+    fn dropped_now(&self, child: &str, ns: &str) -> bool {
+        let since = self.unreachable_since.lock().expect("poison");
+        since
+            .get(&(child.to_string(), ns.to_string()))
+            .is_some_and(|t| now_unix() - t >= self.drop_after.as_secs() as i64)
+    }
+
+    fn mark(&self, child: &str, ns: &str, reachable: bool) {
+        let mut m = self.unreachable_since.lock().expect("poison");
+        let key = (child.to_string(), ns.to_string());
+        if reachable {
+            m.remove(&key);
+        } else {
+            m.entry(key).or_insert_with(now_unix);
+        }
     }
 
     fn fetch_server(&self, server: &str, child: &str) -> Result<ServerView> {
@@ -400,29 +549,46 @@ fn fetch_rrset(
 impl ChildSource for DnsChildSource {
     fn fetch(&self, child: &str) -> Result<ChildView> {
         let child = normalize(child);
-        let (mut ns_names, targets) = if self.servers.is_empty() {
-            self.delegation(&child)?
-        } else {
-            (Vec::new(), self.servers.clone())
-        };
         let mut view = ChildView {
             child: child.clone(),
             ..Default::default()
         };
-        for server in &targets {
-            match self.fetch_server(server, &child) {
-                Ok(v) => view.servers.push(v),
-                Err(e) => view.errors.push(format!("{server}: {e:#}")),
+        if !self.servers.is_empty() {
+            for server in &self.servers {
+                match self.fetch_server(server, &child) {
+                    Ok(v) => view.servers.push(v),
+                    Err(e) => view.errors.push(format!("{server}: {e:#}")),
+                }
             }
-        }
-        if ns_names.is_empty() {
             let mut all: BTreeSet<String> = BTreeSet::new();
             for v in &view.servers {
                 all.extend(v.ns_names(&child));
             }
-            ns_names = all.into_iter().collect();
+            view.ns_names = all.into_iter().collect();
+            return Ok(view);
         }
-        view.ns_names = ns_names;
+        for ns in self.targets(&child)? {
+            view.ns_names.push(ns.name.clone());
+            if self.dropped_now(&child, &ns.name) {
+                view.dropped.push(ns.name.clone());
+                continue;
+            }
+            // Every address of the nameserver is queried (RFC 9975 §3).
+            let mut failed = Vec::new();
+            for addr in &ns.addrs {
+                match self.fetch_server(addr, &child) {
+                    Ok(v) => view.servers.push(v),
+                    Err(e) => failed.push(format!("{addr}: {e:#}")),
+                }
+            }
+            // RFC 9975 §3: every address must be queried; one silent
+            // address leaves the nameserver unconfirmed, so retry it.
+            self.mark(&child, &ns.name, failed.is_empty());
+            if !failed.is_empty() {
+                view.unreachable
+                    .push(format!("{} ({})", ns.name, failed.join(", ")));
+            }
+        }
         Ok(view)
     }
 
@@ -534,6 +700,20 @@ mod tests {
         assert!(multi.consistent().is_ok());
         let lag = cv(vec![view("a", 1, "m0.", 5), view("b", 1, "m0.", 6)]);
         assert!(lag.consistent().is_err());
+    }
+
+    #[test]
+    fn unreachable_servers_are_not_inconsistency() {
+        let mut v = cv(vec![view("a", 1, "m.", 5)]);
+        v.unreachable.push("ns2: timeout".into());
+        assert!(v.consistent().is_ok());
+        let none = ChildView {
+            child: "child.test.".into(),
+            unreachable: vec!["ns1: timeout".into()],
+            ..Default::default()
+        };
+        let e = none.consistent().unwrap_err();
+        assert!(e.downcast_ref::<Unreachable>().is_some(), "{e}");
     }
 
     #[test]

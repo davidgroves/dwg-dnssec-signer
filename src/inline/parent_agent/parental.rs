@@ -38,7 +38,13 @@ pub struct ParentalConfig {
     pub csync_ttl: u32,
     /// Legacy AXFR: bootstrap owned SEP tags (refreshed from the signer).
     pub owned_key_tags: Vec<u16>,
+    /// First retry delay for unreachable child nameservers; doubles per
+    /// failed poll (RFC 9975 §3 recommends 5, 10, 20, 40 … minutes).
+    pub retry_base: Duration,
 }
+
+/// Longest back-off between retries of an unreachable nameserver.
+const RETRY_MAX: Duration = Duration::from_secs(6 * 3600);
 
 /// What the agent last did for one child (`GET /status`).
 #[derive(Clone, Debug, Default, Serialize)]
@@ -52,6 +58,9 @@ pub struct ChildStatus {
     pub csync: Option<String>,
     pub error: Option<String>,
     pub last_change_unix: Option<i64>,
+    /// Delegated nameservers that did not answer (RFC 9975 retry pending).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreachable: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +76,8 @@ struct Track {
     settled: Option<(u64, Instant)>,
     csync_serials: BTreeMap<String, u32>,
     legacy: LegacyCdsState,
+    /// Set by the CSYNC pass; `poll_inner` turns it into `settled`.
+    settled_now: bool,
 }
 
 pub struct Parental {
@@ -120,7 +131,11 @@ impl Parental {
         let mut tracks = self.tracks.lock().expect("poison");
         let track = tracks.entry(child.clone()).or_default();
         if let Err(e) = self.poll_inner(&child, track, &mut st) {
-            st.error = Some(format!("{e:#}"));
+            if e.downcast_ref::<super::child::Unreachable>().is_some() {
+                st.cds = Some(format!("unreachable_retry: {e:#}"));
+            } else {
+                st.error = Some(format!("{e:#}"));
+            }
         }
         drop(tracks);
         let old = |f: fn(&ChildStatus) -> &Option<String>| prev.as_ref().and_then(|p| f(p).clone());
@@ -147,6 +162,13 @@ impl Parental {
     fn poll_inner(&self, child: &str, track: &mut Track, st: &mut ChildStatus) -> Result<()> {
         let view = self.source.fetch(child)?;
         st.servers = view.servers.iter().map(|v| v.server.clone()).collect();
+        st.unreachable = view.unreachable.clone();
+        if !view.dropped.is_empty() {
+            eprintln!(
+                "[parent-agent] {child}: ignoring nameservers unreachable past the limit: {}",
+                view.dropped.join(", ")
+            );
+        }
         let parent_ds = self.agent.observe_parent_ds(child)?;
         st.parent_ds = parent_ds.iter().map(|d| d.presentation(child)).collect();
 
@@ -167,6 +189,24 @@ impl Parental {
 
         let mut settled = true;
         let mut ds_after = parent_ds.clone();
+        // RFC 9975 §3: consistency is judged on the responses received, but
+        // nothing changes at the parent until every delegated nameserver
+        // has answered or been unreachable past `--ns-unreachable-secs`.
+        let retrying = !view.unreachable.is_empty();
+        if retrying {
+            let line = format!(
+                "unreachable_retry: {} not answering",
+                view.unreachable.join(", ")
+            );
+            if self.cfg.cds {
+                st.cds = Some(line.clone());
+            }
+            if self.cfg.csync {
+                st.csync = Some(line);
+            }
+            track.settled = None;
+            return Ok(());
+        }
         if self.cfg.cds {
             let step = match self.source.kind() {
                 ChildSourceKind::Axfr => legacy_poll(
@@ -202,13 +242,26 @@ impl Parental {
                 }
             }
         }
+        self.csync_pass(track, st, &view, &ds_after, settled)?;
+        track.settled = track.settled_now.then(|| (fp, Instant::now()));
+        Ok(())
+    }
+
+    fn csync_pass(
+        &self,
+        track: &mut Track,
+        st: &mut ChildStatus,
+        view: &ChildView,
+        ds_after: &[DsSpec],
+        mut settled: bool,
+    ) -> Result<()> {
         if self.cfg.csync {
             let validated = self.source.kind() == ChildSourceKind::Dns;
             match process_csync(
                 &self.agent,
-                &view,
+                view,
                 validated,
-                &ds_after,
+                ds_after,
                 &mut track.csync_serials,
                 self.cfg.csync_ttl,
             ) {
@@ -224,7 +277,7 @@ impl Parental {
                 }
             }
         }
-        track.settled = settled.then(|| (fp, Instant::now()));
+        track.settled_now = settled;
         Ok(())
     }
 
@@ -358,6 +411,7 @@ pub fn run_parental(
         .iter()
         .map(|c| (normalize(c), Instant::now()))
         .collect();
+    let mut retries: BTreeMap<String, u32> = BTreeMap::new();
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         let ready: Vec<String> = due
@@ -369,8 +423,26 @@ pub fn run_parental(
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            parental.poll_child(&child);
-            due.insert(child, Instant::now() + interval);
+            let st = parental.poll_child(&child);
+            let wait = if st.unreachable.is_empty()
+                && st
+                    .cds
+                    .as_deref()
+                    .is_none_or(|c| !c.starts_with("unreachable_retry"))
+            {
+                retries.remove(&child);
+                interval
+            } else {
+                let n = retries.entry(child.clone()).or_insert(0);
+                let d = parental
+                    .cfg
+                    .retry_base
+                    .saturating_mul(1u32 << (*n).min(16))
+                    .min(RETRY_MAX);
+                *n += 1;
+                d
+            };
+            due.insert(child, Instant::now() + wait);
         }
         let next = due.values().min().copied().unwrap_or(now + interval);
         let wait = next
@@ -408,18 +480,21 @@ mod tests {
     use crate::inline::view::WireRr;
     use crate::name::wire::to_wire_name;
     use crate::rr::types::{T_A, T_CSYNC, T_DNSKEY, T_DS, T_NS, T_RRSIG, T_SOA};
+    use crate::test_support::inline_common::message;
     use crate::test_support::inline_common::{TestChild, TestParent};
 
-    const CHILD: &str = "child.com.";
+    pub(super) const CHILD: &str = "child.com.";
 
-    struct Lab {
-        parent: TestParent,
-        a: TestChild,
-        b: TestChild,
-        parental: Parental,
+    pub(super) struct Lab {
+        pub(super) parent: TestParent,
+        pub(super) a: TestChild,
+        pub(super) b: Option<TestChild>,
+        pub(super) parental: Parental,
+        pub(super) agent: Arc<ParentAgent>,
+        pub(super) port: u16,
     }
 
-    fn lab(policy: crate::inline::parent_agent::AcceptancePolicy) -> Option<Lab> {
+    pub(super) fn lab(policy: crate::inline::parent_agent::AcceptancePolicy) -> Option<Lab> {
         let a = TestChild::start("127.0.0.1:0", CHILD).unwrap();
         let port = a.addr.port();
         let Ok(b) = TestChild::start(&format!("127.0.0.2:{port}"), CHILD) else {
@@ -446,9 +521,12 @@ mod tests {
             timeout: Duration::from_secs(2),
             parent_tsig: None,
             port,
+            resolvers: Vec::new(),
+            unreachable_since: Default::default(),
+            drop_after: Duration::from_secs(86_400),
         };
         let parental = Parental::new(
-            agent,
+            Arc::clone(&agent),
             Box::new(source),
             ParentalConfig {
                 cds: true,
@@ -456,13 +534,16 @@ mod tests {
                 interval: Duration::from_secs(1),
                 csync_ttl: 300,
                 owned_key_tags: Vec::new(),
+                retry_base: Duration::from_secs(300),
             },
         );
         Some(Lab {
             parent,
             a,
-            b,
+            b: Some(b),
             parental,
+            agent: Arc::clone(&agent),
+            port,
         })
     }
 
@@ -518,7 +599,7 @@ mod tests {
 
     /// Apex with DNSKEY {ksk, zsk, extra...} signed by `dnskey_signers`,
     /// CDS signed by `cds_signers`, NS ns1/ns2 + glue signed by the ZSK.
-    fn apex(
+    pub(super) fn apex(
         z: &TestZone,
         extra: &[&DnssecKey],
         dnskey_signers: &[&DnssecKey],
@@ -592,7 +673,7 @@ mod tests {
             false,
         );
         l.a.set_rrs(rrs.clone());
-        l.b.set_rrs(rrs);
+        l.b.as_ref().unwrap().set_rrs(rrs);
 
         let st = l.parental.poll_child(CHILD);
         assert!(st.cds.as_deref().unwrap().contains("pending"), "{st:?}");
@@ -623,7 +704,7 @@ mod tests {
         let attacker = TestZone::new(CHILD);
         l.parent.set_ds(CHILD, vec![z.ds(&z.ksk).rdata()]);
         l.a.set_rrs(apex(&z, &[], &[&z.ksk], &[z.ds(&z.ksk)], &[&z.ksk], false));
-        l.b.set_rrs(apex(
+        l.b.as_ref().unwrap().set_rrs(apex(
             &attacker,
             &[],
             &[&attacker.ksk],
@@ -647,7 +728,7 @@ mod tests {
         let z = TestZone::new(CHILD);
         let rrs = apex(&z, &[], &[&z.ksk], &[z.ds(&z.ksk)], &[&z.ksk], false);
         l.a.set_rrs(rrs.clone());
-        l.b.set_rrs(rrs);
+        l.b.as_ref().unwrap().set_rrs(rrs);
         let st = l.parental.poll_child(CHILD);
         assert!(
             st.cds.as_deref().unwrap().contains("bootstrap disabled"),
@@ -671,7 +752,7 @@ mod tests {
         let z = TestZone::new(CHILD);
         let rrs = apex(&z, &[], &[&z.ksk], &[z.ds(&z.ksk)], &[&z.ksk], false);
         l.a.set_rrs(rrs.clone());
-        l.b.set_rrs(rrs);
+        l.b.as_ref().unwrap().set_rrs(rrs);
         l.parental.poll_child(CHILD);
         let st = l.parental.poll_child(CHILD);
         assert!(
@@ -698,7 +779,7 @@ mod tests {
         );
         let rrs = apex(&z, &[], &[&z.ksk], &[], &[], true);
         l.a.set_rrs(rrs.clone());
-        l.b.set_rrs(rrs);
+        l.b.as_ref().unwrap().set_rrs(rrs);
 
         let st = l.parental.poll_child(CHILD);
         assert!(st.csync.as_deref().unwrap().contains("applied"), "{st:?}");
@@ -734,9 +815,224 @@ mod tests {
         // Strip the CSYNC signature.
         rrs.retain(|r| !(r.rtype == T_RRSIG && r.rdata[0..2] == T_CSYNC.to_be_bytes()));
         l.a.set_rrs(rrs.clone());
-        l.b.set_rrs(rrs);
+        l.b.as_ref().unwrap().set_rrs(rrs);
         let st = l.parental.poll_child(CHILD);
         assert!(st.csync.as_deref().unwrap().starts_with("error"), "{st:?}");
         assert!(l.parent.updates().is_empty());
+    }
+
+    // ---- RFC 9975 ----
+    // RFC 9975: nameserver addresses come from a validating resolver, and an
+    // unreachable nameserver holds parent changes until it answers again.
+    use crate::inline::dnsmsg::{parse_message, OPCODE_QUERY, RCODE_NOERROR};
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Minimal validating resolver: answers A from a fixed table with AD set.
+    pub struct StubResolver {
+        pub addr: String,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Drop for StubResolver {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl StubResolver {
+        pub fn start(table: BTreeMap<String, [u8; 4]>, ad: bool) -> Self {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.set_nonblocking(true).unwrap();
+            let addr = l.local_addr().unwrap().to_string();
+            let stop = Arc::new(AtomicBool::new(false));
+            let st = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !st.load(Ordering::Relaxed) {
+                    let Ok((mut s, _)) = l.accept() else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    s.set_nonblocking(false).ok();
+                    let mut lenb = [0u8; 2];
+                    if s.read_exact(&mut lenb).is_err() {
+                        continue;
+                    }
+                    let mut body = vec![0u8; u16::from_be_bytes(lenb) as usize];
+                    if s.read_exact(&mut body).is_err() {
+                        continue;
+                    }
+                    let Ok(p) = parse_message(&body) else {
+                        continue;
+                    };
+                    let Some(q) = p.questions.first() else {
+                        continue;
+                    };
+                    let name = q.name.to_ascii_lowercase();
+                    let answers: Vec<WireRr> = match (q.qtype, table.get(&name)) {
+                        (T_A, Some(ip)) => vec![WireRr {
+                            owner: name.clone(),
+                            rtype: T_A,
+                            ttl: 60,
+                            rdata: ip.to_vec(),
+                        }],
+                        _ => Vec::new(),
+                    };
+                    let mut resp = message(
+                        p.id,
+                        OPCODE_QUERY,
+                        RCODE_NOERROR,
+                        Some(q),
+                        false,
+                        &answers,
+                        &[],
+                        &[],
+                    );
+                    resp[2] |= 0x01; // RA
+                    if ad {
+                        resp[3] |= 0x20; // AD
+                    }
+                    let _ = s.write_all(&(resp.len() as u16).to_be_bytes());
+                    let _ = s.write_all(&resp);
+                }
+            });
+            Self { addr, stop }
+        }
+    }
+
+    fn with_resolver(l: &mut Lab, resolver: &str) {
+        let port = l.port;
+        let source = DnsChildSource {
+            parent: l.parent.addr.clone(),
+            servers: Vec::new(),
+            timeout: Duration::from_secs(2),
+            parent_tsig: None,
+            port,
+            resolvers: vec![resolver.to_string()],
+            unreachable_since: Default::default(),
+            drop_after: Duration::from_secs(86_400),
+        };
+        l.parental = Parental::new(
+            Arc::clone(&l.agent),
+            Box::new(source),
+            ParentalConfig {
+                cds: true,
+                csync: false,
+                interval: Duration::from_secs(1),
+                csync_ttl: 300,
+                owned_key_tags: Vec::new(),
+                retry_base: Duration::from_secs(300),
+            },
+        );
+    }
+
+    #[test]
+    fn resolver_addresses_override_wrong_parent_glue() {
+        let Some(mut l) = lab(Default::default()) else {
+            return;
+        };
+        let z = TestZone::new(CHILD);
+        l.parent.set_ds(CHILD, vec![z.ds(&z.ksk).rdata()]);
+        // Parent glue for ns2 points at a dead address; the resolver knows the truth.
+        l.parent.delegate(
+            CHILD,
+            &[
+                ("ns1.child.com.", [127, 0, 0, 1]),
+                ("ns2.child.com.", [127, 0, 0, 9]),
+            ],
+        );
+        let r = StubResolver::start(
+            BTreeMap::from([
+                ("ns1.child.com.".to_string(), [127, 0, 0, 1]),
+                ("ns2.child.com.".to_string(), [127, 0, 0, 2]),
+            ]),
+            true,
+        );
+        with_resolver(&mut l, &r.addr);
+        let rrs = apex(&z, &[], &[&z.ksk], &[z.ds(&z.ksk)], &[&z.ksk], false);
+        l.a.set_rrs(rrs.clone());
+        l.b.as_ref().unwrap().set_rrs(rrs);
+        let st = l.parental.poll_child(CHILD);
+        assert_eq!(st.cds.as_deref(), Some("in sync"), "{st:?}");
+        assert_eq!(st.servers.len(), 2, "{st:?}");
+    }
+
+    #[test]
+    fn resolver_answer_without_ad_is_refused() {
+        let Some(mut l) = lab(Default::default()) else {
+            return;
+        };
+        let z = TestZone::new(CHILD);
+        l.parent.set_ds(CHILD, vec![z.ds(&z.ksk).rdata()]);
+        let r = StubResolver::start(
+            BTreeMap::from([
+                ("ns1.child.com.".to_string(), [127, 0, 0, 1]),
+                ("ns2.child.com.".to_string(), [127, 0, 0, 2]),
+            ]),
+            false,
+        );
+        with_resolver(&mut l, &r.addr);
+        let st = l.parental.poll_child(CHILD);
+        let text = format!("{:?} {:?}", st.error, st.cds);
+        assert!(text.contains("AD bit"), "{text}");
+        assert!(l.parent.updates().is_empty());
+    }
+
+    #[test]
+    fn unreachable_nameserver_holds_changes_until_it_returns() {
+        let Some(mut l) = lab(Default::default()) else {
+            return;
+        };
+        let z = TestZone::new(CHILD);
+        let new = z.new_ksk();
+        l.parent.set_ds(CHILD, vec![z.ds(&z.ksk).rdata()]);
+        let r = StubResolver::start(
+            BTreeMap::from([
+                ("ns1.child.com.".to_string(), [127, 0, 0, 1]),
+                ("ns2.child.com.".to_string(), [127, 0, 0, 2]),
+            ]),
+            true,
+        );
+        with_resolver(&mut l, &r.addr);
+        let rrs = apex(
+            &z,
+            &[&new],
+            &[&z.ksk, &new],
+            &[z.ds(&new)],
+            &[&z.ksk, &new],
+            false,
+        );
+        l.a.set_rrs(rrs.clone());
+        l.b.as_ref().unwrap().set_rrs(rrs.clone());
+        let port = l.port;
+        l.b = None; // ns2 goes silent
+
+        for _ in 0..3 {
+            let st = l.parental.poll_child(CHILD);
+            assert!(
+                st.cds
+                    .as_deref()
+                    .unwrap_or("")
+                    .starts_with("unreachable_retry"),
+                "{st:?}"
+            );
+            assert_eq!(st.unreachable.len(), 1, "{st:?}");
+        }
+        assert_eq!(l.parent.ds_at(CHILD), vec![z.ds(&z.ksk).rdata()]);
+        assert!(l.parent.updates().is_empty());
+
+        let b = TestChild::start(&format!("127.0.0.2:{port}"), CHILD).unwrap();
+        b.set_rrs(rrs);
+        l.b = Some(b);
+        let st = l.parental.poll_child(CHILD);
+        assert!(st.cds.as_deref().unwrap().contains("pending"), "{st:?}");
+        let st = l.parental.poll_child(CHILD);
+        assert!(
+            st.cds.as_deref().unwrap().contains("parent DS set"),
+            "{st:?}"
+        );
+        assert_eq!(l.parent.ds_at(CHILD), vec![z.ds(&new).rdata()]);
     }
 }

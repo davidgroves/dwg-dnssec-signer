@@ -62,6 +62,17 @@ pub struct Cli {
     /// Child server HOST:PORT for --child-source axfr. DNS names accepted, not recommended
     #[arg(long)]
     pub child_server: Option<String>,
+    /// Validating resolver HOST:PORT for child nameserver addresses (repeatable;
+    /// required with --child-source dns). Answers must carry the AD bit (RFC 9975)
+    #[arg(long = "resolver")]
+    pub resolvers: Vec<String>,
+    /// Seconds a child nameserver may stay unreachable before it is left out
+    /// of consistency checks (retried with exponential back-off until then)
+    #[arg(long, default_value_t = 86_400)]
+    pub ns_unreachable_secs: u64,
+    /// First retry delay for an unreachable child nameserver (doubles per failure)
+    #[arg(long, default_value_t = 300, hide = true)]
+    pub ns_retry_base_secs: u64,
     /// Port used for child nameservers found in the delegation (testing)
     #[arg(long, default_value_t = 53, hide = true)]
     pub child_port: u16,

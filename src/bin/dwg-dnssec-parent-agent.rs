@@ -89,6 +89,11 @@ fn main() -> Result<()> {
                 if !cli.cds_owned_tags.is_empty() {
                     bail!("--cds-owned-tags only applies to --child-source axfr");
                 }
+                if cli.resolvers.is_empty() {
+                    bail!(
+                        "--child-source dns needs --resolver: child nameserver addresses are                          looked up through a validating resolver (RFC 9975)"
+                    );
+                }
             }
             let mut c = AgentConfig::parental(&cli.parent, &cli.parent_zone, &children);
             c.signer_url = signer_url.clone();
@@ -151,6 +156,9 @@ fn start_parental(
             timeout: agent.cfg.io_timeout,
             parent_tsig: tsig.clone().filter(|_| cli.tsig_ds_queries),
             port: cli.child_port,
+            resolvers: cli.resolvers.clone(),
+            unreachable_since: Default::default(),
+            drop_after: Duration::from_secs(cli.ns_unreachable_secs),
         }),
         ChildSourceKind::Axfr => {
             let Some(server) = cli.child_server.clone() else {
@@ -178,6 +186,7 @@ fn start_parental(
         interval: Duration::from_secs(interval.max(1)),
         csync_ttl: cli.csync_ttl.unwrap_or(cli.ds_ttl),
         owned_key_tags: cli.cds_owned_tags.clone(),
+        retry_base: Duration::from_secs(cli.ns_retry_base_secs.max(1)),
     };
     let stop = Arc::new(AtomicBool::new(false));
     let nudges = match &cli.dsync_listen {

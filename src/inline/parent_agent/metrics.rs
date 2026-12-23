@@ -20,6 +20,7 @@ pub const CDS_STATES: &[&str] = &[
     "changed",
     "rejected",
     "inconsistent",
+    "unreachable_retry",
     "delete_ignored",
     "bootstrap_disabled",
     "bootstrap_rejected",
@@ -177,6 +178,8 @@ pub fn cds_state_label(line: &str) -> &'static str {
         "unchanged"
     } else if l.starts_with("error") {
         "error"
+    } else if l.starts_with("unreachable_retry") {
+        "unreachable_retry"
     } else if l.contains("disagree") {
         "inconsistent"
     } else if l.starts_with("bootstrap rejected") {
