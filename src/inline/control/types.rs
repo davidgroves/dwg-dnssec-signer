@@ -164,6 +164,21 @@ pub struct CsyncStatusResponse {
     pub presentation: Option<String>,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SignalsStatusResponse {
+    pub apex: String,
+    pub children: Vec<String>,
+    pub sources: Vec<String>,
+    pub owners: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SignalsSetBody {
+    pub children: Vec<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CsyncSetBody {
     /// RFC 7477 flags (default 1 = immediate).

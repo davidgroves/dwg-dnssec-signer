@@ -15,10 +15,10 @@ use super::types::{
     RefreshBody, RefreshQueued, ReloadResponse, ReloadSkipped, ResignToggleResponse,
     ReviewDecisionResponse, ReviewListResponse, ReviewSummary, RolloverAckBody,
     RolloverAdvanceBody, RolloverStartBody, RolloverStrategyPutBody, ShutdownBody,
-    ShutdownResponse, SkrImportBody, SkrImportResponse, SkrStatusResponse, StatusResponse,
-    TransferDetail, TransferList, TransferSummary, UiConfigResponse, UiFeatures, UiUser,
-    ZoneGateResponse, ZoneKeySummary, ZoneListResponse, ZoneMetricSnap, ZoneSummary,
-    ZoneTransferFacts,
+    ShutdownResponse, SignalsSetBody, SignalsStatusResponse, SkrImportBody, SkrImportResponse,
+    SkrStatusResponse, StatusResponse, TransferDetail, TransferList, TransferSummary,
+    UiConfigResponse, UiFeatures, UiUser, ZoneGateResponse, ZoneKeySummary, ZoneListResponse,
+    ZoneMetricSnap, ZoneSummary, ZoneTransferFacts,
 };
 
 /// Compiled OpenAPI 3 document for the control plane.
@@ -96,6 +96,8 @@ use super::types::{
         routes::csync_get,
         routes::csync_set,
         routes::csync_clear,
+        routes::signals_get,
+        routes::signals_set,
         routes::multi_signer_status,
         routes::peer_ns_add,
         routes::peer_ns_remove,
@@ -153,6 +155,8 @@ use super::types::{
             PeerDnskeySummary,
             CsyncSetBody,
             CsyncStatusResponse,
+            SignalsStatusResponse,
+            SignalsSetBody,
             CsyncMutateResponse,
             MultiSignerStatusResponse,
             MultiSignerRecipeSummary,

@@ -51,6 +51,7 @@ pub mod review_serve;
 pub mod rollover_api;
 pub mod serve;
 pub mod sign_queue;
+pub mod signals;
 pub mod state;
 pub mod store;
 pub mod tls;

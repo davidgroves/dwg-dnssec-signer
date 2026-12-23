@@ -298,6 +298,7 @@ pub fn member_to_resolved_zone_with_props(
         rollover_strategy: tpl.rollover_strategy.clone(),
         multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
         offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+        signals: crate::inline::signals::SignalsConfig::default(),
         sign_alg: tpl.sign_alg.clone(),
     })
 }

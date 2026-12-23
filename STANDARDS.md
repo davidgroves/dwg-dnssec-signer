@@ -99,6 +99,7 @@ Inline TOML: `signing.multi_alg_policy`, `signing.rrsig_algorithms`,
 | [RFC 6605](https://datatracker.ietf.org/doc/html/rfc6605) | DS digest type **4** (SHA-384) with ECDSA (also used generally for digests) |
 | [RFC 7344](https://datatracker.ietf.org/doc/html/rfc7344) | CDS / CDNSKEY signaling |
 | [RFC 8078](https://datatracker.ietf.org/doc/html/rfc8078) | Automated DS updates via CDS/CDNSKEY; delete-all sentinel (`CDS 0 0 0 0` / `CDNSKEY 0 3 0 AA==`) |
+| [RFC 9615](https://datatracker.ietf.org/doc/html/rfc9615) | Signer publishes `_dsboot.<child>._signal.<ns>` CDS/CDNSKEY copies for `[zones.signals] children` (`ctl signals-set`). Parental agent `--bootstrap-resolver` requires the AD bit and a matching in-zone RRset. |
 
 Digest types **1** (SHA-1) and others are not offered for DS/CDS generation.
 

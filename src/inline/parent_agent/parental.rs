@@ -763,6 +763,169 @@ mod tests {
     }
 
     #[test]
+    fn rfc9615_signal_bootstraps_insecure_child() {
+        let child_name = "boot.test.";
+        let ns = "ns1.provider.test.";
+        let child = TestChild::start("127.0.0.1:0", child_name).unwrap();
+        let parent = TestParent::start("test.");
+        parent.delegate(child_name, &[(ns, [127, 0, 0, 1])]);
+        let z = TestZone::new(child_name);
+        let cds = z.ds(&z.ksk).rdata();
+        let cdnskey = z.ksk.dnskey_rdata();
+        let mut rrs = vec![soa_for(child_name, ns)];
+        push(
+            &mut rrs,
+            &signed(
+                &z,
+                T_DNSKEY,
+                child_name,
+                vec![z.ksk.dnskey_rdata(), z.zsk.dnskey_rdata()],
+                &[&z.ksk],
+            ),
+        );
+        push(
+            &mut rrs,
+            &signed(&z, T_CDS, child_name, vec![cds.clone()], &[&z.ksk]),
+        );
+        push(
+            &mut rrs,
+            &signed(
+                &z,
+                crate::rr::types::T_CDNSKEY,
+                child_name,
+                vec![cdnskey.clone()],
+                &[&z.ksk],
+            ),
+        );
+        push(
+            &mut rrs,
+            &signed(
+                &z,
+                T_NS,
+                child_name,
+                vec![to_wire_name(ns).unwrap()],
+                &[&z.zsk],
+            ),
+        );
+        child.set_rrs(rrs);
+
+        let signal = crate::inline::parent_agent::bootstrap::signal_name(child_name, ns);
+        let resolver = stub_signal_resolver(signal, cds.clone(), cdnskey);
+        let mut cfg = AgentConfig::parental(&parent.addr, "test.", &[child_name.to_string()]);
+        cfg.confirm_timeout = Duration::from_secs(5);
+        cfg.poll_interval = Duration::from_millis(50);
+        cfg.io_timeout = Duration::from_secs(2);
+        cfg.policy = crate::inline::parent_agent::AcceptancePolicy {
+            bootstrap: crate::inline::parent_agent::BootstrapPolicy {
+                resolvers: vec![resolver],
+                accept_after: None,
+            },
+            ..Default::default()
+        };
+        let agent = ParentAgent::new(cfg);
+        let source = DnsChildSource {
+            parent: parent.addr.clone(),
+            servers: vec![child.addr.to_string()],
+            timeout: Duration::from_secs(2),
+            parent_tsig: None,
+            port: child.addr.port(),
+            resolvers: Vec::new(),
+            unreachable_since: Default::default(),
+            drop_after: Duration::from_secs(86_400),
+        };
+        let parental = Parental::new(
+            agent,
+            Box::new(source),
+            ParentalConfig {
+                cds: true,
+                csync: false,
+                interval: Duration::from_secs(1),
+                csync_ttl: 300,
+                owned_key_tags: Vec::new(),
+                retry_base: Duration::from_secs(300),
+            },
+        );
+        parental.poll_child(child_name);
+        let st = parental.poll_child(child_name);
+        assert!(
+            st.cds.as_deref().unwrap_or("").contains("RFC 9615"),
+            "{st:?}"
+        );
+        assert_eq!(parent.ds_at(child_name), vec![cds]);
+    }
+
+    fn soa_for(apex: &str, ns: &str) -> WireRr {
+        let mut rd = to_wire_name(ns).unwrap();
+        rd.extend(to_wire_name(&format!("hostmaster.{apex}")).unwrap());
+        for v in [1u32, 1, 1, 1, 1] {
+            rd.extend_from_slice(&v.to_be_bytes());
+        }
+        WireRr {
+            owner: apex.into(),
+            rtype: T_SOA,
+            ttl: 300,
+            rdata: rd,
+        }
+    }
+
+    fn stub_signal_resolver(owner: String, cds: Vec<u8>, cdnskey: Vec<u8>) -> String {
+        use crate::inline::dnsmsg::{parse_message, OPCODE_QUERY, RCODE_NOERROR};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            listener.set_nonblocking(true).ok();
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::time::Instant::now() < deadline {
+                let Ok((mut s, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                let mut lenb = [0u8; 2];
+                if s.read_exact(&mut lenb).is_err() {
+                    continue;
+                }
+                let mut body = vec![0u8; u16::from_be_bytes(lenb) as usize];
+                if s.read_exact(&mut body).is_err() {
+                    continue;
+                }
+                let Ok(req) = parse_message(&body) else {
+                    continue;
+                };
+                let Some(q) = req.questions.first() else {
+                    continue;
+                };
+                let rdata = if q.qtype == T_CDS {
+                    cds.clone()
+                } else {
+                    cdnskey.clone()
+                };
+                let answers = [WireRr {
+                    owner: owner.clone(),
+                    rtype: q.qtype,
+                    ttl: 60,
+                    rdata,
+                }];
+                let mut wire = crate::test_support::inline_common::message(
+                    req.id,
+                    OPCODE_QUERY,
+                    RCODE_NOERROR,
+                    Some(q),
+                    false,
+                    &answers,
+                    &[],
+                    &[],
+                );
+                wire[3] |= 0x20; // AD
+                let _ = s.write_all(&(wire.len() as u16).to_be_bytes());
+                let _ = s.write_all(&wire);
+            }
+        });
+        addr
+    }
+
+    #[test]
     fn validated_csync_replaces_ns_and_clears_stale_glue() {
         let Some(l) = lab(Default::default()) else {
             return;

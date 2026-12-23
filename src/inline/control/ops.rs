@@ -2476,6 +2476,43 @@ pub fn csync_set(
     Ok(resp)
 }
 
+pub fn signals_get(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+) -> Result<crate::inline::control::types::SignalsStatusResponse> {
+    let arc = zone_arc(state, apex).context("zone not found")?;
+    let rt = lock_zone(&arc);
+    Ok(crate::inline::control::types::SignalsStatusResponse {
+        apex: rt.apex().to_string(),
+        children: rt.zone.signals.children.clone(),
+        sources: rt.zone.signals.sources.clone(),
+        owners: rt.zone.signal_owners.clone(),
+    })
+}
+
+pub fn signals_set(
+    state: &Arc<Mutex<ServeState>>,
+    apex: &str,
+    body: crate::inline::control::types::SignalsSetBody,
+) -> Result<crate::inline::control::types::SignalsStatusResponse> {
+    let cfg = crate::inline::signals::SignalsConfig {
+        children: body.children,
+        sources: body.sources,
+        interval_secs: 30,
+    }
+    .normalize();
+    let arc = zone_arc(state, apex).context("zone not found")?;
+    {
+        let mut rt = lock_zone(&arc);
+        crate::inline::signals::save_signals_sidecar(&rt.key_dir, &cfg)?;
+        rt.zone.signals = cfg.clone();
+        rt.signals_last_tick = None;
+    }
+    // Refresh immediately so the operator sees published owners.
+    crate::inline::serve::refresh_signals_now(state, apex)?;
+    signals_get(state, apex)
+}
+
 pub fn csync_clear(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<CsyncMutateResponse> {
     use crate::inline::csync::save_csync_sidecar;
     use crate::inline::keys::clear_apex_csync;

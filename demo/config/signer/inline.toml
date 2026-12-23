@@ -358,6 +358,29 @@ notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
+
+# RFC 9615: signed signaling zone publishes boot.lab CDS/CDNSKEY copies.
+[[zones]]
+name = "signal.lab."
+bootstrap = "/zones/signal.lab.zone"
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+publish_mode = "stream"
+[zones.signals]
+children = ["boot.lab."]
+interval_secs = 10
+
+[[zones]]
+name = "boot.lab."
+bootstrap = "/zones/boot.lab.zone"
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+publish_mode = "stream"
+
 # Parent DS for TLD demo. lives in fake-root zone ".".
 [zones.parent_ds]
 servers = ["fake-root:53"]

@@ -71,7 +71,10 @@ on validated data:
 - **Bootstrap** of an insecure child: RFC 9615 signals at
   `_dsboot.<child>._signal.<ns>` through `--bootstrap-resolver` (answers
   need the AD bit; in-bailiwick nameservers are refused), or opt-in RFC 8078
-  §3.3 `--bootstrap-accept-after-secs`. Off by default.
+  §3.3 `--bootstrap-accept-after-secs`. Off by default. The child operator's
+  signer publishes those copies when `[zones.signals] children` lists the
+  child (`ctl signals-set`). Copies are withdrawn when the child's CDS and
+  CDNSKEY disappear. Lab: `demo/scripts/35-dsboot-bootstrap.sh`.
 - **CSYNC** (RFC 7477): honours `immediate` / `soaminimum`. The bitmap may
   list NS, A, and AAAA; any other type skips the whole CSYNC. NS replaces the
   parent NS set. A and AAAA replace glue of that type for in-bailiwick

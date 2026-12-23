@@ -130,6 +130,10 @@ pub struct InlineZone {
     pub ns_merge: bool,
     /// Signer-owned apex CSYNC (RFC 7477); `None` = not managing CSYNC.
     pub csync: Option<CsyncDesire>,
+    /// RFC 9615 children whose CDS/CDNSKEY this zone republishes.
+    pub signals: crate::inline::signals::SignalsConfig,
+    /// Signal owner names currently published (withdrawn when a child drops CDS).
+    pub signal_owners: Vec<String>,
     pub plan: SigningPlan,
     pub store: Box<dyn ZoneStore>,
     /// Deferred RRSIG work for batch-signed algorithms (and limit-1 passthrough).
@@ -182,6 +186,8 @@ impl InlineZone {
             peer_ns: Vec::new(),
             ns_merge: false,
             csync: None,
+            signals: crate::inline::signals::SignalsConfig::default(),
+            signal_owners: Vec::new(),
             plan,
             store,
             sign_queue: SignQueue::default(),
@@ -201,6 +207,8 @@ impl InlineZone {
             peer_ns: Vec::new(),
             ns_merge: false,
             csync: None,
+            signals: crate::inline::signals::SignalsConfig::default(),
+            signal_owners: Vec::new(),
             store,
             sign_queue: SignQueue::default(),
             mtl_batch: crate::inline::sign_queue::BATCH_LIMIT,

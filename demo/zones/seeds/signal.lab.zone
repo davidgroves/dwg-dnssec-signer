@@ -1,0 +1,10 @@
+$TTL 10
+@	IN SOA	ns.signal.lab. admin.signal.lab. (
+			1
+			30
+			10
+			300
+			10
+			)
+		NS	ns.signal.lab.
+ns		A	10.66.0.20

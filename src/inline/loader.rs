@@ -1018,6 +1018,9 @@ pub fn load_zone_runtime(
             .with_context(|| format!("zone {}: multi_signer peer DNSKEYs", z.name))?;
         zone.peer_dnskeys = peers;
         zone.csync = crate::inline::csync::load_csync_sidecar(&z.key_dir)?;
+        zone.signals = crate::inline::signals::load_signals_sidecar(&z.key_dir)?
+            .unwrap_or_else(|| z.signals.clone());
+        crate::inline::signals::recover_signal_owners(&mut zone)?;
         let api_ns = crate::inline::peer_ns::load_peer_ns_sidecar(&z.key_dir)?;
         zone.peer_ns = crate::inline::peer_ns::merge_peer_ns(&z.multi_signer.toml_ns, &api_ns);
         zone.ns_merge = z.multi_signer.ns_merge;
@@ -1306,6 +1309,7 @@ pub fn load_zone_runtime(
         resign_cursor: None,
         keyset_cursor: None,
         resign_last_tick: None,
+        signals_last_tick: None,
         publish,
         serial_policy: z.serial_policy,
         published,
@@ -1545,6 +1549,7 @@ fn load_zone_runtime_unsign(
         resign_cursor: None,
         keyset_cursor: None,
         resign_last_tick: None,
+        signals_last_tick: None,
         publish,
         serial_policy: z.serial_policy,
         published,
