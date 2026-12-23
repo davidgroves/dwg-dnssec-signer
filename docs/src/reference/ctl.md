@@ -359,7 +359,7 @@ dwg-dnssec-signer-inline ctl peer-dnskey-add example. \
   --key peers/other.key --provider peer-a
 dwg-dnssec-signer-inline ctl peer-dnskey-add example. \
   --presentation "257 3 13 <base64…>" --provider peer-a --publish-cds false
-dwg-dnssec-signer-inline ctl csync-set example. --types NS
+dwg-dnssec-signer-inline ctl csync-set example. --types NS,A,AAAA
 ```
 
 ---

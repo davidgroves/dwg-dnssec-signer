@@ -18,6 +18,12 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- CSYNC (RFC 7477) accepts the NS, A, and AAAA type bits. The parental
+  agent replaces parent NS and in-bailiwick glue for the listed types;
+  any other bit still skips the whole CSYNC. `ctl csync-set --types
+  NS,A,AAAA` publishes that bitmap, and multi-signer join/leave sets A
+  and AAAA when any nameserver is in bailiwick.
+
 - Parental agent: RFC 9975 consistency. `--resolver` (required with
   `--child-source dns`) looks up every address of every delegated child
   nameserver through a validating resolver and requires the AD bit; every
@@ -39,8 +45,7 @@ The project remains **Experimental** and not for production use; see
   in-bailiwick nameservers refused) and opt-in RFC 8078 accept-after-delay
   (`--bootstrap-accept-after-secs`).
 - Validated CSYNC across all child nameservers: honours `immediate` and
-  `soaminimum`, NS type only, tracks each server's serial, and removes stale
-  glue.
+  `soaminimum`, tracks each server's serial, and removes stale glue.
 - Parent UPDATEs go to the SOA MNAME (`--parent-primary` to override) with an
   RFC 2136 prerequisite on the observed DS/NS RRset; changes are confirmed on
   every parent nameserver (`--confirm-server` to override).

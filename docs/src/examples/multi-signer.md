@@ -191,16 +191,17 @@ When the parent should learn the union of NS from either child:
 
 ```bash
 dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9101 \
-  csync-set example. --types NS --immediate
+  csync-set example. --types NS,A,AAAA --immediate
 dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9102 \
-  csync-set example. --types NS --immediate
+  csync-set example. --types NS,A,AAAA --immediate
 dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9101 publish example.
 dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9102 publish example.
 dig @127.0.0.1 -p 5353 example. CSYNC +norecurse
 ```
 
 Pair with a [`dwg-dnssec-parent-agent --mode parental`](parent-agent.md) agent
-so the parent applies NS from CSYNC once every provider serves it.
+so the parent applies NS and in-bailiwick A/AAAA from CSYNC once every
+provider serves it.
 
 ## 9. Parent DS
 

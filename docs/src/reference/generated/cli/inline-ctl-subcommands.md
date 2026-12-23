@@ -93,7 +93,7 @@ _No options or arguments._
 |--------|-------|---------|----------|-------------|
 | `<APEX>` | `<APEX>` | — | yes |  |
 | `--flags` | `<FLAGS>` | — | — | RFC 7477 flags (overrides --immediate / --soaminimum) |
-| `--types` | `<TYPES>` | — | — | Comma-separated types (default NS) |
+| `--types` | `<TYPES>` | — | — | Comma-separated types (default NS; use NS,A,AAAA when nameservers are in bailiwick) |
 | `--ttl` | `<TTL>` | — | — |  |
 | `--immediate` | flag | `off` | — |  |
 | `--soaminimum` | flag | `off` | — |  |

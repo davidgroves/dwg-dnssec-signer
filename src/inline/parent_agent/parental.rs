@@ -479,7 +479,7 @@ mod tests {
     use crate::crypto::keyfile::DnssecKey;
     use crate::inline::view::WireRr;
     use crate::name::wire::to_wire_name;
-    use crate::rr::types::{T_A, T_CSYNC, T_DNSKEY, T_DS, T_NS, T_RRSIG, T_SOA};
+    use crate::rr::types::{T_A, T_AAAA, T_CSYNC, T_DNSKEY, T_DS, T_NS, T_RRSIG, T_SOA};
     use crate::test_support::inline_common::message;
     use crate::test_support::inline_common::{TestChild, TestParent};
 
@@ -802,6 +802,110 @@ mod tests {
         let st = l.parental.poll_child(CHILD);
         assert_eq!(st.cds.as_deref(), Some("unchanged"), "{st:?}");
         assert_eq!(l.parent.updates().len(), n);
+    }
+
+    fn csync_rdata(types: Vec<u16>, serial: u32) -> Vec<u8> {
+        crate::inline::csync::CsyncDesire {
+            flags: 0x0001,
+            types,
+            ttl: 300,
+        }
+        .to_rdata(serial)
+        .unwrap()
+    }
+
+    #[test]
+    fn validated_csync_ns_a_aaaa_writes_glue() {
+        let Some(l) = lab(Default::default()) else {
+            return;
+        };
+        let z = TestZone::new(CHILD);
+        l.parent.set_ds(CHILD, vec![z.ds(&z.ksk).rdata()]);
+        l.parent.delegate(
+            CHILD,
+            &[
+                ("ns1.child.com.", [127, 0, 0, 1]),
+                ("nsold.child.com.", [127, 0, 0, 2]),
+            ],
+        );
+        let mut rrs = apex(&z, &[], &[&z.ksk], &[], &[], false);
+        let aaaa = vec![0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+        push(
+            &mut rrs,
+            &signed(&z, T_AAAA, "ns2.child.com.", vec![aaaa.clone()], &[&z.zsk]),
+        );
+        push(
+            &mut rrs,
+            &signed(
+                &z,
+                T_CSYNC,
+                CHILD,
+                vec![csync_rdata(vec![T_NS, T_A, T_AAAA], 10)],
+                &[&z.zsk],
+            ),
+        );
+        l.a.set_rrs(rrs.clone());
+        l.b.as_ref().unwrap().set_rrs(rrs);
+
+        let st = l.parental.poll_child(CHILD);
+        assert!(st.csync.as_deref().unwrap().contains("applied"), "{st:?}");
+        assert_eq!(l.parent.rrset("ns2.child.com.", T_AAAA), vec![aaaa]);
+        assert_eq!(
+            l.parent.rrset("ns2.child.com.", T_A),
+            vec![vec![127, 0, 0, 2]]
+        );
+        assert!(l.parent.rrset("nsold.child.com.", T_A).is_empty());
+    }
+
+    #[test]
+    fn validated_csync_aaaa_only_updates_glue() {
+        let Some(l) = lab(Default::default()) else {
+            return;
+        };
+        let z = TestZone::new(CHILD);
+        l.parent.set_ds(CHILD, vec![z.ds(&z.ksk).rdata()]);
+        l.parent.delegate(
+            CHILD,
+            &[
+                ("ns1.child.com.", [127, 0, 0, 1]),
+                ("ns2.child.com.", [127, 0, 0, 2]),
+            ],
+        );
+        let mut rrs = apex(&z, &[], &[&z.ksk], &[], &[], false);
+        let aaaa = vec![0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        push(
+            &mut rrs,
+            &signed(&z, T_AAAA, "ns1.child.com.", vec![aaaa.clone()], &[&z.zsk]),
+        );
+        push(
+            &mut rrs,
+            &signed(
+                &z,
+                T_CSYNC,
+                CHILD,
+                vec![csync_rdata(vec![T_AAAA], 11)],
+                &[&z.zsk],
+            ),
+        );
+        l.a.set_rrs(rrs.clone());
+        l.b.as_ref().unwrap().set_rrs(rrs);
+
+        let st = l.parental.poll_child(CHILD);
+        assert!(st.csync.as_deref().unwrap().contains("applied"), "{st:?}");
+        let mut ns = l.parent.rrset(CHILD, T_NS);
+        ns.sort();
+        let mut want = vec![
+            to_wire_name("ns1.child.com.").unwrap(),
+            to_wire_name("ns2.child.com.").unwrap(),
+        ];
+        want.sort();
+        assert_eq!(ns, want);
+        assert_eq!(
+            l.parent.rrset("ns1.child.com.", T_A),
+            vec![vec![127, 0, 0, 1]]
+        );
+        assert_eq!(l.parent.rrset("ns1.child.com.", T_AAAA), vec![aaaa]);
+        assert!(l.parent.rrset("ns2.child.com.", T_AAAA).is_empty());
     }
 
     #[test]

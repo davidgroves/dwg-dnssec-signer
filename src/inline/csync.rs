@@ -9,7 +9,7 @@ use std::path::Path;
 pub struct CsyncDesire {
     /// RFC 7477 flags: bit 0 = immediate, bit 1 = soaminimum.
     pub flags: u16,
-    /// RR types the parent should copy (typically `NS`).
+    /// RR types the parent should copy (`NS`, and `A` / `AAAA` for in-bailiwick glue).
     pub types: Vec<u16>,
     pub ttl: u32,
 }
@@ -143,6 +143,24 @@ pub fn save_csync_sidecar(key_dir: &Path, desire: Option<&CsyncDesire>) -> Resul
     }
 }
 
+/// CSYNC for a delegation. Adds A and AAAA when any nameserver is in bailiwick
+/// so the parent replaces glue as well as the NS set.
+pub fn desire_for_ns(apex: &str, ns_names: &[String]) -> CsyncDesire {
+    let mut types = vec![crate::rr::types::T_NS];
+    if ns_names
+        .iter()
+        .any(|n| crate::inline::peer_ns::in_bailiwick(n, apex))
+    {
+        types.push(crate::rr::types::T_A);
+        types.push(crate::rr::types::T_AAAA);
+    }
+    CsyncDesire {
+        flags: 0x0001,
+        types,
+        ttl: 3600,
+    }
+}
+
 /// Parse type list from API (`NS`, `2`, …).
 pub fn parse_type_list(types: &[String]) -> Result<Vec<u16>> {
     if types.is_empty() {
@@ -186,5 +204,13 @@ mod tests {
         assert_eq!(serial, 66);
         assert_eq!(d.flags, 3);
         assert_eq!(d.types, vec![T_NS, T_A]);
+    }
+
+    #[test]
+    fn desire_adds_glue_types_for_in_bailiwick_ns() {
+        let out = desire_for_ns("example.", &["ns.other.".into()]);
+        assert_eq!(out.types, vec![T_NS]);
+        let inn = desire_for_ns("example.", &["ns.example.".into(), "ns.other.".into()]);
+        assert_eq!(inn.types, vec![T_NS, T_A, crate::rr::types::T_AAAA]);
     }
 }

@@ -4,11 +4,12 @@
 //! every child nameserver. In validated mode the CSYNC, NS, and glue RRsets
 //! must be DNSSEC-signed by the child's keys (anchored at the parent DS); an
 //! insecure child is skipped. Each server's SOA serial must satisfy
-//! `soaminimum`, and a set of serials is only processed once. Only the NS type
-//! bit is supported; any other bit makes the whole CSYNC a no-op (RFC 7477
-//! §3.2.1 all-or-nothing). The UPDATE is guarded by the NS RRset the parent
-//! held when the plan was made and also clears glue for names that left the
-//! NS set.
+//! `soaminimum`, and a set of serials is only processed once. The type bitmap
+//! may contain NS, A, and AAAA; any other bit makes the whole CSYNC a no-op
+//! (RFC 7477 §3.2.1 all-or-nothing). NS alone still copies in-bailiwick A and
+//! AAAA so a delegation stays reachable. An A or AAAA bit replaces glue of
+//! that type. The UPDATE is guarded by the NS RRset the parent held when the
+//! plan was made and always clears glue for names that left the NS set.
 
 use super::child::{in_bailiwick, normalize, ChildView, ServerView};
 use super::ds::DsSpec;
@@ -76,41 +77,76 @@ pub fn plan_from_csync(
         }
     }
     let mut want_ns = false;
+    let mut want_a = false;
+    let mut want_aaaa = false;
     for &t in &types {
-        if t == T_NS {
-            want_ns = true;
-        } else {
-            return skip(format!(
-                "unsupported CSYNC type {} (only NS)",
-                crate::rr::types::rr_type_to_str(t)
-            ));
+        match t {
+            T_NS => want_ns = true,
+            T_A => want_a = true,
+            T_AAAA => want_aaaa = true,
+            other => {
+                return skip(format!(
+                    "unsupported CSYNC type {} (only NS, A, AAAA)",
+                    crate::rr::types::rr_type_to_str(other)
+                ));
+            }
         }
     }
-    if !want_ns {
-        return skip("CSYNC bitmap has no NS");
+    if !want_ns && !want_a && !want_aaaa {
+        return skip("CSYNC bitmap has no NS, A, or AAAA");
+    }
+    // NS alone still copies both glue types so a new in-bailiwick
+    // nameserver is reachable. Listing A or AAAA replaces only those types.
+    if want_ns && !want_a && !want_aaaa {
+        want_a = true;
+        want_aaaa = true;
     }
 
-    let ns = view.rdatas(&apex, T_NS);
-    if ns.is_empty() {
+    let child_ns = view.rdatas(&apex, T_NS);
+    if want_ns && child_ns.is_empty() {
         return skip("child has no NS");
     }
+    let ns = if want_ns {
+        child_ns
+    } else {
+        parent_ns.to_vec()
+    };
+    if ns.is_empty() {
+        return skip("parent has no NS");
+    }
+
+    let parent_names = ns_names(parent_ns);
     let mut glue = Glue::new();
-    for ns_name in view.ns_names(&apex) {
+    for ns_name in ns_names(&ns) {
         if !in_bailiwick(&ns_name, &apex) {
             continue;
         }
         let mut addrs: Vec<(u16, Vec<u8>)> = Vec::new();
-        for t in [T_A, T_AAAA] {
-            addrs.extend(view.rdatas(&ns_name, t).into_iter().map(|rd| (t, rd)));
+        if want_a {
+            addrs.extend(view.rdatas(&ns_name, T_A).into_iter().map(|rd| (T_A, rd)));
+        } else if let Some(have) = parent_glue.get(&ns_name) {
+            addrs.extend(have.iter().filter(|(t, _)| *t == T_A).cloned());
+        }
+        if want_aaaa {
+            addrs.extend(
+                view.rdatas(&ns_name, T_AAAA)
+                    .into_iter()
+                    .map(|rd| (T_AAAA, rd)),
+            );
+        } else if let Some(have) = parent_glue.get(&ns_name) {
+            addrs.extend(have.iter().filter(|(t, _)| *t == T_AAAA).cloned());
         }
         addrs.sort();
         addrs.dedup();
-        if addrs.is_empty() {
+        let is_new = !parent_names.contains(&ns_name);
+        if addrs.is_empty() && (want_ns || is_new) {
             return skip(format!(
                 "in-bailiwick NS {ns_name} has no address in the child"
             ));
         }
-        glue.insert(ns_name, addrs);
+        if !addrs.is_empty() {
+            glue.insert(ns_name, addrs);
+        }
     }
 
     if ns_set(parent_ns) == ns_set(&ns) && parent_glue == &glue {
@@ -121,6 +157,12 @@ pub fn plan_from_csync(
         glue,
         skipped_reason: None,
     })
+}
+
+fn ns_names(ns: &[Vec<u8>]) -> BTreeSet<String> {
+    ns.iter()
+        .filter_map(|rd| from_wire_name(rd).ok().map(|(n, _)| normalize(&n)))
+        .collect()
 }
 
 fn ns_set(ns: &[Vec<u8>]) -> BTreeSet<Vec<u8>> {
@@ -322,7 +364,7 @@ mod tests {
     use super::*;
     use crate::inline::view::WireRr;
     use crate::name::wire::to_wire_name;
-    use crate::rr::types::T_SOA;
+    use crate::rr::types::{T_AAAA, T_MX, T_SOA};
 
     fn rr(owner: &str, rtype: u16, rdata: Vec<u8>) -> WireRr {
         WireRr {
@@ -381,10 +423,95 @@ mod tests {
         let v = dual(vec![rr(
             "dual.",
             T_CSYNC,
-            csync(FLAG_IMMEDIATE, vec![T_NS, T_A], 1),
+            csync(FLAG_IMMEDIATE, vec![T_NS, T_MX], 1),
         )]);
         let plan = plan_from_csync("dual.", &v, &[], &Glue::new()).unwrap();
         assert!(plan.skipped_reason.unwrap().contains("unsupported"));
+    }
+
+    #[test]
+    fn plans_ns_a_aaaa() {
+        let v = dual(vec![
+            rr(
+                "dual.",
+                T_CSYNC,
+                csync(FLAG_IMMEDIATE, vec![T_NS, T_A, T_AAAA], 1),
+            ),
+            rr(
+                "ns0.dual.",
+                T_AAAA,
+                vec![0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            ),
+        ]);
+        let plan = plan_from_csync("dual.", &v, &[], &Glue::new()).unwrap();
+        assert!(plan.skipped_reason.is_none(), "{plan:?}");
+        assert_eq!(plan.ns.len(), 2);
+        let ns0 = plan.glue.get("ns0.dual.").unwrap();
+        assert!(ns0.iter().any(|(t, _)| *t == T_A));
+        assert!(ns0.iter().any(|(t, _)| *t == T_AAAA));
+        assert!(plan.glue["ns1.dual."].iter().all(|(t, _)| *t == T_A));
+    }
+
+    #[test]
+    fn aaaa_only_replaces_aaaa_and_keeps_a() {
+        let parent_ns = vec![
+            to_wire_name("ns0.dual.").unwrap(),
+            to_wire_name("ns1.dual.").unwrap(),
+        ];
+        let mut parent_glue = Glue::new();
+        parent_glue.insert("ns0.dual.".into(), vec![(T_A, vec![10, 66, 0, 33])]);
+        parent_glue.insert(
+            "ns1.dual.".into(),
+            vec![
+                (T_A, vec![10, 66, 0, 34]),
+                (
+                    T_AAAA,
+                    vec![0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9],
+                ),
+            ],
+        );
+        let v = dual(vec![
+            rr("dual.", T_CSYNC, csync(FLAG_IMMEDIATE, vec![T_AAAA], 2)),
+            rr(
+                "ns0.dual.",
+                T_AAAA,
+                vec![0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            ),
+        ]);
+        let plan = plan_from_csync("dual.", &v, &parent_ns, &parent_glue).unwrap();
+        assert!(plan.skipped_reason.is_none(), "{plan:?}");
+        assert_eq!(ns_set(&plan.ns), ns_set(&parent_ns));
+        let ns0 = &plan.glue["ns0.dual."];
+        assert!(ns0.contains(&(T_A, vec![10, 66, 0, 33])));
+        assert!(ns0.iter().any(|(t, rd)| *t == T_AAAA && rd[15] == 1));
+        let ns1 = &plan.glue["ns1.dual."];
+        assert_eq!(ns1, &vec![(T_A, vec![10, 66, 0, 34])]);
+    }
+
+    #[test]
+    fn ns_a_without_aaaa_keeps_parent_aaaa() {
+        let parent_ns = vec![to_wire_name("ns0.dual.").unwrap()];
+        let mut parent_glue = Glue::new();
+        parent_glue.insert(
+            "ns0.dual.".into(),
+            vec![
+                (T_A, vec![10, 0, 0, 1]),
+                (
+                    T_AAAA,
+                    vec![0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7],
+                ),
+            ],
+        );
+        let v = dual(vec![rr(
+            "dual.",
+            T_CSYNC,
+            csync(FLAG_IMMEDIATE, vec![T_NS, T_A], 1),
+        )]);
+        let plan = plan_from_csync("dual.", &v, &parent_ns, &parent_glue).unwrap();
+        assert!(plan.skipped_reason.is_none(), "{plan:?}");
+        let ns0 = &plan.glue["ns0.dual."];
+        assert!(ns0.contains(&(T_A, vec![10, 66, 0, 33])));
+        assert!(ns0.iter().any(|(t, rd)| *t == T_AAAA && rd[15] == 7));
     }
 
     #[test]

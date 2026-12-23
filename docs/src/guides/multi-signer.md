@@ -63,6 +63,10 @@ acks evidence when required:
 **Join:** import peer DNSKEY/SEP → ack DS → merge NS → publish CSYNC → ack parent NS  
 **Leave:** drop provider NS → publish CSYNC → ack parent NS → (optional peer-DNSKEY remove)
 
+The recipe publishes CSYNC with the NS bit, and with A and AAAA when any
+nameserver is in bailiwick, so the parent replaces glue as well as the NS set.
+`ctl csync-set --types NS,A,AAAA` does the same by hand.
+
 `ns_merge` turns on when you set `ns_merge = true`, configure structured
 `local_ns` / `peer_ns`, or start `ms-join`. Legacy `peer_nameservers` alone
 stays forward-compat metadata. While merge is on, client **UPDATE** of apex NS

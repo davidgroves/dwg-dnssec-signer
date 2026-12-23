@@ -2711,6 +2711,28 @@ fn recipe_summary(
     }
 }
 
+/// Apex NS names from the ownership set and the published zone.
+fn recipe_csync_desire(
+    rt: &crate::inline::serve::ZoneRuntime,
+) -> Result<crate::inline::csync::CsyncDesire> {
+    let apex = rt.apex().to_string();
+    let mut names: Vec<String> = rt.zone.peer_ns.iter().map(|n| n.name.clone()).collect();
+    if let Some(entry) = rt.zone.store.get_data(&rt.zone.apex_key()?)? {
+        for r in entry
+            .records
+            .iter()
+            .filter(|r| r.rtype == crate::rr::types::T_NS)
+        {
+            if let Ok((name, _)) = crate::name::wire::from_wire_name(&r.rdata) {
+                names.push(InlineZone::normalize_owner(&name));
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    Ok(crate::inline::csync::desire_for_ns(&apex, &names))
+}
+
 fn apply_ns_and_reload(
     rt: &mut crate::inline::serve::ZoneRuntime,
 ) -> Result<(bool, crate::inline::serve::EgressPlan)> {
@@ -2905,7 +2927,7 @@ pub fn multi_signer_advance(
     apex: &str,
     body: MultiSignerAdvanceBody,
 ) -> Result<MultiSignerStatusResponse> {
-    use crate::inline::csync::{save_csync_sidecar, CsyncDesire};
+    use crate::inline::csync::save_csync_sidecar;
     use crate::inline::multi_signer_recipe::{
         load_recipe, save_recipe, RecipeAck, RecipeKind, RecipePhase,
     };
@@ -2958,7 +2980,7 @@ pub fn multi_signer_advance(
                 recipe.phase = RecipePhase::NsMerged;
             }
             RecipePhase::NsMerged => {
-                let desire = CsyncDesire::default();
+                let desire = recipe_csync_desire(&rt)?;
                 rt.zone.csync = Some(desire.clone());
                 save_csync_sidecar(&rt.key_dir, Some(&desire))?;
                 let (_, eg) = apply_ns_and_reload(&mut rt)?;
@@ -2984,7 +3006,7 @@ pub fn multi_signer_advance(
                 recipe.phase = RecipePhase::NsMerged;
             }
             RecipePhase::NsMerged => {
-                let desire = CsyncDesire::default();
+                let desire = recipe_csync_desire(&rt)?;
                 rt.zone.csync = Some(desire.clone());
                 save_csync_sidecar(&rt.key_dir, Some(&desire))?;
                 let (_, eg) = apply_ns_and_reload(&mut rt)?;
