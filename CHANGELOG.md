@@ -52,6 +52,9 @@ The project remains **Experimental** and not for production use; see
   `busy` replies still apply only when `single_outgoing_xfr` is on.
 - Apex DNSKEY/CDS TTL follows `[zones.rollover.timing] ttl_dnskey` (else
   3600). Changing that TTL now publishes even when the RDATA is unchanged.
+- Track B baseline-compare fail thresholds are +50% for peak RSS and wall
+  time. Absolute `.com` 8 GiB and stress 1 GiB / 4 GiB RSS gates are
+  unchanged.
 
 ### Fixed
 

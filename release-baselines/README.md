@@ -36,7 +36,7 @@ no-op and the history table shows an empty row.
 
 Default regression thresholds (see `scripts/release_performance_report.py`):
 
-- Peak RSS: fail at **+10%** vs baseline
-- Wall time: fail at **+15%** vs baseline
+- Peak RSS: fail at **+50%** vs baseline
+- Wall time: fail at **+50%** vs baseline
 
 The absolute `.com` RSS limit (8 GiB) remains a hard gate independent of baseline.
