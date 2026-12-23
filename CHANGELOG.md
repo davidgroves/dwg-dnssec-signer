@@ -16,6 +16,8 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-23
+
 ### Added
 
 - Offline `sign --axfr-from ADDRESS:PORT` AXFRs `--zone` over TCP and signs
@@ -71,6 +73,15 @@ The project remains **Experimental** and not for production use; see
   dual-signer union. Parent-DS hooks re-fire while a roll waits.
 - Demo lab roll zones align `$TTL`, SOA MINIMUM, DNSKEY TTL, and fake-root
   delegation TTLs with the configured rollover cache lifetimes.
+
+### Notes
+
+- Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
+  and `.com` signed and verified under 8 GiB (peak 1.91 GiB, wall 3.95 min).
+  IXFR E2E completed rapid, grow, and mixed without a break.
+- Clean Track B stamp `20261223T015249Z` compared against
+  `release-baselines/v0.7.0.json`. Baseline-compare fail thresholds for
+  peak RSS and wall time are +50%; absolute `--memory-limit` gates held.
 
 ## [0.7.0] — 2026-12-20
 
@@ -257,7 +268,8 @@ Feedback / evaluation release. Entire project remains Experimental.
 - Operator docs and SECURITY point at the maturity contract for component
   stance.
 
-[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.6.0...v0.6.1
