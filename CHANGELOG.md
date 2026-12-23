@@ -41,6 +41,14 @@ The project remains **Experimental** and not for production use; see
 - Inline `[zones.parent_ds] auto_ack` (with `auto_ack_interval_secs`) acks
   parent DS waits, including rollback waits, once parent evidence matches.
 
+- `dwg-dnssec-parent-agent` serves Prometheus `GET /metrics` (`parent_agent_`
+  prefix): per-child poll outcome and timing, one-hot CDS / CSYNC state
+  (including `inconsistent` child nameservers), parent DS and nameserver
+  counts, UPDATE outcomes (`prereq_failed` separate), confirm timeouts,
+  DSYNC NOTIFYs, and pusher hook tasks.
+- Demo lab: Prometheus scrapes every parent agent, a new **Parent agents**
+  Grafana dashboard, and `26-observability-assert.sh` checks the agent series.
+
 ### Changed
 
 - Pusher mode (the default) verifies rollback hooks against the signer's

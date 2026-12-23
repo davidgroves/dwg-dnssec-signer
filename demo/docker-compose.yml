@@ -70,6 +70,7 @@ services:
       - ./config/lgtm/dashboards-provisioning.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/custom.yaml:ro
       - ./config/lgtm/dashboards/inline-signer.json:/otel-lgtm/grafana/conf/provisioning/dashboards/custom/inline-signer.json:ro
       - ./config/lgtm/dashboards/inline-signer-zone.json:/otel-lgtm/grafana/conf/provisioning/dashboards/custom/inline-signer-zone.json:ro
+      - ./config/lgtm/dashboards/parent-agent.json:/otel-lgtm/grafana/conf/provisioning/dashboards/custom/parent-agent.json:ro
       - lgtm-data:/data
 
     ports:

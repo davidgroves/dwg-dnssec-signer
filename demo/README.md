@@ -198,7 +198,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `36-bindsigned-strip.sh` | BIND `dnssec-policy` on `bindsigned.` → signer `ingress.dnssec=unsign` → distribution remains unsigned |
 | `38-multi-tenant-authz.sh` | Alpha/Beta catalogs: scoped API keys and IdP groups; foreign apex 404; view cannot keyroll |
 | `27-restart-and-backup.sh` | Phase 5: `ctl backup` / restore + `docker compose restart signer` on `demo.`; serial stays monotonic, distribution (and Knot) converge |
-| `26-observability-assert.sh` | Prometheus `inline_*` series (via Grafana proxy) + Loki OTLP events; exits 1 if empty |
+| `26-observability-assert.sh` | Prometheus `inline_*` / `parent_agent_*` series (via Grafana proxy) + Loki OTLP events; exits 1 if empty |
 | `smoke.sh` | Non-interactive fail-fast runner: 01 02 03 04 05 06 08 09 10 15 16 (`SMOKE_SKIP`, `SMOKE_EXTRAS="18 21 26"`) |
 | *(UI)* | Manual rolls: `manual-zsk-roll` / `manual-ksk-roll` / `manual-csk-roll` (~30s gates; Approve/Next) |
 
@@ -427,12 +427,15 @@ Prometheus + Loki + OTLP collector in one container.
 
 | Signal | Path |
 |--------|------|
-| Metrics | LGTM Prometheus scrapes `signer:9100` (`config/lgtm/prometheus.yaml`) |
+| Metrics | LGTM Prometheus scrapes `signer:9100`, `dual-signer0/1:9100`, and every `parent-agent*:9200/metrics` (`config/lgtm/prometheus.yaml`) |
 | Logs | Signer OTLP/HTTP → `http://lgtm:4318/v1/logs` (`[daemon.otlp]` in `inline.toml`) |
 
 Open **http://127.0.0.1:13000** (override with `GRAFANA_PORT`). Auth is **disabled**
 (anonymous Admin, login form off) for the demo. Dashboards:
-**Inline signer** (all zones) and **Inline signer (per zone)** (Zone dropdown).
+**Inline signer** (all zones), **Inline signer (per zone)** (Zone dropdown), and
+**Parent agents** (Agent dropdown: per-child CDS/CSYNC state, inconsistent
+child nameservers, parent UPDATEs / prerequisite failures / confirm timeouts,
+DSYNC NOTIFYs, pusher hook tasks).
 Raw scrape on the host: `http://127.0.0.1:19100/metrics` (series prefixed `inline_`).
 
 Explore logs in Grafana → Explore → Loki, e.g.

@@ -122,6 +122,15 @@ fn main() -> Result<()> {
         bail!("--cdnskey-digest accepts 2 or 4");
     }
     let agent = ParentAgent::new(cfg);
+    dwg_dnssec_signer::inline::parent_agent::metrics::metrics().set_info(
+        cli.mode.as_str(),
+        match cli.mode {
+            AgentMode::Pusher => "hook",
+            AgentMode::Parental => cli.child_source.as_str(),
+        },
+        &normalize_name(&cli.parent_zone),
+        children.len(),
+    );
 
     if cli.mode == AgentMode::Parental {
         start_parental(&cli, &agent, children, tsig)?;

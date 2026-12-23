@@ -102,6 +102,7 @@ impl Parental {
     /// One full pass for `child`; records and returns its status.
     pub fn poll_child(&self, child: &str) -> ChildStatus {
         let child = normalize(child);
+        let started = Instant::now();
         let mut st = ChildStatus {
             child: child.clone(),
             source: self.source.kind().as_str().into(),
@@ -134,6 +135,7 @@ impl Parental {
                 }
             }
         }
+        super::metrics::metrics().record_poll(&st, started.elapsed().as_secs_f64());
         self.agent
             .status
             .lock()

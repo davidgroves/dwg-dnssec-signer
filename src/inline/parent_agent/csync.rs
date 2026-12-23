@@ -249,7 +249,9 @@ pub fn process_csync(
     };
     let ops = build_ops(&child, &plan, &parent_ns, ttl);
     let pre = Prereq::rrset_is(&child, T_NS, parent_ns.clone());
-    agent.send_update_msg(&[pre], &ops)?;
+    let sent = agent.send_update_msg(&[pre], &ops);
+    super::metrics::metrics().record_update(&child, "NS", &sent);
+    sent?;
     let deadline = Instant::now() + agent.cfg.confirm_timeout;
     loop {
         let (got_ns, got_glue) = query_parent_ns_glue(agent, &child)?;

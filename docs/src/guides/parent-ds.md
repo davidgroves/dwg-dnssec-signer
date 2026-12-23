@@ -70,7 +70,29 @@ on validated data:
   one CSYNC is applied once.
 
 `GET /status` returns one JSON entry per child (servers, parent DS, last CDS
-and CSYNC outcome, last error). `--child-source axfr --child-server` keeps
+and CSYNC outcome, last error).
+
+`GET /metrics` (both modes, same listener) is a Prometheus scrape with the
+`parent_agent_` prefix:
+
+| Series | Labels | Meaning |
+|--------|--------|---------|
+| `info` | `mode`, `source`, `parent_zone`, `version` | Always 1 |
+| `children` | — | Managed child zones |
+| `polls_total` | `child`, `outcome` | Polls (`ok` / `error`) |
+| `poll_duration_seconds` | `child` | Histogram of one poll |
+| `last_poll_timestamp_seconds`, `last_change_timestamp_seconds` | `child` | Unix times of the last poll / last parent change |
+| `child_servers`, `parent_ds_records` | `child` | Nameservers read; DS records at the parent |
+| `cds_state` | `child`, `state` | One-hot: `in_sync`, `no_signal`, `pending`, `changed`, `rejected`, `inconsistent`, `delete_ignored`, `bootstrap_disabled`, `bootstrap_rejected`, `error`, `other` |
+| `csync_state` | `child`, `state` | One-hot: `applied`, `in_sync`, `already_processed`, `no_csync`, `skipped`, `error`, `other` |
+| `updates_total` | `child`, `rrtype`, `outcome` | UPDATEs (`ok` / `prereq_failed` / `error`) |
+| `confirms_total` | `child`, `outcome` | Parent-NS confirmations (`ok` / `timeout`) |
+| `dsync_notify_total` | `kind`, `outcome` | NOTIFY(CDS/CSYNC) (`accepted` / `refused`) |
+| `hook_tasks_total` | `child`, `action`, `outcome` | Pusher hook tasks (`acked` / `failed`) |
+
+Like the signer's `metrics_listen`, the scrape is unauthenticated; keep the
+listener on a management network. The demo lab scrapes every agent and
+provisions a **Parent agents** Grafana dashboard. `--child-source axfr --child-server` keeps
 the old unvalidated TSIG AXFR path for closed labs (it may use `--signer-url`
 for Model 2 owned tags).
 
