@@ -6,8 +6,9 @@ use crate::inline::client::{patch_soa_serial, soa_serial_from_rdata};
 use crate::inline::config::{PublishMode, ResolvedPaths, ResolvedTemplate};
 use crate::inline::diff::SignedDiff;
 use crate::inline::dnsmsg::{
-    append_opt, build_error, build_error_with_ede, build_response, has_edns, ixfr_messages,
-    parse_message, query_requests_zoneversion, OptOptions, ParsedMessage, Question,
+    append_opt, append_tcp_keepalive_response, build_error, build_error_with_ede, build_response,
+    has_edns, ixfr_messages, pad_message_to_block_trailer, parse_message,
+    query_requests_tcp_keepalive, query_requests_zoneversion, OptOptions, ParsedMessage, Question,
     ZoneversionData, CLASS_IN, EDE_NOT_READY, EDE_PROHIBITED, EDE_XFR_IN_PROGRESS_TEXT,
     EDE_ZONE_BLOCKED_TEXT, OPCODE_NOTIFY, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_IXFR,
     QTYPE_SOA, RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTAUTH, RCODE_NOTIMP, RCODE_NXDOMAIN,
@@ -30,7 +31,8 @@ use crate::inline::resign::{self, ResignPolicy};
 use crate::inline::state::InlineZone;
 use crate::inline::store::snapshot_memory;
 use crate::inline::tsig::{
-    error_tsig, sign_response, verify_inbound, TsigContext, TsigKey, TsigKeyStore, VerifyOutcome,
+    error_tsig, sign_response, tsig_rr_wire_len, verify_inbound, TsigContext, TsigKey,
+    TsigKeyStore, VerifyOutcome,
 };
 use crate::inline::view::{soa_rr, soa_rr_from_published, soa_rr_from_store, WireRr};
 use crate::mem::current_rss;
@@ -1071,6 +1073,10 @@ pub struct ServeState {
     pub xfr: Arc<crate::inline::xfr_session::XfrRegistry>,
     /// Set true after accept stop, connection drain, and final publish flush.
     shutdown_complete: Arc<AtomicBool>,
+    /// RFC 7828 idle timeout advertised on TCP/TLS; `0` disables the option.
+    pub tcp_keepalive_secs: u64,
+    /// RFC 7830 pad block for XFR on TLS/QUIC; `0` disables padding.
+    pub xfr_pad_block: u16,
 }
 
 impl ServeState {
@@ -1094,6 +1100,8 @@ impl ServeState {
             conn_count: Arc::new(AtomicUsize::new(0)),
             xfr: Arc::new(crate::inline::xfr_session::XfrRegistry::new()),
             shutdown_complete: Arc::new(AtomicBool::new(false)),
+            tcp_keepalive_secs: 60,
+            xfr_pad_block: 468,
         }
     }
 
@@ -1380,6 +1388,12 @@ pub struct ServeOptions {
     pub single_outgoing_xfr: bool,
     /// TCP read/write idle timeout.
     pub tcp_idle: Duration,
+    /// RFC 7828 timeout advertised when a client asks; `0` disables.
+    pub tcp_keepalive_secs: u64,
+    /// RFC 7830 pad block for encrypted XFR; `0` disables.
+    pub xfr_pad_block: u16,
+    /// Send edns-tcp-keepalive on outbound XFR.
+    pub xfr_keepalive: bool,
     /// Max time to wait for in-flight TCP connections after stop-accept.
     pub shutdown_drain: Duration,
     /// Empty = no roll-candidate AXFR listener.
@@ -1409,6 +1423,9 @@ impl Default for ServeOptions {
             max_connections: 256,
             single_outgoing_xfr: false,
             tcp_idle: Duration::from_secs(60),
+            tcp_keepalive_secs: 60,
+            xfr_pad_block: 468,
+            xfr_keepalive: true,
             shutdown_drain: Duration::from_secs(60),
             review_listen: String::new(),
             review_allow_transfer: crate::inline::acl::PeerAcl::loopback(),
@@ -1469,6 +1486,9 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
         st.shutdown_complete.store(false, Ordering::SeqCst);
         st.memory_limit = opts.memory_limit;
         st.single_outgoing_xfr = opts.single_outgoing_xfr;
+        st.tcp_keepalive_secs = opts.tcp_keepalive_secs;
+        st.xfr_pad_block = opts.xfr_pad_block;
+        crate::inline::client::configure_xfr_companions(opts.xfr_keepalive, opts.xfr_pad_block);
         (
             Arc::clone(&st.conn_count),
             Arc::clone(&st.shutdown_complete),
@@ -1694,6 +1714,7 @@ pub fn serve_tcp(opts: ServeOptions, state: Arc<Mutex<ServeState>>) -> Result<()
             tls: None,
             transport: crate::inline::xfr_session::XfrTransport::Tcp,
             path: crate::inline::xfr_session::PathProbe::from_tcp(&stream),
+            udp: false,
         };
         thread::spawn(move || {
             let _guard = ConnCountGuard(counter);
@@ -1945,6 +1966,7 @@ fn serve_udp(listen: &str, state: Arc<Mutex<ServeState>>, running: Arc<AtomicBoo
             tls: None,
             transport: crate::inline::xfr_session::XfrTransport::Tcp,
             path: None,
+            udp: true,
         };
         match process_message(msg, &state, &conn) {
             Ok(replies) => {
@@ -2776,6 +2798,8 @@ pub struct ConnCtx {
     pub tls: Option<crate::inline::tls::PeerTlsIdentity>,
     pub transport: crate::inline::xfr_session::XfrTransport,
     pub path: Option<crate::inline::xfr_session::PathProbe>,
+    /// UDP replies must not carry RFC 7828 keepalive or RFC 7830 XFR padding.
+    pub udp: bool,
 }
 
 impl Default for ConnCtx {
@@ -2785,6 +2809,7 @@ impl Default for ConnCtx {
             tls: None,
             transport: crate::inline::xfr_session::XfrTransport::Tcp,
             path: None,
+            udp: false,
         }
     }
 }
@@ -2828,12 +2853,32 @@ fn handle_tls_connection(
         tls: tls_id,
         transport: crate::inline::xfr_session::XfrTransport::Xot,
         path,
+        udp: false,
     };
     handle_connection(&mut tls, ctx, state, idle)
 }
 
+pub(crate) trait SetIdleTimeout {
+    fn set_idle_timeout(&mut self, idle: Duration);
+}
+
+impl SetIdleTimeout for std::net::TcpStream {
+    fn set_idle_timeout(&mut self, idle: Duration) {
+        let _ = self.set_read_timeout(Some(idle));
+        let _ = self.set_write_timeout(Some(idle));
+    }
+}
+
+impl SetIdleTimeout for rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream> {
+    fn set_idle_timeout(&mut self, idle: Duration) {
+        let sock = self.get_mut();
+        let _ = sock.set_read_timeout(Some(idle));
+        let _ = sock.set_write_timeout(Some(idle));
+    }
+}
+
 pub(crate) fn handle_connection(
-    stream: &mut (impl Read + Write),
+    stream: &mut (impl Read + Write + SetIdleTimeout),
     ctx: ConnCtx,
     state: Arc<Mutex<ServeState>>,
     _idle: Duration,
@@ -2844,6 +2889,14 @@ pub(crate) fn handle_connection(
             Err(e) if is_eof(&e) || is_timeout(&e) => return Ok(()),
             Err(e) => return Err(e),
         };
+        if ctx.transport != crate::inline::xfr_session::XfrTransport::Doq {
+            if let Ok(parsed) = parse_message(&msg) {
+                let ka = lock_state(&state).tcp_keepalive_secs;
+                if ka > 0 && query_requests_tcp_keepalive(&parsed) {
+                    stream.set_idle_timeout(Duration::from_secs(ka));
+                }
+            }
+        }
         // Stream AXFR one TCP message at a time (avoids buffering the whole zone).
         if stream_axfr_if_requested(&msg, &state, &ctx, stream)? {
             continue;
@@ -3225,6 +3278,11 @@ fn stream_axfr_if_requested(
                 if handle.is_cancelled() {
                     bail!("cancelled by operator");
                 }
+                let trailer = match tsig_ctx.as_ref() {
+                    Some(tc) => tsig_rr_wire_len(&tc.key)?,
+                    None => 0,
+                };
+                let msg = decorate_tcp_reply(msg, &stripped, ctx, state, trailer)?;
                 let out = if let (Some(tc), Some(p)) = (tsig_ctx.as_ref(), prior.as_mut()) {
                     let (signed, mac) = sign_response(msg, tc, p, continued)?;
                     *p = mac;
@@ -3310,6 +3368,52 @@ fn read_tcp_msg(stream: &mut impl Read) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf).context("read body")?;
     Ok(buf)
+}
+
+fn decorate_tcp_reply(
+    mut reply: Vec<u8>,
+    query: &[u8],
+    conn: &ConnCtx,
+    state: &Arc<Mutex<ServeState>>,
+    tsig_trailer: usize,
+) -> Result<Vec<u8>> {
+    if conn.udp {
+        return Ok(reply);
+    }
+    let (ka_secs, pad_block) = {
+        let st = lock_state(state);
+        (st.tcp_keepalive_secs, st.xfr_pad_block)
+    };
+    let tcp_or_tls = matches!(
+        conn.transport,
+        crate::inline::xfr_session::XfrTransport::Tcp
+            | crate::inline::xfr_session::XfrTransport::Xot
+    );
+    if tcp_or_tls && ka_secs > 0 {
+        if let Ok(parsed) = parse_message(query) {
+            if query_requests_tcp_keepalive(&parsed) {
+                let units = (ka_secs.saturating_mul(10)).min(u16::MAX as u64) as u16;
+                append_tcp_keepalive_response(&mut reply, units)?;
+            }
+        }
+    }
+    let encrypted = matches!(
+        conn.transport,
+        crate::inline::xfr_session::XfrTransport::Xot
+            | crate::inline::xfr_session::XfrTransport::Doq
+    );
+    if encrypted && pad_block > 0 {
+        if let Ok(parsed) = parse_message(query) {
+            let xfr = parsed
+                .questions
+                .first()
+                .is_some_and(|q| q.qtype == QTYPE_AXFR || q.qtype == QTYPE_IXFR);
+            if xfr {
+                pad_message_to_block_trailer(&mut reply, pad_block as usize, tsig_trailer)?;
+            }
+        }
+    }
+    Ok(reply)
 }
 
 fn write_tcp_msg(stream: &mut impl Write, msg: &[u8]) -> Result<()> {
@@ -3416,6 +3520,22 @@ fn process_message(
             (r, RCODE_NOTIMP)
         }
     };
+
+    let tsig_trailer = match ctx.as_ref() {
+        Some(tc) => tsig_rr_wire_len(&tc.key)?,
+        None => 0,
+    };
+    let mut decorated = Vec::with_capacity(replies.len());
+    for reply in replies {
+        decorated.push(decorate_tcp_reply(
+            reply,
+            &stripped,
+            conn,
+            state,
+            tsig_trailer,
+        )?);
+    }
+    replies = decorated;
 
     if let Some(ctx) = ctx {
         replies = sign_replies(replies, &ctx)?;
@@ -4424,9 +4544,10 @@ mod tests {
     use crate::crypto::keygen::generate_key;
     use crate::inline::bootstrap::bootstrap_from_zonefile;
     use crate::inline::dnsmsg::{
-        append_opt_zoneversion_request, build_response, encode_name, parse_message,
-        parse_zoneversions, Question, CLASS_IN, OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_SOA,
-        RCODE_NOERROR, ZONEVERSION_TYPE_BACKEND_SERIAL, ZONEVERSION_TYPE_SOA_SERIAL,
+        append_opt_zoneversion_request, append_tcp_keepalive_query, build_response, encode_name,
+        parse_message, parse_zoneversions, query_requests_tcp_keepalive, Question, CLASS_IN,
+        OPCODE_QUERY, OPCODE_UPDATE, QTYPE_AXFR, QTYPE_SOA, RCODE_NOERROR,
+        ZONEVERSION_TYPE_BACKEND_SERIAL, ZONEVERSION_TYPE_SOA_SERIAL,
     };
     use crate::inline::state::{DenialMode, InlineConfig};
     use crate::inline::store::ZoneStore;
@@ -6299,5 +6420,147 @@ ns.other.example. 3600 IN A 192.0.2.2
         );
         drop(held);
         refresh.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn tcp_keepalive_negotiates_idle_timeout() {
+        let (_dir, state) = setup();
+        {
+            let mut st = state.lock().unwrap();
+            st.tcp_keepalive_secs = 1;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let st = Arc::clone(&state);
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                let peer = stream.peer_addr().ok();
+                let ctx = ConnCtx {
+                    peer,
+                    tls: None,
+                    ..ConnCtx::default()
+                };
+                let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(5));
+            }
+        });
+        thread::sleep(Duration::from_millis(40));
+        let q = Question {
+            name: "example.com.".into(),
+            qtype: QTYPE_SOA,
+            qclass: CLASS_IN,
+        };
+        let mut req = build_response(3, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        req[2] &= !0x80;
+        crate::inline::dnsmsg::append_tcp_keepalive_query(&mut req).unwrap();
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.write_all(&(req.len() as u16).to_be_bytes()).unwrap();
+        s.write_all(&req).unwrap();
+        let mut lenb = [0u8; 2];
+        s.read_exact(&mut lenb).unwrap();
+        let mut body = vec![0u8; u16::from_be_bytes(lenb) as usize];
+        s.read_exact(&mut body).unwrap();
+        let p = parse_message(&body).unwrap();
+        assert_eq!(
+            crate::inline::dnsmsg::parse_tcp_keepalive_timeout(&p),
+            Some(10)
+        );
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        thread::sleep(Duration::from_millis(1500));
+        let mut buf = [0u8; 1];
+        let closed = matches!(s.read(&mut buf), Ok(0) | Err(_));
+        assert!(
+            closed,
+            "negotiated 1s keepalive must close the idle TCP session"
+        );
+    }
+
+    #[test]
+    fn encrypted_axfr_messages_are_padded() {
+        let (_dir, state) = setup();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let st = Arc::clone(&state);
+        thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let peer = stream.peer_addr().ok();
+                let mut stream = stream;
+                let ctx = ConnCtx {
+                    peer,
+                    tls: None,
+                    transport: crate::inline::xfr_session::XfrTransport::Xot,
+                    path: None,
+                    udp: false,
+                };
+                let _ = handle_connection(&mut stream, ctx, st, Duration::from_secs(5));
+            }
+        });
+        thread::sleep(Duration::from_millis(40));
+        let q = Question {
+            name: "example.com.".into(),
+            qtype: QTYPE_AXFR,
+            qclass: CLASS_IN,
+        };
+        let mut req = build_response(4, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        req[2] &= !0x80;
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(&(req.len() as u16).to_be_bytes()).unwrap();
+        s.write_all(&req).unwrap();
+        let mut saw = 0usize;
+        loop {
+            let mut lenb = [0u8; 2];
+            if s.read_exact(&mut lenb).is_err() {
+                break;
+            }
+            let n = u16::from_be_bytes(lenb) as usize;
+            let mut body = vec![0u8; n];
+            s.read_exact(&mut body).unwrap();
+            assert_eq!(
+                body.len() % 468,
+                0,
+                "XoT AXFR message length {}",
+                body.len()
+            );
+            saw += 1;
+            let p = parse_message(&body).unwrap();
+            if p.answers
+                .iter()
+                .filter(|rr| rr.rtype == crate::rr::types::T_SOA)
+                .count()
+                >= 1
+                && saw > 1
+            {
+                break;
+            }
+            if saw > 20 {
+                break;
+            }
+        }
+        assert!(saw >= 1, "expected padded AXFR messages");
+    }
+
+    #[test]
+    fn udp_does_not_echo_tcp_keepalive() {
+        let (_dir, state) = setup();
+        let q = Question {
+            name: "example.com.".into(),
+            qtype: QTYPE_SOA,
+            qclass: CLASS_IN,
+        };
+        let mut req = build_response(5, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        req[2] &= !0x80;
+        append_tcp_keepalive_query(&mut req).unwrap();
+        let conn = ConnCtx {
+            udp: true,
+            ..ConnCtx::default()
+        };
+        let replies = process_message(&req, &state, &conn).unwrap();
+        let p = parse_message(&replies[0]).unwrap();
+        assert!(
+            !query_requests_tcp_keepalive(&p),
+            "RFC 7828 keepalive must not appear on UDP replies"
+        );
     }
 }

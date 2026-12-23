@@ -232,6 +232,9 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         memory_limit,
         max_connections,
         tcp_idle_secs,
+        tcp_keepalive_secs,
+        xfr_keepalive,
+        xfr_pad_block,
         single_outgoing_xfr,
         control_listen,
         control_token,
@@ -280,6 +283,9 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         let memory_limit = cfg.memory_limit;
         let max_connections = cfg.max_connections;
         let tcp_idle_secs = cfg.tcp_idle_secs;
+        let tcp_keepalive_secs = cfg.tcp_keepalive_secs;
+        let xfr_keepalive = cfg.xfr_keepalive;
+        let xfr_pad_block = cfg.xfr_pad_block;
         let single_outgoing_xfr = cfg.single_outgoing_xfr;
         let control_listen = cfg.control_listen.clone();
         let control_token = cfg.control_token.clone();
@@ -340,6 +346,9 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             memory_limit,
             max_connections,
             tcp_idle_secs,
+            tcp_keepalive_secs,
+            xfr_keepalive,
+            xfr_pad_block,
             single_outgoing_xfr,
             control_listen,
             control_token,
@@ -601,6 +610,9 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             cli_memory_limit,
             256usize,
             60u64,
+            60u64,
+            true,
+            468u16,
             false,
             control_listen,
             control_token,
@@ -641,6 +653,9 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             max_connections,
             single_outgoing_xfr,
             tcp_idle: std::time::Duration::from_secs(tcp_idle_secs.max(1)),
+            tcp_keepalive_secs,
+            xfr_pad_block,
+            xfr_keepalive,
             shutdown_drain: std::time::Duration::from_secs(
                 tcp_idle_secs.max(1).saturating_mul(2).max(60),
             ),

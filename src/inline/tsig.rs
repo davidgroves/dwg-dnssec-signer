@@ -54,6 +54,15 @@ impl TsigAlgorithm {
         }
     }
 
+    pub fn mac_len(self) -> usize {
+        match self {
+            Self::HmacSha1 => 20,
+            Self::HmacSha256 => 32,
+            Self::HmacSha384 => 48,
+            Self::HmacSha512 => 64,
+        }
+    }
+
     fn hmac_alg(self) -> hmac::Algorithm {
         match self {
             Self::HmacSha1 => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
@@ -646,6 +655,14 @@ fn store_name_eq(a: &str, b: &str) -> bool {
     aa == bb
 }
 
+/// Wire length of the TSIG RR `sign_request` / `sign_response` will append.
+pub fn tsig_rr_wire_len(key: &TsigKey) -> Result<usize> {
+    let name = to_wire_name(&key.name)?;
+    let alg = to_wire_name(key.algorithm.wire_name())?;
+    // name + type/class/ttl/rdlen + rdata (alg, time, fudge, mac, orig id, error, other)
+    Ok(name.len() + 10 + alg.len() + 16 + key.algorithm.mac_len())
+}
+
 pub fn sign_request(mut msg: Vec<u8>, key: &TsigKey) -> Result<(Vec<u8>, Vec<u8>)> {
     let id = u16::from_be_bytes([msg[0], msg[1]]);
     let time = now_unix();
@@ -761,6 +778,10 @@ mod tests {
         let (stripped, got_mac) = verify_response(&signed_resp, &key, &req_mac, false).unwrap();
         assert_eq!(got_mac, resp_mac);
         assert!(stripped.len() >= 12);
+        assert_eq!(
+            signed_resp.len() - stripped.len(),
+            tsig_rr_wire_len(&key).unwrap()
+        );
     }
 
     #[test]

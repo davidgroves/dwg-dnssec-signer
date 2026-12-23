@@ -150,6 +150,7 @@ async fn handle_incoming(
             tls: tls_id.clone(),
             transport: crate::inline::xfr_session::XfrTransport::Doq,
             path: Some(crate::inline::xfr_session::PathProbe::Quic(conn.clone())),
+            udp: false,
         };
         let handle = tokio::runtime::Handle::current();
         let join = tokio::task::spawn_blocking(move || {
@@ -244,6 +245,10 @@ impl Read for BlockingBiStream {
         self.pos += n;
         Ok(n)
     }
+}
+
+impl crate::inline::serve::SetIdleTimeout for BlockingBiStream {
+    fn set_idle_timeout(&mut self, _idle: Duration) {}
 }
 
 impl Write for BlockingBiStream {

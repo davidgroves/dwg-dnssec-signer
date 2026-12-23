@@ -12,7 +12,32 @@ use anyhow::{bail, ensure, Context, Result};
 use rustls::ClientConnection;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
+
+static XFR_KEEPALIVE: AtomicBool = AtomicBool::new(true);
+static XFR_PAD_BLOCK: AtomicU16 = AtomicU16::new(468);
+
+/// Daemon config for outbound XFR keepalive and encrypted padding.
+pub fn configure_xfr_companions(keepalive: bool, pad_block: u16) {
+    XFR_KEEPALIVE.store(keepalive, Ordering::Relaxed);
+    XFR_PAD_BLOCK.store(pad_block, Ordering::Relaxed);
+}
+
+fn decorate_xfr_query(msg: &mut Vec<u8>, tls: bool, tsig: Option<&TsigKey>) -> Result<()> {
+    if XFR_KEEPALIVE.load(Ordering::Relaxed) {
+        crate::inline::dnsmsg::append_tcp_keepalive_query(msg)?;
+    }
+    let block = XFR_PAD_BLOCK.load(Ordering::Relaxed);
+    if tls && block > 0 {
+        let trailer = match tsig {
+            Some(key) => tsig::tsig_rr_wire_len(key)?,
+            None => 0,
+        };
+        crate::inline::dnsmsg::pad_message_to_block_trailer(msg, block as usize, trailer)?;
+    }
+    Ok(())
+}
 
 /// Cap for AXFR/IXFR answers collected into RAM. Spool ingest uses
 /// [`crate::inline::xfr_spool::MAX_SPOOL_XFR_RECORDS`].
@@ -148,7 +173,21 @@ fn send_query(
     qtype: u16,
     tsig: Option<&TsigKey>,
 ) -> Result<Vec<u8>> {
-    let msg = query_bytes(id, zone, qtype)?;
+    send_query_opts(stream, id, zone, qtype, tsig, false)
+}
+
+fn send_query_opts(
+    stream: &mut impl Write,
+    id: u16,
+    zone: &str,
+    qtype: u16,
+    tsig: Option<&TsigKey>,
+    tls: bool,
+) -> Result<Vec<u8>> {
+    let mut msg = query_bytes(id, zone, qtype)?;
+    if qtype == QTYPE_AXFR {
+        decorate_xfr_query(&mut msg, tls, tsig)?;
+    }
     if let Some(key) = tsig {
         let (signed, mac) = tsig::sign_request(msg, key)?;
         write_msg(stream, &signed)?;
@@ -293,7 +332,7 @@ fn axfr_pull_each_progress(
         h.set_transport(stream.transport());
         h.set_phase(crate::inline::xfr_session::XfrPhase::Fetching);
     }
-    let mut prior = send_query(&mut stream, 2, zone, QTYPE_AXFR, tsig)?;
+    let mut prior = send_query_opts(&mut stream, 2, zone, QTYPE_AXFR, tsig, opts.tls)?;
 
     let mut n = 0usize;
     let mut saw_first_soa = false;
@@ -451,6 +490,7 @@ pub fn ixfr_pull_opts(
     // Insert authority SOA: bump nscount and append RR
     msg[8..10].copy_from_slice(&1u16.to_be_bytes());
     msg.extend(crate::inline::dnsmsg::encode_rr(&soa)?);
+    decorate_xfr_query(&mut msg, opts.tls, tsig)?;
 
     let mut prior = if let Some(key) = tsig {
         let (signed, mac) = tsig::sign_request(msg, key)?;
@@ -628,6 +668,7 @@ pub fn ixfr_pull_spool_progress(
     msg[2] &= !0x80;
     msg[8..10].copy_from_slice(&1u16.to_be_bytes());
     msg.extend(crate::inline::dnsmsg::encode_rr(&soa)?);
+    decorate_xfr_query(&mut msg, opts.tls, tsig)?;
 
     let mut prior = if let Some(key) = tsig {
         let (signed, mac) = tsig::sign_request(msg, key)?;
