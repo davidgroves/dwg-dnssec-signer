@@ -609,7 +609,7 @@ pub enum CtlCommand {
         #[arg(long, value_delimiter = ',')]
         aaaa: Option<Vec<String>>,
     },
-    /// Advance the active join/leave recipe (`--ack keys|ds|parent_ns`)
+    /// Advance the active join/leave recipe (override; `--ack keys|ds|parent_ns`)
     MsAdvance {
         apex: String,
         #[arg(long)]

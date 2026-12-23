@@ -2745,6 +2745,7 @@ fn recipe_summary(
         nameservers: r.nameservers.iter().map(peer_ns_summary).collect(),
         updated_at: r.updated_at,
         last_error: r.last_error.clone(),
+        stalled: r.stalled,
     }
 }
 
@@ -2964,16 +2965,54 @@ pub fn multi_signer_advance(
     apex: &str,
     body: MultiSignerAdvanceBody,
 ) -> Result<MultiSignerStatusResponse> {
-    use crate::inline::csync::save_csync_sidecar;
-    use crate::inline::multi_signer_recipe::{
-        load_recipe, save_recipe, RecipeAck, RecipeKind, RecipePhase,
-    };
-    use crate::inline::peer_ns::remove_provider;
+    use crate::inline::multi_signer_recipe::{load_recipe, RecipeAck};
     let ack = RecipeAck::parse(body.ack.as_deref())?;
     let arc = zone_arc(state, apex).context("zone not found")?;
     let mut rt = lock_zone(&arc);
     let mut recipe = load_recipe(&rt.key_dir)?.context("no active multi-signer recipe")?;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let egress = apply_recipe_advance(&mut rt, &mut recipe, ack, None, now, true)?;
+    drop(rt);
+    egress.execute();
+    multi_signer_status(state, apex)
+}
+
+/// Apply one recipe step. `require_ack` is the manual path; auto passes
+/// observations and `require_ack = false`.
+pub(crate) fn apply_recipe_advance(
+    rt: &mut crate::inline::serve::ZoneRuntime,
+    recipe: &mut crate::inline::multi_signer_recipe::MultiSignerRecipe,
+    ack: crate::inline::multi_signer_recipe::RecipeAck,
+    obs: Option<&crate::inline::multi_signer_recipe::RecipeObservations>,
+    now: i64,
+    require_ack: bool,
+) -> Result<crate::inline::serve::EgressPlan> {
+    use crate::crypto::peer_dnskey::{save_peer_dnskeys_sidecar, PeerDnskeyOrigin};
+    use crate::inline::csync::save_csync_sidecar;
+    use crate::inline::multi_signer_recipe::{
+        save_recipe, soak_secs_for, RecipeAck, RecipeKind, RecipePhase,
+    };
+    use crate::inline::peer_ns::remove_provider;
+
+    if recipe.stalled && require_ack && matches!(ack, RecipeAck::None) {
+        bail!(
+            "recipe stalled ({}); advance with ack=keys|ds|parent_ns or abort",
+            recipe.last_error.as_deref().unwrap_or("timeout")
+        );
+    }
+    if recipe.stalled {
+        recipe.stalled = false;
+        recipe.last_error = None;
+    }
+
+    let mut observed = obs.cloned().unwrap_or_default();
+    if obs.is_none() {
+        observed.peer_keys_present = rt.zone.peer_dnskeys.iter().any(|p| {
+            p.provider
+                .as_deref()
+                .is_some_and(|pr| pr == recipe.provider)
+        });
+    }
     let mut egress = crate::inline::serve::EgressPlan::none();
 
     match recipe.kind {
@@ -2984,21 +3023,38 @@ pub fn multi_signer_advance(
                         .as_deref()
                         .is_some_and(|pr| pr == recipe.provider)
                 });
+                let observed_keys = observed.peer_keys_present;
                 ensure!(
-                    has_peer || matches!(ack, RecipeAck::Keys),
+                    has_peer || observed_keys || matches!(ack, RecipeAck::Keys),
                     "import peer DNSKEYs for provider {} (or advance with ack=keys)",
                     recipe.provider
                 );
                 recipe.phase = RecipePhase::KeysReady;
+                recipe.wait_started_at = Some(now);
+                recipe.soak_until = None;
             }
             RecipePhase::KeysReady => {
-                ensure!(
-                    matches!(ack, RecipeAck::Ds),
-                    "ack parent DS evidence with ack=ds before merging NS"
-                );
+                let seen = observed.parent_ds_covers_cds;
+                if require_ack {
+                    ensure!(
+                        matches!(ack, RecipeAck::Ds) || seen,
+                        "ack parent DS evidence with ack=ds before merging NS"
+                    );
+                } else {
+                    ensure!(seen, "parent DS does not yet cover the combined CDS set");
+                }
                 recipe.phase = RecipePhase::DsAcked;
+                recipe.wait_started_at = None;
+                let soak = soak_secs_for(recipe, &observed).unwrap_or(0);
+                recipe.soak_until = Some(now.saturating_add(soak as i64));
             }
             RecipePhase::DsAcked => {
+                if !require_ack {
+                    ensure!(
+                        recipe.soak_until.is_some_and(|t| now >= t),
+                        "DS/DNSKEY wait has not elapsed"
+                    );
+                }
                 for ns in &recipe.nameservers {
                     if let Some(existing) = rt
                         .zone
@@ -3011,70 +3067,134 @@ pub fn multi_signer_advance(
                         rt.zone.peer_ns.push(ns.clone());
                     }
                 }
-                let (changed, eg) = apply_ns_and_reload(&mut rt)?;
+                let (changed, eg) = apply_ns_and_reload(rt)?;
                 let _ = changed;
                 egress = eg;
                 recipe.phase = RecipePhase::NsMerged;
+                recipe.soak_until = None;
             }
             RecipePhase::NsMerged => {
-                let desire = recipe_csync_desire(&rt)?;
+                let desire = recipe_csync_desire(rt)?;
                 rt.zone.csync = Some(desire.clone());
                 save_csync_sidecar(&rt.key_dir, Some(&desire))?;
-                let (_, eg) = apply_ns_and_reload(&mut rt)?;
+                let (_, eg) = apply_ns_and_reload(rt)?;
                 egress = eg;
                 recipe.phase = RecipePhase::CsyncPublished;
+                recipe.wait_started_at = Some(now);
             }
             RecipePhase::CsyncPublished => {
-                ensure!(
-                    matches!(ack, RecipeAck::ParentNs),
-                    "ack parent NS with ack=parent_ns"
-                );
+                let seen = observed.parent_ns_matches_child;
+                if require_ack {
+                    ensure!(
+                        matches!(ack, RecipeAck::ParentNs) || seen,
+                        "ack parent NS with ack=parent_ns"
+                    );
+                } else {
+                    ensure!(seen, "parent NS does not yet match the child");
+                }
                 recipe.phase = RecipePhase::Done;
             }
-            RecipePhase::ParentNsAcked | RecipePhase::Done => {
+            RecipePhase::ParentNsAcked | RecipePhase::KeysDropped | RecipePhase::Done => {
                 recipe.phase = RecipePhase::Done;
             }
         },
         RecipeKind::Leave => match recipe.phase {
             RecipePhase::Started => {
                 remove_provider(&mut rt.zone.peer_ns, &recipe.provider);
-                let (_, eg) = apply_ns_and_reload(&mut rt)?;
+                let (_, eg) = apply_ns_and_reload(rt)?;
                 egress = eg;
                 recipe.phase = RecipePhase::NsMerged;
             }
             RecipePhase::NsMerged => {
-                let desire = recipe_csync_desire(&rt)?;
+                let desire = recipe_csync_desire(rt)?;
                 rt.zone.csync = Some(desire.clone());
                 save_csync_sidecar(&rt.key_dir, Some(&desire))?;
-                let (_, eg) = apply_ns_and_reload(&mut rt)?;
+                let (_, eg) = apply_ns_and_reload(rt)?;
                 egress = eg;
                 recipe.phase = RecipePhase::CsyncPublished;
+                recipe.wait_started_at = Some(now);
             }
             RecipePhase::CsyncPublished => {
-                ensure!(
-                    matches!(ack, RecipeAck::ParentNs),
-                    "ack parent NS with ack=parent_ns"
-                );
+                let seen = observed.parent_ns_matches_child;
+                if require_ack {
+                    ensure!(
+                        matches!(ack, RecipeAck::ParentNs) || seen,
+                        "ack parent NS with ack=parent_ns"
+                    );
+                } else {
+                    ensure!(seen, "parent NS does not yet match the child");
+                }
                 recipe.phase = RecipePhase::ParentNsAcked;
+                recipe.wait_started_at = None;
+                let soak = soak_secs_for(recipe, &observed).unwrap_or(0);
+                recipe.soak_until = Some(now.saturating_add(soak as i64));
             }
             RecipePhase::ParentNsAcked => {
+                if !require_ack {
+                    ensure!(
+                        recipe.soak_until.is_some_and(|t| now >= t),
+                        "NS/RRSIG wait has not elapsed"
+                    );
+                }
+                let mut removed_seps = Vec::new();
+                let before = rt.zone.peer_dnskeys.len();
+                rt.zone.peer_dnskeys.retain(|p| {
+                    let mine = p
+                        .provider
+                        .as_deref()
+                        .is_some_and(|pr| pr == recipe.provider);
+                    if mine && p.origin == PeerDnskeyOrigin::Api {
+                        if p.is_sep() && p.publish_cds {
+                            removed_seps.push(p.key_tag);
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if rt.zone.peer_dnskeys.len() != before {
+                    save_peer_dnskeys_sidecar(&rt.key_dir, &rt.zone.peer_dnskeys)?;
+                    let (_, eg) = apply_ns_and_reload(rt)?;
+                    egress = eg;
+                }
+                recipe.removed_sep_tags = removed_seps;
+                recipe.soak_until = None;
+                if recipe.removed_sep_tags.is_empty() {
+                    recipe.phase = RecipePhase::Done;
+                } else {
+                    recipe.phase = RecipePhase::KeysDropped;
+                    recipe.wait_started_at = Some(now);
+                }
+            }
+            RecipePhase::KeysDropped => {
+                let seen = observed.parent_ds_missing_removed_seps;
+                if require_ack {
+                    ensure!(
+                        matches!(ack, RecipeAck::Ds) || seen,
+                        "ack parent DS removal with ack=ds"
+                    );
+                } else {
+                    ensure!(seen, "parent DS still publishes the leaving SEP");
+                }
                 recipe.phase = RecipePhase::Done;
             }
-            _ => bail!("leave recipe in unexpected phase {}", recipe.phase.as_str()),
+            RecipePhase::KeysReady | RecipePhase::DsAcked | RecipePhase::Done => {
+                bail!("leave recipe in unexpected phase {}", recipe.phase.as_str())
+            }
         },
     }
 
     recipe.updated_at = now;
-    recipe.last_error = None;
+    if !recipe.stalled {
+        recipe.last_error = None;
+    }
     recipe.refresh_next_action();
     if recipe.phase == RecipePhase::Done {
         save_recipe(&rt.key_dir, None)?;
     } else {
-        save_recipe(&rt.key_dir, Some(&recipe))?;
+        save_recipe(&rt.key_dir, Some(recipe))?;
     }
-    drop(rt);
-    egress.execute();
-    multi_signer_status(state, apex)
+    Ok(egress)
 }
 
 pub fn multi_signer_abort(

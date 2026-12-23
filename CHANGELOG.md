@@ -18,6 +18,12 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- Multi-signer join/leave now runs the DNSSEC automation draft
+  (§5.3 / §5.4) on each signer: parent DS/NS and peer DNSKEY
+  observation, DS/DNSKEY/NS/RRSIG wait times, and automatic advance.
+  `[zones.multi_signer] step_timeout` stalls a parent wait for operator
+  attention. Manual `ctl ms-advance --ack` remains an override.
+
 - RFC 3645 GSS-TSIG: TKEY (RFC 2930) negotiation plus per-message
   GSS MICs, compiled with `--features gssapi`. Inbound UPDATE, transfer,
   and NOTIFY honour `[zones.acl] allow_gss_principals`. Outbound XFR

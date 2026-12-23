@@ -157,6 +157,112 @@ pub fn query_parent_ds(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no parent_ds servers")))
 }
 
+/// Parent NS names at the child delegation, plus the NS RRset TTL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedParentNs {
+    pub names: Vec<String>,
+    pub ttl: u32,
+}
+
+/// Query every evidence target for the child NS set at the parent.
+pub fn query_parent_ns_all(
+    cfg: &ParentDsConfig,
+    child: &str,
+    tsig: Option<&TsigKey>,
+) -> Result<ObservedParentNs> {
+    let targets = evidence_targets(cfg, child, tsig)?;
+    if targets.is_empty() {
+        bail!("parent_ds: no evidence targets");
+    }
+    let timeout = Duration::from_millis(cfg.timeout_ms);
+    let mut first: Option<ObservedParentNs> = None;
+    let mut errors = Vec::new();
+    for t in &targets {
+        match query_ns_at(&t.server, child, timeout, tsig, cfg.require_aa) {
+            Ok(obs) => {
+                if let Some(ref prev) = first {
+                    if prev.names != obs.names {
+                        bail!("parent NS evidence disagree at {}", t.server);
+                    }
+                } else {
+                    first = Some(obs);
+                }
+            }
+            Err(e) => errors.push(format!("{}: {e:#}", t.server)),
+        }
+    }
+    if !errors.is_empty() {
+        bail!(
+            "parent NS evidence incomplete ({}/{} ok): {}",
+            targets.len().saturating_sub(errors.len()),
+            targets.len(),
+            errors.join("; ")
+        );
+    }
+    first.ok_or_else(|| anyhow::anyhow!("parent_ds: no successful NS answers"))
+}
+
+/// Query parent DS and return the records plus the DS RRset TTL (0 if empty).
+pub fn query_parent_ds_with_ttl(
+    cfg: &ParentDsConfig,
+    child: &str,
+    tsig: Option<&TsigKey>,
+) -> Result<(Vec<ObservedDs>, u32)> {
+    let observed = query_parent_ds_all(cfg, child, tsig)?;
+    let targets = evidence_targets(cfg, child, tsig)?;
+    let timeout = Duration::from_millis(cfg.timeout_ms);
+    let mut ttl = 0u32;
+    if let Some(t) = targets.first() {
+        if let Ok(buf) = tcp_query(&t.server, child, types::T_DS, timeout, tsig, false) {
+            if let Ok(parsed) = parse_message(&buf) {
+                ttl = parsed
+                    .answers
+                    .iter()
+                    .filter(|rr| rr.rtype == types::T_DS)
+                    .map(|rr| rr.ttl)
+                    .max()
+                    .unwrap_or(0);
+            }
+        }
+    }
+    Ok((observed, ttl))
+}
+
+fn query_ns_at(
+    server: &str,
+    child: &str,
+    timeout: Duration,
+    tsig: Option<&TsigKey>,
+    require_aa: bool,
+) -> Result<ObservedParentNs> {
+    let buf = tcp_query(server, child, types::T_NS, timeout, tsig, false)?;
+    let parsed = parse_message(&buf).context("parsing parent NS response")?;
+    let rcode = (parsed.flags & 0x0f) as u8;
+    if rcode != RCODE_NOERROR {
+        bail!("parent NS query rcode {rcode}");
+    }
+    if require_aa && (parsed.flags & 0x0400) == 0 {
+        bail!("parent NS answer missing AA");
+    }
+    let mut names = Vec::new();
+    let mut ttl = 0u32;
+    for rr in &parsed.answers {
+        if rr.rtype != types::T_NS {
+            continue;
+        }
+        if let Ok((name, _)) = from_wire_name(&rr.rdata) {
+            names.push(normalize_owner(&name));
+            ttl = ttl.max(rr.ttl);
+        }
+    }
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        bail!("parent NS query returned no NS for {child}");
+    }
+    Ok(ObservedParentNs { names, ttl })
+}
+
 /// Query every evidence target for DS at `child`; require all succeed and agree.
 pub fn query_parent_ds_all(
     cfg: &ParentDsConfig,
@@ -382,7 +488,8 @@ fn query_ds_at(
     parse_ds_answers(&buf, require_aa)
 }
 
-fn tcp_query(
+/// TCP query used by parent DS/NS observation and multi-signer peer polls.
+pub(crate) fn tcp_query(
     server: &str,
     qname: &str,
     qtype: u16,

@@ -692,6 +692,8 @@ pub struct MultiSignerRecipeSummary {
     pub updated_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub stalled: bool,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

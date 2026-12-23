@@ -170,7 +170,7 @@ echo "Handy commands:"
 echo "  # RFC 9859 DSYNC nudge (NOTIFY → parent-agent polls):"
 echo "  ./demo/scripts/33-dsync-notify.sh"
 echo
-echo "  # Phased NS merge join/leave (operator acks; no auto timers):"
+echo "  # Automated NS merge join/leave (no manual acks):"
 echo "  ./demo/scripts/34-multi-signer-join-leave.sh"
 echo
 echo "  # Continuous Model 2 fastroll (owner peer-sync helper):"
