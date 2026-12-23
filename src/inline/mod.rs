@@ -36,6 +36,7 @@ pub mod journal;
 pub mod keys;
 pub mod live_state_store;
 pub mod loader;
+pub mod multi_signer_auto;
 pub mod multi_signer_recipe;
 pub mod notify;
 pub mod nsec3_incr;

@@ -825,6 +825,10 @@ pub struct MultiSignerSection {
     pub cds_poll_scope: Option<String>,
     #[serde(default)]
     pub peer_dnskeys: Vec<PeerDnskeySection>,
+    /// Seconds a parent/peer wait may last before the recipe stalls.
+    /// Default 86400. `0` disables the timeout.
+    #[serde(default)]
+    pub step_timeout: Option<u64>,
 }
 
 /// One NS entry under `[zones.multi_signer.local_ns]` / `peer_ns`.
@@ -1402,6 +1406,8 @@ pub struct ResolvedMultiSigner {
     pub toml_peers: Vec<crate::crypto::peer_dnskey::PeerDnskey>,
     /// Local + peer NS from TOML (origin=Toml), before API merge.
     pub toml_ns: Vec<crate::inline::peer_ns::PeerNs>,
+    /// Parent-wait timeout in seconds (`0` = no timeout).
+    pub step_timeout: u64,
 }
 
 impl ResolvedMultiSigner {
@@ -2672,6 +2678,9 @@ fn resolve_multi_signer(
         cds_poll_scope: section.cds_poll_scope.clone(),
         toml_peers,
         toml_ns,
+        step_timeout: section
+            .step_timeout
+            .unwrap_or(crate::inline::multi_signer_recipe::DEFAULT_STEP_TIMEOUT_SECS),
     })
 }
 

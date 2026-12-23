@@ -51,17 +51,33 @@ Control / ctl:
 | Add/update owned NS | `ms-ns-add --name … --provider …` | `POST …/multi-signer/ns` |
 | Drop API-managed NS | `ms-ns-remove --name …` | `DELETE …/multi-signer/ns/{name}` |
 | Start join recipe | `ms-join --provider … --ns …` | `POST …/multi-signer/join` |
-| Advance join/leave | `ms-advance [--ack keys\|ds\|parent_ns]` | `POST …/multi-signer/join/advance` |
+| Advance join/leave (override) | `ms-advance [--ack keys\|ds\|parent_ns]` | `POST …/multi-signer/join/advance` |
 | Start leave recipe | `ms-leave --provider …` | `POST …/multi-signer/leave` |
 | Abort recipe | `ms-abort` | `DELETE …/multi-signer/recipe` |
 
-### Join / leave (operator-driven)
+### Join / leave (decentralized automation)
 
-Phased recipes — **no automatic wait-timers**. Operator advances each step and
-acks evidence when required:
+Each signer runs draft-ietf-dnsop-dnssec-automation §5.3 / §5.4 itself.
+The daemon observes parent DS and NS (`[zones.parent_ds]`), polls the
+joining nameservers for DNSKEY/CDS/NS, and advances when the observed
+state matches. Wait times follow the draft: DS-Wait-Time is the parent
+DS TTL, DNSKEY-Wait-Time is DNSKEY TTL plus rollover
+`propagation_delay`, and join waits the maximum of those two after the
+parent publishes DS. Leave waits NS-Wait-Time plus RRSIG-Wait-Time
+before dropping the leaving provider’s API peer keys, then waits for
+parent DS to drop those SEP tags.
 
-**Join:** import peer DNSKEY/SEP → ack DS → merge NS → publish CSYNC → ack parent NS  
-**Leave:** drop provider NS → publish CSYNC → ack parent NS → (optional peer-DNSKEY remove)
+`[zones.multi_signer] step_timeout` (default 86400 seconds, `0` disables)
+caps each parent/peer wait. When it expires the recipe sets `stalled`
+and stops; `ctl ms-status` shows `last_error`. Manual
+`ms-advance --ack keys|ds|parent_ns` remains an override, including to
+unstall. Recipe state lives in the `.dwg-ms-recipe.json` sidecar so a
+restart resumes.
+
+**Join:** observe/import peer DNSKEY/SEP → wait parent DS → wait
+max(DS, DNSKEY) → merge NS → publish CSYNC → wait parent NS  
+**Leave:** drop provider NS → publish CSYNC → wait parent NS → wait
+NS/RRSIG → drop peer keys → wait parent DS
 
 The recipe publishes CSYNC with the NS bit, and with A and AAAA when any
 nameserver is in bailiwick, so the parent replaces glue as well as the NS set.
@@ -128,7 +144,7 @@ Watch / one-shot checks:
 
 ```bash
 ./demo/scripts/30-multi-signer-csync.sh   # union DNSKEY/CDS + CSYNC parental NS
-./demo/scripts/34-multi-signer-join-leave.sh  # phased NS merge join/leave (acks)
+./demo/scripts/34-multi-signer-join-leave.sh  # automated NS merge join/leave
 ./demo/scripts/31-dual-fastroll-watch.sh  # host-side watch + sync (optional if dual-driver is up)
 docker compose -f demo/docker-compose.yml logs -f dual-driver
 ```

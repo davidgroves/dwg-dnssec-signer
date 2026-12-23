@@ -2090,6 +2090,9 @@ fn resign_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool
                 ev.error(format!("{e:#}"));
             }
         }
+        if running.load(Ordering::Relaxed) {
+            crate::inline::multi_signer_auto::tick_all(&state);
+        }
     }
 }
 

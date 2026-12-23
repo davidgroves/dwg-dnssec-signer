@@ -126,3 +126,4 @@ require_dnskey_evidence = true
 enabled = true
 cds_poll_scope = "owned"
 peer_nameservers = ["ns0.dual."]
+step_timeout = 300

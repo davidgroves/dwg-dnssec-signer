@@ -72,8 +72,9 @@ enabled = true
 ## `[zones.multi_signer]`
 
 RFC 8901 Model 2 peer ZSK/SEP + CSYNC support. Optional **NS merge** owns apex
-NS (+ in-bailiwick glue) as a per-provider union; join/leave recipes are
-operator-advanced (`ctl ms-*`). See [Multi-signer guide](../../guides/multi-signer.md).
+NS (+ in-bailiwick glue) as a per-provider union; join/leave recipes
+auto-advance from parent and peer observation (`ctl ms-*` acks remain an
+override). See [Multi-signer guide](../../guides/multi-signer.md).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
@@ -81,6 +82,7 @@ operator-advanced (`ctl ms-*`). See [Multi-signer guide](../../guides/multi-sign
 | `ns_merge` | bool | `false` | Daemon owns apex NS as local ∪ peer (also implied by `local_ns` / `peer_ns`) |
 | `peer_nameservers` | [`hostname`] | `[]` | Legacy shorthand; participates in merge **only** when `ns_merge` / structured NS is on |
 | `cds_poll_scope` | `owned` \| `off` | — | Parent CDS-poll scope |
+| `step_timeout` | u64 | `86400` | Seconds a parent/peer wait may last before the recipe stalls (`0` disables) |
 
 ### `[[zones.multi_signer.local_ns]]` / `[[zones.multi_signer.peer_ns]]`
 

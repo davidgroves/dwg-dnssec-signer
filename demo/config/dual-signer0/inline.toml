@@ -128,5 +128,7 @@ require_dnskey_evidence = true
 enabled = true
 cds_poll_scope = "owned"
 peer_nameservers = ["ns1.dual."]
+# Lab parent/peer waits stall after 5 minutes.
+step_timeout = 300
 # Peer DNSKEYs are API-seeded (00-bootstrap files under /keys/peers + script 30/31)
 # so retired keys can be removed (TOML-origin peers are immutable).
