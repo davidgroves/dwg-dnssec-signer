@@ -63,12 +63,12 @@ compose exec -T tools dig +short @fake-root dsync-dual0.root.lab A | grep -q '10
 echo "    DSYNC discovery RRs OK"
 
 echo "==> Publish CSYNC (triggers NOTIFY(CSYNC) via [zones.dsync])"
-ctl0 csync-set "$ZONE" --types NS --immediate
+ctl0 csync-set "$ZONE" --types NS,A,AAAA --immediate
 ctl0 publish "$ZONE" || true
 # dual-signer1 also notifies both agents when it publishes CSYNC
 compose exec -T dual-signer1 \
   dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9101 --token "$TOKEN" \
-  csync-set "$ZONE" --types NS --immediate || true
+  csync-set "$ZONE" --types NS,A,AAAA --immediate || true
 compose exec -T dual-signer1 \
   dwg-dnssec-signer-inline ctl --url http://127.0.0.1:9101 --token "$TOKEN" \
   publish "$ZONE" || true

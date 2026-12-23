@@ -72,10 +72,12 @@ on validated data:
   `_dsboot.<child>._signal.<ns>` through `--bootstrap-resolver` (answers
   need the AD bit; in-bailiwick nameservers are refused), or opt-in RFC 8078
   §3.3 `--bootstrap-accept-after-secs`. Off by default.
-- **CSYNC** (RFC 7477): honours `immediate` / `soaminimum`, only the NS
-  type bit (anything else is skipped whole), refuses in-bailiwick NS without
-  an address, and removes stale glue. Each server's SOA serial is tracked so
-  one CSYNC is applied once.
+- **CSYNC** (RFC 7477): honours `immediate` / `soaminimum`. The bitmap may
+  list NS, A, and AAAA; any other type skips the whole CSYNC. NS replaces the
+  parent NS set. A and AAAA replace glue of that type for in-bailiwick
+  nameservers. NS alone still copies both glue types. A new in-bailiwick NS
+  without an address is refused, and glue for names that left the NS set is
+  removed. Each server's SOA serial is tracked so one CSYNC is applied once.
 
 `GET /status` returns one JSON entry per child (servers, parent DS, last CDS
 and CSYNC outcome, last error).

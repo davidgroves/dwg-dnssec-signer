@@ -536,7 +536,7 @@ pub enum CtlCommand {
         /// RFC 7477 flags (overrides --immediate / --soaminimum)
         #[arg(long)]
         flags: Option<u16>,
-        /// Comma-separated types (default NS)
+        /// Comma-separated types (default NS; use NS,A,AAAA when nameservers are in bailiwick)
         #[arg(long, value_delimiter = ',')]
         types: Option<Vec<String>>,
         #[arg(long)]

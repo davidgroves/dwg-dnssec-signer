@@ -94,6 +94,11 @@ csync="$(compose exec -T distribution-dual0 dig +short +norecurse @127.0.0.1 dua
   echo "FAIL: no CSYNC after join CSYNC phase" >&2
   exit 1
 }
+echo "    CSYNC: $csync"
+if ! echo "$csync" | grep -qw A || ! echo "$csync" | grep -qw AAAA; then
+  echo "FAIL: join CSYNC missing A/AAAA bits for in-bailiwick NS: $csync" >&2
+  exit 1
+fi
 
 echo "==> Advance: ack parent NS (operator evidence; no auto wait)"
 ctl0 ms-advance "$ZONE" --ack parent_ns

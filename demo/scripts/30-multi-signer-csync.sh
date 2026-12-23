@@ -86,9 +86,9 @@ for host in distribution-dual0 distribution-dual1; do
 done
 echo "    DNSKEY/CDS union OK"
 
-echo "==> Publish CSYNC (NS, immediate) on both peers"
-ctl0 csync-set "$ZONE" --types NS --immediate
-ctl1 csync-set "$ZONE" --types NS --immediate
+echo "==> Publish CSYNC (NS A AAAA, immediate) on both peers"
+ctl0 csync-set "$ZONE" --types NS,A,AAAA --immediate
+ctl1 csync-set "$ZONE" --types NS,A,AAAA --immediate
 ctl0 publish "$ZONE" || true
 ctl1 publish "$ZONE" || true
 sleep 3
@@ -97,6 +97,10 @@ for host in distribution-dual0 distribution-dual1; do
   echo "--- $host CSYNC: $csync ---"
   if [[ -z "$csync" ]]; then
     echo "FAIL: no CSYNC at $host" >&2
+    exit 1
+  fi
+  if ! echo "$csync" | grep -qw A || ! echo "$csync" | grep -qw AAAA; then
+    echo "FAIL: CSYNC at $host missing A/AAAA bits: $csync" >&2
     exit 1
   fi
 done
@@ -128,6 +132,13 @@ if [[ "$ok" -ne 1 ]]; then
   exit 1
 fi
 echo "    parent NS synced via CSYNC"
+glue="$(compose exec -T tools dig +norecurse @fake-root ns1.dual A 2>/dev/null \
+  | awk 'BEGIN{IGNORECASE=1} $4=="A"{print $5}' | tr -d '\r' || true)"
+if ! echo "$glue" | grep -q '10.66.0.34'; then
+  echo "FAIL: parent glue for ns1.dual A not synced via CSYNC (got: $glue)" >&2
+  exit 1
+fi
+echo "    parent glue ns1.dual A $glue"
 echo "--- parent-agent-dual0 (recent CDS/CSYNC) ---"
 compose logs --since 5m parent-agent-dual0 2>/dev/null | grep -E 'CSYNC|CDS|parent DS' | tail -5 || true
 
