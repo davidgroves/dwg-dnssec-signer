@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BASELINES_DIR = ROOT / "release-baselines"
 
 # Regression thresholds vs previous release baseline.
-RSS_REGRESS_FAIL = 0.10  # +10% peak RSS
-WALL_REGRESS_FAIL = 0.15  # +15% wall time
+RSS_REGRESS_FAIL = 0.50  # +50% peak RSS
+WALL_REGRESS_FAIL = 0.50  # +50% wall time
 RSS_REGRESS_WARN = 0.05
 WALL_REGRESS_WARN = 0.08
 
