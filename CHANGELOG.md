@@ -18,6 +18,14 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- Parental agent: RFC 9975 consistency. `--resolver` (required with
+  `--child-source dns`) looks up every address of every delegated child
+  nameserver through a validating resolver and requires the AD bit; every
+  address is queried. A nameserver that does not answer holds parent
+  changes and is retried with exponential back-off; after
+  `--ns-unreachable-secs` (default 86400) it is left out. New
+  `unreachable_retry` state in `/status` and `parent_agent_cds_state`.
+
 - `dwg-dnssec-parent-agent --mode parental` (experimental) is an RFC 7344
   parental agent run by the parent operator. It polls each child (`--child`,
   repeatable, or `--children-file`) over DNS from every delegated nameserver,

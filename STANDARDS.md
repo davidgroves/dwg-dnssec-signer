@@ -153,6 +153,7 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 | [RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995) | IXFR |
 | [RFC 1996](https://datatracker.ietf.org/doc/html/rfc1996) | NOTIFY (UDP/TCP; optional TLS on TCP leg) |
 | [RFC 9859](https://datatracker.ietf.org/doc/html/rfc9859) | **DSYNC** (type 66) + generalized **NOTIFY(CDS)** / **NOTIFY(CSYNC)**; child discovery under `_dsync`; parent-agent `--dsync-listen` nudges CDS/CSYNC polls (timing only) |
+| [RFC 9975](https://datatracker.ietf.org/doc/html/rfc9975) | Parental agent: child nameserver addresses from a validating resolver (`--resolver`, AD required), every address queried, unreachable nameservers retried with exponential back-off |
 | [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) | DNS over TCP (length-prefixed messages) |
 | [RFC 9103](https://datatracker.ietf.org/doc/html/rfc9103) | DNS Zone Transfer over TLS (**XoT**); ALPN as in [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) |
 | [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250) | DNS over QUIC (**DoQ** / **XoQ**); inbound AXFR/IXFR/NOTIFY via `[daemon.quic]` (ALPN `doq`; shares `[daemon.tls]` material) |

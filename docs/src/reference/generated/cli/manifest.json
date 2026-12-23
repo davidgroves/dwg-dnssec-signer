@@ -629,6 +629,8 @@
     "csync-poll",
     "child-source",
     "child-server",
+    "resolver",
+    "ns-unreachable-secs",
     "poll-interval-secs",
     "cds-owned-tags",
     "csync-ttl",

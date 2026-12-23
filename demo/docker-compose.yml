@@ -558,6 +558,7 @@ services:
           --parent fake-root:53 \
           --parent-zone . \
           --child dual. \
+          --resolver validator:53 \
           --tsig "xfer.lab.:hmac-sha512:$$S" \
           --confirm-timeout-secs 120 \
           --ds-ttl 10 \
@@ -568,6 +569,8 @@ services:
       fake-root:
         condition: service_healthy
       dual-signer0:
+        condition: service_healthy
+      validator:
         condition: service_healthy
     restart: unless-stopped
 

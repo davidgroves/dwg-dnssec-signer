@@ -19,6 +19,8 @@
 | `--csync-poll` | flag | `off` | — | Parental: run the CSYNC pass (default on when neither --cds-poll nor --csync-poll is given) |
 | `--child-source` | `dns` \| `axfr` | `dns` | — | Parental: dns = query and validate every delegated child nameserver (RFC 7344 §6.1); axfr = legacy TSIG AXFR from --child-server, not validated (closed labs) |
 | `--child-server` | `<CHILD_SERVER>` | — | — | Child server HOST:PORT for --child-source axfr. DNS names accepted, not recommended |
+| `--resolver` | `<RESOLVERS>` | — | — | Validating resolver HOST:PORT for child nameserver addresses (repeatable; required with --child-source dns). Answers must carry the AD bit (RFC 9975) |
+| `--ns-unreachable-secs` | `<NS_UNREACHABLE_SECS>` | `86400` | — | Seconds a child nameserver may stay unreachable before it is left out of consistency checks (retried with exponential back-off until then) |
 | `--poll-interval-secs`, `--cds-poll-interval-secs` | `<POLL_INTERVAL_SECS>` | `30` | — | Seconds between polls of each child |
 | `--cds-owned-tags` | `<CDS_OWNED_TAGS>` | — | — | Legacy axfr source only: only remove parent DS for these key tags (comma-separated). Refreshed from the signer's published SEP tags when --signer-url is set |
 | `--csync-ttl` | `<CSYNC_TTL>` | — | — | TTL written on parent NS/glue from CSYNC (default: --ds-ttl) |

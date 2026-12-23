@@ -52,6 +52,14 @@ on validated data:
   delegation from the parent, then queries each child nameserver
   authoritatively. All must serve the same DNSKEY / CDS / CDNSKEY / CSYNC;
   any disagreement refuses the change (RFC 7344 §6.1).
+- **Validated nameserver addresses (RFC 9975).** Every address of every
+  delegated nameserver is looked up through `--resolver` (repeatable), and
+  the answer must carry the AD bit; parent glue is only a hint. Every
+  address is queried. A nameserver that does not answer holds all parent
+  changes while it is retried with exponential back-off (5, 10, 20, 40 …
+  minutes, from `--ns-retry-base-secs`); after `--ns-unreachable-secs`
+  (default 86400) it is left out of the consistency check. The child shows
+  `unreachable_retry` in `/status` and metrics meanwhile.
 - **Validation.** The child DNSKEY RRset must be signed by a key matching the
   current parent DS, and CDS/CDNSKEY by a key in both (RFC 7344 §4.1).
   The new DS set must keep a DNSKEY signer on every server (continuity).
