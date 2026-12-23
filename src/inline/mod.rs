@@ -50,6 +50,7 @@ pub mod resign;
 pub mod review_serve;
 pub mod rollover_api;
 pub mod serve;
+pub mod sig0;
 pub mod sign_queue;
 pub mod signals;
 pub mod state;

@@ -163,6 +163,10 @@ pub struct ServeArgs {
     #[arg(long, default_value_t = false)]
     pub tsig_required: bool,
 
+    /// BIND KEY / `.private` path for SIG(0): inbound verify and outbound XFR
+    #[arg(long)]
+    pub sig0_key: Option<PathBuf>,
+
     /// Durable redb zone store directory (omit = in-memory)
     #[arg(long)]
     pub data_dir: Option<PathBuf>,

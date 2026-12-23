@@ -6,11 +6,12 @@ Incremental DNSSEC inline signer (experimental)
 Usage: dwg-dnssec-signer-inline <COMMAND>
 
 Commands:
-  smoke  Self-check against a synthetic tiny zone
-  load   Load an unsigned zonefile, apply N synthetic A updates, verify chain
-  serve  Load zonefile(s) and serve AXFR/IXFR / UPDATE / NOTIFY (optional TSIG)
-  ctl    Talk to a running daemon's control REST API
-  help   Print this message or the help of the given subcommand(s)
+  smoke           Self-check against a synthetic tiny zone
+  load            Load an unsigned zonefile, apply N synthetic A updates, verify chain
+  serve           Load zonefile(s) and serve AXFR/IXFR / UPDATE / NOTIFY (optional TSIG)
+  control-keygen  Generate a break-glass control Bearer token file (rndc-confgen-style)
+  ctl             Talk to a running daemon's control REST API
+  help            Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help     Print help

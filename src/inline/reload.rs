@@ -304,6 +304,7 @@ fn apply_resolved(
         let rt = load_zone_runtime(
             &z,
             &cfg.tsig_keys,
+            &cfg.sig0_keys,
             now,
             ZoneRole::Static,
             boot.memory_limit,
@@ -316,6 +317,7 @@ fn apply_resolved(
         let rt = load_zone_runtime(
             &cat.zone,
             &cfg.tsig_keys,
+            &cfg.sig0_keys,
             now,
             ZoneRole::Catalog,
             boot.memory_limit,
@@ -333,6 +335,7 @@ fn apply_resolved(
         // Global soft state first so new zones/catalogs resolve TSIG/templates/paths.
         let tsig_changed = !st.tsig.content_eq(&cfg.tsig_keys);
         st.tsig = cfg.tsig_keys.clone();
+        st.sig0 = cfg.sig0_keys.clone();
         st.templates = cfg.templates.clone();
         st.paths = cfg.paths.clone();
         st.tsig_required = cfg.zones.iter().any(|z| z.tsig_required)
@@ -381,7 +384,7 @@ fn apply_resolved(
             if zone_has_disruptive(rt, z) {
                 continue;
             }
-            if apply_soft_zone(rt, z, &cfg.tsig_keys) {
+            if apply_soft_zone(rt, z, &cfg.tsig_keys, &cfg.sig0_keys) {
                 report.updated.push(apex.clone());
                 if rt.has_upstream() && rt.refresh_tx.is_none() {
                     arm_after.push(apex.clone());
@@ -399,7 +402,7 @@ fn apply_resolved(
                 let rt = &mut *rt;
                 if matches!(rt.role, ZoneRole::Catalog)
                     && !zone_has_disruptive(rt, &cat.zone)
-                    && apply_soft_zone(rt, &cat.zone, &cfg.tsig_keys)
+                    && apply_soft_zone(rt, &cat.zone, &cfg.tsig_keys, &cfg.sig0_keys)
                 {
                     if !report.updated.iter().any(|u| u == apex) {
                         report.updated.push(apex.clone());
@@ -671,10 +674,15 @@ fn denial_nsec3_differs(
 }
 
 /// Apply soft fields; returns true if anything changed.
-fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) -> bool {
+fn apply_soft_zone(
+    rt: &mut ZoneRuntime,
+    z: &ResolvedZone,
+    keys: &TsigKeyStore,
+    sig0_keys: &crate::inline::sig0::Sig0KeyStore,
+) -> bool {
     let mut changed = false;
 
-    let upstreams = resolve_upstreams(z, keys);
+    let upstreams = resolve_upstreams(z, keys, sig0_keys);
     let notify_peers = resolve_notify_peers(z, keys);
     let egress_tsig = resolve_egress_tsig(z, keys, &upstreams);
 
@@ -720,6 +728,14 @@ fn apply_soft_zone(rt: &mut ZoneRuntime, z: &ResolvedZone, keys: &TsigKeyStore) 
     }
     if rt.allow_notify != z.allow_notify {
         rt.allow_notify = z.allow_notify.clone();
+        changed = true;
+    }
+    if rt.allow_update_sig0 != z.allow_update_sig0 {
+        rt.allow_update_sig0 = z.allow_update_sig0.clone();
+        changed = true;
+    }
+    if rt.transfer_sig0_keys != z.transfer_sig0_keys {
+        rt.transfer_sig0_keys = z.transfer_sig0_keys.clone();
         changed = true;
     }
 
@@ -1008,13 +1024,17 @@ fn soft_update_catalog_members(
         if zone_has_disruptive(rt, &rz) {
             continue;
         }
-        if apply_soft_zone(rt, &rz, keys) && !report.updated.iter().any(|u| u == &apex) {
+        if apply_soft_zone(rt, &rz, keys, &st.sig0) && !report.updated.iter().any(|u| u == &apex) {
             report.updated.push(apex);
         }
     }
 }
 
-fn resolve_upstreams(z: &ResolvedZone, keys: &TsigKeyStore) -> Vec<RuntimeUpstream> {
+fn resolve_upstreams(
+    z: &ResolvedZone,
+    keys: &TsigKeyStore,
+    sig0_keys: &crate::inline::sig0::Sig0KeyStore,
+) -> Vec<RuntimeUpstream> {
     let default_listen_tsig = z
         .listen_tsig_names
         .first()
@@ -1026,9 +1046,11 @@ fn resolve_upstreams(z: &ResolvedZone, keys: &TsigKeyStore) -> Vec<RuntimeUpstre
                 Some(n) => keys.get(n).cloned(),
                 None => default_listen_tsig.clone(),
             };
+            let sig0 = u.sig0.as_ref().and_then(|n| sig0_keys.get(n).cloned());
             RuntimeUpstream {
                 addr: u.addr.clone(),
                 tsig,
+                sig0,
                 tls: u.tls,
                 tls_server_name: u.tls_server_name.clone(),
                 tls_ca: u.tls_ca.clone(),
@@ -1247,6 +1269,7 @@ mod tests {
             hooks: None,
             review: None,
             tsig_keys: TsigKeyStore::new(),
+            sig0_keys: crate::inline::sig0::Sig0KeyStore::new(),
             paths: ResolvedPaths::default(),
             templates: HashMap::new(),
             catalogs: Vec::new(),
@@ -1298,6 +1321,7 @@ mod tests {
             hooks: None,
             review: None,
             tsig_keys: TsigKeyStore::new(),
+            sig0_keys: crate::inline::sig0::Sig0KeyStore::new(),
             paths: ResolvedPaths::default(),
             templates: HashMap::new(),
             catalogs: Vec::new(),
@@ -1356,6 +1380,8 @@ mod tests {
             transfer_auth: crate::inline::acl::TransferAuth::Open,
             allow_update: crate::inline::acl::PeerAcl::loopback(),
             allow_notify: crate::inline::acl::PeerAcl::Any,
+            allow_update_sig0: Vec::new(),
+            transfer_sig0_keys: Vec::new(),
             refresh_tx: None,
             role: ZoneRole::Static,
             resign: ResignPolicy::default(),
@@ -1431,6 +1457,8 @@ mod tests {
             allow_query: None,
             allow_update: crate::inline::acl::PeerAcl::loopback(),
             allow_notify: crate::inline::acl::PeerAcl::Any,
+            allow_update_sig0: Vec::new(),
+            transfer_sig0_keys: Vec::new(),
             props_fingerprint: 0,
             from_catalog: false,
             hooks: None,
@@ -1472,6 +1500,7 @@ mod tests {
             daemon: Default::default(),
             paths: Default::default(),
             tsig: Default::default(),
+            sig0: Default::default(),
             templates: vec![],
             catalogs: vec![],
             zones: vec![],
@@ -1559,6 +1588,8 @@ mod tests {
             transfer_auth: crate::inline::acl::TransferAuth::Open,
             allow_update: crate::inline::acl::PeerAcl::loopback(),
             allow_notify: crate::inline::acl::PeerAcl::Any,
+            allow_update_sig0: Vec::new(),
+            transfer_sig0_keys: Vec::new(),
             refresh_tx: None,
             role: ZoneRole::Static,
             resign: ResignPolicy::default(),
@@ -1634,6 +1665,8 @@ mod tests {
             allow_query: None,
             allow_update: crate::inline::acl::PeerAcl::loopback(),
             allow_notify: crate::inline::acl::PeerAcl::Any,
+            allow_update_sig0: Vec::new(),
+            transfer_sig0_keys: Vec::new(),
             props_fingerprint: 0,
             from_catalog: false,
             hooks: None,
@@ -1660,7 +1693,12 @@ mod tests {
             sign_alg: Default::default(),
         };
 
-        assert!(apply_soft_zone(&mut rt, &z, &TsigKeyStore::new()));
+        assert!(apply_soft_zone(
+            &mut rt,
+            &z,
+            &TsigKeyStore::new(),
+            &crate::inline::sig0::Sig0KeyStore::new()
+        ));
         let apex = rt
             .zone
             .store
@@ -1693,7 +1731,12 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(apply_soft_zone(&mut rt, &z, &TsigKeyStore::new()));
+        assert!(apply_soft_zone(
+            &mut rt,
+            &z,
+            &TsigKeyStore::new(),
+            &crate::inline::sig0::Sig0KeyStore::new()
+        ));
         let apex = rt
             .zone
             .store
@@ -1716,7 +1759,12 @@ mod tests {
 
         // Clearing rules strips the owned RR.
         z.apex_txt.clear();
-        assert!(apply_soft_zone(&mut rt, &z, &TsigKeyStore::new()));
+        assert!(apply_soft_zone(
+            &mut rt,
+            &z,
+            &TsigKeyStore::new(),
+            &crate::inline::sig0::Sig0KeyStore::new()
+        ));
         let apex = rt
             .zone
             .store

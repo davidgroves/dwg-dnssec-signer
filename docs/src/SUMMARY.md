@@ -68,7 +68,7 @@
 - [Inline daemon CLI](reference/inline-daemon-cli.md)
 - [Inline TOML](reference/inline-toml.md)
   - [daemon and paths](reference/inline-toml/daemon.md)
-  - [TSIG, templates, catalogs](reference/inline-toml/tsig-templates-catalogs.md)
+  - [TSIG, SIG(0), templates, catalogs](reference/inline-toml/tsig-templates-catalogs.md)
   - [zones](reference/inline-toml/zones.md)
   - [Rollover and key linkage](reference/inline-toml/rollover-and-keys.md)
   - [hooks, review, HSM](reference/inline-toml/hooks-review-hsm.md)

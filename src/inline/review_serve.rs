@@ -446,6 +446,7 @@ mod tests {
                     client_key_file: Some(client_key),
                     ..Default::default()
                 },
+                sig0: None,
             },
         );
         assert!(with_cert.is_err());
@@ -462,6 +463,7 @@ mod tests {
                     ca_file: Some(ca_path),
                     ..Default::default()
                 },
+                sig0: None,
             },
         );
         assert!(denied.is_err());

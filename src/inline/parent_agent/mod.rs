@@ -45,8 +45,8 @@ pub use server::{run_hook_server, spawn_hook_server, HookServer};
 pub use signer::SignerClient;
 pub use task::{task_from_payload, ParentAction, ParentTask};
 pub use update::{
-    build_ds_update, build_update, send_update, send_update_to, DsUpdateOp, Prereq, PrereqFailed,
-    RrUpdateOp, CLASS_ANY, CLASS_NONE,
+    build_ds_update, build_update, send_update, send_update_signed, send_update_to,
+    send_update_to_signed, DsUpdateOp, Prereq, PrereqFailed, RrUpdateOp, CLASS_ANY, CLASS_NONE,
 };
 
 use crate::crypto::rollover::HookPayload;
@@ -103,6 +103,8 @@ pub struct AgentConfig {
     pub signer_url: String,
     pub signer_token: String,
     pub tsig: Option<TsigKey>,
+    /// Optional SIG(0) key for parent UPDATE (and child AXFR). Exclusive with `tsig`.
+    pub sig0: Option<crate::inline::sig0::Sig0Key>,
     /// When true, parent DS *queries* use `tsig` as well as UPDATEs.
     /// Off by default: many parents (and TestParent) answer DS unsigned.
     pub tsig_ds_queries: bool,
@@ -132,6 +134,7 @@ impl AgentConfig {
             signer_url: signer_url.to_string(),
             signer_token: signer_token.to_string(),
             tsig: None,
+            sig0: None,
             tsig_ds_queries: false,
             confirm_timeout: Duration::from_secs(300),
             poll_interval: Duration::from_millis(500),
@@ -416,18 +419,23 @@ impl ParentAgent {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let msg = build_update(id, &self.cfg.parent_zone, prereqs, ops)?;
         let primary = self.update_primary()?;
-        match send_update_to(
+        match send_update_to_signed(
             &primary,
             msg.clone(),
             self.cfg.tsig.as_ref(),
+            self.cfg.sig0.as_ref(),
             self.cfg.io_timeout,
         ) {
             Ok(()) => Ok(()),
             Err(e) if e.downcast_ref::<PrereqFailed>().is_some() => Err(e),
             Err(e) => match self.fallback_to_parent(&e) {
-                Some(parent) => {
-                    send_update_to(&parent, msg, self.cfg.tsig.as_ref(), self.cfg.io_timeout)
-                }
+                Some(parent) => send_update_to_signed(
+                    &parent,
+                    msg,
+                    self.cfg.tsig.as_ref(),
+                    self.cfg.sig0.as_ref(),
+                    self.cfg.io_timeout,
+                ),
                 None => Err(e),
             },
         }

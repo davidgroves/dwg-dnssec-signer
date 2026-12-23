@@ -170,6 +170,7 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 |----------|---------|
 | [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136) | Dynamic UPDATE (prerequisites, CLASS ANY/NONE deletes); parent-agent DS add/delete; DDNS egress |
 | [RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945) | TSIG (HMAC-SHA256 / SHA384 / SHA512); multi-message TCP digest behaviour aligned with [RFC 2845](https://datatracker.ietf.org/doc/html/rfc2845) practice |
+| [RFC 2931](https://datatracker.ietf.org/doc/html/rfc2931) | SIG(0) request signatures (algs 8/13/14/15); inbound `allow_update_sig0` / `transfer_sig0_keys`; outbound `--sig0-key` and `upstream_sig0_key`. A message may carry TSIG or SIG(0), not both |
 | [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891) | EDNS(0) OPT |
 | [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) | Extended DNS Errors (e.g. Prohibited) |
 | [RFC 9660](https://datatracker.ietf.org/doc/html/rfc9660) | EDNS ZONEVERSION (option 19); inline `provide_zoneversion` (default on); TYPE 0 SOA-SERIAL = serving SOA |

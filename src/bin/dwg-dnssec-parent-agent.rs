@@ -43,6 +43,20 @@ fn main() -> Result<()> {
         .map(TsigKey::parse_cli)
         .transpose()
         .context("--tsig")?;
+    let sig0 = cli
+        .sig0_key
+        .as_deref()
+        .map(|p| dwg_dnssec_signer::inline::sig0::load_sig0_key(p, None))
+        .transpose()
+        .context("--sig0-key")?;
+    if tsig.is_some() && sig0.is_some() {
+        bail!("--tsig and --sig0-key cannot both sign the same request");
+    }
+    if let Some(k) = &sig0 {
+        if k.signer.is_none() {
+            bail!("--sig0-key needs a matching .private file");
+        }
+    }
     check_target(&cli.parent, "--parent")?;
     if let Some(p) = &cli.parent_primary {
         check_target(p, "--parent-primary")?;
@@ -106,6 +120,7 @@ fn main() -> Result<()> {
     cfg.parent_primary = cli.parent_primary.clone();
     cfg.confirm_servers = cli.confirm_servers.clone();
     cfg.tsig = tsig.clone();
+    cfg.sig0 = sig0.clone();
     cfg.tsig_ds_queries = cli.tsig_ds_queries;
     cfg.confirm_timeout = Duration::from_secs(cli.confirm_timeout_secs);
     cfg.ds_ttl = cli.ds_ttl;
@@ -139,7 +154,7 @@ fn main() -> Result<()> {
     );
 
     if cli.mode == AgentMode::Parental {
-        start_parental(&cli, &agent, children, tsig)?;
+        start_parental(&cli, &agent, children, tsig, sig0)?;
     }
     run_hook_server(agent, &cli.listen)
 }
@@ -149,6 +164,7 @@ fn start_parental(
     agent: &Arc<ParentAgent>,
     children: Vec<String>,
     tsig: Option<TsigKey>,
+    sig0: Option<dwg_dnssec_signer::inline::sig0::Sig0Key>,
 ) -> Result<()> {
     let source: Box<dyn ChildSource> = match cli.child_source {
         ChildSourceKind::Dns => Box::new(DnsChildSource {
@@ -169,7 +185,7 @@ fn start_parental(
                 "[parent-agent] WARNING: --child-source axfr trusts {server} without DNSSEC \
                  validation (lab / closed setups only)"
             );
-            Box::new(AxfrChildSource { server, tsig })
+            Box::new(AxfrChildSource { server, tsig, sig0 })
         }
     };
     let (cds, csync) = if !cli.cds_poll && !cli.csync_poll {

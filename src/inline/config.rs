@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 pub struct UpstreamEndpoint {
     pub addr: String,
     pub tsig: Option<String>,
+    /// SIG(0) key name from `[[sig0.keys]]` for outbound XFR.
+    pub sig0: Option<String>,
     /// Pull over TLS (RFC 9103 XoT); default port in catalog TLSA case is 853.
     pub tls: bool,
     /// SNI / certificate name; required when `addr` is an IP.
@@ -67,6 +69,10 @@ fn upstreams_from_ingress(ingress: &IngressSection, base: &Path) -> Vec<Upstream
         Some(addr) => vec![UpstreamEndpoint {
             addr: addr.clone(),
             tsig: ingress.upstream_tsig.as_ref().map(|s| normalize_name(s)),
+            sig0: ingress
+                .upstream_sig0_key
+                .as_ref()
+                .map(|s| normalize_name(s)),
             tls: ingress.upstream_tls,
             tls_server_name: ingress.upstream_tls_server_name.clone(),
             tls_ca: ingress.upstream_tls_ca.clone().map(|p| abs(base, p)),
@@ -147,6 +153,8 @@ pub struct FileConfig {
     pub paths: PathsSection,
     #[serde(default)]
     pub tsig: TsigSection,
+    #[serde(default)]
+    pub sig0: Sig0Section,
     #[serde(default)]
     pub templates: Vec<TemplateSection>,
     #[serde(default)]
@@ -682,6 +690,18 @@ fn default_hmac_sha256() -> String {
     "hmac-sha256".into()
 }
 
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+pub struct Sig0Section {
+    #[serde(default)]
+    pub keys: Vec<Sig0KeySection>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct Sig0KeySection {
+    pub name: String,
+    pub key_file: PathBuf,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ZoneSection {
     pub name: String,
@@ -845,6 +865,9 @@ pub struct ZoneAclSection {
     /// (catalog overlays may still set a policy).
     #[serde(default)]
     pub allow_transfer: Option<Vec<String>>,
+    /// SIG(0) signer names allowed to UPDATE this zone. Empty = no SIG(0) UPDATE ACL.
+    #[serde(default)]
+    pub allow_update_sig0: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -1014,12 +1037,17 @@ pub struct ZoneListenSection {
     /// Allowed TLS client identities (SAN DNS / CN) for transfer ACL.
     #[serde(default)]
     pub transfer_tls_names: Vec<String>,
+    /// SIG(0) signer names allowed to AXFR/IXFR this zone. Empty = SIG(0) not required.
+    #[serde(default)]
+    pub transfer_sig0_keys: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct IngressSection {
     pub upstream: Option<String>,
     pub upstream_tsig: Option<String>,
+    /// SIG(0) key name from `[[sig0.keys]]` used to sign outbound XFR.
+    pub upstream_sig0_key: Option<String>,
     #[serde(default)]
     pub refresh_secs: u64,
     /// How to treat inbound DNSSEC: `strip_resign` (default) or `unsign`.
@@ -1286,6 +1314,10 @@ pub struct ResolvedZone {
     pub allow_query: Option<AclPolicy>,
     pub allow_update: PeerAcl,
     pub allow_notify: PeerAcl,
+    /// SIG(0) names allowed to UPDATE; empty means SIG(0) is not an UPDATE credential.
+    pub allow_update_sig0: Vec<String>,
+    /// SIG(0) names required for AXFR/IXFR when non-empty.
+    pub transfer_sig0_keys: Vec<String>,
     /// Fingerprint of catalog XFR props (0 when unused).
     pub props_fingerprint: u64,
     /// True when this zone was synthesized from a catalog member.
@@ -1404,6 +1436,8 @@ pub struct ResolvedTemplate {
     pub ddns_tsig: Option<String>,
     pub allow_update: PeerAcl,
     pub allow_notify: PeerAcl,
+    pub allow_update_sig0: Vec<String>,
+    pub transfer_sig0_keys: Vec<String>,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
     pub provide_zoneversion: bool,
@@ -1521,6 +1555,7 @@ pub struct ResolvedConfig {
     /// Top-level `[review]` (inherited by zones without an override).
     pub review: Option<ReviewConfig>,
     pub tsig_keys: TsigKeyStore,
+    pub sig0_keys: crate::inline::sig0::Sig0KeyStore,
     pub paths: ResolvedPaths,
     pub templates: HashMap<String, ResolvedTemplate>,
     pub catalogs: Vec<ResolvedCatalog>,
@@ -1554,6 +1589,13 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
     let mut tsig_keys = TsigKeyStore::new();
     for k in &raw.tsig.keys {
         tsig_keys.insert(load_tsig_key(k, base)?);
+    }
+    let mut sig0_keys = crate::inline::sig0::Sig0KeyStore::new();
+    for k in &raw.sig0.keys {
+        let path = abs(base, k.key_file.clone());
+        let mut key = crate::inline::sig0::load_sig0_key(&path, Some(&k.name))?;
+        key.name = normalize_name(&k.name);
+        sig0_keys.insert(key);
     }
 
     let paths = ResolvedPaths {
@@ -1643,6 +1685,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
     );
 
     validate_tsig_refs(&tsig_keys, &zones, &templates, &catalogs)?;
+    validate_sig0_refs(&sig0_keys, &zones, &templates, &catalogs)?;
 
     let memory_limit = if raw.daemon.memory_limit.trim().is_empty() {
         None
@@ -1776,6 +1819,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         hooks: raw.hooks,
         review: raw.review,
         tsig_keys,
+        sig0_keys,
         paths,
         templates,
         catalogs,
@@ -2136,6 +2180,58 @@ fn validate_tsig_refs(
     Ok(())
 }
 
+fn validate_sig0_refs(
+    keys: &crate::inline::sig0::Sig0KeyStore,
+    zones: &[ResolvedZone],
+    templates: &HashMap<String, ResolvedTemplate>,
+    catalogs: &[ResolvedCatalog],
+) -> Result<()> {
+    let check = |ctx: &str, names: &[String]| -> Result<()> {
+        for n in names {
+            ensure!(
+                keys.get(n).is_some(),
+                "{ctx} references unknown SIG(0) key {n}"
+            );
+        }
+        Ok(())
+    };
+    for z in zones.iter().chain(catalogs.iter().map(|c| &c.zone)) {
+        let mut names = z.allow_update_sig0.clone();
+        names.extend(z.transfer_sig0_keys.iter().cloned());
+        for u in &z.upstreams {
+            if u.tsig.is_some() && u.sig0.is_some() {
+                bail!(
+                    "zone {}: upstream {} cannot use both TSIG and SIG(0)",
+                    z.name,
+                    u.addr
+                );
+            }
+            if let Some(n) = &u.sig0 {
+                names.push(n.clone());
+            }
+        }
+        check(&format!("zone {}", z.name), &names)?;
+    }
+    for t in templates.values() {
+        let mut names = t.allow_update_sig0.clone();
+        names.extend(t.transfer_sig0_keys.iter().cloned());
+        for u in &t.upstreams {
+            if u.tsig.is_some() && u.sig0.is_some() {
+                bail!(
+                    "template {}: upstream {} cannot use both TSIG and SIG(0)",
+                    t.name,
+                    u.addr
+                );
+            }
+            if let Some(n) = &u.sig0 {
+                names.push(n.clone());
+            }
+        }
+        check(&format!("template {}", t.name), &names)?;
+    }
+    Ok(())
+}
+
 fn resolve_review(
     zone_review: Option<&ReviewConfig>,
     daemon_review: Option<&ReviewConfig>,
@@ -2320,6 +2416,18 @@ fn resolve_zone(
         allow_query: None,
         allow_update,
         allow_notify,
+        allow_update_sig0: z
+            .acl
+            .allow_update_sig0
+            .iter()
+            .map(|s| normalize_name(s))
+            .collect(),
+        transfer_sig0_keys: z
+            .listen
+            .transfer_sig0_keys
+            .iter()
+            .map(|s| normalize_name(s))
+            .collect(),
         props_fingerprint: 0,
         from_catalog,
         hooks: z.hooks.clone().or_else(|| daemon_hooks.cloned()),
@@ -2898,6 +3006,18 @@ fn resolve_template(
         ddns_tsig: t.egress.ddns_tsig.as_ref().map(|s| normalize_name(s)),
         allow_update,
         allow_notify,
+        allow_update_sig0: t
+            .acl
+            .allow_update_sig0
+            .iter()
+            .map(|s| normalize_name(s))
+            .collect(),
+        transfer_sig0_keys: t
+            .listen
+            .transfer_sig0_keys
+            .iter()
+            .map(|s| normalize_name(s))
+            .collect(),
         apex_txt: resolve_apex_txt(&t.apex_txt, &format!("template {name}"))?,
         provide_zoneversion: t.provide_zoneversion,
         provide_backend_version: t.provide_backend_version,
@@ -2956,10 +3076,12 @@ fn resolve_catalog(
             tsig_required: c.listen.tsig_required,
             transfer_auth: c.listen.transfer_auth.clone(),
             transfer_tls_names: c.listen.transfer_tls_names.clone(),
+            transfer_sig0_keys: c.listen.transfer_sig0_keys.clone(),
         },
         ingress: IngressSection {
             upstream: c.ingress.upstream.clone(),
             upstream_tsig: c.ingress.upstream_tsig.clone(),
+            upstream_sig0_key: c.ingress.upstream_sig0_key.clone(),
             refresh_secs: c.ingress.refresh_secs,
             dnssec: c.ingress.dnssec.clone(),
             upstream_tls: c.ingress.upstream_tls,

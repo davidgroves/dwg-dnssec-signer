@@ -286,6 +286,7 @@ mod tests {
                 ..Default::default()
             },
             paths: Default::default(),
+            sig0: Default::default(),
             tsig: TsigSection {
                 keys: vec![TsigKeySection {
                     name: "xfer.".into(),

@@ -8,7 +8,7 @@
 
 use super::validate::Rrset;
 use super::wire::{is_authoritative, query, rcode, QueryOpts};
-use crate::inline::client::axfr_pull;
+use crate::inline::client::{axfr_pull_opts, ConnectOpts};
 use crate::inline::dnsmsg::{ParsedRr, RCODE_NOERROR};
 use crate::inline::tsig::TsigKey;
 use crate::inline::view::WireRr;
@@ -292,17 +292,26 @@ pub trait ChildSource: Send + Sync {
     fn kind(&self) -> ChildSourceKind;
 }
 
-/// Legacy AXFR source (one server, TSIG-authenticated, not validated).
+/// Legacy AXFR source (one server, TSIG- or SIG(0)-authenticated, not validated).
 pub struct AxfrChildSource {
     pub server: String,
     pub tsig: Option<TsigKey>,
+    pub sig0: Option<crate::inline::sig0::Sig0Key>,
 }
 
 impl ChildSource for AxfrChildSource {
     fn fetch(&self, child: &str) -> Result<ChildView> {
         let child = normalize(child);
-        let rrs = axfr_pull(self.server.as_str(), &child, self.tsig.as_ref())
-            .with_context(|| format!("AXFR {child} from {}", self.server))?;
+        let rrs = axfr_pull_opts(
+            self.server.as_str(),
+            &child,
+            self.tsig.as_ref(),
+            &ConnectOpts {
+                sig0: self.sig0.clone(),
+                ..ConnectOpts::default()
+            },
+        )
+        .with_context(|| format!("AXFR {child} from {}", self.server))?;
         let view = ServerView::from_wire_rrs(&self.server, &rrs);
         Ok(ChildView {
             ns_names: view.ns_names(&child),
