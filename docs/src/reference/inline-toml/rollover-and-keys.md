@@ -176,3 +176,4 @@ RFC 9859 generalized NOTIFY. Enabled when `notify`, `resolvers`, or
 | `timeout_ms` | u64 | `5000` | Timeout |
 | `delay_ms` | u64 | `0` | Delay before sending |
 | `endpoints` | [`host:port`] | `[]` | Static targets; skips DSYNC discovery. Names allowed, **not recommended**; NOTIFY goes to every A/AAAA |
+| `report_agent` | string | — | RFC 9567 agent domain on outgoing DSYNC NOTIFY (EDNS Report-Channel). The parental agent uses it for error report queries |

@@ -655,6 +655,9 @@
     "ds-ttl",
     "hook-secret-file",
     "hook-secret",
-    "hostname-target-dnssec"
+    "hostname-target-dnssec",
+    "report-smtp",
+    "report-from",
+    "report-webhook"
   ]
 }

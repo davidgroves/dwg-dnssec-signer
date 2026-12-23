@@ -132,4 +132,13 @@ pub struct Cli {
     /// Hostname DNS-target DNSSEC policy: off (default) or require
     #[arg(long, default_value = "off")]
     pub hostname_target_dnssec: String,
+    /// SMTP relay HOST:PORT for RFC 10026 notices to the child SOA RNAME
+    #[arg(long)]
+    pub report_smtp: Option<String>,
+    /// Envelope From address used with --report-smtp
+    #[arg(long)]
+    pub report_from: Option<String>,
+    /// HTTP URL that receives a JSON POST for every reported state change
+    #[arg(long)]
+    pub report_webhook: Option<String>,
 }

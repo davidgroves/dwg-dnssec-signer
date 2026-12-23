@@ -34,6 +34,8 @@ pub const TYPE_OPT: u16 = 41;
 pub const EDNS_OPTION_EDE: u16 = 15;
 /// ZONEVERSION option code (RFC 9660).
 pub const EDNS_OPTION_ZONEVERSION: u16 = 19;
+/// Report-Channel option code (RFC 9567).
+pub const EDNS_OPTION_REPORT_CHANNEL: u16 = 18;
 /// EDE INFO-CODE 14 — Not Ready (RFC 8914 §4.15).
 pub const EDE_NOT_READY: u16 = 14;
 /// EXTRA-TEXT when a second outbound transfer is refused.
@@ -523,6 +525,56 @@ pub fn append_opt_zoneversion_request(msg: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 
+/// Append an OPT RR carrying an RFC 9567 Report-Channel agent domain.
+pub fn append_opt_report_channel(msg: &mut Vec<u8>, agent_domain: &str) -> Result<()> {
+    ensure!(msg.len() >= 12, "DNS header truncated");
+    let wire = to_wire_name(agent_domain)?;
+    ensure!(
+        wire != [0],
+        "Report-Channel agent domain must not be the root"
+    );
+    ensure!(wire.len() <= 0xffff, "Report-Channel agent domain too long");
+    let rdlen = 4 + wire.len();
+    msg.push(0);
+    msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
+    msg.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+    msg.extend_from_slice(&0u32.to_be_bytes());
+    msg.extend_from_slice(&(rdlen as u16).to_be_bytes());
+    msg.extend_from_slice(&EDNS_OPTION_REPORT_CHANNEL.to_be_bytes());
+    msg.extend_from_slice(&(wire.len() as u16).to_be_bytes());
+    msg.extend_from_slice(&wire);
+    let ar = u16::from_be_bytes([msg[10], msg[11]]).saturating_add(1);
+    msg[10] = (ar >> 8) as u8;
+    msg[11] = (ar & 0xff) as u8;
+    Ok(())
+}
+
+/// Parse the RFC 9567 Report-Channel agent domain from a message OPT RR.
+pub fn parse_report_channel(parsed: &ParsedMessage) -> Option<String> {
+    let opt = parsed.additional.iter().find(|rr| rr.rtype == TYPE_OPT)?;
+    let mut i = 0usize;
+    while i + 4 <= opt.rdata.len() {
+        let code = u16::from_be_bytes([opt.rdata[i], opt.rdata[i + 1]]);
+        let len = u16::from_be_bytes([opt.rdata[i + 2], opt.rdata[i + 3]]) as usize;
+        i += 4;
+        if i + len > opt.rdata.len() {
+            return None;
+        }
+        if code == EDNS_OPTION_REPORT_CHANNEL {
+            if len == 0 {
+                return None;
+            }
+            let (name, n) = crate::name::wire::from_wire_name(&opt.rdata[i..i + len]).ok()?;
+            if n != len || name == "." {
+                return None;
+            }
+            return Some(name);
+        }
+        i += len;
+    }
+    None
+}
+
 /// Parse the first EDE option from a message's OPT RR, if present.
 pub fn parse_ede(parsed: &ParsedMessage) -> Option<(u16, String)> {
     let opt = parsed.additional.iter().find(|rr| rr.rtype == TYPE_OPT)?;
@@ -767,6 +819,22 @@ mod tests {
         let (code, text) = parse_ede(&p).expect("EDE present");
         assert_eq!(code, EDE_PROHIBITED);
         assert_eq!(text, EDE_ZONE_BLOCKED_TEXT);
+    }
+
+    #[test]
+    fn report_channel_opt_round_trips() {
+        let q = Question {
+            name: "example.com.".into(),
+            qtype: QTYPE_SOA,
+            qclass: CLASS_IN,
+        };
+        let mut msg = build_response(1, OPCODE_NOTIFY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        append_opt_report_channel(&mut msg, "errors.ns1.example.net.").unwrap();
+        let p = parse_message(&msg).unwrap();
+        assert_eq!(
+            parse_report_channel(&p).as_deref(),
+            Some("errors.ns1.example.net.")
+        );
     }
 
     #[test]

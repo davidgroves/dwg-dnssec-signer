@@ -14,10 +14,11 @@ use super::csync::process_csync;
 use super::ds::DsSpec;
 use super::dsync_listen::DsyncNudgeRx;
 use super::policy::{evaluate_cds, CdsDecision};
+use super::report::{ReportContext, Reporter};
 use super::update::PrereqFailed;
 use super::validate::now_u32;
 use super::ParentAgent;
-use crate::rr::types::{T_CDNSKEY, T_CDS};
+use crate::rr::types::{T_CDNSKEY, T_CDS, T_DNSKEY, T_SOA};
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -85,6 +86,7 @@ pub struct Parental {
     source: Box<dyn ChildSource>,
     cfg: ParentalConfig,
     tracks: Mutex<HashMap<String, Track>>,
+    reporter: Option<Arc<Reporter>>,
 }
 
 fn now_unix() -> i64 {
@@ -107,7 +109,13 @@ impl Parental {
             source,
             cfg,
             tracks: Mutex::new(HashMap::new()),
+            reporter: None,
         }
+    }
+
+    pub fn with_reporter(mut self, reporter: Arc<Reporter>) -> Self {
+        self.reporter = Some(reporter);
+        self
     }
 
     /// One full pass for `child`; records and returns its status.
@@ -155,7 +163,10 @@ impl Parental {
             .status
             .lock()
             .expect("poison")
-            .insert(child, st.clone());
+            .insert(child.clone(), st.clone());
+        if let Some(reporter) = &self.reporter {
+            reporter.observe(&child, &st);
+        }
         st
     }
 
@@ -163,6 +174,9 @@ impl Parental {
         let view = self.source.fetch(child)?;
         st.servers = view.servers.iter().map(|v| v.server.clone()).collect();
         st.unreachable = view.unreachable.clone();
+        if let Some(reporter) = &self.reporter {
+            reporter.remember(child, report_context(child, &view, &[]));
+        }
         if !view.dropped.is_empty() {
             eprintln!(
                 "[parent-agent] {child}: ignoring nameservers unreachable past the limit: {}",
@@ -171,6 +185,9 @@ impl Parental {
         }
         let parent_ds = self.agent.observe_parent_ds(child)?;
         st.parent_ds = parent_ds.iter().map(|d| d.presentation(child)).collect();
+        if let Some(reporter) = &self.reporter {
+            reporter.remember(child, report_context(child, &view, &parent_ds));
+        }
 
         let fp = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -397,6 +414,30 @@ impl Parental {
             desired.len()
         )))
     }
+}
+
+fn report_context(child: &str, view: &ChildView, parent_ds: &[super::ds::DsSpec]) -> ReportContext {
+    let mut ctx = ReportContext {
+        ns_names: view.ns_names.clone(),
+        parent_ds: parent_ds.to_vec(),
+        last_qtype: T_CDS,
+        ..Default::default()
+    };
+    if let Ok(base) = view.consistent() {
+        if let Some(rd) = base.rrset(child, T_SOA).and_then(|r| r.rdatas.first()) {
+            ctx.soa_rdata = Some(rd.clone());
+        }
+        ctx.dnskeys = base.rdatas(child, T_DNSKEY);
+    } else if let Some(first) = view.servers.first() {
+        if let Some(rd) = first.rrset(child, T_SOA).and_then(|r| r.rdatas.first()) {
+            ctx.soa_rdata = Some(rd.clone());
+        }
+        ctx.dnskeys = first.rdatas(child, T_DNSKEY);
+        if ctx.ns_names.is_empty() {
+            ctx.ns_names = first.ns_names(child);
+        }
+    }
+    ctx
 }
 
 /// Poll every child on `interval`; NOTIFY nudges jump the queue.

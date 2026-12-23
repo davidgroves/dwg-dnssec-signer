@@ -153,7 +153,9 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 | [RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936) | AXFR |
 | [RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995) | IXFR |
 | [RFC 1996](https://datatracker.ietf.org/doc/html/rfc1996) | NOTIFY (UDP/TCP; optional TLS on TCP leg) |
-| [RFC 9859](https://datatracker.ietf.org/doc/html/rfc9859) | **DSYNC** (type 66) + generalized **NOTIFY(CDS)** / **NOTIFY(CSYNC)**; child discovery under `_dsync`; parent-agent `--dsync-listen` nudges CDS/CSYNC polls (timing only) |
+| [RFC 9859](https://datatracker.ietf.org/doc/html/rfc9859) | **DSYNC** (type 66) + generalized **NOTIFY(CDS)** / **NOTIFY(CSYNC)**; child discovery under `_dsync`; parent-agent `--dsync-listen` nudges CDS/CSYNC polls (timing only); optional Report-Channel on the NOTIFY |
+| [RFC 9567](https://datatracker.ietf.org/doc/html/rfc9567) | EDNS Report-Channel (option 18) on DSYNC NOTIFY (`[zones.dsync] report_agent`); parental agent sends `_er.<qtype>.<child>.<ede>._er.<agent>` TXT queries over TCP |
+| [RFC 10026](https://datatracker.ietf.org/doc/html/rfc10026) | Parental agent reports bootstrap, DS removal, rejected or inconsistent updates, and DS mismatch: report query, else SMTP to SOA RNAME, plus `--report-webhook`; at most two immediate reports, then exponential back-off |
 | [RFC 9975](https://datatracker.ietf.org/doc/html/rfc9975) | Parental agent: child nameserver addresses from a validating resolver (`--resolver`, AD required), every address queried, unreachable nameservers retried with exponential back-off |
 | [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) | DNS over TCP (length-prefixed messages) |
 | [RFC 9103](https://datatracker.ietf.org/doc/html/rfc9103) | DNS Zone Transfer over TLS (**XoT**); ALPN as in [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) |
@@ -169,6 +171,7 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 | [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891) | EDNS(0) OPT |
 | [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) | Extended DNS Errors (e.g. Prohibited) |
 | [RFC 9660](https://datatracker.ietf.org/doc/html/rfc9660) | EDNS ZONEVERSION (option 19); inline `provide_zoneversion` (default on); TYPE 0 SOA-SERIAL = serving SOA |
+| [RFC 9567](https://datatracker.ietf.org/doc/html/rfc9567) | EDNS Report-Channel (option 18); child `[zones.dsync] report_agent` on DSYNC NOTIFY |
 | [draft-ubbink-dnsop-backend-serial-zoneversion-00](https://datatracker.ietf.org/doc/html/draft-ubbink-dnsop-backend-serial-zoneversion-00) | Opt-in BACKEND-SERIAL (Private Use type **246**) + `_backend-version` TXT from `unsigned_soa_serial` (`provide_backend_version` / `--backend-version`). **No released secondary/client consumes BACKEND-SERIAL yet** (BIND/Knot = SOA-SERIAL only; PowerDNS WIP only). Portable unsigned-serial signal remains `apex_txt` |
 
 ### Certificates for XoT
@@ -197,7 +200,8 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 |----------|---------|
 | [RFC 8901](https://datatracker.ietf.org/doc/html/rfc8901) | **Model 2** peer: import other providers’ **public ZSKs** into apex DNSKEY and **SEP/KSKs** into CDS/CDNSKEY (`[zones.multi_signer]`, `ctl peer-dnskey-*`, offline `--extra-dnskey` / `--dnskey keep`). Local KSK/CSK signs the merged DNSKEY RRset; peers are never used as data signers. |
 | [RFC 7477](https://datatracker.ietf.org/doc/html/rfc7477) | Signer-owned apex **CSYNC** publish/clear (`ctl csync-set --types NS,A,AAAA`, `csync-clear`, `PUT/DELETE /v1/zones/{apex}/csync`). Multi-signer join/leave sets the A and AAAA bits when any NS is in bailiwick. Parent-agent `--csync-poll` applies NS, A, and AAAA; any other type bit skips the CSYNC. |
-| [RFC 9859](https://datatracker.ietf.org/doc/html/rfc9859) | After CDS/CDNSKEY/CSYNC changes, optional child `[zones.dsync]` sends NOTIFY to discovered (or static) endpoints; parent-agent listens and preempts poll timers. |
+| [RFC 9859](https://datatracker.ietf.org/doc/html/rfc9859) | After CDS/CDNSKEY/CSYNC changes, optional child `[zones.dsync]` sends NOTIFY to discovered (or static) endpoints; parent-agent listens and preempts poll timers. `report_agent` adds RFC 9567 Report-Channel. |
+| [RFC 10026](https://datatracker.ietf.org/doc/html/rfc10026) | Parental agent reports RFC 10026 §5.2 cases to the child operator (report query or SOA RNAME mail) and to `--report-webhook`. |
 | [RFC 8078](https://datatracker.ietf.org/doc/html/rfc8078) | CDS/CDNSKEY: union CDS with peer SEPs; **delete-all sentinel refused** while peer keys are configured. Parent CDS-poll: `--cds-owned-tags` bootstraps ownership; each poll **refreshes** from the signer’s `owned_sep_key_tags` so KSK rolls stay correct. Removals stay scoped to owned tags; adds still follow full CDS. |
 | [draft-ietf-dnsop-dnssec-automation](https://datatracker.ietf.org/doc/html/draft-ietf-dnsop-dnssec-automation) | Caps 1–6 for Model 2 peer, plus **experimental** operator-driven NS merge + join/leave (`ns_merge`, `ctl ms-*`, `…/multi-signer/*`). Full controller / automatic wait-timers remain later. |
 

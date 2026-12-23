@@ -139,6 +139,9 @@ pub struct DsyncConfig {
     /// Static `host:port` endpoints (skip DSYNC discovery when non-empty).
     #[serde(default)]
     pub endpoints: Vec<String>,
+    /// RFC 9567 agent domain placed on outgoing DSYNC NOTIFY (Report-Channel).
+    #[serde(default)]
+    pub report_agent: Option<String>,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -489,7 +492,12 @@ fn notify_one(
         Ok(endpoints) => {
             let mut any_ok = false;
             for ep in &endpoints {
-                match notify::send_generalized_notify(apex, qtype, &[], &ep.addrs, tsig, opts) {
+                let mut send_opts = opts.clone();
+                if send_opts.report_agent.is_none() {
+                    send_opts.report_agent = cfg.report_agent.clone();
+                }
+                match notify::send_generalized_notify(apex, qtype, &[], &ep.addrs, tsig, &send_opts)
+                {
                     Ok(()) => any_ok = true,
                     Err(e) => {
                         let mut e2 = crate::inline::observe::WideEvent::new("dsync.notify.out");

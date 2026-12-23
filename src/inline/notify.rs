@@ -58,6 +58,8 @@ pub struct NotifySendOpts {
     pub wait_ack: bool,
     /// When set, wrap the TCP leg with TLS (ALPN `dot`). Invalid with [`NotifyTransport::Udp`].
     pub tls: Option<ClientTlsOpts>,
+    /// RFC 9567 agent domain on DSYNC NOTIFY (Report-Channel). Classic SOA NOTIFY leaves this unset.
+    pub report_agent: Option<String>,
 }
 
 /// Send NOTIFY(SOA) for `zone` to each peer. Per-peer outcomes are logged/metric'd here.
@@ -96,7 +98,7 @@ pub fn send_generalized_notify(
         bail!("notify_tls requires notify_transport tcp or udp_then_tcp");
     }
 
-    let msg = build_notify_message(zone, qtype, answers, tsig)?;
+    let msg = build_notify_message(zone, qtype, answers, tsig, opts.report_agent.as_deref())?;
 
     match opts.transport {
         NotifyTransport::Udp => {
@@ -132,6 +134,7 @@ fn build_notify_message(
     qtype: RrType,
     answers: &[WireRr],
     tsig: Option<&TsigKey>,
+    report_agent: Option<&str>,
 ) -> Result<Vec<u8>> {
     let q = Question {
         name: zone.to_string(),
@@ -141,6 +144,9 @@ fn build_notify_message(
     let mut msg = build_response(NOTIFY_ID, OPCODE_NOTIFY, RCODE_NOERROR, Some(&q), answers)?;
     msg[2] &= !0x80;
     msg[2] |= 0x04;
+    if let Some(agent) = report_agent {
+        crate::inline::dnsmsg::append_opt_report_channel(&mut msg, agent)?;
+    }
     if let Some(key) = tsig {
         Ok(tsig::sign_request(msg, key)?.0)
     } else {
@@ -441,6 +447,7 @@ mod tests {
                 transport: NotifyTransport::Tcp,
                 wait_ack: true,
                 tls: None,
+                report_agent: None,
             },
         )
         .unwrap();
@@ -479,6 +486,7 @@ mod tests {
                 // Wait for TCP ACK so the server thread finishes before we assert.
                 wait_ack: true,
                 tls: None,
+                report_agent: None,
             },
         )
         .unwrap();
@@ -558,6 +566,7 @@ mod tests {
                     ca_file: Some(ca_path),
                     ..Default::default()
                 }),
+                report_agent: None,
             },
         )
         .unwrap();
@@ -577,6 +586,7 @@ mod tests {
                 transport: NotifyTransport::Udp,
                 wait_ack: false,
                 tls: Some(ClientTlsOpts::default()),
+                report_agent: None,
             },
         )
         .unwrap_err()

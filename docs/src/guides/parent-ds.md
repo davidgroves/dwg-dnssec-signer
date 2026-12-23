@@ -141,6 +141,7 @@ parent_zone = "example."
 resolvers = ["192.0.2.53:53"]   # query DSYNC / resolve targets
 # endpoints = ["203.0.113.9:5359"]  # optional static skip of discovery
 # delay_ms = 2000                  # wait for a consistent public view
+# report_agent = "errors.ns.example."  # RFC 9567 Report-Channel on the NOTIFY
 ```
 
 Discovery follows RFC 9859 §4.1 (`label._dsync.…` → child-specific under
@@ -154,6 +155,18 @@ dwg-dnssec-parent-agent --mode parental ... --dsync-listen 127.0.0.1:5359
 
 A NOTIFY for a managed child polls that child now; NOTIFYs for other zones
 are refused. Validation and UPDATE checks are unchanged.
+
+RFC 10026 reporting (parental mode): if the NOTIFY carried a Report-Channel
+whose agent domain is equal to or under a delegated child NS, an error
+sends an RFC 9567 TXT report query over TCP (via `--resolver`, else
+`--parent`). Without an agent domain, `--report-smtp HOST:PORT` and
+`--report-from` mail the child SOA RNAME. `--report-webhook URL` receives
+a JSON POST for every reported state change. Bootstrap, DS removal,
+rejected or inconsistent updates, and a child whose DNSKEY set no longer
+matches the parent DS are reported. The same condition goes out at most
+twice immediately, then with exponential back-off; a cleared condition
+sends one resolved notice. Routine automatic DS updates go to the webhook
+only.
 
 **Demo lab:** `dual-signer0/1` enable `[zones.dsync]` (static endpoints to both
 `parent-agent-dual*` on `:5359`; dual0 is a DNS-source parental agent, dual1
