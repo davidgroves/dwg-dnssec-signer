@@ -1,68 +1,118 @@
 //! Clap surface for `dwg-dnssec-parent-agent` (completions + binary).
 
+use crate::inline::parent_agent::{AgentMode, ChildSourceKind};
 use clap::Parser;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "dwg-dnssec-parent-agent",
-    about = "Parent DS agent for dwg-dnssec-signer-inline KSK/CSK rolls",
+    about = "Parent DS agent: signer-hook pusher, or RFC 7344/7477 parental agent",
     version = crate::cli::VERSION
 )]
 pub struct Cli {
-    /// Hook HTTP listen address (signer `[hooks]` endpoint: http://HOST:PORT/hook)
+    /// pusher: apply signer rollover hooks and ack the signer (child operator).
+    /// parental: poll children's CDS/CDNSKEY/CSYNC, validate, UPDATE the parent (parent operator)
+    #[arg(long, value_enum, default_value_t = AgentMode::Pusher)]
+    pub mode: AgentMode,
+    /// HTTP listen address: POST /hook (pusher), GET /health, GET /status
     #[arg(long, default_value = "127.0.0.1:9053")]
     pub listen: String,
-    /// Parent authoritative HOST:PORT (TCP UPDATE + DS queries). DNS names accepted, not recommended
+    /// Parent authoritative HOST:PORT (discovery + DS queries). DNS names accepted, not recommended
     #[arg(long)]
     pub parent: String,
     /// Parent zone apex for the UPDATE zone section (e.g. com.)
     #[arg(long)]
     pub parent_zone: String,
-    /// Child zone this agent manages (hooks for other zones are rejected)
-    #[arg(long, visible_alias = "zone")]
-    pub child: Option<String>,
-    /// Signer control API base URL (e.g. http://127.0.0.1:8081)
+    /// UPDATE target HOST:PORT (default: the parent zone's SOA MNAME, falling back to --parent)
     #[arg(long)]
-    pub signer_url: String,
+    pub parent_primary: Option<String>,
+    /// Servers that must all show a DS change before it is confirmed (repeatable;
+    /// default: every NS of the parent zone, falling back to --parent)
+    #[arg(long = "confirm-server")]
+    pub confirm_servers: Vec<String>,
+    /// Child zone(s) this agent manages (repeatable). Pusher: at most one; hooks
+    /// for other zones are rejected
+    #[arg(long, visible_alias = "zone")]
+    pub child: Vec<String>,
+    /// File with one child zone per line (`#` comments); parental mode
+    #[arg(long)]
+    pub children_file: Option<std::path::PathBuf>,
+    /// Signer control API base URL (pusher; parental only with --child-source axfr)
+    #[arg(long)]
+    pub signer_url: Option<String>,
     /// Signer control bearer token
     #[arg(long, env = "DWG_SIGNER_TOKEN", hide_env_values = true)]
-    pub signer_token: String,
-    /// Optional TSIG for parent UPDATE (and child AXFR in CDS poll): name:alg:base64secret
+    pub signer_token: Option<String>,
+    /// Optional TSIG for parent UPDATE (and child AXFR with --child-source axfr): name:alg:base64secret
     #[arg(long)]
     pub tsig: Option<String>,
     /// Also sign/verify parent DS queries with --tsig (off: many parents answer unsigned)
     #[arg(long)]
     pub tsig_ds_queries: bool,
-    /// Also poll the child's CDS and reconcile parent DS (off by default)
+    /// Parental: run the CDS/CDNSKEY pass (default on when neither --cds-poll nor --csync-poll is given)
     #[arg(long)]
     pub cds_poll: bool,
-    /// Child server HOST:PORT for CDS/CSYNC AXFR (required with --cds-poll / --csync-poll). DNS names accepted, not recommended
-    #[arg(long)]
-    pub child_server: Option<String>,
-    #[arg(long, default_value_t = 30)]
-    pub cds_poll_interval_secs: u64,
-    /// Multi-signer: only remove parent DS for these key tags (comma-separated).
-    /// Leave empty for legacy exact-match CDS→DS. Required for Model 2 peers.
-    #[arg(long, value_delimiter = ',')]
-    pub cds_owned_tags: Vec<u16>,
-    /// Also poll child CSYNC and sync parent NS + in-bailiwick A/AAAA (RFC 7477)
+    /// Parental: run the CSYNC pass (default on when neither --cds-poll nor --csync-poll is given)
     #[arg(long)]
     pub csync_poll: bool,
-    #[arg(long, default_value_t = 30)]
-    pub csync_poll_interval_secs: u64,
+    /// Parental: dns = query and validate every delegated child nameserver (RFC 7344 §6.1);
+    /// axfr = legacy TSIG AXFR from --child-server, not validated (closed labs)
+    #[arg(long, value_enum, default_value_t = ChildSourceKind::Dns)]
+    pub child_source: ChildSourceKind,
+    /// Child server HOST:PORT for --child-source axfr. DNS names accepted, not recommended
+    #[arg(long)]
+    pub child_server: Option<String>,
+    /// Port used for child nameservers found in the delegation (testing)
+    #[arg(long, default_value_t = 53, hide = true)]
+    pub child_port: u16,
+    /// Seconds between polls of each child
+    #[arg(long, default_value_t = 30, visible_alias = "cds-poll-interval-secs")]
+    pub poll_interval_secs: u64,
+    /// Deprecated: use --poll-interval-secs (the lower of the two is used)
+    #[arg(long, hide = true)]
+    pub csync_poll_interval_secs: Option<u64>,
+    /// Legacy axfr source only: only remove parent DS for these key tags (comma-separated).
+    /// Refreshed from the signer's published SEP tags when --signer-url is set
+    #[arg(long, value_delimiter = ',')]
+    pub cds_owned_tags: Vec<u16>,
     /// TTL written on parent NS/glue from CSYNC (default: --ds-ttl)
     #[arg(long)]
     pub csync_ttl: Option<u32>,
-    /// Listen for RFC 9859 NOTIFY(CDS|CSYNC) (UDP+TCP) and nudge poll loops
+    /// Listen for RFC 9859 NOTIFY(CDS|CSYNC) (UDP+TCP); a NOTIFY for a managed child polls it now
     #[arg(long)]
     pub dsync_listen: Option<String>,
+    /// DS digest types the parent publishes from CDS (comma-separated)
+    #[arg(long, value_delimiter = ',', default_value = "2,4")]
+    pub digest_types: Vec<u8>,
+    /// DNSKEY algorithms accepted from CDS/CDNSKEY (comma-separated; default: all this build supports)
+    #[arg(long, value_delimiter = ',')]
+    pub algorithms: Vec<u8>,
+    /// Digest type used when DS is computed from CDNSKEY alone
+    #[arg(long, default_value_t = 2)]
+    pub cdnskey_digest: u8,
+    /// Identical consecutive polls required before changing the parent
+    #[arg(long, default_value_t = 2)]
+    pub stable_polls: u32,
+    /// Honour the RFC 8078 delete signal (CDS 0 0 0 00 / CDNSKEY 0 3 0 AA==)
+    #[arg(long)]
+    pub allow_delete: bool,
+    /// Seconds a delete signal must persist before the parent DS is removed
+    #[arg(long, default_value_t = 3600)]
+    pub delete_hold_down_secs: u64,
+    /// Validating resolver HOST:PORT for RFC 9615 authenticated bootstrap (repeatable)
+    #[arg(long = "bootstrap-resolver")]
+    pub bootstrap_resolvers: Vec<String>,
+    /// RFC 8078 §3.3 accept-after-delay: bootstrap an insecure child once its
+    /// self-consistent CDS has been stable this many seconds (off by default)
+    #[arg(long)]
+    pub bootstrap_accept_after_secs: Option<u64>,
     /// Max seconds for UPDATE + parent confirmation + ack per task
     #[arg(long, default_value_t = 300)]
     pub confirm_timeout_secs: u64,
     /// TTL written on parent DS ADD updates (default 3600; use a low value for lab/fastroll)
     #[arg(long, default_value_t = 3600)]
     pub ds_ttl: u32,
-    /// HMAC secret file for verifying `X-DWG-Signature` on hooks (required for non-loopback listen)
+    /// HMAC secret file for verifying `X-DWG-Signature` on hooks (required for non-loopback listen in pusher mode)
     #[arg(long, env = "DWG_HOOK_SECRET_FILE", hide_env_values = true)]
     pub hook_secret_file: Option<std::path::PathBuf>,
     /// Inline HMAC secret (prefer --hook-secret-file); also `DWG_HOOK_SECRET`

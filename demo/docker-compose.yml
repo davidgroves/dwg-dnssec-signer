@@ -548,25 +548,19 @@ services:
       - |
         set -e
         S=$$(tr -d '\n' </secrets/xfer.b64)
-        T=$$(tr -d '\n' </secrets/control.token)
-        TAGS=$$(tr -d '\n' </secrets/dual-owned-tags-0.txt)
+        # RFC 7344 parental agent: reads dual. from every delegated NS over
+        # DNS, validates, and never calls a signer (signers auto_ack).
         exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --mode parental \
+          --child-source dns \
           --listen 0.0.0.0:9200 \
           --parent fake-root:53 \
           --parent-zone . \
           --child dual. \
-          --signer-url http://dual-signer0:9101 \
-          --signer-token "$$T" \
-          --hook-secret-file /secrets/hook.secret \
           --tsig "xfer.lab.:hmac-sha512:$$S" \
           --confirm-timeout-secs 120 \
           --ds-ttl 10 \
-          --cds-poll \
-          --child-server dual-signer0:53 \
-          --cds-owned-tags "$$TAGS" \
-          --cds-poll-interval-secs 10 \
-          --csync-poll \
-          --csync-poll-interval-secs 10 \
+          --poll-interval-secs 10 \
           --csync-ttl 10 \
           --dsync-listen 0.0.0.0:5359
     depends_on:
@@ -600,16 +594,14 @@ services:
           --child dual. \
           --signer-url http://dual-signer1:9101 \
           --signer-token "$$T" \
-          --hook-secret-file /secrets/hook.secret \
           --tsig "xfer.lab.:hmac-sha512:$$S" \
           --confirm-timeout-secs 120 \
           --ds-ttl 10 \
-          --cds-poll \
+          --mode parental \
+          --child-source axfr \
           --child-server dual-signer1:53 \
           --cds-owned-tags "$$TAGS" \
-          --cds-poll-interval-secs 10 \
-          --csync-poll \
-          --csync-poll-interval-secs 10 \
+          --poll-interval-secs 10 \
           --csync-ttl 10 \
           --dsync-listen 0.0.0.0:5359
     depends_on:

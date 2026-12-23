@@ -1,34 +1,18 @@
-//! Optional CDS poll mode: derive parent DS changes from the child's CDS RRset.
+//! Legacy CDS reconciliation for `--child-source axfr`.
 //!
-//! Disabled unless explicitly configured. An empty CDS RRset never causes
-//! deletions, and the RFC 8078 delete sentinel is ignored (logged only) unless
+//! Trusts one signer's AXFR without DNSSEC validation. An empty CDS RRset
+//! never causes deletions, and the RFC 8078 delete sentinel is ignored unless
 //! the signer reports an active `go_insecure` roll (then all parent DS are
-//! deleted, never in an owned-tag / multi-signer scope).
+//! deleted, never in an owned-tag / multi-signer scope). The validated path
+//! is [`super::policy::evaluate_cds`].
 
-use super::confirm::wait_for_ds;
+use super::child::ChildView;
 use super::ds::DsSpec;
-use super::update::DsUpdateOp;
 use super::ParentAgent;
 use crate::crypto::rollover::AckKind;
-use crate::inline::client::axfr_pull;
-use crate::inline::parent_ds::query_parent_ds;
-use crate::inline::tsig::TsigKey;
 use crate::rr::types::T_CDS;
-use anyhow::{Context, Result};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-#[derive(Clone, Debug)]
-pub struct CdsPollConfig {
-    /// Child authoritative (signer) address for AXFR (`host:port`).
-    pub child_server: String,
-    pub interval: Duration,
-    pub tsig: Option<TsigKey>,
-    /// When non-empty, only remove parent DS whose key tags are in this set
-    /// (RFC 8901 Model 2: this signer's SEP tags). Empty = exact-match (legacy).
-    pub owned_key_tags: Vec<u16>,
-}
+use anyhow::Result;
+use std::time::Instant;
 
 /// Derived parent changes for one poll.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -81,19 +65,11 @@ pub fn plan_from_cds_scoped(
     plan
 }
 
-pub fn fetch_child_cds(cfg: &CdsPollConfig, child: &str) -> Result<Vec<DsSpec>> {
-    let rrs = axfr_pull(cfg.child_server.as_str(), child, cfg.tsig.as_ref())
-        .with_context(|| format!("AXFR {child} from {}", cfg.child_server))?;
-    let mut out = Vec::new();
-    for rr in rrs {
-        if rr.rtype == T_CDS && rr.owner.eq_ignore_ascii_case(child) {
-            let spec = DsSpec::from_rdata(&rr.rdata)?;
-            if !out.contains(&spec) {
-                out.push(spec);
-            }
-        }
-    }
-    Ok(out)
+/// Legacy (`--child-source axfr`) per-child state.
+#[derive(Default)]
+pub struct LegacyCdsState {
+    pending: Vec<PendingAck>,
+    owned_key_tags: Vec<u16>,
 }
 
 struct PendingAck {
@@ -101,82 +77,22 @@ struct PendingAck {
     deadline: Instant,
 }
 
-/// Poll loop: reconcile parent DS with child CDS, then ack the signer.
+/// Legacy CDS pass: trust one signer's AXFR, reconcile parent DS with its
+/// CDS (optionally scoped to `bootstrap_owned` tags refreshed from the
+/// signer), then ack the signer when it has a control URL.
 ///
-/// When `nudge` is set (RFC 9859 DSYNC listener), a NOTIFY(CDS) wakes the loop
-/// early instead of waiting for the full interval.
-pub fn run_cds_poll(
-    agent: Arc<ParentAgent>,
-    mut cfg: CdsPollConfig,
-    child: String,
-    stop: Arc<AtomicBool>,
-    nudge: Option<std::sync::mpsc::Receiver<()>>,
-) {
-    let bootstrap_owned = cfg.owned_key_tags.clone();
-    let mut pending: Vec<PendingAck> = Vec::new();
-    while !stop.load(Ordering::Relaxed) {
-        refresh_owned_tags(&agent, &mut cfg, &child, &bootstrap_owned);
-        if let Err(e) = poll_once(&agent, &cfg, &child, &mut pending) {
-            eprintln!("[parent-agent] cds-poll {child}: {e:#}");
-        }
-        if let Some(ref rx) = nudge {
-            super::dsync_listen::wait_interval_or_nudge(rx, cfg.interval, &stop);
-        } else {
-            let until = Instant::now() + cfg.interval;
-            while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
-    }
-}
-
-/// Refresh Model 2 ownership from the signer's published SEP tags.
-///
-/// Falls back to CLI `--cds-owned-tags` (bootstrap) when the control call fails
-/// or returns an empty list while bootstrap was non-empty.
-fn refresh_owned_tags(
+/// The RFC 8078 delete sentinel is honoured only while the signer reports an
+/// active `go_insecure` roll, and never in an owned-tag scope.
+pub fn legacy_poll(
     agent: &ParentAgent,
-    cfg: &mut CdsPollConfig,
-    child: &str,
-    bootstrap: &[u16],
-) {
-    if bootstrap.is_empty() && cfg.owned_key_tags.is_empty() {
-        // Legacy exact-match mode — do not invent a scope.
-        return;
-    }
-    match agent.with_signer(|signer| signer.owned_sep_key_tags(child)) {
-        Ok(tags) if !tags.is_empty() => {
-            if tags != cfg.owned_key_tags {
-                eprintln!(
-                    "[parent-agent] cds-poll ownership scope updated: {:?} → {:?}",
-                    cfg.owned_key_tags, tags
-                );
-                cfg.owned_key_tags = tags;
-            }
-        }
-        Ok(_) => {
-            // Empty published SEPs is unusual mid-roll; keep last/bootstrap.
-            if cfg.owned_key_tags.is_empty() && !bootstrap.is_empty() {
-                cfg.owned_key_tags = bootstrap.to_vec();
-            }
-        }
-        Err(e) => {
-            eprintln!("[parent-agent] cds-poll owned-tags refresh failed: {e:#}");
-            if cfg.owned_key_tags.is_empty() && !bootstrap.is_empty() {
-                cfg.owned_key_tags = bootstrap.to_vec();
-            }
-        }
-    }
-}
-
-fn poll_once(
-    agent: &ParentAgent,
-    cfg: &CdsPollConfig,
-    child: &str,
-    pending: &mut Vec<PendingAck>,
-) -> Result<()> {
+    view: &ChildView,
+    bootstrap_owned: &[u16],
+    state: &mut LegacyCdsState,
+) -> Result<String> {
+    let child = view.child.as_str();
+    refresh_owned_tags(agent, child, bootstrap_owned, &mut state.owned_key_tags);
     // Retry outstanding acks first (signer may not be in the wait phase yet).
-    pending.retain(|p| {
+    state.pending.retain(|p| {
         if Instant::now() >= p.deadline {
             return false;
         }
@@ -189,94 +105,110 @@ fn poll_once(
         }
     });
 
-    let cds = fetch_child_cds(cfg, child)?;
-    let tsig = agent
-        .cfg
-        .tsig
-        .as_ref()
-        .filter(|_| agent.cfg.tsig_ds_queries);
-    let observed = query_parent_ds(&agent.parent_ds_cfg(), child, tsig)?;
-    let parent: Vec<DsSpec> = observed.iter().map(DsSpec::from).collect();
-    let owned = if cfg.owned_key_tags.is_empty() {
+    let base = view.consistent()?;
+    let cds: Vec<DsSpec> = base
+        .rdatas(child, T_CDS)
+        .iter()
+        .map(|rd| DsSpec::from_rdata(rd))
+        .collect::<Result<_>>()?;
+    let parent = agent.observe_parent_ds(child)?;
+    let owned = if state.owned_key_tags.is_empty() {
         None
     } else {
-        Some(cfg.owned_key_tags.as_slice())
+        Some(state.owned_key_tags.as_slice())
     };
     let plan = plan_from_cds_scoped(&cds, &parent, owned);
+    let want_ack = agent.has_signer();
     if plan.delete_sentinel_seen {
         let go_insecure = agent
             .with_signer(|signer| signer.rollover_ds(child))
             .map(|p| p.method.as_deref() == Some("go_insecure"))
             .unwrap_or(false);
         if !go_insecure {
-            eprintln!("[parent-agent] cds-poll {child}: CDS delete sentinel ignored");
-            return Ok(());
+            return Ok("CDS delete sentinel ignored (no go_insecure roll)".into());
         }
-        if !cfg.owned_key_tags.is_empty() {
-            eprintln!(
-                "[parent-agent] cds-poll {child}: go_insecure delete sentinel refused \
-                 (owned-key-tags scope is set; would remove peer DS)"
-            );
-            return Ok(());
+        if owned.is_some() {
+            return Ok("go_insecure delete sentinel refused (owned-key-tags scope is set)".into());
         }
         if !parent.is_empty() {
-            agent.send_ops(child, &[DsUpdateOp::DeleteAll])?;
-            let obs = wait_for_ds(
-                &agent.parent_ds_cfg(),
-                child,
-                &[],
-                &parent,
-                agent.cfg.confirm_timeout,
-                agent.cfg.poll_interval,
-                tsig,
-            )?;
-            if !obs.is_empty() {
-                anyhow::bail!(
-                    "go_insecure: parent DS not empty after delete-all ({} remain)",
-                    obs.len()
-                );
-            }
+            agent.replace_ds(child, &parent, &[])?;
+            agent.confirm_ds(child, &[], &parent, agent.cfg.confirm_timeout)?;
         }
-        if !pending
-            .iter()
-            .any(|p| p.kind == AckKind::ParentDsRemoveSeen)
+        if want_ack
+            && !state
+                .pending
+                .iter()
+                .any(|p| p.kind == AckKind::ParentDsRemoveSeen)
         {
-            pending.push(PendingAck {
+            state.pending.push(PendingAck {
                 kind: AckKind::ParentDsRemoveSeen,
                 deadline: Instant::now() + agent.cfg.confirm_timeout,
             });
         }
-        return Ok(());
+        return Ok("go_insecure: parent DS removed".into());
     }
     if plan.add.is_empty() && plan.remove.is_empty() {
-        return Ok(());
+        return Ok(if cds.is_empty() { "no CDS" } else { "in sync" }.into());
     }
-    let mut ops: Vec<DsUpdateOp> = plan.add.iter().cloned().map(DsUpdateOp::Add).collect();
-    ops.extend(plan.remove.iter().cloned().map(DsUpdateOp::DeleteSpecific));
-    agent.send_ops(child, &ops)?;
-    wait_for_ds(
-        &agent.parent_ds_cfg(),
-        child,
-        &plan.add,
-        &plan.remove,
-        agent.cfg.confirm_timeout,
-        agent.cfg.poll_interval,
-        tsig,
-    )?;
+    let mut desired: Vec<DsSpec> = parent
+        .iter()
+        .filter(|p| !plan.remove.contains(p))
+        .cloned()
+        .collect();
+    desired.extend(plan.add.iter().cloned());
+    agent.replace_ds(child, &parent, &desired)?;
+    agent.confirm_ds(child, &plan.add, &plan.remove, agent.cfg.confirm_timeout)?;
     let deadline = Instant::now() + agent.cfg.confirm_timeout;
-    if !plan.add.is_empty() {
-        pending.push(PendingAck {
+    if want_ack && !plan.add.is_empty() {
+        state.pending.push(PendingAck {
             kind: AckKind::ParentDsSeen,
             deadline,
         });
     }
-    if !plan.remove.is_empty() {
-        pending.push(PendingAck {
+    if want_ack && !plan.remove.is_empty() {
+        state.pending.push(PendingAck {
             kind: AckKind::ParentDsRemoveSeen,
             deadline,
         });
     }
-    Ok(())
+    Ok(format!(
+        "parent DS updated (+{} -{})",
+        plan.add.len(),
+        plan.remove.len()
+    ))
+}
+
+/// Refresh Model 2 ownership from the signer's published SEP tags.
+///
+/// Falls back to CLI `--cds-owned-tags` (bootstrap) when the control call fails
+/// or returns an empty list while bootstrap was non-empty.
+fn refresh_owned_tags(agent: &ParentAgent, child: &str, bootstrap: &[u16], owned: &mut Vec<u16>) {
+    if bootstrap.is_empty() && owned.is_empty() {
+        // Legacy exact-match mode — do not invent a scope.
+        return;
+    }
+    match agent.with_signer(|signer| signer.owned_sep_key_tags(child)) {
+        Ok(tags) if !tags.is_empty() => {
+            if tags != *owned {
+                eprintln!("[parent-agent] cds-poll ownership scope updated: {owned:?} → {tags:?}");
+                *owned = tags;
+            }
+        }
+        Ok(_) => {
+            // Empty published SEPs is unusual mid-roll; keep last/bootstrap.
+            if owned.is_empty() {
+                *owned = bootstrap.to_vec();
+            }
+        }
+        Err(e) => {
+            if agent.has_signer() {
+                eprintln!("[parent-agent] cds-poll owned-tags refresh failed: {e:#}");
+            }
+            if owned.is_empty() {
+                *owned = bootstrap.to_vec();
+            }
+        }
+    }
 }
 
 #[cfg(test)]

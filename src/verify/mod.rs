@@ -18,6 +18,8 @@ mod sigs;
 mod store;
 mod text;
 
+pub(crate) use check::check_time;
+pub(crate) use sigs::parse_rrsig_rdata;
 pub use sigs::{verify_sig, DnskeyInfo};
 
 use crate::mem::MemoryBudget;

@@ -19,11 +19,72 @@ dwg-dnssec-signer-inline ctl rollover-ack \
 
 ## `dwg-dnssec-parent-agent`
 
-Companion binary that can UPDATE the parent, confirm via DS query, then ack
-the inline daemon. Hook + agent recipe:
-[Parent DS agent example](../examples/parent-agent.md). The demo lab runs one
-or more agents (`demo/scripts/08-parent-ksk-roll.sh`). Ship it from the same
-release tarball / GHCR image (`--entrypoint dwg-dnssec-parent-agent`).
+Companion binary (Experimental) with two separate modes. Ship it from the
+same release tarball / GHCR image (`--entrypoint dwg-dnssec-parent-agent`).
+
+| Mode | Run by | Input | Talks to the signer |
+|------|--------|-------|---------------------|
+| `--mode pusher` (default) | child operator | signer rollover hooks | yes: verifies each hook against the signer's DS suggestion, then acks |
+| `--mode parental` | parent operator | child CDS/CDNSKEY/CSYNC over DNS | never |
+
+Both modes send RFC 2136 UPDATEs to the parent zone's SOA MNAME (override
+with `--parent-primary`; falls back to `--parent`), with a prerequisite that
+the DS (or NS) RRset is still exactly what was observed, so a concurrent
+change makes the UPDATE fail (YXRRSET/NXRRSET) instead of clobbering it. A
+change counts as confirmed only once every parent nameserver (`--confirm-server`,
+default: the parent zone's NS set) answers authoritatively with it.
+
+### Pusher mode
+
+Signer `[hooks]` POST to `/hook`; the agent re-reads the rollover's DS
+suggestion from the signer control API and refuses hooks that disagree
+(rollback hooks must match the signer's rollback blocker). After UPDATE and
+confirmation it acks the roll. Recipe:
+[Parent DS agent example](../examples/parent-agent.md). Lab:
+`demo/scripts/08-parent-ksk-roll.sh`.
+
+### Parental mode (RFC 7344 / 8078 / 9615 / 7477)
+
+Polls each child (`--child`, repeatable, or `--children-file`) and acts only
+on validated data:
+
+- **Every delegated nameserver.** The default `--child-source dns` reads the
+  delegation from the parent, then queries each child nameserver
+  authoritatively. All must serve the same DNSKEY / CDS / CDNSKEY / CSYNC;
+  any disagreement refuses the change (RFC 7344 §6.1).
+- **Validation.** The child DNSKEY RRset must be signed by a key matching the
+  current parent DS, and CDS/CDNSKEY by a key in both (RFC 7344 §4.1).
+  The new DS set must keep a DNSKEY signer on every server (continuity).
+- **Policy.** `--digest-types` (default `2,4`), `--algorithms`,
+  `--cdnskey-digest` (DS from CDNSKEY-only children), and `--stable-polls`
+  identical polls before acting (default 2).
+- **Delete** (CDS `0 0 0 00`): ignored unless `--allow-delete`, then held
+  for `--delete-hold-down-secs` (default 3600).
+- **Bootstrap** of an insecure child: RFC 9615 signals at
+  `_dsboot.<child>._signal.<ns>` through `--bootstrap-resolver` (answers
+  need the AD bit; in-bailiwick nameservers are refused), or opt-in RFC 8078
+  §3.3 `--bootstrap-accept-after-secs`. Off by default.
+- **CSYNC** (RFC 7477): honours `immediate` / `soaminimum`, only the NS
+  type bit (anything else is skipped whole), refuses in-bailiwick NS without
+  an address, and removes stale glue. Each server's SOA serial is tracked so
+  one CSYNC is applied once.
+
+`GET /status` returns one JSON entry per child (servers, parent DS, last CDS
+and CSYNC outcome, last error). `--child-source axfr --child-server` keeps
+the old unvalidated TSIG AXFR path for closed labs (it may use `--signer-url`
+for Model 2 owned tags).
+
+Because a parental agent never acks the signer, set `auto_ack = true` under
+`[zones.parent_ds]` on the signer: once the parent evidence check passes it
+acks the DS wait itself (probing every `auto_ack_interval_secs`, default 10).
+
+```toml
+[zones.parent_ds]
+servers = ["192.0.2.53:53"]
+parent_zone = "example."
+require_parent_evidence = true
+auto_ack = true
+```
 
 ## Evidence gating
 
@@ -50,17 +111,17 @@ resolvers = ["192.0.2.53:53"]   # query DSYNC / resolve targets
 Discovery follows RFC 9859 §4.1 (`label._dsync.…` → child-specific under
 `parent_zone` → `_dsync.parent`). Scheme **NOTIFY** (1) only.
 
-Parent-agent side (with `--cds-poll` / `--csync-poll`):
+Parent-agent side (parental mode):
 
 ```bash
-dwg-dnssec-parent-agent ... --cds-poll --csync-poll \
-  --dsync-listen 127.0.0.1:5359
+dwg-dnssec-parent-agent --mode parental ... --dsync-listen 127.0.0.1:5359
 ```
 
-A NOTIFY only advances the next poll; CDS/CSYNC verification and UPDATE
-security checks are unchanged.
+A NOTIFY for a managed child polls that child now; NOTIFYs for other zones
+are refused. Validation and UPDATE checks are unchanged.
 
 **Demo lab:** `dual-signer0/1` enable `[zones.dsync]` (static endpoints to both
-`parent-agent-dual*` on `:5359`). Fake-root publishes `dual._dsync` /
+`parent-agent-dual*` on `:5359`; dual0 is a DNS-source parental agent, dual1
+the legacy AXFR source). Fake-root publishes `dual._dsync` /
 `*._dsync` (seeded by `00-bootstrap.sh`). Exercise with
 `./demo/scripts/33-dsync-notify.sh`.

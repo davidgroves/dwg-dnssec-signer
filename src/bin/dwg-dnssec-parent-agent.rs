@@ -1,16 +1,21 @@
-//! Parent agent: receives signer rollover hooks, updates the parent's DS RRset
-//! via RFC 2136 UPDATE, confirms with DS queries, then acks the signer.
+//! Parent agent, in one of two modes:
 //!
-//! Default mode is hook-server only. `--cds-poll` / `--csync-poll` additionally
-//! reconcile parent DS (from CDS) and NS/glue (from CSYNC). Optional
-//! `--dsync-listen` accepts RFC 9859 NOTIFY(CDS|CSYNC) and nudges those polls.
+//! - `--mode pusher` (default): receives signer rollover hooks, updates the
+//!   parent's DS RRset via RFC 2136 UPDATE to the parent primary, confirms at
+//!   every parent nameserver, then acks the signer.
+//! - `--mode parental`: polls each managed child's CDS / CDNSKEY / CSYNC from
+//!   every delegated nameserver, validates them (RFC 7344 / 8078 / 9615 /
+//!   7477), and UPDATEs the parent. Optional `--dsync-listen` accepts RFC 9859
+//!   NOTIFY(CDS|CSYNC) and polls the named child immediately.
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use dwg_dnssec_signer::cli::parent_agent::Cli;
+use dwg_dnssec_signer::inline::dns_target;
 use dwg_dnssec_signer::inline::parent_agent::{
-    normalize_name, run_cds_poll, run_csync_poll, run_hook_server, spawn_dsync_listener,
-    AgentConfig, CdsPollConfig, CsyncPollConfig, DsyncNudgeBus, ParentAgent,
+    normalize_name, run_hook_server, run_parental, spawn_dsync_listener, AcceptancePolicy,
+    AgentConfig, AgentMode, AxfrChildSource, BootstrapPolicy, ChildSource, ChildSourceKind,
+    DnsChildSource, DsyncNudgeBus, ParentAgent, Parental, ParentalConfig,
 };
 use dwg_dnssec_signer::inline::tsig::TsigKey;
 use std::net::ToSocketAddrs;
@@ -18,135 +23,195 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
+fn check_target(spec: &str, flag: &str) -> Result<()> {
+    dns_target::validate_target(spec, dns_target::DEFAULT_DNS_PORT, flag)?;
+    if dns_target::spec_is_hostname(spec, dns_target::DEFAULT_DNS_PORT) {
+        dns_target::warn_hostname_target(flag, spec);
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let dnssec_mode = dwg_dnssec_signer::inline::dns_target::parse_hostname_target_dnssec(
-        &cli.hostname_target_dnssec,
-    )
-    .context("--hostname-target-dnssec")?;
-    dwg_dnssec_signer::inline::dns_target::configure_hostname_resolver(dnssec_mode);
+    let dnssec_mode = dns_target::parse_hostname_target_dnssec(&cli.hostname_target_dnssec)
+        .context("--hostname-target-dnssec")?;
+    dns_target::configure_hostname_resolver(dnssec_mode);
     let tsig = cli
         .tsig
         .as_deref()
         .map(TsigKey::parse_cli)
         .transpose()
         .context("--tsig")?;
-    dwg_dnssec_signer::inline::dns_target::validate_target(
-        &cli.parent,
-        dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
-        "--parent",
-    )?;
-    if dwg_dnssec_signer::inline::dns_target::spec_is_hostname(
-        &cli.parent,
-        dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
-    ) {
-        dwg_dnssec_signer::inline::dns_target::warn_hostname_target("--parent", &cli.parent);
+    check_target(&cli.parent, "--parent")?;
+    if let Some(p) = &cli.parent_primary {
+        check_target(p, "--parent-primary")?;
+    }
+    for s in &cli.confirm_servers {
+        check_target(s, "--confirm-server")?;
     }
     if let Some(server) = &cli.child_server {
-        dwg_dnssec_signer::inline::dns_target::validate_target(
-            server,
-            dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
-            "--child-server",
-        )?;
-        if dwg_dnssec_signer::inline::dns_target::spec_is_hostname(
-            server,
-            dwg_dnssec_signer::inline::dns_target::DEFAULT_DNS_PORT,
-        ) {
-            dwg_dnssec_signer::inline::dns_target::warn_hostname_target("--child-server", server);
-        }
+        check_target(server, "--child-server")?;
     }
-    let mut cfg = AgentConfig::new(
-        &cli.parent,
-        &cli.parent_zone,
-        &cli.signer_url,
-        &cli.signer_token,
-    );
-    cfg.child = cli.child.clone();
+    let children = load_children(&cli)?;
+    let signer_url = cli.signer_url.clone().unwrap_or_default();
+    let signer_token = cli.signer_token.clone().unwrap_or_default();
+
+    let mut cfg = match cli.mode {
+        AgentMode::Pusher => {
+            if signer_url.is_empty() || signer_token.is_empty() {
+                bail!("--mode pusher requires --signer-url and --signer-token");
+            }
+            if cli.cds_poll || cli.csync_poll || cli.dsync_listen.is_some() {
+                bail!(
+                    "--cds-poll / --csync-poll / --dsync-listen need --mode parental \
+                     (pusher mode only applies signer hooks)"
+                );
+            }
+            if children.len() > 1 {
+                bail!("--mode pusher manages at most one --child");
+            }
+            let mut c = AgentConfig::new(&cli.parent, &cli.parent_zone, &signer_url, &signer_token);
+            c.child = children.first().cloned();
+            c.hook_secret = load_hook_secret(&cli)?;
+            c
+        }
+        AgentMode::Parental => {
+            if children.is_empty() {
+                bail!("--mode parental needs at least one --child (or --children-file)");
+            }
+            if cli.child_source == ChildSourceKind::Dns {
+                if !signer_url.is_empty() {
+                    bail!(
+                        "--signer-url is not used with --child-source dns: a parental agent \
+                         talks to the parent only (use --child-source axfr for the legacy lab path)"
+                    );
+                }
+                if !cli.cds_owned_tags.is_empty() {
+                    bail!("--cds-owned-tags only applies to --child-source axfr");
+                }
+            }
+            let mut c = AgentConfig::parental(&cli.parent, &cli.parent_zone, &children);
+            c.signer_url = signer_url.clone();
+            c.signer_token = signer_token.clone();
+            c
+        }
+    };
+    cfg.mode = cli.mode;
+    cfg.parent_primary = cli.parent_primary.clone();
+    cfg.confirm_servers = cli.confirm_servers.clone();
     cfg.tsig = tsig.clone();
     cfg.tsig_ds_queries = cli.tsig_ds_queries;
     cfg.confirm_timeout = Duration::from_secs(cli.confirm_timeout_secs);
     cfg.ds_ttl = cli.ds_ttl;
-    cfg.hook_secret = load_hook_secret(&cli)?;
+    cfg.policy = AcceptancePolicy {
+        digest_types: cli.digest_types.clone(),
+        algorithms: cli.algorithms.clone(),
+        cdnskey_digest: cli.cdnskey_digest,
+        stable_polls: cli.stable_polls,
+        allow_delete: cli.allow_delete,
+        delete_hold_down: Duration::from_secs(cli.delete_hold_down_secs),
+        bootstrap: BootstrapPolicy {
+            resolvers: cli.bootstrap_resolvers.clone(),
+            accept_after: cli.bootstrap_accept_after_secs.map(Duration::from_secs),
+        },
+    };
+    if cfg.policy.digest_types.iter().any(|t| !matches!(t, 2 | 4)) {
+        bail!("--digest-types accepts 2 (SHA-256) and 4 (SHA-384)");
+    }
+    if !matches!(cfg.policy.cdnskey_digest, 2 | 4) {
+        bail!("--cdnskey-digest accepts 2 or 4");
+    }
     let agent = ParentAgent::new(cfg);
 
-    let mut cds_nudge = None;
-    let mut csync_nudge = None;
-    if let Some(ref addr) = cli.dsync_listen {
-        let Some(child) = cli.child.as_deref() else {
-            bail!("--dsync-listen requires --child");
-        };
-        if !cli.cds_poll && !cli.csync_poll {
-            bail!("--dsync-listen requires --cds-poll and/or --csync-poll");
-        }
-        let sock = addr
-            .to_socket_addrs()
-            .with_context(|| format!("--dsync-listen {addr}"))?
-            .next()
-            .with_context(|| format!("--dsync-listen {addr}: no address"))?;
-        let (bus, rx) = DsyncNudgeBus::new();
-        let stop = Arc::new(AtomicBool::new(false));
-        spawn_dsync_listener(sock, normalize_name(child), bus, Arc::clone(&stop))?;
-        cds_nudge = Some(rx.cds);
-        csync_nudge = Some(rx.csync);
-        // stop is never set in this process (hook server runs forever); threads exit with process.
-        std::mem::forget(stop);
+    if cli.mode == AgentMode::Parental {
+        start_parental(&cli, &agent, children, tsig)?;
     }
-
-    if cli.cds_poll {
-        let Some(child) = cli.child.as_deref() else {
-            bail!("--cds-poll requires --child");
-        };
-        let Some(server) = cli.child_server.clone() else {
-            bail!("--cds-poll requires --child-server");
-        };
-        let poll = CdsPollConfig {
-            child_server: server,
-            interval: Duration::from_secs(cli.cds_poll_interval_secs.max(1)),
-            tsig: tsig.clone(),
-            owned_key_tags: cli.cds_owned_tags.clone(),
-        };
-        if !cli.cds_owned_tags.is_empty() {
-            eprintln!(
-                "[parent-agent] CDS poll ownership scope: tags {:?}",
-                cli.cds_owned_tags
-            );
-        }
-        let a = Arc::clone(&agent);
-        let child = normalize_name(child);
-        let stop = Arc::new(AtomicBool::new(false));
-        let nudge = cds_nudge.take();
-        std::thread::Builder::new()
-            .name("parent-agent-cds".into())
-            .spawn(move || run_cds_poll(a, poll, child, stop, nudge))
-            .context("spawn cds poll")?;
-        eprintln!("[parent-agent] CDS poll enabled");
-    }
-
-    if cli.csync_poll {
-        let Some(child) = cli.child.as_deref() else {
-            bail!("--csync-poll requires --child");
-        };
-        let Some(server) = cli.child_server.clone() else {
-            bail!("--csync-poll requires --child-server");
-        };
-        let poll = CsyncPollConfig {
-            child_server: server,
-            interval: Duration::from_secs(cli.csync_poll_interval_secs.max(1)),
-            tsig: tsig.clone(),
-            ttl: cli.csync_ttl.unwrap_or(cli.ds_ttl),
-        };
-        let a = Arc::clone(&agent);
-        let child = normalize_name(child);
-        let stop = Arc::new(AtomicBool::new(false));
-        let nudge = csync_nudge.take();
-        std::thread::Builder::new()
-            .name("parent-agent-csync".into())
-            .spawn(move || run_csync_poll(a, poll, child, stop, nudge))
-            .context("spawn csync poll")?;
-        eprintln!("[parent-agent] CSYNC poll enabled");
-    }
-
     run_hook_server(agent, &cli.listen)
+}
+
+fn start_parental(
+    cli: &Cli,
+    agent: &Arc<ParentAgent>,
+    children: Vec<String>,
+    tsig: Option<TsigKey>,
+) -> Result<()> {
+    let source: Box<dyn ChildSource> = match cli.child_source {
+        ChildSourceKind::Dns => Box::new(DnsChildSource {
+            parent: cli.parent.clone(),
+            servers: Vec::new(),
+            timeout: agent.cfg.io_timeout,
+            parent_tsig: tsig.clone().filter(|_| cli.tsig_ds_queries),
+            port: cli.child_port,
+        }),
+        ChildSourceKind::Axfr => {
+            let Some(server) = cli.child_server.clone() else {
+                bail!("--child-source axfr requires --child-server");
+            };
+            eprintln!(
+                "[parent-agent] WARNING: --child-source axfr trusts {server} without DNSSEC \
+                 validation (lab / closed setups only)"
+            );
+            Box::new(AxfrChildSource { server, tsig })
+        }
+    };
+    let (cds, csync) = if !cli.cds_poll && !cli.csync_poll {
+        (true, true)
+    } else {
+        (cli.cds_poll, cli.csync_poll)
+    };
+    let mut interval = cli.poll_interval_secs;
+    if let Some(c) = cli.csync_poll_interval_secs {
+        interval = interval.min(c);
+    }
+    let pcfg = ParentalConfig {
+        cds,
+        csync,
+        interval: Duration::from_secs(interval.max(1)),
+        csync_ttl: cli.csync_ttl.unwrap_or(cli.ds_ttl),
+        owned_key_tags: cli.cds_owned_tags.clone(),
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let nudges = match &cli.dsync_listen {
+        Some(addr) => {
+            let sock = addr
+                .to_socket_addrs()
+                .with_context(|| format!("--dsync-listen {addr}"))?
+                .next()
+                .with_context(|| format!("--dsync-listen {addr}: no address"))?;
+            let (bus, rx) = DsyncNudgeBus::new();
+            spawn_dsync_listener(sock, children.clone(), bus, Arc::clone(&stop))?;
+            Some(rx)
+        }
+        None => None,
+    };
+    eprintln!(
+        "[parent-agent] parental mode: {} child(ren), source {}, cds={cds} csync={csync}",
+        children.len(),
+        cli.child_source.as_str()
+    );
+    let parental = Arc::new(Parental::new(Arc::clone(agent), source, pcfg));
+    std::thread::Builder::new()
+        .name("parent-agent-parental".into())
+        .spawn(move || run_parental(parental, children, stop, nudges))
+        .context("spawn parental scheduler")?;
+    Ok(())
+}
+
+fn load_children(cli: &Cli) -> Result<Vec<String>> {
+    let mut out: Vec<String> = cli.child.iter().map(|c| normalize_name(c)).collect();
+    if let Some(path) = &cli.children_file {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading --children-file {}", path.display()))?;
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if !line.is_empty() {
+                out.push(normalize_name(line));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 fn load_hook_secret(cli: &Cli) -> Result<Option<Vec<u8>>> {

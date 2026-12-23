@@ -66,10 +66,19 @@ pub struct ParentDsConfig {
     /// Validating recursive addresses for `validation = "not_bogus"`.
     #[serde(default)]
     pub resolvers: Vec<String>,
+    /// Ack parent-DS waits from evidence alone (see [`auto_ack_tick`]).
+    #[serde(default)]
+    pub auto_ack: bool,
+    #[serde(default = "default_auto_ack_interval_secs")]
+    pub auto_ack_interval_secs: u64,
 }
 
 fn default_timeout_ms() -> u64 {
     5_000
+}
+
+fn default_auto_ack_interval_secs() -> u64 {
+    10
 }
 
 impl Default for ParentDsConfig {
@@ -84,6 +93,8 @@ impl Default for ParentDsConfig {
             require_aa: false,
             validation: ParentDsValidation::Off,
             resolvers: Vec::new(),
+            auto_ack: false,
+            auto_ack_interval_secs: default_auto_ack_interval_secs(),
         }
     }
 }
@@ -860,9 +871,130 @@ pub fn require_evidence_for_ack(
     }
 }
 
+/// Which ack the current roll is waiting for, if it is a parent-DS wait
+/// that has not been acked yet.
+pub fn pending_parent_ack(roll: &crate::crypto::rollover::RollState) -> Option<AckKind> {
+    use crate::crypto::rollover::{Blocker, RolloverPhase};
+    if roll.phase.is_terminal() {
+        return None;
+    }
+    match roll.blocker {
+        Some(Blocker::WaitingParentDsRollback) => return Some(AckKind::ParentDsRollbackSeen),
+        Some(Blocker::WaitingParentDsRemoveRollback) => {
+            return Some(AckKind::ParentDsRemoveRollbackSeen)
+        }
+        _ => {}
+    }
+    match roll.phase {
+        RolloverPhase::WaitParentDs if !roll.parent_ds_acked => Some(AckKind::ParentDsSeen),
+        RolloverPhase::WaitParentDsRemove if !roll.parent_ds_remove_acked => {
+            Some(AckKind::ParentDsRemoveSeen)
+        }
+        _ => None,
+    }
+}
+
+fn auto_ack_last() -> &'static std::sync::Mutex<std::collections::HashMap<String, i64>> {
+    static LAST: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> =
+        std::sync::OnceLock::new();
+    LAST.get_or_init(Default::default)
+}
+
+/// `[zones.parent_ds] auto_ack`: when the roll waits on the parent and the
+/// parent evidence (content + DS TTL soak) matches, ack it. Probes at most
+/// every `auto_ack_interval_secs` per zone. Call with live roll state in scope.
+pub fn auto_ack_tick(
+    child: &str,
+    cfg: &ParentDsConfig,
+    key_dir: &Path,
+    tsig: Option<&TsigKey>,
+    hooks: Option<&crate::crypto::rollover::HookConfig>,
+    now: i64,
+) -> Result<Option<crate::crypto::rollover::RollState>> {
+    if !cfg.auto_ack {
+        return Ok(None);
+    }
+    let Some(roll) = load_roll_state(key_dir)? else {
+        return Ok(None);
+    };
+    let Some(kind) = pending_parent_ack(&roll) else {
+        return Ok(None);
+    };
+    {
+        let mut last = auto_ack_last().lock().expect("poison");
+        let interval = cfg.auto_ack_interval_secs.max(1) as i64;
+        if last.get(child).is_some_and(|t| now - *t < interval) {
+            return Ok(None);
+        }
+        last.insert(child.to_string(), now);
+    }
+    let report = evaluate_parent_evidence(cfg, child, kind, key_dir, tsig);
+    if !report.ok {
+        return Ok(None);
+    }
+    let state = crate::crypto::rollover::ack_rollover(key_dir, kind, now, hooks)?;
+    Ok(Some(state))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_parent_ack_maps_waits() {
+        use crate::crypto::rollover::{
+            Blocker, RollState, RolloverMethod, RolloverPhase, TimingPolicy,
+        };
+        let roll = |phase, blocker| RollState {
+            id: "r".into(),
+            zone: "example.com.".into(),
+            method: RolloverMethod::KskDoubleKsk,
+            phase,
+            phase_since: 0,
+            old_key_tags: vec![],
+            new_key_tags: vec![],
+            old_key_bases: vec![],
+            new_key_bases: vec![],
+            timing: TimingPolicy::default(),
+            next_eligible_at: None,
+            blocker,
+            parent_ds_acked: false,
+            parent_ds_remove_acked: false,
+            trust_anchor_acked: false,
+            resign_percent: 100,
+            last_error: None,
+            created_at: 0,
+            updated_at: 0,
+            cds_delete_all: false,
+            jfdi_used: false,
+            jfdi_reason: None,
+            jfdi_at: None,
+            hook_last_error: None,
+            purge_deleted_keys: true,
+            undo_stack: vec![],
+            parent_ds_rollback_acked: false,
+            parent_ds_remove_rollback_acked: false,
+            parent_evidence_seen_at: None,
+        };
+        assert_eq!(
+            pending_parent_ack(&roll(RolloverPhase::WaitParentDs, None)),
+            Some(AckKind::ParentDsSeen)
+        );
+        assert_eq!(
+            pending_parent_ack(&roll(RolloverPhase::WaitParentDsRemove, None)),
+            Some(AckKind::ParentDsRemoveSeen)
+        );
+        assert_eq!(
+            pending_parent_ack(&roll(
+                RolloverPhase::WaitParentDs,
+                Some(Blocker::WaitingParentDsRollback)
+            )),
+            Some(AckKind::ParentDsRollbackSeen)
+        );
+        let mut acked = roll(RolloverPhase::WaitParentDs, None);
+        acked.parent_ds_acked = true;
+        assert_eq!(pending_parent_ack(&acked), None);
+    }
 
     #[test]
     fn parent_of_strips_one_label() {

@@ -222,7 +222,7 @@ fn parse_nsec3_wire(rd: &[u8]) -> Option<Nsec3Wire<'_>> {
 
 /// RFC 4034 §3.1.5 / RFC 1982. The endpoints are inclusive and a
 /// half-range (or longer) interval has no unambiguous serial ordering.
-fn check_time(now: u32, inception: u32, expiration: u32) -> Result<()> {
+pub(crate) fn check_time(now: u32, inception: u32, expiration: u32) -> Result<()> {
     let span = expiration.wrapping_sub(inception);
     if span >= 1 << 31 {
         bail!("invalid RRSIG validity interval");

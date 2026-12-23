@@ -106,7 +106,8 @@ echo
 echo "Notes:"
 echo "  • fake-root publishes dual._dsync / *._dsync (CDS+CSYNC → dsync-dual0:5359)"
 echo "  • dual-signer0/1 [zones.dsync] static-notifies both agents (Model 2)"
-echo "  • parent-agent-dual* --dsync-listen 0.0.0.0:5359 wakes CDS/CSYNC polls"
+echo "  • parent-agent-dual* --dsync-listen 0.0.0.0:5359 wakes that child's poll"
+echo "    (a NOTIFY never replaces validation; dual0 still reads every NS)"
 echo
 echo "  dig @fake-root dual._dsync TYPE66"
 echo "  docker compose -f demo/docker-compose.yml logs -f parent-agent-dual0 parent-agent-dual1"

@@ -219,6 +219,10 @@ fn read_rr(buf: &[u8], i: usize) -> Result<(ParsedRr, usize)> {
 /// Expand compression pointers in name-bearing RDATA to uncompressed wire names.
 fn expand_rdata(buf: &[u8], rtype: u16, rdstart: usize, rdlen: usize) -> Result<Vec<u8>> {
     let end = rdstart + rdlen;
+    if rdlen == 0 {
+        // RFC 2136 prerequisites / RRset deletes carry empty RDATA.
+        return Ok(Vec::new());
+    }
     match rtype {
         types::T_NS | types::T_CNAME | types::T_PTR | types::T_DNAME => {
             let (wire, pos) = name_to_uncompressed_wire(buf, rdstart)?;

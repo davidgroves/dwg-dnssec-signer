@@ -54,22 +54,6 @@ name = "xfer.lab."
 algorithm = "hmac-sha512"
 secret_file = "/secrets/xfer.b64"
 
-[hooks]
-retries = 2
-[[hooks.endpoints]]
-type = "http"
-url = "http://parent-agent-dual1:9200/hook"
-timeout_ms = 5000
-secret_file = "/secrets/hook.secret"
-events = [
-  "rollover.parent_ds_needed",
-  "rollover.parent_ds_remove_needed",
-  "rollover.parent_ds_rollback_needed",
-  "rollover.parent_ds_remove_rollback_needed",
-  "rollover.blocked",
-  "rollover.completed",
-]
-
 [[zones]]
 name = "dual."
 [zones.denial]
@@ -123,6 +107,10 @@ parent_zone = "."
 tsig = "xfer.lab."
 timeout_ms = 5000
 require_parent_evidence = true
+# Parent agents run in parental mode (no hooks): ack DS waits from
+# parent evidence.
+auto_ack = true
+auto_ack_interval_secs = 5
 # RFC 9859: nudge both Model 2 parent-agents (see dual-signer0 comment).
 [zones.dsync]
 notify = true

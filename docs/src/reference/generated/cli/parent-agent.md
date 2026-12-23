@@ -3,24 +3,36 @@
 
 | Option | Value | Default | Required | Description |
 |--------|-------|---------|----------|-------------|
-| `--listen` | `<LISTEN>` | `127.0.0.1:9053` | — | Hook HTTP listen address (signer `[hooks]` endpoint: http://HOST:PORT/hook) |
-| `--parent` | `<PARENT>` | — | yes | Parent authoritative HOST:PORT (TCP UPDATE + DS queries). DNS names accepted, not recommended |
+| `--mode` | `pusher` \| `parental` | `pusher` | — | pusher: apply signer rollover hooks and ack the signer (child operator). parental: poll children's CDS/CDNSKEY/CSYNC, validate, UPDATE the parent (parent operator) |
+| `--listen` | `<LISTEN>` | `127.0.0.1:9053` | — | HTTP listen address: POST /hook (pusher), GET /health, GET /status |
+| `--parent` | `<PARENT>` | — | yes | Parent authoritative HOST:PORT (discovery + DS queries). DNS names accepted, not recommended |
 | `--parent-zone` | `<PARENT_ZONE>` | — | yes | Parent zone apex for the UPDATE zone section (e.g. com.) |
-| `--child`, `--zone` | `<CHILD>` | — | — | Child zone this agent manages (hooks for other zones are rejected) |
-| `--signer-url` | `<SIGNER_URL>` | — | yes | Signer control API base URL (e.g. http://127.0.0.1:8081) |
-| `--signer-token` | `<SIGNER_TOKEN>` | — | yes | Signer control bearer token |
-| `--tsig` | `<TSIG>` | — | — | Optional TSIG for parent UPDATE (and child AXFR in CDS poll): name:alg:base64secret |
+| `--parent-primary` | `<PARENT_PRIMARY>` | — | — | UPDATE target HOST:PORT (default: the parent zone's SOA MNAME, falling back to --parent) |
+| `--confirm-server` | `<CONFIRM_SERVERS>` | — | — | Servers that must all show a DS change before it is confirmed (repeatable; default: every NS of the parent zone, falling back to --parent) |
+| `--child`, `--zone` | `<CHILD>` | — | — | Child zone(s) this agent manages (repeatable). Pusher: at most one; hooks for other zones are rejected |
+| `--children-file` | `<CHILDREN_FILE>` | — | — | File with one child zone per line (`#` comments); parental mode |
+| `--signer-url` | `<SIGNER_URL>` | — | — | Signer control API base URL (pusher; parental only with --child-source axfr) |
+| `--signer-token` | `<SIGNER_TOKEN>` | — | — | Signer control bearer token |
+| `--tsig` | `<TSIG>` | — | — | Optional TSIG for parent UPDATE (and child AXFR with --child-source axfr): name:alg:base64secret |
 | `--tsig-ds-queries` | flag | `off` | — | Also sign/verify parent DS queries with --tsig (off: many parents answer unsigned) |
-| `--cds-poll` | flag | `off` | — | Also poll the child's CDS and reconcile parent DS (off by default) |
-| `--child-server` | `<CHILD_SERVER>` | — | — | Child server HOST:PORT for CDS/CSYNC AXFR (required with --cds-poll / --csync-poll). DNS names accepted, not recommended |
-| `--cds-poll-interval-secs` | `<CDS_POLL_INTERVAL_SECS>` | `30` | — |  |
-| `--cds-owned-tags` | `<CDS_OWNED_TAGS>` | — | — | Multi-signer: only remove parent DS for these key tags (comma-separated). Leave empty for legacy exact-match CDS→DS. Required for Model 2 peers |
-| `--csync-poll` | flag | `off` | — | Also poll child CSYNC and sync parent NS + in-bailiwick A/AAAA (RFC 7477) |
-| `--csync-poll-interval-secs` | `<CSYNC_POLL_INTERVAL_SECS>` | `30` | — |  |
+| `--cds-poll` | flag | `off` | — | Parental: run the CDS/CDNSKEY pass (default on when neither --cds-poll nor --csync-poll is given) |
+| `--csync-poll` | flag | `off` | — | Parental: run the CSYNC pass (default on when neither --cds-poll nor --csync-poll is given) |
+| `--child-source` | `dns` \| `axfr` | `dns` | — | Parental: dns = query and validate every delegated child nameserver (RFC 7344 §6.1); axfr = legacy TSIG AXFR from --child-server, not validated (closed labs) |
+| `--child-server` | `<CHILD_SERVER>` | — | — | Child server HOST:PORT for --child-source axfr. DNS names accepted, not recommended |
+| `--poll-interval-secs`, `--cds-poll-interval-secs` | `<POLL_INTERVAL_SECS>` | `30` | — | Seconds between polls of each child |
+| `--cds-owned-tags` | `<CDS_OWNED_TAGS>` | — | — | Legacy axfr source only: only remove parent DS for these key tags (comma-separated). Refreshed from the signer's published SEP tags when --signer-url is set |
 | `--csync-ttl` | `<CSYNC_TTL>` | — | — | TTL written on parent NS/glue from CSYNC (default: --ds-ttl) |
-| `--dsync-listen` | `<DSYNC_LISTEN>` | — | — | Listen for RFC 9859 NOTIFY(CDS\|CSYNC) (UDP+TCP) and nudge poll loops |
+| `--dsync-listen` | `<DSYNC_LISTEN>` | — | — | Listen for RFC 9859 NOTIFY(CDS\|CSYNC) (UDP+TCP); a NOTIFY for a managed child polls it now |
+| `--digest-types` | `<DIGEST_TYPES>` | `2,4` | — | DS digest types the parent publishes from CDS (comma-separated) |
+| `--algorithms` | `<ALGORITHMS>` | — | — | DNSKEY algorithms accepted from CDS/CDNSKEY (comma-separated; default: all this build supports) |
+| `--cdnskey-digest` | `<CDNSKEY_DIGEST>` | `2` | — | Digest type used when DS is computed from CDNSKEY alone |
+| `--stable-polls` | `<STABLE_POLLS>` | `2` | — | Identical consecutive polls required before changing the parent |
+| `--allow-delete` | flag | `off` | — | Honour the RFC 8078 delete signal (CDS 0 0 0 00 / CDNSKEY 0 3 0 AA==) |
+| `--delete-hold-down-secs` | `<DELETE_HOLD_DOWN_SECS>` | `3600` | — | Seconds a delete signal must persist before the parent DS is removed |
+| `--bootstrap-resolver` | `<BOOTSTRAP_RESOLVERS>` | — | — | Validating resolver HOST:PORT for RFC 9615 authenticated bootstrap (repeatable) |
+| `--bootstrap-accept-after-secs` | `<BOOTSTRAP_ACCEPT_AFTER_SECS>` | — | — | RFC 8078 §3.3 accept-after-delay: bootstrap an insecure child once its self-consistent CDS has been stable this many seconds (off by default) |
 | `--confirm-timeout-secs` | `<CONFIRM_TIMEOUT_SECS>` | `300` | — | Max seconds for UPDATE + parent confirmation + ack per task |
 | `--ds-ttl` | `<DS_TTL>` | `3600` | — | TTL written on parent DS ADD updates (default 3600; use a low value for lab/fastroll) |
-| `--hook-secret-file` | `<HOOK_SECRET_FILE>` | — | — | HMAC secret file for verifying `X-DWG-Signature` on hooks (required for non-loopback listen) |
+| `--hook-secret-file` | `<HOOK_SECRET_FILE>` | — | — | HMAC secret file for verifying `X-DWG-Signature` on hooks (required for non-loopback listen in pusher mode) |
 | `--hook-secret` | `<HOOK_SECRET>` | — | — | Inline HMAC secret (prefer --hook-secret-file); also `DWG_HOOK_SECRET` |
 | `--hostname-target-dnssec` | `<HOSTNAME_TARGET_DNSSEC>` | `off` | — | Hostname DNS-target DNSSEC policy: off (default) or require |

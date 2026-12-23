@@ -1,102 +1,71 @@
 //! Listen for RFC 9859 NOTIFY(CDS) / NOTIFY(CSYNC) and nudge poll loops.
 //!
-//! Receipt only advances timing; CDS/CSYNC verification still runs via the
-//! existing poll planners.
+//! Receipt only advances timing for the named child; CDS/CSYNC verification
+//! still runs in the parental scheduler.
 
 use crate::inline::dnsmsg::{
     build_response, parse_message, Question, OPCODE_NOTIFY, RCODE_NOERROR, RCODE_REFUSED,
 };
 use crate::rr::types::{T_CDS, T_CSYNC};
 use anyhow::{Context, Result};
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-/// Why a poll loop should run immediately.
+/// Why a child should be polled immediately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DsyncNudge {
     Cds,
     Csync,
 }
 
-/// Fan-out handle: listener sends; poll threads receive.
+/// Bounded queue depth; when full, extra nudges are dropped (the child is
+/// polled on its timer anyway).
+pub const NUDGE_QUEUE: usize = 256;
+
+/// Fan-out handle: listener sends `(child, kind)`; the scheduler receives.
 #[derive(Clone)]
 pub struct DsyncNudgeBus {
-    cds_tx: Sender<()>,
-    csync_tx: Sender<()>,
+    tx: SyncSender<(String, DsyncNudge)>,
 }
 
-pub struct DsyncNudgeRx {
-    pub cds: Receiver<()>,
-    pub csync: Receiver<()>,
-}
+/// `(child apex, kind)`.
+pub type ChildNudge = (String, DsyncNudge);
+
+pub type DsyncNudgeRx = Receiver<ChildNudge>;
 
 impl DsyncNudgeBus {
     pub fn new() -> (Self, DsyncNudgeRx) {
-        let (cds_tx, cds_rx) = mpsc::channel();
-        let (csync_tx, csync_rx) = mpsc::channel();
-        (
-            Self { cds_tx, csync_tx },
-            DsyncNudgeRx {
-                cds: cds_rx,
-                csync: csync_rx,
-            },
-        )
+        let (tx, rx) = mpsc::sync_channel(NUDGE_QUEUE);
+        (Self { tx }, rx)
     }
 
-    fn nudge(&self, kind: DsyncNudge) {
-        let _ = match kind {
-            DsyncNudge::Cds => self.cds_tx.send(()),
-            DsyncNudge::Csync => self.csync_tx.send(()),
-        };
+    pub fn nudge(&self, child: &str, kind: DsyncNudge) {
+        let _ = self.tx.try_send((normalize(child), kind));
     }
 }
 
-/// Drain pending nudges; returns true if at least one was waiting.
-pub fn take_nudge(rx: &Receiver<()>) -> bool {
-    let mut any = false;
-    while let Ok(()) = rx.try_recv() {
-        any = true;
-    }
-    any
-}
-
-/// Sleep up to `interval`, waking early when a nudge arrives.
-pub fn wait_interval_or_nudge(rx: &Receiver<()>, interval: Duration, stop: &AtomicBool) {
-    let deadline = std::time::Instant::now() + interval;
-    while std::time::Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
-        if take_nudge(rx) {
-            return;
-        }
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let slice = remaining.min(Duration::from_millis(100));
-        if slice.is_zero() {
-            break;
-        }
-        thread::sleep(slice);
-    }
-    let _ = take_nudge(rx);
-}
-
-/// Bind UDP+TCP on `listen` and acknowledge NOTIFY(CDS|CSYNC) for `child`.
+/// Bind UDP+TCP on `listen` and acknowledge NOTIFY(CDS|CSYNC) for any
+/// managed child.
 pub fn spawn_dsync_listener(
     listen: SocketAddr,
-    child: String,
+    children: Vec<String>,
     bus: DsyncNudgeBus,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
-    let child = normalize(&child);
+    let child: Arc<BTreeSet<String>> = Arc::new(children.iter().map(|c| normalize(c)).collect());
     let udp = UdpSocket::bind(listen).with_context(|| format!("bind DSYNC UDP {listen}"))?;
     udp.set_read_timeout(Some(Duration::from_millis(500))).ok();
     let tcp = TcpListener::bind(listen).with_context(|| format!("bind DSYNC TCP {listen}"))?;
     tcp.set_nonblocking(true).ok();
 
     let bus_u = bus.clone();
-    let child_u = child.clone();
+    let child_u = Arc::clone(&child);
     let stop_u = Arc::clone(&stop);
     thread::Builder::new()
         .name("parent-agent-dsync-udp".into())
@@ -114,15 +83,20 @@ pub fn spawn_dsync_listener(
     Ok(())
 }
 
-fn udp_loop(sock: UdpSocket, child: String, bus: DsyncNudgeBus, stop: Arc<AtomicBool>) {
+fn udp_loop(
+    sock: UdpSocket,
+    children: Arc<BTreeSet<String>>,
+    bus: DsyncNudgeBus,
+    stop: Arc<AtomicBool>,
+) {
     let mut buf = [0u8; 4096];
     while !stop.load(Ordering::Relaxed) {
         match sock.recv_from(&mut buf) {
             Ok((n, peer)) => {
-                if let Some((reply, nudge)) = handle_notify_bytes(&buf[..n], &child) {
+                if let Some((reply, nudge)) = handle_notify_bytes(&buf[..n], &children) {
                     let _ = sock.send_to(&reply, peer);
-                    if let Some(kind) = nudge {
-                        bus.nudge(kind);
+                    if let Some((child, kind)) = nudge {
+                        bus.nudge(&child, kind);
                         eprintln!("[parent-agent] DSYNC NOTIFY({kind:?}) from {peer} for {child}");
                     }
                 }
@@ -139,7 +113,12 @@ fn udp_loop(sock: UdpSocket, child: String, bus: DsyncNudgeBus, stop: Arc<Atomic
     }
 }
 
-fn tcp_loop(listener: TcpListener, child: String, bus: DsyncNudgeBus, stop: Arc<AtomicBool>) {
+fn tcp_loop(
+    listener: TcpListener,
+    children: Arc<BTreeSet<String>>,
+    bus: DsyncNudgeBus,
+    stop: Arc<AtomicBool>,
+) {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((mut stream, peer)) => {
@@ -154,11 +133,11 @@ fn tcp_loop(listener: TcpListener, child: String, bus: DsyncNudgeBus, stop: Arc<
                 if stream.read_exact(&mut body).is_err() {
                     continue;
                 }
-                if let Some((reply, nudge)) = handle_notify_bytes(&body, &child) {
+                if let Some((reply, nudge)) = handle_notify_bytes(&body, &children) {
                     let _ = stream.write_all(&(reply.len() as u16).to_be_bytes());
                     let _ = stream.write_all(&reply);
-                    if let Some(kind) = nudge {
-                        bus.nudge(kind);
+                    if let Some((child, kind)) = nudge {
+                        bus.nudge(&child, kind);
                         eprintln!(
                             "[parent-agent] DSYNC NOTIFY({kind:?}) TCP from {peer} for {child}"
                         );
@@ -176,9 +155,12 @@ fn tcp_loop(listener: TcpListener, child: String, bus: DsyncNudgeBus, stop: Arc<
     }
 }
 
-/// Returns `(reply, Optional nudge)`. Always ACKs CDS/CSYNC NOTIFY for the
-/// configured child; foreign names get REFUSED with no nudge.
-fn handle_notify_bytes(buf: &[u8], child: &str) -> Option<(Vec<u8>, Option<DsyncNudge>)> {
+/// Returns `(reply, Optional nudge)`. ACKs CDS/CSYNC NOTIFY for managed
+/// children; foreign names get REFUSED with no nudge.
+fn handle_notify_bytes(
+    buf: &[u8],
+    children: &BTreeSet<String>,
+) -> Option<(Vec<u8>, Option<ChildNudge>)> {
     let parsed = parse_message(buf).ok()?;
     if parsed.opcode != OPCODE_NOTIFY {
         return None;
@@ -190,7 +172,7 @@ fn handle_notify_bytes(buf: &[u8], child: &str) -> Option<(Vec<u8>, Option<Dsync
         _ => return None,
     };
     let qname = normalize(&q.name);
-    let accepted = qname == child;
+    let accepted = children.contains(&qname);
     let rcode = if accepted {
         RCODE_NOERROR
     } else {
@@ -202,7 +184,7 @@ fn handle_notify_bytes(buf: &[u8], child: &str) -> Option<(Vec<u8>, Option<Dsync
         qclass: q.qclass,
     };
     let reply = build_response(parsed.id, OPCODE_NOTIFY, rcode, Some(&question), &[]).ok()?;
-    Some((reply, accepted.then_some(kind)))
+    Some((reply, accepted.then_some((qname, kind))))
 }
 
 fn normalize(name: &str) -> String {
@@ -227,7 +209,13 @@ mod tests {
 
         let (bus, rx) = DsyncNudgeBus::new();
         let stop = Arc::new(AtomicBool::new(false));
-        spawn_dsync_listener(addr, "child.example.".into(), bus, Arc::clone(&stop)).unwrap();
+        spawn_dsync_listener(
+            addr,
+            vec!["other.example.".into(), "child.example.".into()],
+            bus,
+            Arc::clone(&stop),
+        )
+        .unwrap();
         thread::sleep(Duration::from_millis(50));
 
         send_generalized_notify(
@@ -245,7 +233,10 @@ mod tests {
         .unwrap();
 
         thread::sleep(Duration::from_millis(100));
-        assert!(take_nudge(&rx.cds));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ("child.example.".to_string(), DsyncNudge::Cds)
+        );
         stop.store(true, Ordering::Relaxed);
     }
 }

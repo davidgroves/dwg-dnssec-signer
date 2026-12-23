@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Model 2 dual-signer lab: peer DNSKEY/CDS union, CSYNC publish, parental NS sync.
+# parent-agent-dual0 is an RFC 7344 parental agent (--child-source dns): it
+# reads dual. from every delegated NS, validates CSYNC/NS/glue, and replaces
+# the stale fake-root delegation. parent-agent-dual1 is the legacy AXFR source.
 #
 # Requires: 00-bootstrap.sh + compose up (dual-signer0/1, distributions, parent-agents).
 #
@@ -125,6 +128,8 @@ if [[ "$ok" -ne 1 ]]; then
   exit 1
 fi
 echo "    parent NS synced via CSYNC"
+echo "--- parent-agent-dual0 (recent CDS/CSYNC) ---"
+compose logs --since 5m parent-agent-dual0 2>/dev/null | grep -E 'CSYNC|CDS|parent DS' | tail -5 || true
 
 echo "==> Parent DS (both SEPs should be present)"
 compose exec -T tools dig +norecurse @fake-root dual DS \

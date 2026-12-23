@@ -1,6 +1,7 @@
 //! Shared helpers for inline daemon integration tests.
 
 pub mod bind_container;
+mod child;
 mod daemon;
 mod mock;
 mod parent;
@@ -8,6 +9,7 @@ mod validate;
 mod wire;
 
 pub use bind_container::*;
+pub use child::*;
 pub use daemon::*;
 pub use mock::*;
 pub use parent::*;

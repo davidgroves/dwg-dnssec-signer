@@ -552,11 +552,15 @@ beta.catalog.		NS	ns.beta.catalog.
 ns.beta.catalog.	A	${PRIM_A}
 shop.beta.		NS	ns.shop.beta.
 ns.shop.beta.		A	${PRIM_A}
-; Model 2 dual. — deliberate incomplete NS (CSYNC poll repairs to ns0/ns1).
+; Model 2 dual. — deliberately stale NS (CSYNC poll repairs to ns0/ns1 and
+; drops ns-stale glue). Both targets are real dual. authoritatives so the
+; validating parental agent can read the child from every delegated NS.
 ; Delegation TTL matches dual. data / DNSKEY / DS timing (10s).
 \$TTL 10
+dual.			NS	ns0.dual.
 dual.			NS	ns-stale.dual.
-ns-stale.dual.		A	10.66.0.11
+ns0.dual.		A	10.66.0.33
+ns-stale.dual.		A	10.66.0.34
 $D0_DS
 $D1_DS
 \$TTL 60

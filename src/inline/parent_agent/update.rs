@@ -6,6 +6,7 @@ use crate::inline::tsig::{self, TsigKey};
 use crate::name::wire::to_wire_name;
 use crate::rr::types::T_DS;
 use anyhow::{bail, ensure, Context, Result};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 /// RFC 2136 §2.5.4: "delete an RR from an RRset" uses CLASS NONE.
@@ -23,6 +24,23 @@ pub enum DsUpdateOp {
     DeleteAll,
 }
 
+/// DS ops as generic UPDATE RRs at `child`.
+pub fn ds_ops_to_rr(child: &str, ops: &[DsUpdateOp], ttl: u32) -> Vec<RrUpdateOp> {
+    ops.iter()
+        .map(|op| match op {
+            DsUpdateOp::Add(ds) => RrUpdateOp::add(child, T_DS, ttl, ds.rdata()),
+            DsUpdateOp::DeleteSpecific(ds) => RrUpdateOp {
+                owner: child.to_string(),
+                rtype: T_DS,
+                class: CLASS_NONE,
+                ttl: 0,
+                rdata: ds.rdata(),
+            },
+            DsUpdateOp::DeleteAll => RrUpdateOp::delete_rrset(child, T_DS),
+        })
+        .collect()
+}
+
 /// Build an UPDATE message for `parent_zone` touching DS at `child`.
 pub fn build_ds_update(
     id: u16,
@@ -32,44 +50,125 @@ pub fn build_ds_update(
     ttl: u32,
 ) -> Result<Vec<u8>> {
     ensure!(!ops.is_empty(), "no DS update operations");
-    let owner = to_wire_name(child)?;
+    build_update(id, parent_zone, &[], &ds_ops_to_rr(child, ops, ttl))
+}
+
+/// RFC 2136 §2.4 prerequisite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Prereq {
+    /// §2.4.2 "RRset exists (value dependent)": the RRset is exactly `rdatas`.
+    RrsetExact {
+        owner: String,
+        rtype: u16,
+        rdatas: Vec<Vec<u8>>,
+    },
+    /// §2.4.3 "RRset does not exist".
+    RrsetAbsent { owner: String, rtype: u16 },
+}
+
+impl Prereq {
+    /// The RRset must be `rdatas` (empty = must not exist).
+    pub fn rrset_is(owner: &str, rtype: u16, rdatas: Vec<Vec<u8>>) -> Self {
+        if rdatas.is_empty() {
+            Self::RrsetAbsent {
+                owner: owner.to_string(),
+                rtype,
+            }
+        } else {
+            Self::RrsetExact {
+                owner: owner.to_string(),
+                rtype,
+                rdatas,
+            }
+        }
+    }
+
+    fn encode(&self, msg: &mut Vec<u8>) -> Result<u16> {
+        match self {
+            Self::RrsetExact {
+                owner,
+                rtype,
+                rdatas,
+            } => {
+                let o = to_wire_name(owner)?;
+                for rd in rdatas {
+                    msg.extend_from_slice(&o);
+                    msg.extend_from_slice(&rtype.to_be_bytes());
+                    msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+                    msg.extend_from_slice(&0u32.to_be_bytes());
+                    msg.extend_from_slice(&(rd.len() as u16).to_be_bytes());
+                    msg.extend_from_slice(rd);
+                }
+                Ok(rdatas.len() as u16)
+            }
+            Self::RrsetAbsent { owner, rtype } => {
+                msg.extend(to_wire_name(owner)?);
+                msg.extend_from_slice(&rtype.to_be_bytes());
+                msg.extend_from_slice(&CLASS_NONE.to_be_bytes());
+                msg.extend_from_slice(&0u32.to_be_bytes());
+                msg.extend_from_slice(&0u16.to_be_bytes());
+                Ok(1)
+            }
+        }
+    }
+}
+
+/// Build an UPDATE with prerequisites and update RRs.
+pub fn build_update(
+    id: u16,
+    parent_zone: &str,
+    prereqs: &[Prereq],
+    ops: &[RrUpdateOp],
+) -> Result<Vec<u8>> {
+    ensure!(!ops.is_empty(), "no UPDATE operations");
+    let mut pre = Vec::new();
+    let mut prcount = 0u16;
+    for p in prereqs {
+        prcount += p.encode(&mut pre)?;
+    }
     let mut msg = Vec::new();
     msg.extend_from_slice(&id.to_be_bytes());
     msg.extend_from_slice(&((u16::from(OPCODE_UPDATE) & 0x0f) << 11).to_be_bytes());
     msg.extend_from_slice(&1u16.to_be_bytes()); // ZOCOUNT
-    msg.extend_from_slice(&0u16.to_be_bytes()); // PRCOUNT
+    msg.extend_from_slice(&prcount.to_be_bytes()); // PRCOUNT
     msg.extend_from_slice(&(ops.len() as u16).to_be_bytes()); // UPCOUNT
     msg.extend_from_slice(&0u16.to_be_bytes()); // ADCOUNT
     msg.extend(to_wire_name(parent_zone)?);
     msg.extend_from_slice(&QTYPE_SOA.to_be_bytes());
     msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+    msg.extend(pre);
     for op in ops {
-        msg.extend_from_slice(&owner);
-        msg.extend_from_slice(&T_DS.to_be_bytes());
-        match op {
-            DsUpdateOp::Add(ds) => {
-                let rd = ds.rdata();
-                msg.extend_from_slice(&CLASS_IN.to_be_bytes());
-                msg.extend_from_slice(&ttl.to_be_bytes());
-                msg.extend_from_slice(&(rd.len() as u16).to_be_bytes());
-                msg.extend_from_slice(&rd);
-            }
-            DsUpdateOp::DeleteSpecific(ds) => {
-                let rd = ds.rdata();
-                msg.extend_from_slice(&CLASS_NONE.to_be_bytes());
-                msg.extend_from_slice(&0u32.to_be_bytes());
-                msg.extend_from_slice(&(rd.len() as u16).to_be_bytes());
-                msg.extend_from_slice(&rd);
-            }
-            DsUpdateOp::DeleteAll => {
-                msg.extend_from_slice(&CLASS_ANY.to_be_bytes());
-                msg.extend_from_slice(&0u32.to_be_bytes());
-                msg.extend_from_slice(&0u16.to_be_bytes());
-            }
-        }
+        msg.extend(to_wire_name(&op.owner)?);
+        msg.extend_from_slice(&op.rtype.to_be_bytes());
+        msg.extend_from_slice(&op.class.to_be_bytes());
+        msg.extend_from_slice(&op.ttl.to_be_bytes());
+        msg.extend_from_slice(&(op.rdata.len() as u16).to_be_bytes());
+        msg.extend_from_slice(&op.rdata);
     }
     Ok(msg)
 }
+
+/// The parent refused an UPDATE because a prerequisite no longer holds
+/// (RFC 2136 YXRRSET / NXRRSET): its data changed since we last looked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrereqFailed {
+    pub rcode: u8,
+    pub server: String,
+}
+
+impl std::fmt::Display for PrereqFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "parent UPDATE prerequisite failed (rcode {}) at {}",
+            self.rcode, self.server
+        )
+    }
+}
+
+impl std::error::Error for PrereqFailed {}
+
+use crate::inline::dnsmsg::{RCODE_NXRRSET, RCODE_YXRRSET};
 
 /// One UPDATE section RR (owner / type / class / ttl / rdata).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,59 +205,71 @@ impl RrUpdateOp {
 
 /// Build an UPDATE with arbitrary RRset ops (NS / glue / etc.).
 pub fn build_rr_update(id: u16, parent_zone: &str, ops: &[RrUpdateOp]) -> Result<Vec<u8>> {
-    ensure!(!ops.is_empty(), "no UPDATE operations");
-    let mut msg = Vec::new();
-    msg.extend_from_slice(&id.to_be_bytes());
-    msg.extend_from_slice(&((u16::from(OPCODE_UPDATE) & 0x0f) << 11).to_be_bytes());
-    msg.extend_from_slice(&1u16.to_be_bytes()); // ZOCOUNT
-    msg.extend_from_slice(&0u16.to_be_bytes()); // PRCOUNT
-    msg.extend_from_slice(&(ops.len() as u16).to_be_bytes()); // UPCOUNT
-    msg.extend_from_slice(&0u16.to_be_bytes()); // ADCOUNT
-    msg.extend(to_wire_name(parent_zone)?);
-    msg.extend_from_slice(&QTYPE_SOA.to_be_bytes());
-    msg.extend_from_slice(&CLASS_IN.to_be_bytes());
-    for op in ops {
-        msg.extend(to_wire_name(&op.owner)?);
-        msg.extend_from_slice(&op.rtype.to_be_bytes());
-        msg.extend_from_slice(&op.class.to_be_bytes());
-        msg.extend_from_slice(&op.ttl.to_be_bytes());
-        msg.extend_from_slice(&(op.rdata.len() as u16).to_be_bytes());
-        msg.extend_from_slice(&op.rdata);
-    }
-    Ok(msg)
+    build_update(id, parent_zone, &[], ops)
 }
 
 /// Send an UPDATE over TCP (optionally TSIG-signed) and require NOERROR.
+///
+/// `parent` may expand to several addresses (one primary, several
+/// interfaces); they are tried in order and the first answer wins.
 pub fn send_update(
     parent: &str,
     msg: Vec<u8>,
     tsig_key: Option<&TsigKey>,
     timeout: Duration,
 ) -> Result<()> {
-    let (wire, mac) = match tsig_key {
-        Some(k) => tsig::sign_request(msg, k)?,
-        None => (msg, Vec::new()),
-    };
     let addrs = crate::inline::dns_target::resolve_target(
         parent,
         crate::inline::dns_target::DEFAULT_DNS_PORT,
     )
     .with_context(|| format!("resolve parent {parent}"))?;
-    anyhow::ensure!(!addrs.is_empty(), "no address for parent {parent}");
-    // Hostname parents expand to every A/AAAA; UPDATE is sent to all of them.
-    for addr in addrs {
-        let resp = crate::inline::parent_agent::wire::tcp_exchange_addr(addr, &wire, timeout)?;
+    send_update_to(&addrs, msg, tsig_key, timeout)
+}
+
+/// Like [`send_update`] for already-resolved primary addresses.
+///
+/// A YXRRSET / NXRRSET answer is returned as a [`PrereqFailed`] error
+/// without trying further addresses.
+pub fn send_update_to(
+    addrs: &[SocketAddr],
+    msg: Vec<u8>,
+    tsig_key: Option<&TsigKey>,
+    timeout: Duration,
+) -> Result<()> {
+    ensure!(!addrs.is_empty(), "no address for the parent primary");
+    let (wire, mac) = match tsig_key {
+        Some(k) => tsig::sign_request(msg, k)?,
+        None => (msg, Vec::new()),
+    };
+    let mut last = None;
+    for &addr in addrs {
+        let resp = match crate::inline::parent_agent::wire::tcp_exchange_addr(addr, &wire, timeout)
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last = Some(e);
+                continue;
+            }
+        };
         let resp = match tsig_key {
             Some(k) => tsig::verify_response(&resp, k, &mac, false)?.0,
             None => resp,
         };
         let p = parse_message(&resp)?;
         let rcode = (p.flags & 0x0f) as u8;
+        if rcode == RCODE_YXRRSET || rcode == RCODE_NXRRSET {
+            return Err(PrereqFailed {
+                rcode,
+                server: addr.to_string(),
+            }
+            .into());
+        }
         if rcode != RCODE_NOERROR {
             bail!("parent UPDATE rcode {rcode} from {addr}");
         }
+        return Ok(());
     }
-    Ok(())
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("parent UPDATE: no address answered")))
 }
 
 #[cfg(test)]
@@ -194,5 +305,30 @@ mod tests {
         assert_eq!(p.authority[1].ttl, 0);
         assert_eq!(p.authority[1].rdata, ds.rdata());
         assert_eq!(p.authority[1].owner, "example.com.");
+    }
+
+    #[test]
+    fn prereq_wire_layout() {
+        let ds = DsSpec {
+            key_tag: 1,
+            algorithm: 13,
+            digest_type: 2,
+            digest: vec![0xaa; 32],
+        };
+        let ops = ds_ops_to_rr("example.com.", &[DsUpdateOp::Add(ds.clone())], 300);
+        let pre = [
+            Prereq::rrset_is("example.com.", T_DS, vec![ds.rdata()]),
+            Prereq::rrset_is("example.com.", crate::rr::types::T_NS, vec![]),
+        ];
+        let msg = build_update(9, "com.", &pre, &ops).unwrap();
+        let p = parse_message(&msg).unwrap();
+        // Prerequisites travel in the answer section.
+        assert_eq!(p.answers.len(), 2);
+        assert_eq!(p.answers[0].class, CLASS_IN);
+        assert_eq!(p.answers[0].ttl, 0);
+        assert_eq!(p.answers[0].rdata, ds.rdata());
+        assert_eq!(p.answers[1].class, CLASS_NONE);
+        assert!(p.answers[1].rdata.is_empty());
+        assert_eq!(p.authority.len(), 1);
     }
 }

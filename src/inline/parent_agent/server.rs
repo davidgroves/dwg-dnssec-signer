@@ -1,6 +1,6 @@
-//! Hook HTTP receiver (`POST /hook`, `GET /health`).
+//! Agent HTTP: `POST /hook` (pusher only), `GET /health`, `GET /status`.
 
-use super::{HookDisposition, ParentAgent};
+use super::{AgentMode, HookDisposition, ParentAgent};
 use crate::crypto::rollover::{verify_hook_signature, HookPayload, HOOK_SIGNATURE_HEADER};
 use anyhow::{Context, Result};
 use axum::body::Bytes;
@@ -82,11 +82,37 @@ async fn health() -> &'static str {
     "ok"
 }
 
+async fn status(State(agent): State<Arc<ParentAgent>>) -> Response {
+    let outcomes: Vec<serde_json::Value> = agent
+        .outcomes()
+        .iter()
+        .map(|o| {
+            serde_json::json!({
+                "zone": o.zone,
+                "action": o.action.as_str(),
+                "idempotency_key": o.idempotency_key,
+                "acked": o.acked,
+                "error": o.error,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({
+        "mode": agent.cfg.mode.as_str(),
+        "parent_zone": agent.cfg.parent_zone,
+        "children": agent.child_status(),
+        "tasks": outcomes,
+    }))
+    .into_response()
+}
+
 fn router(agent: Arc<ParentAgent>) -> Router {
-    Router::new()
-        .route("/hook", post(hook))
+    let mut r = Router::new()
         .route("/health", get(health))
-        .with_state(agent)
+        .route("/status", get(status));
+    if agent.cfg.mode == AgentMode::Pusher {
+        r = r.route("/hook", post(hook));
+    }
+    r.with_state(agent)
 }
 
 fn serve_on(
@@ -141,6 +167,11 @@ impl Drop for HookServer {
     }
 }
 
+/// Parental mode serves no hook, so it needs no hook secret.
+fn hook_auth_ok(agent: &ParentAgent) -> bool {
+    agent.cfg.mode == AgentMode::Parental || agent.cfg.hook_secret.is_some()
+}
+
 fn require_secret_for_listen(listen: &str, has_secret: bool) -> Result<()> {
     let addr: SocketAddr = listen
         .parse()
@@ -159,7 +190,7 @@ fn require_secret_for_listen(listen: &str, has_secret: bool) -> Result<()> {
 
 /// Bind `listen` (use port 0 for ephemeral) and serve in a background thread.
 pub fn spawn_hook_server(agent: Arc<ParentAgent>, listen: &str) -> Result<HookServer> {
-    require_secret_for_listen(listen, agent.cfg.hook_secret.is_some())?;
+    require_secret_for_listen(listen, hook_auth_ok(&agent))?;
     let listener = TcpListener::bind(listen).with_context(|| format!("bind {listen}"))?;
     let local_addr = listener.local_addr()?;
     let (tx, rx) = oneshot::channel();
@@ -180,11 +211,16 @@ pub fn spawn_hook_server(agent: Arc<ParentAgent>, listen: &str) -> Result<HookSe
 
 /// Serve hooks on the calling thread until the process exits.
 pub fn run_hook_server(agent: Arc<ParentAgent>, listen: &str) -> Result<()> {
-    require_secret_for_listen(listen, agent.cfg.hook_secret.is_some())?;
+    require_secret_for_listen(listen, hook_auth_ok(&agent))?;
     let listener = TcpListener::bind(listen).with_context(|| format!("bind {listen}"))?;
-    eprintln!(
-        "[parent-agent] hook server listening on http://{}/hook",
-        listener.local_addr()?
-    );
+    let addr = listener.local_addr()?;
+    match agent.cfg.mode {
+        AgentMode::Pusher => {
+            eprintln!("[parent-agent] hook server listening on http://{addr}/hook")
+        }
+        AgentMode::Parental => {
+            eprintln!("[parent-agent] status server listening on http://{addr}/status")
+        }
+    }
     serve_on(agent, listener, None)
 }
