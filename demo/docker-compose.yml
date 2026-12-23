@@ -574,6 +574,43 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  parent-agent-boot:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.signer
+    hostname: parent-agent-boot
+    networks:
+      lab:
+        ipv4_address: 10.66.0.44
+    volumes:
+      - ./secrets:/secrets:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S=$$(tr -d '\n' </secrets/xfer.b64)
+        exec /usr/local/bin/dwg-dnssec-parent-agent \
+          --mode parental \
+          --child-source dns \
+          --listen 0.0.0.0:9200 \
+          --parent fake-root:53 \
+          --parent-zone . \
+          --child boot.lab. \
+          --resolver validator:53 \
+          --bootstrap-resolver validator:53 \
+          --tsig "xfer.lab.:hmac-sha512:$$S" \
+          --confirm-timeout-secs 120 \
+          --ds-ttl 10 \
+          --poll-interval-secs 10
+    depends_on:
+      fake-root:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+      validator:
+        condition: service_healthy
+    restart: unless-stopped
+
   parent-agent-dual1:
     build:
       context: ..

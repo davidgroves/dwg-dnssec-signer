@@ -26,9 +26,10 @@ use super::types::{
     PeerDnskeyListResponse, PeerDnskeyMutateResponse, PeerNsAddBody, PeerNsMutateResponse,
     PublishResponse, RefreshBody, RefreshQueued, ReloadResponse, ResignToggleResponse,
     ReviewDecisionResponse, ReviewListResponse, RolloverAckBody, RolloverAdvanceBody,
-    RolloverStartBody, RolloverStrategyPutBody, ShutdownBody, ShutdownResponse, SkrImportBody,
-    SkrImportResponse, SkrStatusResponse, StatusResponse, TransferDetail, TransferList,
-    UiConfigResponse, UiFeatures, UiUser, ZoneGateResponse, ZoneListResponse, ZoneSummary,
+    RolloverStartBody, RolloverStrategyPutBody, ShutdownBody, ShutdownResponse, SignalsSetBody,
+    SignalsStatusResponse, SkrImportBody, SkrImportResponse, SkrStatusResponse, StatusResponse,
+    TransferDetail, TransferList, UiConfigResponse, UiFeatures, UiUser, ZoneGateResponse,
+    ZoneListResponse, ZoneSummary,
 };
 use super::{ui, ControlState};
 
@@ -210,6 +211,10 @@ pub fn router(state: ControlState) -> Router {
         .route(
             "/v1/zones/{apex}/csync",
             get(csync_get).put(csync_set).delete(csync_clear),
+        )
+        .route(
+            "/v1/zones/{apex}/signals",
+            get(signals_get).put(signals_set),
         )
         .route("/v1/zones/{apex}/multi-signer", get(multi_signer_status))
         .route(
@@ -2311,6 +2316,71 @@ pub async fn peer_dnskey_remove(
     match tokio::task::spawn_blocking(move || ops::peer_dnskey_remove(&serve, &apex_c, key_tag))
         .await
     {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/zones/{apex}/signals",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    responses(
+        (status = 200, description = "RFC 9615 signal children", body = SignalsStatusResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn signals_get(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+) -> Response {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::View) {
+        return e.into_response();
+    }
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::signals_get(&serve, &apex_c)).await {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(e)) => map_anyhow_err(&apex, &e),
+        Err(_) => internal("join error"),
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/v1/zones/{apex}/signals",
+    tag = "zones",
+    security(("bearer_auth" = [])),
+    params(("apex" = String, Path, description = "Zone apex")),
+    request_body = SignalsSetBody,
+    responses(
+        (status = 200, description = "Signal children updated", body = SignalsStatusResponse),
+        (status = 400, description = "Invalid signals", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 404, description = "Unknown zone", body = ErrorBody)
+    )
+)]
+pub async fn signals_set(
+    State(state): State<ControlState>,
+    auth: AuthUserExtractor,
+    Path(apex): Path<String>,
+    body: Result<Json<SignalsSetBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(e) = auth.0.require_zone(&state.serve, &apex, ZoneNeed::Operate) {
+        return e.into_response();
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
+    let serve = state.serve.clone();
+    let apex_c = apex.clone();
+    match tokio::task::spawn_blocking(move || ops::signals_set(&serve, &apex_c, body)).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
         Ok(Err(e)) => map_anyhow_err(&apex, &e),
         Err(_) => internal("join error"),

@@ -1356,6 +1356,7 @@ mod tests {
             resign_cursor: None,
             keyset_cursor: None,
             resign_last_tick: None,
+            signals_last_tick: None,
             publish: PublishPolicy::stream(),
             serial_policy: crate::serial::SerialPolicy::Increment,
             published: None,
@@ -1441,6 +1442,7 @@ mod tests {
             rollover_strategy: crate::crypto::rollover::RolloverStrategy::default(),
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+            signals: crate::inline::signals::SignalsConfig::default(),
             sign_alg: Default::default(),
         };
         let mut skipped = Vec::new();
@@ -1557,6 +1559,7 @@ mod tests {
             resign_cursor: None,
             keyset_cursor: None,
             resign_last_tick: None,
+            signals_last_tick: None,
             publish: PublishPolicy::stream(),
             serial_policy: crate::serial::SerialPolicy::Increment,
             published: None,
@@ -1647,6 +1650,7 @@ mod tests {
             rollover_strategy: crate::crypto::rollover::RolloverStrategy::default(),
             multi_signer: crate::inline::config::ResolvedMultiSigner::default(),
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
+            signals: crate::inline::signals::SignalsConfig::default(),
             sign_alg: Default::default(),
         };
 

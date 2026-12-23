@@ -489,6 +489,22 @@ _No options or arguments._
 | `--wait` | flag | `off` | — | Block until drain completes (or timeout) |
 | `--timeout-secs` | `<TIMEOUT_SECS>` | `60` | — | Seconds to wait when --wait is set (default 60) |
 
+### `signals-get`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+
+### `signals-set`
+
+
+| Option | Value | Default | Required | Description |
+|--------|-------|---------|----------|-------------|
+| `<APEX>` | `<APEX>` | — | yes |  |
+| `--child` | `<CHILDREN>` | — | — | Child zone apex (repeatable) |
+| `--source` | `<SOURCES>` | — | — | Authoritative server for a child not loaded on this daemon |
+
 ### `skr-import`
 
 

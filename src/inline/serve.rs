@@ -186,6 +186,8 @@ pub struct ZoneRuntime {
     /// Cursor for keyset-mismatch resign sweeps during rollover.
     pub keyset_cursor: Option<(SortKey, RrType)>,
     pub resign_last_tick: Option<Instant>,
+    /// Last RFC 9615 signal refresh.
+    pub signals_last_tick: Option<Instant>,
     pub publish: PublishPolicy,
     /// How to choose the next signed SOA serial on local bumps.
     pub serial_policy: crate::serial::SerialPolicy,
@@ -1159,6 +1161,7 @@ impl ServeState {
                 resign_cursor: None,
                 keyset_cursor: None,
                 resign_last_tick: None,
+                signals_last_tick: None,
                 publish: PublishPolicy::stream(),
                 serial_policy: crate::serial::SerialPolicy::Increment,
                 published: None,
@@ -2024,7 +2027,113 @@ fn resign_maintainer_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool
                 ev.error(format!("{e:#}"));
             }
         }
+        let signal_apexes = {
+            let st = lock_state(&state);
+            st.zones
+                .iter()
+                .filter_map(|(a, z)| {
+                    let rt = lock_zone(z);
+                    if rt.zone.signals.enabled() {
+                        Some(a.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        for apex in signal_apexes {
+            if !running.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Err(e) = do_signals_zone(&state, &apex) {
+                let mut ev = WideEvent::new("zone.signals");
+                ev.set_str("zone", &apex);
+                ev.error(format!("{e:#}"));
+            }
+        }
     }
+}
+
+/// Control-plane refresh: ignore the interval and publish now.
+pub fn refresh_signals_now(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
+    {
+        let st = lock_state(state);
+        if let Some(arc) = st.zone_arc(apex) {
+            lock_zone(&arc).signals_last_tick = None;
+        }
+    }
+    do_signals_zone(state, apex)
+}
+
+fn do_signals_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
+    let (cfg, due) = {
+        let st = lock_state(state);
+        let Some(arc) = st.zone_arc(apex) else {
+            return Ok(());
+        };
+        let rt = lock_zone(&arc);
+        let due = rt
+            .signals_last_tick
+            .map(|t| t.elapsed().as_secs() >= rt.zone.signals.interval_secs)
+            .unwrap_or(true);
+        (rt.zone.signals.clone(), due)
+    };
+    if !due || !cfg.enabled() {
+        return Ok(());
+    }
+    let mut local = BTreeMap::new();
+    {
+        let st = lock_state(state);
+        for child in &cfg.children {
+            if let Some(arc) = st.zone_arc(child) {
+                let rt = lock_zone(&arc);
+                local.insert(
+                    child.clone(),
+                    crate::inline::signals::read_local_child(&rt.zone)?,
+                );
+            }
+        }
+    }
+    let children = crate::inline::signals::collect_children(&local, &cfg)?;
+    let arc = {
+        let st = lock_state(state);
+        st.zone_arc(apex).context("zone gone")?
+    };
+    let egress = {
+        let mut rt = lock_zone(&arc);
+        rt.signals_last_tick = Some(Instant::now());
+        rt.zone.begin_write()?;
+        let sync = (|| {
+            let mut diff = crate::inline::signals::sync_signals(&mut rt.zone, &children)?;
+            if !diff.is_empty() {
+                let from = rt.zone.soa_serial();
+                let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                let to = crate::serial::next_serial(rt.serial_policy, from, now);
+                crate::inline::apply::bump_soa_serial(&mut rt.zone, &mut diff, to)?;
+                rt.zone.set_soa_serial(to)?;
+                diff.from_serial = from;
+                diff.to_serial = to;
+            }
+            Ok::<_, anyhow::Error>(diff)
+        })();
+        let diff = match sync {
+            Ok(d) => {
+                rt.zone.commit_write()?;
+                d
+            }
+            Err(e) => {
+                rt.zone.abort_write();
+                return Err(e);
+            }
+        };
+        if diff.is_empty() {
+            EgressPlan::none()
+        } else {
+            rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff))
+        }
+    };
+    egress.execute();
+    Ok(())
 }
 
 fn xfr_sample_loop(state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool>) {
@@ -6000,6 +6109,7 @@ ns.other.example. 3600 IN A 192.0.2.2
                 resign_cursor: None,
                 keyset_cursor: None,
                 resign_last_tick: None,
+                signals_last_tick: None,
                 publish: PublishPolicy::stream(),
                 serial_policy: crate::serial::SerialPolicy::Increment,
                 published: None,

@@ -18,6 +18,11 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- RFC 9615: `[zones.signals] children` (and `ctl signals-set`) makes the
+  signer publish `_dsboot.<child>._signal.<ns>` copies of each child's CDS
+  and CDNSKEY, and withdraw them when those RRsets disappear. The lab zone
+  `boot.lab.` is bootstrapped from `signal.lab.` through the validator.
+
 - CSYNC (RFC 7477) accepts the NS, A, and AAAA type bits. The parental
   agent replaces parent NS and in-bailiwick glue for the listed types;
   any other bit still skips the whole CSYNC. `ctl csync-set --types

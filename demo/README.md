@@ -182,6 +182,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `31-dual-fastroll-watch.sh` | Host watch for dual0 rolls + peer sync (optional; `dual-driver` does this in compose) |
 | `32-dual-resilience.sh` | Stop peer0 + distribution; assert survivor `:15364` still serves signed `www.dual`; heal — [docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md) |
 | `34-offline-ksk-ceremony.sh` | Host-local air-gapped KSK dry-run (KSR→SKR→`sign --skr`→verify); no dual lab |
+| `35-dsboot-bootstrap.sh` | RFC 9615: `signal.lab.` publishes `_dsboot` copies; parent-agent-boot installs DS for insecure `boot.lab.` |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
 | `13-fastroll-watch.sh` | Continuous rolls on `child.fastroll` (~30s/step, ZSK~4m / KSK~12m) → DS in `fastroll` |
 | `13b-veryfastroll-watch.sh` | Ultra-fast rolls on `child.veryfastroll` (ZSK~12s / KSK~40s) → DS in `veryfastroll` |

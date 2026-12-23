@@ -70,6 +70,8 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-ctl-rollover-strategy-set`](inline-ctl-rollover-strategy-set.md) | `dwg-dnssec-signer-inline ctl rollover-strategy-set` | 6 |
 | [`inline-ctl-rollover-watch`](inline-ctl-rollover-watch.md) | `dwg-dnssec-signer-inline ctl rollover-watch` | 2 |
 | [`inline-ctl-shutdown`](inline-ctl-shutdown.md) | `dwg-dnssec-signer-inline ctl shutdown` | 2 |
+| [`inline-ctl-signals-get`](inline-ctl-signals-get.md) | `dwg-dnssec-signer-inline ctl signals-get` | 1 |
+| [`inline-ctl-signals-set`](inline-ctl-signals-set.md) | `dwg-dnssec-signer-inline ctl signals-set` | 3 |
 | [`inline-ctl-skr-import`](inline-ctl-skr-import.md) | `dwg-dnssec-signer-inline ctl skr-import` | 3 |
 | [`inline-ctl-skr-show`](inline-ctl-skr-show.md) | `dwg-dnssec-signer-inline ctl skr-show` | 1 |
 | [`inline-ctl-status`](inline-ctl-status.md) | `dwg-dnssec-signer-inline ctl status` | 0 |

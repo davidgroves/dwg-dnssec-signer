@@ -349,6 +349,8 @@ dwg-dnssec-signer-inline ctl rollover-strategy-clear --zone <APEX>
 | `csync-get` | `ctl csync-get <APEX>` | Show signer-owned apex CSYNC |
 | `csync-set` | `ctl csync-set <APEX> [OPTIONS]` | Publish apex CSYNC |
 | `csync-clear` | `ctl csync-clear <APEX>` | Clear signer-owned apex CSYNC |
+| `signals-get` | `ctl signals-get <APEX>` | Show RFC 9615 signal children |
+| `signals-set` | `ctl signals-set <APEX> --child NAME` | Set children republished as `_dsboot` signals |
 
 `peer-dnskey-add` and `csync-set` flags: [clap inventory](#clap-option-inventory).
 `--publish-cds` defaults to true. Use `false` when the peer has withdrawn CDS

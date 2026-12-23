@@ -128,7 +128,7 @@ for zone in mtl sigtag.mtl; do
 done
 
 for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench ixfrstress ddnslab \
-  alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta; do
+  alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta signal.lab boot.lab; do
   dir="$KEYS/$zone"
   mkdir -p "$dir"
   if compgen -G "$dir/K${zone}+*" >/dev/null 2>&1; then
@@ -424,6 +424,8 @@ echo "==> Restore primary zones from committed seeds (runtime dir is gitignored)
 echo "==> Restore ddnslab. bootstrap + DDNS-sink zone from seeds"
 mkdir -p "$DEMO/zones/signer-bootstrap" "$DEMO/zones/ddns-sink"
 cp -f -- "$DEMO/zones/seeds/ddnslab.zone" "$DEMO/zones/signer-bootstrap/ddnslab.zone"
+cp -f -- "$DEMO/zones/seeds/signal.lab.zone" "$DEMO/zones/signer-bootstrap/signal.lab.zone"
+cp -f -- "$DEMO/zones/seeds/boot.lab.zone" "$DEMO/zones/signer-bootstrap/boot.lab.zone"
 cp -f -- "$DEMO/zones/seeds/ddnslab.zone" "$DEMO/zones/ddns-sink/ddnslab.zone"
 rm -f -- "$DEMO/zones/ddns-sink"/*.jnl 2>/dev/null || true
 chmod a+rwX "$DEMO/zones/ddns-sink" "$DEMO/zones/ddns-sink/ddnslab.zone" 2>/dev/null || true
@@ -462,6 +464,7 @@ SLOW_DS="$(ds_line_for_keydir "$KEYS/slow" slow)"
 LOSSY_DS="$(ds_line_for_keydir "$KEYS/lossy" lossy)"
 HIGHLATENCY_DS="$(ds_line_for_keydir "$KEYS/highlatency" highlatency)"
 JITTERY_DS="$(ds_line_for_keydir "$KEYS/jittery" jittery)"
+SIGNAL_DS="$(ds_line_for_keydir "$KEYS/signal.lab" signal.lab)"
 FASTROLL_DS="$(ds_line_for_keydir "$KEYS/fastroll" fastroll)"
 VFROLL_DS="$(ds_line_for_keydir "$KEYS/veryfastroll" veryfastroll)"
 ALGCYCLE_DS="$(ds_line_for_keydir "$KEYS/algcycle" algcycle)"
@@ -500,6 +503,11 @@ $HIGHLATENCY_DS
 jittery.		NS	ns.jittery.
 ns.jittery.		A	10.66.0.43
 $JITTERY_DS
+; RFC 9615: signal.lab is signed; boot.lab is signed but has no parent DS.
+signal.lab.		NS	ns.signal.lab.
+ns.signal.lab.		A	10.66.0.20
+$SIGNAL_DS
+boot.lab.		NS	ns.signal.lab.
 ; Alg 19 MTL TLD → mtl-mode-nsd (not BIND distribution).
 mtl.			NS	ns.mtl.
 ns.mtl.			A	10.66.0.41

@@ -18,7 +18,7 @@ Static zone definition. Keys may also appear under `[[templates]]` /
 | `backend_version_rr` | bool | `true` | With the above, also publish `_backend-version` TXT |
 
 Nested tables: `denial`, `signing`, `listen`, `ingress`, `egress`, `acl`,
-`hooks`, `review`, `parent_ds`, `dnskey_evidence`, `dsync`, `apex_txt`,
+`hooks`, `review`, `parent_ds`, `dnskey_evidence`, `dsync`, `signals`, `apex_txt`,
 `rollover`, `multi_signer`, `offline_ksk`. Rollover / parent / multi-signer /
 offline KSK: [Rollover and key linkage](rollover-and-keys.md). Hooks / review:
 [hooks, review, HSM](hooks-review-hsm.md).
@@ -28,6 +28,22 @@ offline KSK: [Rollover and key linkage](rollover-and-keys.md). Hooks / review:
 name = "demo.example."
 bootstrap = "zones/demo.example.zone"
 ```
+
+---
+
+## `[zones.signals]`
+
+RFC 9615 bootstrap publication. For each child, this zone copies the child's
+CDS and CDNSKEY to `_dsboot.<child>._signal.<ns>` for every apex nameserver
+that sits inside this zone. A child loaded on the same daemon is read locally;
+otherwise `sources` lists authoritative `host:port` servers. `ctl signals-set`
+replaces the child list.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `children` | string list | `[]` | Child zones whose CDS/CDNSKEY are republished |
+| `sources` | string list | `[]` | Servers queried when the child is not local |
+| `interval_secs` | u64 | `30` | Seconds between refreshes |
 
 ---
 

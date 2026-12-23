@@ -724,6 +724,9 @@ pub struct ZoneSection {
     /// Opt-in air-gapped KSK (`[zones.offline_ksk]`; default off).
     #[serde(default)]
     pub offline_ksk: OfflineKskSection,
+    /// RFC 9615 `_dsboot` publication (`[zones.signals]`).
+    #[serde(default)]
+    pub signals: crate::inline::signals::SignalsConfig,
 }
 
 /// Per-zone offline KSK ceremony (`[zones.offline_ksk]`). Strict opt-in.
@@ -1292,6 +1295,8 @@ pub struct ResolvedZone {
     pub multi_signer: ResolvedMultiSigner,
     /// Opt-in air-gapped KSK (default disabled).
     pub offline_ksk: ResolvedOfflineKsk,
+    /// RFC 9615 signal publication for configured children.
+    pub signals: crate::inline::signals::SignalsConfig,
     /// Which algorithms produce RRSIGs.
     pub sign_alg: crate::crypto::multi_alg::SignAlgOpts,
 }
@@ -2309,6 +2314,7 @@ fn resolve_zone(
         rollover_strategy: resolve_rollover_section(&z.rollover, &format!("zone {name}"))?,
         multi_signer: resolve_multi_signer(&z.multi_signer, base, &format!("zone {name}"))?,
         offline_ksk: resolve_offline_ksk(&z.offline_ksk, base, &format!("zone {name}"))?,
+        signals: z.signals.clone().normalize(),
         sign_alg: resolve_sign_alg_opts(&z.signing, &format!("zone {name}"))?,
     };
     validate_ingress_dnssec(&resolved, &format!("zone {name}"))?;
@@ -2961,6 +2967,7 @@ fn resolve_catalog(
         rollover: RolloverSection::default(),
         multi_signer: MultiSignerSection::default(),
         offline_ksk: OfflineKskSection::default(),
+        signals: crate::inline::signals::SignalsConfig::default(),
     };
     let zone = resolve_zone(
         &zs,

@@ -551,6 +551,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             resign_cursor: None,
             keyset_cursor: None,
             resign_last_tick: None,
+            signals_last_tick: None,
             publish: dwg_dnssec_signer::inline::PublishPolicy::stream(),
             serial_policy: dwg_dnssec_signer::serial::SerialPolicy::Increment,
             published: None,
@@ -1291,6 +1292,18 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
                 Some(body.to_string()),
             )
         }
+        CtlCommand::SignalsGet { apex } => {
+            ("GET", format!("/v1/zones/{}/signals", enc_apex(apex)), None)
+        }
+        CtlCommand::SignalsSet {
+            apex,
+            children,
+            sources,
+        } => (
+            "PUT",
+            format!("/v1/zones/{}/signals", enc_apex(apex)),
+            Some(json!({ "children": children, "sources": sources }).to_string()),
+        ),
         CtlCommand::CsyncClear { apex } => (
             "DELETE",
             format!("/v1/zones/{}/csync", enc_apex(apex)),

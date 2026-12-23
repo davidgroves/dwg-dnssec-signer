@@ -261,6 +261,14 @@
     "wait",
     "timeout-secs"
   ],
+  "inline-ctl-signals-get": [
+    "apex"
+  ],
+  "inline-ctl-signals-set": [
+    "apex",
+    "child",
+    "source"
+  ],
   "inline-ctl-skr-import": [
     "apex",
     "path",

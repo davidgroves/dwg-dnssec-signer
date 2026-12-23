@@ -548,6 +548,18 @@ pub enum CtlCommand {
     },
     /// Clear signer-owned apex CSYNC
     CsyncClear { apex: String },
+    /// Show RFC 9615 `_dsboot` children for this zone
+    SignalsGet { apex: String },
+    /// Set RFC 9615 children republished as `_dsboot` signals
+    SignalsSet {
+        apex: String,
+        /// Child zone apex (repeatable)
+        #[arg(long = "child")]
+        children: Vec<String>,
+        /// Authoritative server for a child not loaded on this daemon
+        #[arg(long = "source")]
+        sources: Vec<String>,
+    },
     /// Multi-signer status (NS merge + join/leave recipe)
     MsStatus { apex: String },
     /// Add/update a peer NS in the multi-signer union
