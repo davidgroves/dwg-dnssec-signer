@@ -50,6 +50,8 @@ pub struct ConnectOpts {
     pub tls_opts: ClientTlsOpts,
     /// Optional SIG(0) key used to sign outbound queries and XFR.
     pub sig0: Option<crate::inline::sig0::Sig0Key>,
+    /// Negotiate GSS-TSIG with the daemon keytab before signing (RFC 3645).
+    pub gss: bool,
 }
 
 #[allow(clippy::large_enum_variant)] // one short-lived stream per connection
@@ -172,17 +174,35 @@ fn sign_outbound(
     msg: Vec<u8>,
     tsig: Option<&TsigKey>,
     sig0: Option<&crate::inline::sig0::Sig0Key>,
+    gss_key: Option<&str>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     if tsig.is_some() && sig0.is_some() {
         bail!("TSIG and SIG(0) cannot both sign the same request");
+    }
+    if gss_key.is_some() && (tsig.is_some() || sig0.is_some()) {
+        bail!("GSS-TSIG cannot be combined with TSIG or SIG(0) on the same request");
     }
     if let Some(key) = tsig {
         tsig::sign_request(msg, key)
     } else if let Some(key) = sig0 {
         Ok((crate::inline::sig0::sign_request(msg, key)?, Vec::new()))
+    } else if let Some(name) = gss_key {
+        crate::inline::gss_tsig::sign_request(&crate::inline::gss_tsig::daemon_state(), msg, name)
     } else {
         Ok((msg, Vec::new()))
     }
+}
+
+fn negotiate_gss(addr: &str, opts: &ConnectOpts) -> Result<Option<String>> {
+    if !opts.gss {
+        return Ok(None);
+    }
+    let name = crate::inline::gss_tsig::negotiate_client(
+        &crate::inline::gss_tsig::daemon_state(),
+        addr,
+        Duration::from_secs(30),
+    )?;
+    Ok(Some(name))
 }
 
 fn send_query_opts(
@@ -193,12 +213,13 @@ fn send_query_opts(
     tsig: Option<&TsigKey>,
     tls: bool,
     sig0: Option<&crate::inline::sig0::Sig0Key>,
+    gss_key: Option<&str>,
 ) -> Result<Vec<u8>> {
     let mut msg = query_bytes(id, zone, qtype)?;
     if qtype == QTYPE_AXFR {
         decorate_xfr_query(&mut msg, tls, tsig)?;
     }
-    let (wire, mac) = sign_outbound(msg, tsig, sig0)?;
+    let (wire, mac) = sign_outbound(msg, tsig, sig0, gss_key)?;
     write_msg(stream, &wire)?;
     Ok(mac)
 }
@@ -208,8 +229,9 @@ fn read_answer(
     tsig: Option<&TsigKey>,
     prior_mac: &mut Vec<u8>,
     continued: &mut bool,
+    gss_key: Option<&str>,
 ) -> Result<crate::inline::dnsmsg::ParsedMessage> {
-    read_answer_signed(stream, tsig, prior_mac, continued).map(|(p, _)| p)
+    read_answer_signed(stream, tsig, prior_mac, continued, gss_key).map(|(p, _)| p)
 }
 
 /// Read one TCP DNS message. When TSIG is in use, the first response must be
@@ -221,10 +243,33 @@ fn read_answer_signed(
     tsig: Option<&TsigKey>,
     prior_mac: &mut Vec<u8>,
     continued: &mut bool,
+    gss_key: Option<&str>,
 ) -> Result<(crate::inline::dnsmsg::ParsedMessage, bool)> {
     let body = read_msg(stream)?;
     let mut signed = false;
-    let body = if let Some(key) = tsig {
+    let body = if gss_key.is_some() {
+        if crate::inline::gss_tsig::message_has_gss_tsig(&body)? {
+            signed = true;
+            let (stripped, outcome, _) = crate::inline::gss_tsig::verify_inbound(
+                &crate::inline::gss_tsig::daemon_state(),
+                &body,
+            )?;
+            match outcome {
+                crate::inline::tsig::VerifyOutcome::Signed(ctx) => {
+                    *prior_mac = ctx.request_mac;
+                    stripped
+                }
+                crate::inline::tsig::VerifyOutcome::Failed(f) => {
+                    bail!("GSS-TSIG response failed: {f:?}");
+                }
+                crate::inline::tsig::VerifyOutcome::Unsigned => body,
+            }
+        } else {
+            let rcode = if body.len() >= 4 { body[3] & 0x0f } else { 0 };
+            ensure!(*continued || rcode != 0, "response missing GSS-TSIG");
+            body
+        }
+    } else if let Some(key) = tsig {
         ensure!(!prior_mac.is_empty(), "missing request MAC for TSIG verify");
         if tsig::message_has_tsig(&body)? {
             signed = true;
@@ -241,7 +286,7 @@ fn read_answer_signed(
     } else {
         body
     };
-    if tsig.is_some() {
+    if tsig.is_some() || gss_key.is_some() {
         *continued = true;
     }
     Ok((parse_message(&body)?, signed))
@@ -259,6 +304,7 @@ pub fn query_soa_serial_opts(
     opts: &ConnectOpts,
 ) -> Result<(u32, WireRr)> {
     let mut stream = connect(addr, opts)?;
+    let gss_key = negotiate_gss(addr, opts)?;
     let mut prior = send_query_opts(
         &mut stream,
         1,
@@ -267,9 +313,16 @@ pub fn query_soa_serial_opts(
         tsig,
         opts.tls,
         opts.sig0.as_ref(),
+        gss_key.as_deref(),
     )?;
     let mut continued = false;
-    let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
+    let p = read_answer(
+        &mut stream,
+        tsig,
+        &mut prior,
+        &mut continued,
+        gss_key.as_deref(),
+    )?;
     ensure!(
         p.flags & 0x0f == RCODE_NOERROR as u16,
         "SOA query rcode {}",
@@ -338,6 +391,7 @@ fn axfr_pull_each_progress(
     on_rr: &mut dyn FnMut(WireRr) -> Result<()>,
 ) -> Result<usize> {
     let mut stream = connect(addr, opts)?;
+    let gss_key = negotiate_gss(addr, opts)?;
     if let Some(h) = progress {
         if let Some(p) = stream.path_probe() {
             h.set_path(p);
@@ -353,6 +407,7 @@ fn axfr_pull_each_progress(
         tsig,
         opts.tls,
         opts.sig0.as_ref(),
+        gss_key.as_deref(),
     )?;
 
     let mut n = 0usize;
@@ -360,7 +415,13 @@ fn axfr_pull_each_progress(
     let mut continued = false;
     loop {
         let t0 = std::time::Instant::now();
-        let (p, signed) = read_answer_signed(&mut stream, tsig, &mut prior, &mut continued)?;
+        let (p, signed) = read_answer_signed(
+            &mut stream,
+            tsig,
+            &mut prior,
+            &mut continued,
+            gss_key.as_deref(),
+        )?;
         if let Some(h) = progress {
             h.add_blocked_io(t0.elapsed());
             h.add_progress(0, 0, 1, None);
@@ -493,6 +554,7 @@ pub fn ixfr_pull_opts(
     use crate::inline::dnsmsg::QTYPE_IXFR;
 
     let mut stream = connect(addr, opts)?;
+    let gss_key = negotiate_gss(addr, opts)?;
     // Build IXFR query with authority SOA carrying client_serial.
     let q = Question {
         name: zone.to_string(),
@@ -513,13 +575,19 @@ pub fn ixfr_pull_opts(
     msg.extend(crate::inline::dnsmsg::encode_rr(&soa)?);
     decorate_xfr_query(&mut msg, opts.tls, tsig)?;
 
-    let (wire, mut prior) = sign_outbound(msg, tsig, opts.sig0.as_ref())?;
+    let (wire, mut prior) = sign_outbound(msg, tsig, opts.sig0.as_ref(), gss_key.as_deref())?;
     write_msg(&mut stream, &wire)?;
 
     let mut all = Vec::new();
     let mut continued = false;
     loop {
-        let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
+        let p = read_answer(
+            &mut stream,
+            tsig,
+            &mut prior,
+            &mut continued,
+            gss_key.as_deref(),
+        )?;
         ensure!(
             p.flags & 0x0f == RCODE_NOERROR as u16,
             "IXFR rcode {}",
@@ -660,6 +728,7 @@ pub fn ixfr_pull_spool_progress(
     use crate::inline::xfr_spool::{for_each_spool_rr, load_spool, AxfrSpoolWriter};
 
     let mut stream = connect(addr, opts)?;
+    let gss_key = negotiate_gss(addr, opts)?;
     if let Some(h) = progress {
         if let Some(p) = stream.path_probe() {
             h.set_path(p);
@@ -685,7 +754,7 @@ pub fn ixfr_pull_spool_progress(
     msg.extend(crate::inline::dnsmsg::encode_rr(&soa)?);
     decorate_xfr_query(&mut msg, opts.tls, tsig)?;
 
-    let (wire, mut prior) = sign_outbound(msg, tsig, opts.sig0.as_ref())?;
+    let (wire, mut prior) = sign_outbound(msg, tsig, opts.sig0.as_ref(), gss_key.as_deref())?;
     write_msg(&mut stream, &wire)?;
 
     let mut spool = AxfrSpoolWriter::create(spool_dir)?;
@@ -695,7 +764,13 @@ pub fn ixfr_pull_spool_progress(
     let mut last_soa = false;
     loop {
         let t0 = std::time::Instant::now();
-        let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
+        let p = read_answer(
+            &mut stream,
+            tsig,
+            &mut prior,
+            &mut continued,
+            gss_key.as_deref(),
+        )?;
         if let Some(h) = progress {
             h.add_blocked_io(t0.elapsed());
             h.add_progress(0, 0, 1, None);

@@ -21,6 +21,8 @@ pub struct UpstreamEndpoint {
     pub tsig: Option<String>,
     /// SIG(0) key name from `[[sig0.keys]]` for outbound XFR.
     pub sig0: Option<String>,
+    /// Use daemon GSS-TSIG credentials for this upstream.
+    pub gss: bool,
     /// Pull over TLS (RFC 9103 XoT); default port in catalog TLSA case is 853.
     pub tls: bool,
     /// SNI / certificate name; required when `addr` is an IP.
@@ -73,6 +75,7 @@ fn upstreams_from_ingress(ingress: &IngressSection, base: &Path) -> Vec<Upstream
                 .upstream_sig0_key
                 .as_ref()
                 .map(|s| normalize_name(s)),
+            gss: ingress.upstream_gss,
             tls: ingress.upstream_tls,
             tls_server_name: ingress.upstream_tls_server_name.clone(),
             tls_ca: ingress.upstream_tls_ca.clone().map(|p| abs(base, p)),
@@ -141,6 +144,7 @@ fn notify_opts_from_egress(
         wait_ack: egress.notify_wait_ack,
         tls,
         report_agent: None,
+        gss: egress.notify_gss,
     })
 }
 
@@ -421,6 +425,15 @@ pub struct DaemonSection {
     /// RFC 7830 pad block for XFR on TLS/QUIC (default 468; `0` disables).
     #[serde(default = "default_xfr_pad_block")]
     pub xfr_pad_block: u16,
+    /// MIT / Samba keytab for GSS-TSIG (RFC 3645). Requires `--features gssapi`.
+    #[serde(default)]
+    pub gss_keytab: Option<PathBuf>,
+    /// Acceptor / initiator principal (for example `DNS/signer.example@REALM`).
+    #[serde(default)]
+    pub gss_principal: Option<String>,
+    /// Host-based service name used as the GSS target (`dns@host`).
+    #[serde(default)]
+    pub gss_service: Option<String>,
     /// Allow at most one live outbound data AXFR/IXFR per zone. Restart to change.
     #[serde(default)]
     pub single_outgoing_xfr: bool,
@@ -540,6 +553,9 @@ impl Default for DaemonSection {
             tcp_keepalive_secs: default_tcp_idle_secs(),
             xfr_keepalive: true,
             xfr_pad_block: default_xfr_pad_block(),
+            gss_keytab: None,
+            gss_principal: None,
+            gss_service: None,
             single_outgoing_xfr: false,
             review_listen: String::new(),
             review_allow_transfer: Vec::new(),
@@ -868,6 +884,9 @@ pub struct ZoneAclSection {
     /// SIG(0) signer names allowed to UPDATE this zone. Empty = no SIG(0) UPDATE ACL.
     #[serde(default)]
     pub allow_update_sig0: Vec<String>,
+    /// GSS principals allowed to UPDATE / transfer / NOTIFY when non-empty.
+    #[serde(default)]
+    pub allow_gss_principals: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -1048,6 +1067,9 @@ pub struct IngressSection {
     pub upstream_tsig: Option<String>,
     /// SIG(0) key name from `[[sig0.keys]]` used to sign outbound XFR.
     pub upstream_sig0_key: Option<String>,
+    /// Negotiate GSS-TSIG (RFC 3645) for outbound XFR using `[daemon]` keytab.
+    #[serde(default)]
+    pub upstream_gss: bool,
     #[serde(default)]
     pub refresh_secs: u64,
     /// How to treat inbound DNSSEC: `strip_resign` (default) or `unsign`.
@@ -1092,6 +1114,9 @@ pub struct EgressSection {
     pub notify_tls_insecure: bool,
     pub notify_tls_cert: Option<PathBuf>,
     pub notify_tls_key: Option<PathBuf>,
+    /// Sign outbound NOTIFY with GSS-TSIG using `[daemon]` keytab.
+    #[serde(default)]
+    pub notify_gss: bool,
 }
 
 /// Per-zone / template rollover strategy (`[zones.rollover]` / `[templates.rollover]`).
@@ -1318,6 +1343,8 @@ pub struct ResolvedZone {
     pub allow_update_sig0: Vec<String>,
     /// SIG(0) names required for AXFR/IXFR when non-empty.
     pub transfer_sig0_keys: Vec<String>,
+    /// GSS principals allowed when non-empty.
+    pub allow_gss_principals: Vec<String>,
     /// Fingerprint of catalog XFR props (0 when unused).
     pub props_fingerprint: u64,
     /// True when this zone was synthesized from a catalog member.
@@ -1438,6 +1465,7 @@ pub struct ResolvedTemplate {
     pub allow_notify: PeerAcl,
     pub allow_update_sig0: Vec<String>,
     pub transfer_sig0_keys: Vec<String>,
+    pub allow_gss_principals: Vec<String>,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
     pub provide_zoneversion: bool,
@@ -1532,6 +1560,9 @@ pub struct ResolvedConfig {
     pub xfr_keepalive: bool,
     /// RFC 7830 pad block for encrypted XFR; `0` disables.
     pub xfr_pad_block: u16,
+    pub gss_keytab: Option<PathBuf>,
+    pub gss_principal: Option<String>,
+    pub gss_service: Option<String>,
     /// At most one live outbound data AXFR/IXFR per zone.
     pub single_outgoing_xfr: bool,
     /// Empty = roll-candidate AXFR listener disabled.
@@ -1806,6 +1837,9 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         tcp_keepalive_secs: raw.daemon.tcp_keepalive_secs,
         xfr_keepalive: raw.daemon.xfr_keepalive,
         xfr_pad_block: raw.daemon.xfr_pad_block,
+        gss_keytab: raw.daemon.gss_keytab.clone().map(|p| abs(base, p)),
+        gss_principal: raw.daemon.gss_principal.clone(),
+        gss_service: raw.daemon.gss_service.clone(),
         single_outgoing_xfr: raw.daemon.single_outgoing_xfr,
         review_listen: raw.daemon.review_listen,
         review_allow_transfer,
@@ -2428,6 +2462,7 @@ fn resolve_zone(
             .iter()
             .map(|s| normalize_name(s))
             .collect(),
+        allow_gss_principals: z.acl.allow_gss_principals.clone(),
         props_fingerprint: 0,
         from_catalog,
         hooks: z.hooks.clone().or_else(|| daemon_hooks.cloned()),
@@ -3018,6 +3053,7 @@ fn resolve_template(
             .iter()
             .map(|s| normalize_name(s))
             .collect(),
+        allow_gss_principals: t.acl.allow_gss_principals.clone(),
         apex_txt: resolve_apex_txt(&t.apex_txt, &format!("template {name}"))?,
         provide_zoneversion: t.provide_zoneversion,
         provide_backend_version: t.provide_backend_version,
@@ -3082,6 +3118,7 @@ fn resolve_catalog(
             upstream: c.ingress.upstream.clone(),
             upstream_tsig: c.ingress.upstream_tsig.clone(),
             upstream_sig0_key: c.ingress.upstream_sig0_key.clone(),
+            upstream_gss: c.ingress.upstream_gss,
             refresh_secs: c.ingress.refresh_secs,
             dnssec: c.ingress.dnssec.clone(),
             upstream_tls: c.ingress.upstream_tls,
@@ -3104,6 +3141,7 @@ fn resolve_catalog(
             notify_tls_insecure: c.egress.notify_tls_insecure,
             notify_tls_cert: c.egress.notify_tls_cert.clone(),
             notify_tls_key: c.egress.notify_tls_key.clone(),
+            notify_gss: c.egress.notify_gss,
         },
         acl: c.acl.clone(),
         hooks: c.hooks.clone(),

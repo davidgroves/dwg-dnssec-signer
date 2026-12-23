@@ -1,4 +1,4 @@
-# TSIG, SIG(0), templates, and catalogs
+# TSIG, SIG(0), GSS-TSIG, templates, and catalogs
 
 ## `[[tsig.keys]]`
 
@@ -36,6 +36,14 @@ SIG(0), not both.
 name = "update.example."
 key_file = "keys/Kupdate.example.+015+12345.key"
 ```
+
+## GSS-TSIG (RFC 3645)
+
+TKEY negotiation (RFC 2930, mode 3) plus per-message TSIG with algorithm
+`gss-tsig.` (inbound also accepts `gss.microsoft.com.`). Compile with
+`--features gssapi`. Configure `[daemon] gss_keytab` / `gss_principal`
+and, per zone, `[zones.acl] allow_gss_principals`. Outbound XFR uses
+`[zones.ingress] upstream_gss`; NOTIFY uses `[zones.egress] notify_gss`.
 
 ## `[[templates]]`
 

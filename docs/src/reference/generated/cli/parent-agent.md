@@ -15,6 +15,8 @@
 | `--signer-token` | `<SIGNER_TOKEN>` | — | — | Signer control bearer token |
 | `--tsig` | `<TSIG>` | — | — | Optional TSIG for parent UPDATE (and child AXFR with --child-source axfr): name:alg:base64secret |
 | `--sig0-key` | `<SIG0_KEY>` | — | — | BIND KEY / `.private` path for SIG(0) on parent UPDATE (and child AXFR). Exclusive with --tsig |
+| `--gss-keytab` | `<GSS_KEYTAB>` | — | — | Keytab for GSS-TSIG on parent UPDATE (and child AXFR). Exclusive with --tsig / --sig0-key |
+| `--gss-principal` | `<GSS_PRINCIPAL>` | — | — | GSS principal for `--gss-keytab` |
 | `--tsig-ds-queries` | flag | `off` | — | Also sign/verify parent DS queries with --tsig (off: many parents answer unsigned) |
 | `--cds-poll` | flag | `off` | — | Parental: run the CDS/CDNSKEY pass (default on when neither --cds-poll nor --csync-poll is given) |
 | `--csync-poll` | flag | `off` | — | Parental: run the CSYNC pass (default on when neither --cds-poll nor --csync-poll is given) |

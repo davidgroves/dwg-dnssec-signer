@@ -52,6 +52,17 @@ fn main() -> Result<()> {
     if tsig.is_some() && sig0.is_some() {
         bail!("--tsig and --sig0-key cannot both sign the same request");
     }
+    if cli.gss_keytab.is_some() && (tsig.is_some() || sig0.is_some()) {
+        bail!("--gss-keytab cannot be combined with --tsig or --sig0-key");
+    }
+    let gss = if let Some(kt) = &cli.gss_keytab {
+        let st = dwg_dnssec_signer::inline::gss_tsig::GssState::new();
+        st.configure(Some(kt.clone()), cli.gss_principal.clone(), None)?;
+        dwg_dnssec_signer::inline::gss_tsig::set_daemon_state(st.clone());
+        Some(st)
+    } else {
+        None
+    };
     if let Some(k) = &sig0 {
         if k.signer.is_none() {
             bail!("--sig0-key needs a matching .private file");
@@ -121,6 +132,7 @@ fn main() -> Result<()> {
     cfg.confirm_servers = cli.confirm_servers.clone();
     cfg.tsig = tsig.clone();
     cfg.sig0 = sig0.clone();
+    cfg.gss = gss.clone();
     cfg.tsig_ds_queries = cli.tsig_ds_queries;
     cfg.confirm_timeout = Duration::from_secs(cli.confirm_timeout_secs);
     cfg.ds_ttl = cli.ds_ttl;

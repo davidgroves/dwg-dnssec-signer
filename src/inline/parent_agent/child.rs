@@ -308,6 +308,7 @@ impl ChildSource for AxfrChildSource {
             self.tsig.as_ref(),
             &ConnectOpts {
                 sig0: self.sig0.clone(),
+                gss: crate::inline::gss_tsig::daemon_state().enabled(),
                 ..ConnectOpts::default()
             },
         )

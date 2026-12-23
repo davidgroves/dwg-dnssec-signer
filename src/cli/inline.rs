@@ -167,6 +167,14 @@ pub struct ServeArgs {
     #[arg(long)]
     pub sig0_key: Option<PathBuf>,
 
+    /// Keytab for GSS-TSIG (RFC 3645). Requires a `--features gssapi` build
+    #[arg(long)]
+    pub gss_keytab: Option<PathBuf>,
+
+    /// GSS principal for `--gss-keytab` (for example `DNS/ns.example@REALM`)
+    #[arg(long)]
+    pub gss_principal: Option<String>,
+
     /// Durable redb zone store directory (omit = in-memory)
     #[arg(long)]
     pub data_dir: Option<PathBuf>,

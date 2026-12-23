@@ -55,6 +55,14 @@ docker compose up --build -d
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
 ```
 
+GSS-TSIG / Samba AD (optional; needs a `--features gssapi` inline binary):
+
+```bash
+cd demo
+docker compose --profile ad up -d
+./scripts/42-gss-tsig-ad.sh
+```
+
 Alg 19 lab (optional; needs the Verisign images):
 
 ```bash

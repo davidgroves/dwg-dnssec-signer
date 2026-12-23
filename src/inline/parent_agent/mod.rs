@@ -105,6 +105,8 @@ pub struct AgentConfig {
     pub tsig: Option<TsigKey>,
     /// Optional SIG(0) key for parent UPDATE (and child AXFR). Exclusive with `tsig`.
     pub sig0: Option<crate::inline::sig0::Sig0Key>,
+    /// Optional GSS-TSIG credentials for parent UPDATE (and child AXFR).
+    pub gss: Option<crate::inline::gss_tsig::GssState>,
     /// When true, parent DS *queries* use `tsig` as well as UPDATEs.
     /// Off by default: many parents (and TestParent) answer DS unsigned.
     pub tsig_ds_queries: bool,
@@ -135,6 +137,7 @@ impl AgentConfig {
             signer_token: signer_token.to_string(),
             tsig: None,
             sig0: None,
+            gss: None,
             tsig_ds_queries: false,
             confirm_timeout: Duration::from_secs(300),
             poll_interval: Duration::from_millis(500),

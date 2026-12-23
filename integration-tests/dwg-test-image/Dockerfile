@@ -54,6 +54,9 @@ RUN apt-get update \
       python3-dnspython \
       softhsm2 \
       opensc \
+      krb5-kdc \
+      krb5-admin-server \
+      krb5-user \
  && rm -rf /var/lib/apt/lists/*
 
 # DNS peers + independent verify tools.

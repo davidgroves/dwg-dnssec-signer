@@ -23,7 +23,7 @@ Authoritative annotated example:
 | Page | Contents |
 |------|----------|
 | [daemon and paths](inline-toml/daemon.md) | `[daemon]` (TLS, ACME, QUIC, proxy_auth, authz, otlp, control_store), `[paths]`, `[[authz.groups]]` |
-| [TSIG, SIG(0), templates, catalogs](inline-toml/tsig-templates-catalogs.md) | `[[tsig.keys]]`, `[[sig0.keys]]`, `[[templates]]`, `[[catalogs]]` |
+| [TSIG, SIG(0), GSS-TSIG, templates, catalogs](inline-toml/tsig-templates-catalogs.md) | `[[tsig.keys]]`, `[[sig0.keys]]`, GSS-TSIG, `[[templates]]`, `[[catalogs]]` |
 | [zones](inline-toml/zones.md) | `[[zones]]` denial, signing, listen, acl, ingress, egress, apex_txt |
 | [Rollover and key linkage](inline-toml/rollover-and-keys.md) | rollover, offline_ksk, multi_signer, parent_ds, dsync, dnskey_evidence |
 | [hooks, review, HSM](inline-toml/hooks-review-hsm.md) | `[hooks]`, `[review]`, `[hsm]` |

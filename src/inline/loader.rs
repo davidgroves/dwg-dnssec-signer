@@ -35,6 +35,12 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let mut state = ServeState::empty(cfg.tsig_keys.clone());
     state.sig0 = cfg.sig0_keys.clone();
+    state.gss.configure(
+        cfg.gss_keytab.clone(),
+        cfg.gss_principal.clone(),
+        cfg.gss_service.clone(),
+    )?;
+    crate::inline::gss_tsig::set_daemon_state(state.gss.clone());
     state.tsig_required = cfg.zones.iter().any(|z| z.tsig_required)
         || cfg.catalogs.iter().any(|c| c.zone.tsig_required)
         || cfg.templates.values().any(|t| t.tsig_required)
@@ -1149,6 +1155,7 @@ pub fn load_zone_runtime(
                 addr: u.addr.clone(),
                 tsig,
                 sig0: u.sig0.as_ref().and_then(|n| sig0_keys.get(n).cloned()),
+                gss: u.gss,
                 tls: u.tls,
                 tls_server_name: u.tls_server_name.clone(),
                 tls_ca: u.tls_ca.clone(),
@@ -1312,6 +1319,7 @@ pub fn load_zone_runtime(
         allow_notify: z.allow_notify.clone(),
         allow_update_sig0: z.allow_update_sig0.clone(),
         transfer_sig0_keys: z.transfer_sig0_keys.clone(),
+        allow_gss_principals: z.allow_gss_principals.clone(),
         refresh_tx: None,
         role,
         resign: ResignPolicy {
@@ -1448,6 +1456,7 @@ fn load_zone_runtime_unsign(
                 addr: u.addr.clone(),
                 tsig,
                 sig0: u.sig0.as_ref().and_then(|n| sig0_keys.get(n).cloned()),
+                gss: u.gss,
                 tls: u.tls,
                 tls_server_name: u.tls_server_name.clone(),
                 tls_ca: u.tls_ca.clone(),
@@ -1556,6 +1565,7 @@ fn load_zone_runtime_unsign(
         allow_notify: z.allow_notify.clone(),
         allow_update_sig0: z.allow_update_sig0.clone(),
         transfer_sig0_keys: z.transfer_sig0_keys.clone(),
+        allow_gss_principals: z.allow_gss_principals.clone(),
         refresh_tx: None,
         role,
         resign: ResignPolicy {
@@ -1641,6 +1651,7 @@ fn bootstrap_from_upstreams_with(
                     client_key_file: u.tls_client_key.clone(),
                 },
                 sig0,
+                gss: u.gss,
             },
         ) {
             Ok(fetched) => {
@@ -1712,6 +1723,7 @@ fn bootstrap_from_upstreams(
                     client_key_file: u.tls_client_key.clone(),
                 },
                 sig0,
+                gss: u.gss,
             },
             &z.apex_txt,
             z.backend_version_rr_enabled(),

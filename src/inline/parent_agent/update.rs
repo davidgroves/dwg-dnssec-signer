@@ -262,13 +262,28 @@ pub fn send_update_to_signed(
     if tsig_key.is_some() && sig0.is_some() {
         bail!("TSIG and SIG(0) cannot both sign the same UPDATE");
     }
-    let (wire, mac) = match (tsig_key, sig0) {
-        (Some(k), _) => tsig::sign_request(msg, k)?,
-        (None, Some(k)) => (crate::inline::sig0::sign_request(msg, k)?, Vec::new()),
-        (None, None) => (msg, Vec::new()),
+    let gss = crate::inline::gss_tsig::daemon_state();
+    let use_gss = gss.enabled();
+    if use_gss && (tsig_key.is_some() || sig0.is_some()) {
+        bail!("GSS-TSIG cannot be combined with TSIG or SIG(0) on the same UPDATE");
+    }
+    let (wire, mac) = if use_gss {
+        (msg.clone(), Vec::new())
+    } else {
+        match (tsig_key, sig0) {
+            (Some(k), _) => tsig::sign_request(msg, k)?,
+            (None, Some(k)) => (crate::inline::sig0::sign_request(msg, k)?, Vec::new()),
+            (None, None) => (msg, Vec::new()),
+        }
     };
     let mut last = None;
     for &addr in addrs {
+        let (wire, mac) = if use_gss {
+            let key = crate::inline::gss_tsig::negotiate_client(&gss, &addr.to_string(), timeout)?;
+            crate::inline::gss_tsig::sign_request(&gss, wire.clone(), &key)?
+        } else {
+            (wire.clone(), mac.clone())
+        };
         let resp = match crate::inline::parent_agent::wire::tcp_exchange_addr(addr, &wire, timeout)
         {
             Ok(r) => r,
@@ -277,9 +292,20 @@ pub fn send_update_to_signed(
                 continue;
             }
         };
-        let resp = match tsig_key {
-            Some(k) => tsig::verify_response(&resp, k, &mac, false)?.0,
-            None => resp,
+        let resp = if use_gss {
+            let (stripped, outcome, _) = crate::inline::gss_tsig::verify_inbound(&gss, &resp)?;
+            match outcome {
+                crate::inline::tsig::VerifyOutcome::Signed(_) => stripped,
+                crate::inline::tsig::VerifyOutcome::Failed(f) => {
+                    bail!("GSS-TSIG UPDATE response failed: {f:?}");
+                }
+                crate::inline::tsig::VerifyOutcome::Unsigned => resp,
+            }
+        } else {
+            match tsig_key {
+                Some(k) => tsig::verify_response(&resp, k, &mac, false)?.0,
+                None => resp,
+            }
         };
         let p = parse_message(&resp)?;
         let rcode = (p.flags & 0x0f) as u8;

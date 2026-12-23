@@ -114,6 +114,7 @@ pub struct UpstreamTry<'a> {
     pub addr: &'a str,
     pub tsig: Option<&'a TsigKey>,
     pub sig0: Option<&'a crate::inline::sig0::Sig0Key>,
+    pub gss: bool,
     pub tls: bool,
     pub tls_server_name: Option<&'a str>,
     pub tls_ca: Option<&'a std::path::Path>,
@@ -168,6 +169,7 @@ pub fn fetch_from_upstreams_progress(
                     client_key_file: u.tls_client_key.map(|p| p.to_path_buf()),
                 },
                 sig0: u.sig0.cloned(),
+                gss: u.gss,
             },
             progress,
         ) {

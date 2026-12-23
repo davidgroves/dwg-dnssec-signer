@@ -1239,6 +1239,35 @@ services:
       - "${COSMIAN_KMIP_PORT:-15696}:5696"
     restart: unless-stopped
 
+  # Samba AD DC for GSS-TSIG (RFC 3645). Start with:
+  #   docker compose --profile ad up -d
+  samba-ad:
+    image: ${SAMBA_AD_IMAGE:-nowsci/samba-domain:latest}
+    profiles: ["ad"]
+    hostname: samba-ad
+    privileged: true
+    networks:
+      lab:
+        ipv4_address: 10.66.0.80
+    environment:
+      DOMAIN: LAB
+      DOMAINPASS: LabPass123!
+      DNSFORWARDER: 10.66.0.11
+      HOSTIP: 10.66.0.80
+      INSECURELDAP: "true"
+    ports:
+      - "${SAMBA_AD_DNS_PORT:-15380}:53/tcp"
+      - "${SAMBA_AD_DNS_PORT:-15380}:53/udp"
+    volumes:
+      - samba-ad-data:/var/lib/samba
+    healthcheck:
+      test: ["CMD-SHELL", "samba-tool domain info 127.0.0.1 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+    restart: unless-stopped
+
 networks:
   lab:
     driver: bridge
@@ -1266,4 +1295,5 @@ volumes:
   validator-data:
   mtl-nsd-data:
   lgtm-data:
+  samba-ad-data:
   cosmian-data:

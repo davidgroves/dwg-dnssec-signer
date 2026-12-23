@@ -252,6 +252,7 @@ mod tests {
                 wait_ack: true,
                 tls: None,
                 report_agent: Some("errors.ns.child.example.".into()),
+                gss: false,
             },
         )
         .unwrap();

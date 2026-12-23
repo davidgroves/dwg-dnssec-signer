@@ -484,6 +484,11 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         if sig0.is_some() && (upstream_tsig.is_some() || !tsig.is_empty()) {
             bail!("--sig0-key cannot be combined with TSIG on the same CLI-only serve");
         }
+        if args.gss_keytab.is_some()
+            && (sig0.is_some() || upstream_tsig.is_some() || !tsig.is_empty())
+        {
+            bail!("--gss-keytab cannot be combined with TSIG or SIG(0) on the same CLI-only serve");
+        }
         let journal = zone
             .store
             .load_journal(args.journal)
@@ -494,11 +499,18 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         if let Some(k) = sig0.clone() {
             state.sig0.insert(k);
         }
+        if let Some(kt) = &args.gss_keytab {
+            state
+                .gss
+                .configure(Some(kt.clone()), args.gss_principal.clone(), None)?;
+            dwg_dnssec_signer::inline::gss_tsig::set_daemon_state(state.gss.clone());
+        }
         let upstreams = match &args.upstream {
             Some(addr) => vec![dwg_dnssec_signer::inline::serve::RuntimeUpstream {
                 addr: addr.clone(),
                 tsig: upstream_tsig,
                 sig0: sig0.clone(),
+                gss: args.gss_keytab.is_some(),
                 tls: false,
                 tls_server_name: None,
                 tls_ca: None,
@@ -574,6 +586,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             allow_notify: dwg_dnssec_signer::inline::acl::PeerAcl::Any,
             allow_update_sig0: Vec::new(),
             transfer_sig0_keys: Vec::new(),
+            allow_gss_principals: Vec::new(),
             refresh_tx: None,
             role: ZoneRole::Static,
             resign: ResignPolicy::default(),

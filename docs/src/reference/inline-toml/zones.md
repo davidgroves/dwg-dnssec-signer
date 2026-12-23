@@ -124,6 +124,7 @@ Upstream XFR pull.
 | `upstream` | `host:port` | — | Primary. `host` may be a DNS name (**not recommended**; warning; see [Hostname DNS targets](../../guides/hostname-targets.md)) |
 | `upstream_tsig` | string | — | TSIG key name |
 | `upstream_sig0_key` | string | — | SIG(0) key name from `[[sig0.keys]]` (exclusive with `upstream_tsig`) |
+| `upstream_gss` | bool | `false` | Negotiate GSS-TSIG for outbound XFR using `[daemon] gss_keytab` |
 | `refresh_secs` | u64 | `0` | SOA poll interval; `0` = NOTIFY-driven |
 | `upstream_tls` | bool | `false` | XoT (RFC 9103) |
 | `upstream_tls_server_name` | string | — | SNI / cert name (required when upstream is an IP) |
@@ -148,6 +149,7 @@ refresh_secs = 60
 | `notify` | [`host:port`] | `[]` | NOTIFY peers. Names allowed, **not recommended** ([hostname targets](../../guides/hostname-targets.md)); all A/AAAA are notified |
 | `ddns` | [`host:port`] | `[]` | DDNS forwarding targets (**UNRECOMMENDED**; prefer NOTIFY + AXFR/IXFR). Names allowed, **not recommended** |
 | `notify_tsig` | string | — | Default NOTIFY TSIG |
+| `notify_gss` | bool | `false` | Sign outbound NOTIFY with GSS-TSIG (TCP; uses `[daemon] gss_keytab`) |
 | `ddns_tsig` | string | — | DDNS TSIG |
 
 **UNRECOMMENDED:** `[zones.egress].ddns` pushes signed RFC 2136 UPDATEs. Prefer
@@ -174,6 +176,7 @@ IP/CIDR-only (inbound peers).
 |-----|----------------------|-------------|
 | `allow_update` | loopback (`127.0.0.1`, `::1`) | DDNS UPDATE peers (**UNRECOMMENDED** ingest; prefer upstream AXFR/IXFR) |
 | `allow_update_sig0` | `[]` | SIG(0) signer names allowed to UPDATE; empty = SIG(0) is not an UPDATE credential |
+| `allow_gss_principals` | `[]` | GSS principals allowed to UPDATE, transfer, and NOTIFY when non-empty |
 | `allow_notify` | `any` | Inbound NOTIFY peers |
 | `allow_transfer` | unrestricted | Inbound AXFR/IXFR |
 
