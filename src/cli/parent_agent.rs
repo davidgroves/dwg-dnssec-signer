@@ -49,6 +49,12 @@ pub struct Cli {
     /// BIND KEY / `.private` path for SIG(0) on parent UPDATE (and child AXFR). Exclusive with --tsig
     #[arg(long)]
     pub sig0_key: Option<std::path::PathBuf>,
+    /// Keytab for GSS-TSIG on parent UPDATE (and child AXFR). Exclusive with --tsig / --sig0-key
+    #[arg(long)]
+    pub gss_keytab: Option<std::path::PathBuf>,
+    /// GSS principal for `--gss-keytab`
+    #[arg(long)]
+    pub gss_principal: Option<String>,
     /// Also sign/verify parent DS queries with --tsig (off: many parents answer unsigned)
     #[arg(long)]
     pub tsig_ds_queries: bool,

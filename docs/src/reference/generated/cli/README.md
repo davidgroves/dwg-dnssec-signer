@@ -84,7 +84,7 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-ctl-zonefile`](inline-ctl-zonefile.md) | `dwg-dnssec-signer-inline ctl zonefile` | 5 |
 | [`inline-ctl-zones`](inline-ctl-zones.md) | `dwg-dnssec-signer-inline ctl zones` | 0 |
 | [`inline-load`](inline-load.md) | `dwg-dnssec-signer-inline load` | 8 |
-| [`inline-serve`](inline-serve.md) | `dwg-dnssec-signer-inline serve` | 33 |
+| [`inline-serve`](inline-serve.md) | `dwg-dnssec-signer-inline serve` | 35 |
 | [`inline-smoke`](inline-smoke.md) | `dwg-dnssec-signer-inline smoke` | 3 |
 | [`offline-completion`](offline-completion.md) | `dwg-dnssec-signer completion` | 0 |
 | [`offline-ds`](offline-ds.md) | `dwg-dnssec-signer ds` | 4 |
@@ -113,4 +113,4 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`offline-settime`](offline-settime.md) | `dwg-dnssec-signer settime` | 5 |
 | [`offline-sign`](offline-sign.md) | `dwg-dnssec-signer sign` | 56 |
 | [`offline-verify`](offline-verify.md) | `dwg-dnssec-signer verify` | 14 |
-| [`parent-agent`](parent-agent.md) | `dwg-dnssec-parent-agent` | 39 |
+| [`parent-agent`](parent-agent.md) | `dwg-dnssec-parent-agent` | 41 |

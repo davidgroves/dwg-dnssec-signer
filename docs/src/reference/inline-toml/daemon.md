@@ -25,6 +25,9 @@ Controls global listeners, observability, control plane, and resource caps.
 | `tcp_keepalive_secs` | u64 | `60` | RFC 7828 idle timeout advertised on TCP/TLS when the client sends edns-tcp-keepalive; `0` disables the option |
 | `xfr_keepalive` | bool | `true` | Send edns-tcp-keepalive on outbound AXFR/IXFR |
 | `xfr_pad_block` | u16 | `468` | RFC 7830 pad XFR messages on TLS and QUIC to this block size; `0` disables. Plain TCP stays unpadded |
+| `gss_keytab` | path | — | Keytab for GSS-TSIG (RFC 3645). Requires a `--features gssapi` build |
+| `gss_principal` | string | — | Acceptor / initiator principal (`DNS/ns.example@REALM`) |
+| `gss_service` | string | — | Host-based GSS target name (`dns@ns.example`) |
 | `single_outgoing_xfr` | bool | `false` | At most one live outbound data AXFR/IXFR per zone. A second request gets SERVFAIL (`busy`). Restart `serve` to change. |
 | `review_listen` | string | `""` | TCP listener for roll-candidate AXFR |
 | `review_allow_transfer` | [string] | `[]` → loopback | CIDR ACL for candidate AXFR |

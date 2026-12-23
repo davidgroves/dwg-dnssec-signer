@@ -300,11 +300,40 @@ pub fn message_has_tsig(msg: &[u8]) -> Result<bool> {
     Ok(find_tsig(msg)?.is_some())
 }
 
+/// TSIG algorithm name of the last additional RR, if it is a TSIG.
+pub fn peek_tsig_algorithm(msg: &[u8]) -> Result<Option<String>> {
+    Ok(find_tsig(msg)?.map(|t| t.algorithm))
+}
+
+/// Key name, time signed, fudge, MAC, original ID, and TSIG RR start.
+pub type TsigParts = (String, u64, u16, Vec<u8>, u16, usize);
+
+/// Parsed TSIG fields needed by GSS-TSIG verification.
+pub fn peek_tsig_parts(msg: &[u8]) -> Result<Option<TsigParts>> {
+    Ok(find_tsig(msg)?.map(|t| {
+        (
+            t.key_name,
+            t.time_signed,
+            t.fudge,
+            t.mac,
+            t.original_id,
+            t.rr_start,
+        )
+    }))
+}
+
+/// Current unix time used by TSIG (exported for GSS-TSIG).
+pub fn now_unix_pub() -> u64 {
+    now_unix()
+}
+
 #[derive(Clone, Debug)]
 pub struct TsigContext {
     pub key: TsigKey,
     pub request_mac: Vec<u8>,
     pub original_id: u16,
+    /// True when this context is a negotiated GSS-TSIG key (RFC 3645).
+    pub gss: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -606,6 +635,7 @@ pub fn verify_inbound(
             key: key.clone(),
             request_mac: tsig.mac,
             original_id: tsig.original_id,
+            gss: false,
         }),
     ))
 }

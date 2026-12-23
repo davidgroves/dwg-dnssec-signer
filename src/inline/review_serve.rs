@@ -447,6 +447,7 @@ mod tests {
                     ..Default::default()
                 },
                 sig0: None,
+                gss: false,
             },
         );
         assert!(with_cert.is_err());
@@ -464,6 +465,7 @@ mod tests {
                     ..Default::default()
                 },
                 sig0: None,
+                gss: false,
             },
         );
         assert!(denied.is_err());

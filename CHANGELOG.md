@@ -18,6 +18,13 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- RFC 3645 GSS-TSIG: TKEY (RFC 2930) negotiation plus per-message
+  GSS MICs, compiled with `--features gssapi`. Inbound UPDATE, transfer,
+  and NOTIFY honour `[zones.acl] allow_gss_principals`. Outbound XFR
+  and NOTIFY use `[daemon] gss_keytab` / `gss_principal` with
+  `upstream_gss` / `notify_gss`, or CLI `--gss-keytab` /
+  `--gss-principal`. Default builds stay unchanged.
+
 - RFC 2931 SIG(0): sign and verify request signatures with KEY/DNSKEY
   material (algorithms 8, 13, 14, 15; ±5 minute window). Inbound UPDATE
   and transfer ACLs use `allow_update_sig0` and `transfer_sig0_keys`.

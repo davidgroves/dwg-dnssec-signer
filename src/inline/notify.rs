@@ -60,6 +60,8 @@ pub struct NotifySendOpts {
     pub tls: Option<ClientTlsOpts>,
     /// RFC 9567 agent domain on DSYNC NOTIFY (Report-Channel). Classic SOA NOTIFY leaves this unset.
     pub report_agent: Option<String>,
+    /// Sign NOTIFY with GSS-TSIG using the daemon keytab (RFC 3645).
+    pub gss: bool,
 }
 
 /// Send NOTIFY(SOA) for `zone` to each peer. Per-peer outcomes are logged/metric'd here.
@@ -99,6 +101,26 @@ pub fn send_generalized_notify(
     }
 
     let msg = build_notify_message(zone, qtype, answers, tsig, opts.report_agent.as_deref())?;
+    if opts.gss {
+        if tsig.is_some() {
+            bail!("GSS-TSIG NOTIFY cannot be combined with TSIG");
+        }
+        // TKEY negotiation is TCP; send the signed NOTIFY on the same transport.
+        for peer in peers {
+            let key = crate::inline::gss_tsig::negotiate_client(
+                &crate::inline::gss_tsig::daemon_state(),
+                &peer.to_string(),
+                IO_TIMEOUT,
+            )?;
+            let (signed, _) = crate::inline::gss_tsig::sign_request(
+                &crate::inline::gss_tsig::daemon_state(),
+                msg.clone(),
+                &key,
+            )?;
+            let _ = send_one_tcp(zone, peer, &signed, opts, false);
+        }
+        return Ok(());
+    }
 
     match opts.transport {
         NotifyTransport::Udp => {
@@ -448,6 +470,7 @@ mod tests {
                 wait_ack: true,
                 tls: None,
                 report_agent: None,
+                gss: false,
             },
         )
         .unwrap();
@@ -487,6 +510,7 @@ mod tests {
                 wait_ack: true,
                 tls: None,
                 report_agent: None,
+                gss: false,
             },
         )
         .unwrap();
@@ -567,6 +591,7 @@ mod tests {
                     ..Default::default()
                 }),
                 report_agent: None,
+                gss: false,
             },
         )
         .unwrap();
@@ -587,6 +612,7 @@ mod tests {
                 wait_ack: false,
                 tls: Some(ClientTlsOpts::default()),
                 report_agent: None,
+                gss: false,
             },
         )
         .unwrap_err()

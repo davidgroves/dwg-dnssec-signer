@@ -480,6 +480,7 @@ mod tests {
             allow_notify: crate::inline::acl::PeerAcl::Any,
             allow_update_sig0: Vec::new(),
             transfer_sig0_keys: Vec::new(),
+            allow_gss_principals: Vec::new(),
             refresh_tx: None,
             role: ZoneRole::Static,
             resign: ResignPolicy::default(),

@@ -738,6 +738,10 @@ fn apply_soft_zone(
         rt.transfer_sig0_keys = z.transfer_sig0_keys.clone();
         changed = true;
     }
+    if rt.allow_gss_principals != z.allow_gss_principals {
+        rt.allow_gss_principals = z.allow_gss_principals.clone();
+        changed = true;
+    }
 
     // Hooks / review / parent_ds / dnskey_evidence / configured strategy apply
     // without disruptive restart. Operator strategy overrides in key_dir are
@@ -1051,6 +1055,7 @@ fn resolve_upstreams(
                 addr: u.addr.clone(),
                 tsig,
                 sig0,
+                gss: u.gss,
                 tls: u.tls,
                 tls_server_name: u.tls_server_name.clone(),
                 tls_ca: u.tls_ca.clone(),
@@ -1256,6 +1261,9 @@ mod tests {
             tcp_keepalive_secs: 60,
             xfr_keepalive: true,
             xfr_pad_block: 468,
+            gss_keytab: None,
+            gss_principal: None,
+            gss_service: None,
             single_outgoing_xfr: false,
             review_listen: String::new(),
             review_allow_transfer: crate::inline::acl::PeerAcl::loopback(),
@@ -1308,6 +1316,9 @@ mod tests {
             tcp_keepalive_secs: 60,
             xfr_keepalive: true,
             xfr_pad_block: 468,
+            gss_keytab: None,
+            gss_principal: None,
+            gss_service: None,
             single_outgoing_xfr: true,
             review_listen: String::new(),
             review_allow_transfer: crate::inline::acl::PeerAcl::loopback(),
@@ -1382,6 +1393,7 @@ mod tests {
             allow_notify: crate::inline::acl::PeerAcl::Any,
             allow_update_sig0: Vec::new(),
             transfer_sig0_keys: Vec::new(),
+            allow_gss_principals: Vec::new(),
             refresh_tx: None,
             role: ZoneRole::Static,
             resign: ResignPolicy::default(),
@@ -1459,6 +1471,7 @@ mod tests {
             allow_notify: crate::inline::acl::PeerAcl::Any,
             allow_update_sig0: Vec::new(),
             transfer_sig0_keys: Vec::new(),
+            allow_gss_principals: Vec::new(),
             props_fingerprint: 0,
             from_catalog: false,
             hooks: None,
@@ -1590,6 +1603,7 @@ mod tests {
             allow_notify: crate::inline::acl::PeerAcl::Any,
             allow_update_sig0: Vec::new(),
             transfer_sig0_keys: Vec::new(),
+            allow_gss_principals: Vec::new(),
             refresh_tx: None,
             role: ZoneRole::Static,
             resign: ResignPolicy::default(),
@@ -1667,6 +1681,7 @@ mod tests {
             allow_notify: crate::inline::acl::PeerAcl::Any,
             allow_update_sig0: Vec::new(),
             transfer_sig0_keys: Vec::new(),
+            allow_gss_principals: Vec::new(),
             props_fingerprint: 0,
             from_catalog: false,
             hooks: None,
