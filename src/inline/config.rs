@@ -134,6 +134,7 @@ fn notify_opts_from_egress(
         transport,
         wait_ack: egress.notify_wait_ack,
         tls,
+        report_agent: None,
     })
 }
 
@@ -234,6 +235,9 @@ pub struct DsyncSection {
     /// Static `host:port` endpoints (skip DSYNC discovery when set).
     #[serde(default)]
     pub endpoints: Vec<String>,
+    /// RFC 9567 agent domain on outgoing DSYNC NOTIFY (EDNS Report-Channel).
+    #[serde(default)]
+    pub report_agent: Option<String>,
 }
 
 impl DsyncSection {
@@ -251,6 +255,7 @@ impl DsyncSection {
             timeout_ms: self.timeout_ms,
             delay_ms: self.delay_ms,
             endpoints: self.endpoints.clone(),
+            report_agent: self.report_agent.as_ref().map(|s| normalize_name(s)),
         }))
     }
 }

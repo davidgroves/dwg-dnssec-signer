@@ -1,10 +1,13 @@
 //! Listen for RFC 9859 NOTIFY(CDS) / NOTIFY(CSYNC) and nudge poll loops.
 //!
 //! Receipt only advances timing for the named child; CDS/CSYNC verification
-//! still runs in the parental scheduler.
+//! still runs in the parental scheduler. An EDNS Report-Channel option
+//! (RFC 9567) is recorded so later errors can be reported to that agent domain.
 
+use super::report::{record_report_channel, ReportChannels};
 use crate::inline::dnsmsg::{
-    build_response, parse_message, Question, OPCODE_NOTIFY, RCODE_NOERROR, RCODE_REFUSED,
+    build_response, parse_message, parse_report_channel, Question, OPCODE_NOTIFY, RCODE_NOERROR,
+    RCODE_REFUSED,
 };
 use crate::rr::types::{T_CDS, T_CSYNC};
 use anyhow::{Context, Result};
@@ -56,6 +59,7 @@ pub fn spawn_dsync_listener(
     listen: SocketAddr,
     children: Vec<String>,
     bus: DsyncNudgeBus,
+    reports: ReportChannels,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let child: Arc<BTreeSet<String>> = Arc::new(children.iter().map(|c| normalize(c)).collect());
@@ -66,17 +70,18 @@ pub fn spawn_dsync_listener(
 
     let bus_u = bus.clone();
     let child_u = Arc::clone(&child);
+    let reports_u = Arc::clone(&reports);
     let stop_u = Arc::clone(&stop);
     thread::Builder::new()
         .name("parent-agent-dsync-udp".into())
-        .spawn(move || udp_loop(udp, child_u, bus_u, stop_u))
+        .spawn(move || udp_loop(udp, child_u, bus_u, reports_u, stop_u))
         .context("spawn dsync udp")?;
 
     let bus_t = bus;
     let stop_t = stop;
     thread::Builder::new()
         .name("parent-agent-dsync-tcp".into())
-        .spawn(move || tcp_loop(tcp, child, bus_t, stop_t))
+        .spawn(move || tcp_loop(tcp, child, bus_t, reports, stop_t))
         .context("spawn dsync tcp")?;
 
     eprintln!("[parent-agent] DSYNC NOTIFY listen on {listen}");
@@ -87,13 +92,14 @@ fn udp_loop(
     sock: UdpSocket,
     children: Arc<BTreeSet<String>>,
     bus: DsyncNudgeBus,
+    reports: ReportChannels,
     stop: Arc<AtomicBool>,
 ) {
     let mut buf = [0u8; 4096];
     while !stop.load(Ordering::Relaxed) {
         match sock.recv_from(&mut buf) {
             Ok((n, peer)) => {
-                if let Some((reply, nudge)) = handle_notify_bytes(&buf[..n], &children) {
+                if let Some((reply, nudge)) = handle_notify_bytes(&buf[..n], &children, &reports) {
                     let _ = sock.send_to(&reply, peer);
                     if let Some((child, kind)) = nudge {
                         bus.nudge(&child, kind);
@@ -117,6 +123,7 @@ fn tcp_loop(
     listener: TcpListener,
     children: Arc<BTreeSet<String>>,
     bus: DsyncNudgeBus,
+    reports: ReportChannels,
     stop: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::Relaxed) {
@@ -133,7 +140,7 @@ fn tcp_loop(
                 if stream.read_exact(&mut body).is_err() {
                     continue;
                 }
-                if let Some((reply, nudge)) = handle_notify_bytes(&body, &children) {
+                if let Some((reply, nudge)) = handle_notify_bytes(&body, &children, &reports) {
                     let _ = stream.write_all(&(reply.len() as u16).to_be_bytes());
                     let _ = stream.write_all(&reply);
                     if let Some((child, kind)) = nudge {
@@ -160,6 +167,7 @@ fn tcp_loop(
 fn handle_notify_bytes(
     buf: &[u8],
     children: &BTreeSet<String>,
+    reports: &ReportChannels,
 ) -> Option<(Vec<u8>, Option<ChildNudge>)> {
     let parsed = parse_message(buf).ok()?;
     if parsed.opcode != OPCODE_NOTIFY {
@@ -180,6 +188,11 @@ fn handle_notify_bytes(
         },
         accepted,
     );
+    if accepted {
+        if let Some(agent) = parse_report_channel(&parsed) {
+            record_report_channel(reports, &qname, &agent);
+        }
+    }
     let rcode = if accepted {
         RCODE_NOERROR
     } else {
@@ -206,6 +219,7 @@ fn normalize(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::inline::notify::{send_generalized_notify, NotifySendOpts, NotifyTransport};
+    use crate::inline::parent_agent::report::new_report_channels;
     use std::time::Duration;
 
     #[test]
@@ -215,11 +229,13 @@ mod tests {
         drop(listener);
 
         let (bus, rx) = DsyncNudgeBus::new();
+        let reports = new_report_channels();
         let stop = Arc::new(AtomicBool::new(false));
         spawn_dsync_listener(
             addr,
             vec!["other.example.".into(), "child.example.".into()],
             bus,
+            Arc::clone(&reports),
             Arc::clone(&stop),
         )
         .unwrap();
@@ -235,6 +251,7 @@ mod tests {
                 transport: NotifyTransport::Udp,
                 wait_ack: true,
                 tls: None,
+                report_agent: Some("errors.ns.child.example.".into()),
             },
         )
         .unwrap();
@@ -243,6 +260,14 @@ mod tests {
         assert_eq!(
             rx.try_recv().unwrap(),
             ("child.example.".to_string(), DsyncNudge::Cds)
+        );
+        assert_eq!(
+            reports
+                .lock()
+                .unwrap()
+                .get("child.example.")
+                .map(String::as_str),
+            Some("errors.ns.child.example.")
         );
         stop.store(true, Ordering::Relaxed);
     }

@@ -13,9 +13,10 @@ use clap::Parser;
 use dwg_dnssec_signer::cli::parent_agent::Cli;
 use dwg_dnssec_signer::inline::dns_target;
 use dwg_dnssec_signer::inline::parent_agent::{
-    normalize_name, run_hook_server, run_parental, spawn_dsync_listener, AcceptancePolicy,
-    AgentConfig, AgentMode, AxfrChildSource, BootstrapPolicy, ChildSource, ChildSourceKind,
-    DnsChildSource, DsyncNudgeBus, ParentAgent, Parental, ParentalConfig,
+    new_report_channels, normalize_name, run_hook_server, run_parental, spawn_dsync_listener,
+    AcceptancePolicy, AgentConfig, AgentMode, AxfrChildSource, BootstrapPolicy, ChildSource,
+    ChildSourceKind, DnsChildSource, DsyncNudgeBus, ParentAgent, Parental, ParentalConfig,
+    Reporter, ReporterConfig,
 };
 use dwg_dnssec_signer::inline::tsig::TsigKey;
 use std::net::ToSocketAddrs;
@@ -188,7 +189,11 @@ fn start_parental(
         owned_key_tags: cli.cds_owned_tags.clone(),
         retry_base: Duration::from_secs(cli.ns_retry_base_secs.max(1)),
     };
+    if cli.report_smtp.is_some() && cli.report_from.is_none() {
+        bail!("--report-smtp needs --report-from");
+    }
     let stop = Arc::new(AtomicBool::new(false));
+    let reports = new_report_channels();
     let nudges = match &cli.dsync_listen {
         Some(addr) => {
             let sock = addr
@@ -197,7 +202,13 @@ fn start_parental(
                 .next()
                 .with_context(|| format!("--dsync-listen {addr}: no address"))?;
             let (bus, rx) = DsyncNudgeBus::new();
-            spawn_dsync_listener(sock, children.clone(), bus, Arc::clone(&stop))?;
+            spawn_dsync_listener(
+                sock,
+                children.clone(),
+                bus,
+                Arc::clone(&reports),
+                Arc::clone(&stop),
+            )?;
             Some(rx)
         }
         None => None,
@@ -207,7 +218,24 @@ fn start_parental(
         children.len(),
         cli.child_source.as_str()
     );
-    let parental = Arc::new(Parental::new(Arc::clone(agent), source, pcfg));
+    let query_server = cli
+        .resolvers
+        .first()
+        .cloned()
+        .or_else(|| Some(cli.parent.clone()));
+    let report_cfg = ReporterConfig {
+        smtp: cli.report_smtp.clone(),
+        from: cli.report_from.clone(),
+        webhook: cli.report_webhook.clone(),
+        query_server,
+        timeout: agent.cfg.io_timeout,
+        backoff_base: Duration::from_secs(cli.poll_interval_secs.max(1)),
+    };
+    let mut parental = Parental::new(Arc::clone(agent), source, pcfg);
+    if report_cfg.enabled() || cli.dsync_listen.is_some() {
+        parental = parental.with_reporter(Arc::new(Reporter::new(report_cfg, reports)));
+    }
+    let parental = Arc::new(parental);
     std::thread::Builder::new()
         .name("parent-agent-parental".into())
         .spawn(move || run_parental(parental, children, stop, nudges))

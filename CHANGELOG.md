@@ -18,6 +18,14 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- RFC 10026 reporting: `[zones.dsync] report_agent` puts an RFC 9567
+  Report-Channel option on outgoing DSYNC NOTIFY. The parental agent
+  records that agent domain, sends a TCP report query on error, falls
+  back to SMTP to the child SOA RNAME (`--report-smtp`, `--report-from`),
+  and POSTs every reported state change to `--report-webhook`. The same
+  condition is sent at most twice immediately, then with exponential
+  back-off; a cleared condition sends one resolved notice.
+
 - RFC 9615: `[zones.signals] children` (and `ctl signals-set`) makes the
   signer publish `_dsboot.<child>._signal.<ns>` copies of each child's CDS
   and CDNSKEY, and withdraw them when those RRsets disappear. The lab zone

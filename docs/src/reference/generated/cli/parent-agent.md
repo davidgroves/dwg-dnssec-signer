@@ -38,3 +38,6 @@
 | `--hook-secret-file` | `<HOOK_SECRET_FILE>` | — | — | HMAC secret file for verifying `X-DWG-Signature` on hooks (required for non-loopback listen in pusher mode) |
 | `--hook-secret` | `<HOOK_SECRET>` | — | — | Inline HMAC secret (prefer --hook-secret-file); also `DWG_HOOK_SECRET` |
 | `--hostname-target-dnssec` | `<HOSTNAME_TARGET_DNSSEC>` | `off` | — | Hostname DNS-target DNSSEC policy: off (default) or require |
+| `--report-smtp` | `<REPORT_SMTP>` | — | — | SMTP relay HOST:PORT for RFC 10026 notices to the child SOA RNAME |
+| `--report-from` | `<REPORT_FROM>` | — | — | Envelope From address used with --report-smtp |
+| `--report-webhook` | `<REPORT_WEBHOOK>` | — | — | HTTP URL that receives a JSON POST for every reported state change |
