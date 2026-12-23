@@ -22,6 +22,9 @@ Controls global listeners, observability, control plane, and resource caps.
 | `max_connections` | usize | `256` | Concurrent TCP DNS connections; `0` = unlimited |
 | `transfer_sample_cap` | usize | `3600` | Max 1 Hz samples kept per transfer connection (about one hour at the default). Must be at least 1. Soft reload applies a new cap and drops older samples. |
 | `tcp_idle_secs` | u64 | `60` | TCP idle timeout (clamped ≥ 1) |
+| `tcp_keepalive_secs` | u64 | `60` | RFC 7828 idle timeout advertised on TCP/TLS when the client sends edns-tcp-keepalive; `0` disables the option |
+| `xfr_keepalive` | bool | `true` | Send edns-tcp-keepalive on outbound AXFR/IXFR |
+| `xfr_pad_block` | u16 | `468` | RFC 7830 pad XFR messages on TLS and QUIC to this block size; `0` disables. Plain TCP stays unpadded |
 | `single_outgoing_xfr` | bool | `false` | At most one live outbound data AXFR/IXFR per zone. A second request gets SERVFAIL (`busy`). Restart `serve` to change. |
 | `review_listen` | string | `""` | TCP listener for roll-candidate AXFR |
 | `review_allow_transfer` | [string] | `[]` → loopback | CIDR ACL for candidate AXFR |

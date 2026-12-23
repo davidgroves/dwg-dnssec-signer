@@ -404,6 +404,15 @@ pub struct DaemonSection {
     /// TCP read/write idle timeout seconds (default 60).
     #[serde(default = "default_tcp_idle_secs")]
     pub tcp_idle_secs: u64,
+    /// RFC 7828 idle timeout advertised on TCP/TLS (default 60; `0` disables).
+    #[serde(default = "default_tcp_idle_secs")]
+    pub tcp_keepalive_secs: u64,
+    /// Send edns-tcp-keepalive on outbound XFR (default true).
+    #[serde(default = "default_true")]
+    pub xfr_keepalive: bool,
+    /// RFC 7830 pad block for XFR on TLS/QUIC (default 468; `0` disables).
+    #[serde(default = "default_xfr_pad_block")]
+    pub xfr_pad_block: u16,
     /// Allow at most one live outbound data AXFR/IXFR per zone. Restart to change.
     #[serde(default)]
     pub single_outgoing_xfr: bool,
@@ -496,6 +505,9 @@ fn default_transfer_sample_cap() -> usize {
 fn default_tcp_idle_secs() -> u64 {
     60
 }
+fn default_xfr_pad_block() -> u16 {
+    468
+}
 
 impl Default for DaemonSection {
     fn default() -> Self {
@@ -517,6 +529,9 @@ impl Default for DaemonSection {
             max_connections: default_max_connections(),
             transfer_sample_cap: default_transfer_sample_cap(),
             tcp_idle_secs: default_tcp_idle_secs(),
+            tcp_keepalive_secs: default_tcp_idle_secs(),
+            xfr_keepalive: true,
+            xfr_pad_block: default_xfr_pad_block(),
             single_outgoing_xfr: false,
             review_listen: String::new(),
             review_allow_transfer: Vec::new(),
@@ -1477,6 +1492,12 @@ pub struct ResolvedConfig {
     pub transfer_sample_cap: usize,
     /// TCP idle timeout seconds.
     pub tcp_idle_secs: u64,
+    /// RFC 7828 advertised idle timeout; `0` disables.
+    pub tcp_keepalive_secs: u64,
+    /// Outbound XFR sends edns-tcp-keepalive.
+    pub xfr_keepalive: bool,
+    /// RFC 7830 pad block for encrypted XFR; `0` disables.
+    pub xfr_pad_block: u16,
     /// At most one live outbound data AXFR/IXFR per zone.
     pub single_outgoing_xfr: bool,
     /// Empty = roll-candidate AXFR listener disabled.
@@ -1739,6 +1760,9 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         max_connections: raw.daemon.max_connections,
         transfer_sample_cap: raw.daemon.transfer_sample_cap,
         tcp_idle_secs: raw.daemon.tcp_idle_secs.max(1),
+        tcp_keepalive_secs: raw.daemon.tcp_keepalive_secs,
+        xfr_keepalive: raw.daemon.xfr_keepalive,
+        xfr_pad_block: raw.daemon.xfr_pad_block,
         single_outgoing_xfr: raw.daemon.single_outgoing_xfr,
         review_listen: raw.daemon.review_listen,
         review_allow_transfer,

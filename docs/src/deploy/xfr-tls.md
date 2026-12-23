@@ -65,6 +65,10 @@ upstream_tls = true
 Outbound NOTIFY can use TLS on the TCP leg via `egress.notify_tls*` when
 `notify_transport` is `tcp` or `udp_then_tcp`.
 
+TCP and TLS honour RFC 7828 edns-tcp-keepalive (`[daemon] tcp_keepalive_secs`,
+default 60). XFR messages on TLS and QUIC are padded to
+`[daemon] xfr_pad_block` (default 468). Plain TCP stays unpadded.
+
 ## Review listener
 
 `[daemon].review_tls = true` wraps the roll-candidate AXFR listener with the

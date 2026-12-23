@@ -36,6 +36,10 @@ pub const EDNS_OPTION_EDE: u16 = 15;
 pub const EDNS_OPTION_ZONEVERSION: u16 = 19;
 /// Report-Channel option code (RFC 9567).
 pub const EDNS_OPTION_REPORT_CHANNEL: u16 = 18;
+/// edns-tcp-keepalive option code (RFC 7828).
+pub const EDNS_OPTION_TCP_KEEPALIVE: u16 = 11;
+/// Padding option code (RFC 7830).
+pub const EDNS_OPTION_PADDING: u16 = 12;
 /// EDE INFO-CODE 14 — Not Ready (RFC 8914 §4.15).
 pub const EDE_NOT_READY: u16 = 14;
 /// EXTRA-TEXT when a second outbound transfer is refused.
@@ -575,6 +579,138 @@ pub fn parse_report_channel(parsed: &ParsedMessage) -> Option<String> {
     None
 }
 
+/// True when the message OPT carries an edns-tcp-keepalive option.
+pub fn query_requests_tcp_keepalive(parsed: &ParsedMessage) -> bool {
+    opt_option(parsed, EDNS_OPTION_TCP_KEEPALIVE).is_some()
+}
+
+/// Server timeout from an edns-tcp-keepalive option, in 100 ms units.
+pub fn parse_tcp_keepalive_timeout(parsed: &ParsedMessage) -> Option<u16> {
+    let data = opt_option(parsed, EDNS_OPTION_TCP_KEEPALIVE)?;
+    if data.len() == 2 {
+        Some(u16::from_be_bytes([data[0], data[1]]))
+    } else {
+        None
+    }
+}
+
+fn opt_option(parsed: &ParsedMessage, want: u16) -> Option<Vec<u8>> {
+    let opt = parsed.additional.iter().find(|rr| rr.rtype == TYPE_OPT)?;
+    let mut i = 0usize;
+    while i + 4 <= opt.rdata.len() {
+        let code = u16::from_be_bytes([opt.rdata[i], opt.rdata[i + 1]]);
+        let len = u16::from_be_bytes([opt.rdata[i + 2], opt.rdata[i + 3]]) as usize;
+        i += 4;
+        if i + len > opt.rdata.len() {
+            return None;
+        }
+        if code == want {
+            return Some(opt.rdata[i..i + len].to_vec());
+        }
+        i += len;
+    }
+    None
+}
+
+/// Append an EDNS option, creating an OPT RR when the message has none.
+/// Call before TSIG so the MAC covers the option.
+pub fn append_edns_option(msg: &mut Vec<u8>, code: u16, data: &[u8]) -> Result<()> {
+    ensure!(msg.len() >= 12, "DNS header truncated");
+    ensure!(data.len() <= 0xffff, "EDNS option too long");
+    if let Some((rdlen_at, rdata_at, rdlen)) = find_opt_rdata(msg)? {
+        let new_rdlen = rdlen + 4 + data.len();
+        ensure!(new_rdlen <= 0xffff, "OPT RDATA too long");
+        msg[rdlen_at] = (new_rdlen >> 8) as u8;
+        msg[rdlen_at + 1] = (new_rdlen & 0xff) as u8;
+        let insert_at = rdata_at + rdlen;
+        let mut opt = Vec::with_capacity(4 + data.len());
+        opt.extend_from_slice(&code.to_be_bytes());
+        opt.extend_from_slice(&(data.len() as u16).to_be_bytes());
+        opt.extend_from_slice(data);
+        msg.splice(insert_at..insert_at, opt);
+        return Ok(());
+    }
+    let rdlen = 4 + data.len();
+    msg.push(0);
+    msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
+    msg.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+    msg.extend_from_slice(&0u32.to_be_bytes());
+    msg.extend_from_slice(&(rdlen as u16).to_be_bytes());
+    msg.extend_from_slice(&code.to_be_bytes());
+    msg.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    msg.extend_from_slice(data);
+    let ar = u16::from_be_bytes([msg[10], msg[11]]).saturating_add(1);
+    msg[10] = (ar >> 8) as u8;
+    msg[11] = (ar & 0xff) as u8;
+    Ok(())
+}
+
+/// Client query form of edns-tcp-keepalive (OPTION-LENGTH 0).
+pub fn append_tcp_keepalive_query(msg: &mut Vec<u8>) -> Result<()> {
+    append_edns_option(msg, EDNS_OPTION_TCP_KEEPALIVE, &[])
+}
+
+/// Server response form: timeout in 100 ms units.
+pub fn append_tcp_keepalive_response(msg: &mut Vec<u8>, timeout_units: u16) -> Result<()> {
+    append_edns_option(msg, EDNS_OPTION_TCP_KEEPALIVE, &timeout_units.to_be_bytes())
+}
+
+/// Pad `msg` with RFC 7830 padding so its length is a multiple of `block`.
+pub fn pad_message_to_block(msg: &mut Vec<u8>, block: usize) -> Result<()> {
+    pad_message_to_block_trailer(msg, block, 0)
+}
+
+/// Pad so `msg` plus a following trailer (for example a TSIG RR) is a multiple of `block`.
+pub fn pad_message_to_block_trailer(msg: &mut Vec<u8>, block: usize, trailer: usize) -> Result<()> {
+    if block <= 1 || (msg.len() + trailer).is_multiple_of(block) {
+        return Ok(());
+    }
+    let has_opt = find_opt_rdata(msg)?.is_some();
+    let overhead = if has_opt { 4 } else { 11 + 4 };
+    let mut pad = (block - (msg.len() + trailer + overhead) % block) % block;
+    // One extra block if the first guess still misses (can happen when pad=0
+    // but overhead itself is not a multiple).
+    if !(msg.len() + trailer + overhead + pad).is_multiple_of(block) {
+        pad += block;
+    }
+    append_edns_option(msg, EDNS_OPTION_PADDING, &vec![0u8; pad])?;
+    ensure!(
+        (msg.len() + trailer).is_multiple_of(block),
+        "padding failed to reach block {block} (len {} trailer {trailer})",
+        msg.len()
+    );
+    Ok(())
+}
+
+/// Locate OPT RDATA in a wire message: `(rdlen_offset, rdata_offset, rdlen)`.
+fn find_opt_rdata(msg: &[u8]) -> Result<Option<(usize, usize, usize)>> {
+    ensure!(msg.len() >= 12, "DNS header truncated");
+    let qd = u16::from_be_bytes([msg[4], msg[5]]) as usize;
+    let an = u16::from_be_bytes([msg[6], msg[7]]) as usize;
+    let ns = u16::from_be_bytes([msg[8], msg[9]]) as usize;
+    let ar = u16::from_be_bytes([msg[10], msg[11]]) as usize;
+    let mut i = 12usize;
+    for _ in 0..qd {
+        i = skip_name(msg, i)?;
+        ensure!(i + 4 <= msg.len(), "question truncated");
+        i += 4;
+    }
+    for _ in 0..(an + ns + ar) {
+        i = skip_name(msg, i)?;
+        ensure!(i + 10 <= msg.len(), "RR header truncated");
+        let rtype = u16::from_be_bytes([msg[i], msg[i + 1]]);
+        let rdlen = u16::from_be_bytes([msg[i + 8], msg[i + 9]]) as usize;
+        let rdlen_at = i + 8;
+        i += 10;
+        ensure!(i + rdlen <= msg.len(), "RDATA truncated");
+        if rtype == TYPE_OPT {
+            return Ok(Some((rdlen_at, i, rdlen)));
+        }
+        i += rdlen;
+    }
+    Ok(None)
+}
+
 /// Parse the first EDE option from a message's OPT RR, if present.
 pub fn parse_ede(parsed: &ParsedMessage) -> Option<(u16, String)> {
     let opt = parsed.additional.iter().find(|rr| rr.rtype == TYPE_OPT)?;
@@ -835,6 +971,36 @@ mod tests {
             parse_report_channel(&p).as_deref(),
             Some("errors.ns1.example.net.")
         );
+    }
+
+    #[test]
+    fn tcp_keepalive_and_padding_round_trip() {
+        let q = Question {
+            name: "example.com.".into(),
+            qtype: QTYPE_SOA,
+            qclass: CLASS_IN,
+        };
+        let mut req = build_response(1, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        append_tcp_keepalive_query(&mut req).unwrap();
+        let p = parse_message(&req).unwrap();
+        assert!(query_requests_tcp_keepalive(&p));
+        assert_eq!(parse_tcp_keepalive_timeout(&p), None);
+
+        let mut resp = build_response(1, OPCODE_QUERY, RCODE_NOERROR, Some(&q), &[]).unwrap();
+        append_tcp_keepalive_response(&mut resp, 600).unwrap();
+        let p = parse_message(&resp).unwrap();
+        assert_eq!(parse_tcp_keepalive_timeout(&p), Some(600));
+
+        let mut padded = resp.clone();
+        pad_message_to_block(&mut padded, 468).unwrap();
+        assert_eq!(padded.len() % 468, 0);
+        let p = parse_message(&padded).unwrap();
+        assert!(opt_option(&p, EDNS_OPTION_PADDING).is_some());
+        assert_eq!(parse_tcp_keepalive_timeout(&p), Some(600));
+
+        let mut with_trailer = resp.clone();
+        pad_message_to_block_trailer(&mut with_trailer, 468, 80).unwrap();
+        assert_eq!((with_trailer.len() + 80) % 468, 0);
     }
 
     #[test]

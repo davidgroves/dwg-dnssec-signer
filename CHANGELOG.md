@@ -18,6 +18,12 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- RFC 7828 TCP keepalive and RFC 7830 padding: `[daemon] tcp_keepalive_secs`
+  (default 60, `0` disables) answers edns-tcp-keepalive on TCP and TLS and
+  sets the idle timeout to the advertised value. `[daemon] xfr_keepalive`
+  (default on) sends the option on outbound XFR. `[daemon] xfr_pad_block`
+  (default 468, `0` disables) pads XFR messages on TLS and QUIC.
+
 - RFC 10026 reporting: `[zones.dsync] report_agent` puts an RFC 9567
   Report-Channel option on outgoing DSYNC NOTIFY. The parental agent
   records that agent domain, sends a TCP report query on error, falls

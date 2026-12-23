@@ -158,6 +158,8 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 | [RFC 10026](https://datatracker.ietf.org/doc/html/rfc10026) | Parental agent reports bootstrap, DS removal, rejected or inconsistent updates, and DS mismatch: report query, else SMTP to SOA RNAME, plus `--report-webhook`; at most two immediate reports, then exponential back-off |
 | [RFC 9975](https://datatracker.ietf.org/doc/html/rfc9975) | Parental agent: child nameserver addresses from a validating resolver (`--resolver`, AD required), every address queried, unreachable nameservers retried with exponential back-off |
 | [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) | DNS over TCP (length-prefixed messages) |
+| [RFC 7828](https://datatracker.ietf.org/doc/html/rfc7828) | edns-tcp-keepalive (option 11) on TCP/TLS; `[daemon] tcp_keepalive_secs` (default 60); outbound XFR sends the option when `xfr_keepalive` is on |
+| [RFC 7830](https://datatracker.ietf.org/doc/html/rfc7830) | EDNS padding (option 12) on XFR over TLS and QUIC; `[daemon] xfr_pad_block` default 468 |
 | [RFC 9103](https://datatracker.ietf.org/doc/html/rfc9103) | DNS Zone Transfer over TLS (**XoT**); ALPN as in [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) |
 | [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250) | DNS over QUIC (**DoQ** / **XoQ**); inbound AXFR/IXFR/NOTIFY via `[daemon.quic]` (ALPN `doq`; shares `[daemon.tls]` material) |
 | [RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698) | TLSA under catalog `primaries` → prefer XoT on port **853** (DoQ remains explicit `[daemon.quic]` config) |
