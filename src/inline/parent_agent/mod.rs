@@ -21,6 +21,7 @@ pub mod confirm;
 pub mod csync;
 pub mod ds;
 pub mod dsync_listen;
+pub mod metrics;
 pub mod parental;
 pub mod policy;
 pub mod server;
@@ -452,7 +453,9 @@ impl ParentAgent {
             return Ok(());
         }
         let pre = Prereq::rrset_is(child, T_DS, observed.iter().map(DsSpec::rdata).collect());
-        self.send_update_msg(&[pre], &update::ds_ops_to_rr(child, &ops, self.cfg.ds_ttl))
+        let res = self.send_update_msg(&[pre], &update::ds_ops_to_rr(child, &ops, self.cfg.ds_ttl));
+        metrics::metrics().record_update(&normalize_name(child), "DS", &res);
+        res
     }
 
     fn confirm_cfg(&self) -> ParentDsConfig {
@@ -514,14 +517,16 @@ impl ParentAgent {
         timeout: Duration,
     ) -> Result<Vec<ObservedDs>> {
         let cfg = self.confirm_cfg();
-        wait_for_ds_with(
+        let res = wait_for_ds_with(
             || query_parent_ds_all(&cfg, child, self.ds_query_tsig()),
             child,
             present,
             absent,
             timeout.max(self.cfg.poll_interval),
             self.cfg.poll_interval,
-        )
+        );
+        metrics::metrics().record_confirm(&normalize_name(child), res.is_ok());
+        res
     }
 
     /// Parse a hook payload and, if it is a parent-gate event, run it in the background.
@@ -562,6 +567,11 @@ impl ParentAgent {
                         task.zone
                     ),
                 }
+                metrics::metrics().record_hook_task(
+                    &normalize_name(&task.zone),
+                    task.action.as_str(),
+                    acked,
+                );
                 me.outcomes.lock().expect("poison").push(TaskOutcome {
                     zone: task.zone.clone(),
                     action: task.action,

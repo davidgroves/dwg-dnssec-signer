@@ -173,6 +173,13 @@ fn handle_notify_bytes(
     };
     let qname = normalize(&q.name);
     let accepted = children.contains(&qname);
+    super::metrics::metrics().record_dsync(
+        match kind {
+            DsyncNudge::Cds => "cds",
+            DsyncNudge::Csync => "csync",
+        },
+        accepted,
+    );
     let rcode = if accepted {
         RCODE_NOERROR
     } else {

@@ -1,4 +1,5 @@
-# Based on grafana/otel-lgtm defaults, plus a scrape of the inline signer.
+# Based on grafana/otel-lgtm defaults, plus scrapes of the inline signers and
+# parent agents.
 global:
   scrape_interval: 15s
   scrape_native_histograms: true
@@ -53,3 +54,40 @@ scrape_configs:
         labels:
           job: dual-signer1
           service: dwg-dual-signer1
+  # dwg-dnssec-parent-agent serves /metrics on its --listen port.
+  - job_name: parent-agents
+    scrape_interval: 5s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["parent-agent:9200"]
+        labels:
+          job: parent-agent
+          agent: parent-agent
+      - targets: ["parent-agent-manual-ksk:9200"]
+        labels:
+          job: parent-agent
+          agent: parent-agent-manual-ksk
+      - targets: ["parent-agent-manual-csk:9200"]
+        labels:
+          job: parent-agent
+          agent: parent-agent-manual-csk
+      - targets: ["parent-agent-fastroll:9200"]
+        labels:
+          job: parent-agent
+          agent: parent-agent-fastroll
+      - targets: ["parent-agent-veryfastroll:9200"]
+        labels:
+          job: parent-agent
+          agent: parent-agent-veryfastroll
+      - targets: ["parent-agent-algcycle:9200"]
+        labels:
+          job: parent-agent
+          agent: parent-agent-algcycle
+      - targets: ["parent-agent-dual0:9200"]
+        labels:
+          job: parent-agent
+          agent: parent-agent-dual0
+      - targets: ["parent-agent-dual1:9200"]
+        labels:
+          job: parent-agent
+          agent: parent-agent-dual1

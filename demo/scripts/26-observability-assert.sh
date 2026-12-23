@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Assert lab observability: Prometheus has inline_* series; Loki has OTLP events.
+# Assert lab observability: Prometheus has inline_* and parent_agent_* series;
+# Loki has OTLP events.
 # Requires: compose up (signer, lgtm healthy), bootstrap done. Exit 1 on empty/missing.
 #
 # Prometheus (lgtm) is not published on the host; queries go through Grafana's
@@ -34,6 +35,10 @@ REQUIRED_SERIES=(
   inline_notify_out_total
   inline_publish_total
   inline_resign_tick_duration_seconds_count
+  # dwg-dnssec-parent-agent (polls/state come from the parental dual agents)
+  parent_agent_info
+  parent_agent_polls_total
+  parent_agent_cds_state
 )
 
 fail() {

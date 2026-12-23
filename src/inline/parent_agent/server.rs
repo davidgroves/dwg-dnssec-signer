@@ -1,4 +1,5 @@
-//! Agent HTTP: `POST /hook` (pusher only), `GET /health`, `GET /status`.
+//! Agent HTTP: `POST /hook` (pusher only), `GET /health`, `GET /status`,
+//! `GET /metrics` (Prometheus).
 
 use super::{AgentMode, HookDisposition, ParentAgent};
 use crate::crypto::rollover::{verify_hook_signature, HookPayload, HOOK_SIGNATURE_HEADER};
@@ -82,6 +83,17 @@ async fn health() -> &'static str {
     "ok"
 }
 
+async fn metrics() -> Response {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        super::metrics::metrics().encode(),
+    )
+        .into_response()
+}
+
 async fn status(State(agent): State<Arc<ParentAgent>>) -> Response {
     let outcomes: Vec<serde_json::Value> = agent
         .outcomes()
@@ -108,7 +120,8 @@ async fn status(State(agent): State<Arc<ParentAgent>>) -> Response {
 fn router(agent: Arc<ParentAgent>) -> Router {
     let mut r = Router::new()
         .route("/health", get(health))
-        .route("/status", get(status));
+        .route("/status", get(status))
+        .route("/metrics", get(metrics));
     if agent.cfg.mode == AgentMode::Pusher {
         r = r.route("/hook", post(hook));
     }
