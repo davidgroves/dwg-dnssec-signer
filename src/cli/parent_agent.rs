@@ -46,6 +46,9 @@ pub struct Cli {
     /// Optional TSIG for parent UPDATE (and child AXFR with --child-source axfr): name:alg:base64secret
     #[arg(long)]
     pub tsig: Option<String>,
+    /// BIND KEY / `.private` path for SIG(0) on parent UPDATE (and child AXFR). Exclusive with --tsig
+    #[arg(long)]
+    pub sig0_key: Option<std::path::PathBuf>,
     /// Also sign/verify parent DS queries with --tsig (off: many parents answer unsigned)
     #[arg(long)]
     pub tsig_ds_queries: bool,

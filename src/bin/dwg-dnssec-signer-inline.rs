@@ -470,6 +470,20 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             upstream_tsig.clone()
         };
         let tsig_required = args.tsig_required || !tsig.is_empty();
+        let sig0 = args
+            .sig0_key
+            .as_deref()
+            .map(|p| dwg_dnssec_signer::inline::sig0::load_sig0_key(p, None))
+            .transpose()
+            .context("--sig0-key")?;
+        if let Some(k) = &sig0 {
+            if k.signer.is_none() {
+                bail!("--sig0-key needs a matching .private file");
+            }
+        }
+        if sig0.is_some() && (upstream_tsig.is_some() || !tsig.is_empty()) {
+            bail!("--sig0-key cannot be combined with TSIG on the same CLI-only serve");
+        }
         let journal = zone
             .store
             .load_journal(args.journal)
@@ -477,10 +491,14 @@ fn run_serve(args: ServeArgs) -> Result<()> {
 
         let mut state = ServeState::empty(tsig);
         state.tsig_required = tsig_required;
+        if let Some(k) = sig0.clone() {
+            state.sig0.insert(k);
+        }
         let upstreams = match &args.upstream {
             Some(addr) => vec![dwg_dnssec_signer::inline::serve::RuntimeUpstream {
                 addr: addr.clone(),
                 tsig: upstream_tsig,
+                sig0: sig0.clone(),
                 tls: false,
                 tls_server_name: None,
                 tls_ca: None,
@@ -554,6 +572,8 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             transfer_auth: dwg_dnssec_signer::inline::acl::TransferAuth::Open,
             allow_update: dwg_dnssec_signer::inline::acl::PeerAcl::Any,
             allow_notify: dwg_dnssec_signer::inline::acl::PeerAcl::Any,
+            allow_update_sig0: Vec::new(),
+            transfer_sig0_keys: Vec::new(),
             refresh_tx: None,
             role: ZoneRole::Static,
             resign: ResignPolicy::default(),

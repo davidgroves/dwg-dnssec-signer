@@ -113,6 +113,7 @@ fn fetch_plan_for_zone(zone: &InlineZone) -> Result<RefreshFetchPlan> {
 pub struct UpstreamTry<'a> {
     pub addr: &'a str,
     pub tsig: Option<&'a TsigKey>,
+    pub sig0: Option<&'a crate::inline::sig0::Sig0Key>,
     pub tls: bool,
     pub tls_server_name: Option<&'a str>,
     pub tls_ca: Option<&'a std::path::Path>,
@@ -166,6 +167,7 @@ pub fn fetch_from_upstreams_progress(
                     client_cert_file: u.tls_client_cert.map(|p| p.to_path_buf()),
                     client_key_file: u.tls_client_key.map(|p| p.to_path_buf()),
                 },
+                sig0: u.sig0.cloned(),
             },
             progress,
         ) {
@@ -502,18 +504,12 @@ pub fn refresh_from_upstream(
     force: bool,
     force_axfr: bool,
     tsig: Option<&TsigKey>,
+    connect: &ConnectOpts,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
 ) -> Result<RefreshOutcome> {
     let plan = fetch_plan_for_zone(zone)?;
-    let fetched = fetch_from_upstream(
-        &plan,
-        upstream,
-        force,
-        force_axfr,
-        tsig,
-        &ConnectOpts::default(),
-    )?;
+    let fetched = fetch_from_upstream(&plan, upstream, force, force_axfr, tsig, connect)?;
     apply_fetched_xfr(zone, fetched, now, apex_txt, backend_version_rr)
 }
 

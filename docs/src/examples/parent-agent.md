@@ -79,6 +79,7 @@ dwg-dnssec-parent-agent \
   --child example.com. --child other.example. \
   --tsig "update.example.:hmac-sha256:$(cat secrets/update.b64)" \
   --dsync-listen 127.0.0.1:5359
+# SIG(0) instead of TSIG: --sig0-key keys/Kupdate.example.+015+12345
 # curl -s http://127.0.0.1:9053/status | jq .
 ```
 

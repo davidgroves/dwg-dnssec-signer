@@ -218,6 +218,11 @@ pub fn member_to_resolved_zone_with_props(
             props_fingerprint = p.fingerprint();
             if let Some(primaries) = &p.primaries {
                 upstreams = primaries_to_upstreams(primaries);
+                if let Some(sig0) = tpl.upstreams.first().and_then(|u| u.sig0.clone()) {
+                    for u in &mut upstreams {
+                        u.sig0 = Some(sig0.clone());
+                    }
+                }
             }
             if let Some(notify) = &p.notify {
                 notify_peers = notify_to_peers(notify, tpl.notify_tsig.as_deref());
@@ -279,6 +284,8 @@ pub fn member_to_resolved_zone_with_props(
         allow_query,
         allow_update: tpl.allow_update.clone(),
         allow_notify: tpl.allow_notify.clone(),
+        allow_update_sig0: tpl.allow_update_sig0.clone(),
+        transfer_sig0_keys: tpl.transfer_sig0_keys.clone(),
         props_fingerprint,
         from_catalog: true,
         hooks: None,
@@ -316,6 +323,7 @@ fn primaries_to_upstreams(primaries: &[PrimaryEndpoint]) -> Vec<UpstreamEndpoint
             out.push(UpstreamEndpoint {
                 addr: sock.to_string(),
                 tsig: p.tsig.clone(),
+                sig0: None,
                 tls,
                 tls_server_name: None,
                 tls_ca: None,

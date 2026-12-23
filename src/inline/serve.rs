@@ -103,6 +103,7 @@ pub struct CatalogRuntime {
 pub struct RuntimeUpstream {
     pub addr: String,
     pub tsig: Option<TsigKey>,
+    pub sig0: Option<crate::inline::sig0::Sig0Key>,
     pub tls: bool,
     pub tls_server_name: Option<String>,
     pub tls_ca: Option<std::path::PathBuf>,
@@ -179,6 +180,10 @@ pub struct ZoneRuntime {
     pub allow_update: crate::inline::acl::PeerAcl,
     /// Peer IP ACL for inbound NOTIFY (default: any).
     pub allow_notify: crate::inline::acl::PeerAcl,
+    /// SIG(0) signer names allowed to UPDATE; empty = SIG(0) is not an UPDATE credential.
+    pub allow_update_sig0: Vec<String>,
+    /// SIG(0) signer names required for AXFR/IXFR when non-empty.
+    pub transfer_sig0_keys: Vec<String>,
     /// Set by `serve_tcp` for zones with upstream; leave `None` at construction.
     pub refresh_tx: Option<std::sync::mpsc::SyncSender<RefreshRequest>>,
     pub role: ZoneRole,
@@ -1050,6 +1055,8 @@ pub struct ServeState {
     /// Keys accepted on the listen socket (transfers, UPDATE, NOTIFY).
     pub tsig: TsigKeyStore,
     pub tsig_required: bool,
+    /// SIG(0) KEY material for inbound verify and outbound signing.
+    pub sig0: crate::inline::sig0::Sig0KeyStore,
     pub templates: HashMap<String, ResolvedTemplate>,
     pub catalogs: BTreeMap<String, CatalogRuntime>,
     /// First-advertised catalog claims; persisted in `state.redb` when present.
@@ -1085,6 +1092,7 @@ impl ServeState {
             zones: BTreeMap::new(),
             tsig,
             tsig_required: false,
+            sig0: crate::inline::sig0::Sig0KeyStore::new(),
             templates: HashMap::new(),
             catalogs: BTreeMap::new(),
             catalog_claims: crate::inline::catalog::CatalogClaimLedger::default(),
@@ -1163,6 +1171,8 @@ impl ServeState {
                 transfer_auth: crate::inline::acl::TransferAuth::Open,
                 allow_update: crate::inline::acl::PeerAcl::loopback(),
                 allow_notify: crate::inline::acl::PeerAcl::Any,
+                allow_update_sig0: Vec::new(),
+                transfer_sig0_keys: Vec::new(),
                 refresh_tx: None,
                 role: ZoneRole::Static,
                 resign: ResignPolicy::default(),
@@ -2615,6 +2625,7 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
         .map(|u| ingress::UpstreamTry {
             addr: u.addr.as_str(),
             tsig: u.tsig.as_ref(),
+            sig0: u.sig0.as_ref(),
             tls: u.tls,
             tls_server_name: u.tls_server_name.as_deref(),
             tls_ca: u.tls_ca.as_deref(),
@@ -2944,12 +2955,37 @@ pub(crate) fn handle_connection(
 }
 
 /// Shared AXFR/IXFR transfer ACL gate (IP + transfer_auth + TransferAcl).
+fn sig0_name_allowed(list: &[String], name: Option<&str>) -> bool {
+    if list.is_empty() {
+        return true;
+    }
+    let Some(name) = name else {
+        return false;
+    };
+    list.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+fn verify_sig0_inbound(
+    msg: &[u8],
+    store: &crate::inline::sig0::Sig0KeyStore,
+) -> Result<Option<(Vec<u8>, String)>> {
+    if !crate::inline::sig0::message_has_sig0(msg)? {
+        return Ok(None);
+    }
+    let (stripped, name) = crate::inline::sig0::verify_request(msg, store)?;
+    Ok(Some((stripped, name)))
+}
+
 fn transfer_allowed(
     rt: &ZoneRuntime,
     peer_ip: Option<std::net::IpAddr>,
     tsig_key: Option<&str>,
     tls: Option<&crate::inline::tls::PeerTlsIdentity>,
+    sig0_name: Option<&str>,
 ) -> bool {
+    if !sig0_name_allowed(&rt.transfer_sig0_keys, sig0_name) {
+        return false;
+    }
     use crate::inline::acl::AuthIds;
     let tls_names = tls.map(|t| t.match_names()).unwrap_or_default();
     let has_tsig = tsig_key.is_some();
@@ -3066,17 +3102,23 @@ fn stream_axfr_if_requested(
     }
 
     // Soften TSIG requirement when the peer already presented a client cert.
-    let (tsig_store, required, primary) = {
+    let sig0_present = crate::inline::sig0::message_has_sig0(buf).unwrap_or(false);
+    let (tsig_store, sig0_store, required, primary) = {
         let st = lock_state(state);
-        let required = st.tsig_required && ctx.tls.is_none();
-        (st.tsig.clone(), required, st.tsig.primary().cloned())
+        let required = st.tsig_required && ctx.tls.is_none() && !sig0_present;
+        (
+            st.tsig.clone(),
+            st.sig0.clone(),
+            required,
+            st.tsig.primary().cloned(),
+        )
     };
     let id = if buf.len() >= 2 {
         u16::from_be_bytes([buf[0], buf[1]])
     } else {
         0
     };
-    let (stripped, outcome) = verify_inbound(buf, &tsig_store, required)?;
+    let (mut stripped, outcome) = verify_inbound(buf, &tsig_store, required)?;
     let tsig_ctx = match outcome {
         VerifyOutcome::Signed(c) => Some(c),
         VerifyOutcome::Unsigned => None,
@@ -3088,6 +3130,20 @@ fn stream_axfr_if_requested(
             return Ok(true);
         }
     };
+    let mut sig0_name = None;
+    if tsig_ctx.is_none() {
+        match verify_sig0_inbound(&stripped, &sig0_store) {
+            Ok(Some((s, name))) => {
+                stripped = s;
+                sig0_name = Some(name);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                write_tcp_msg(stream, &build_error(id, OPCODE_QUERY, RCODE_NOTAUTH, None)?)?;
+                return Ok(true);
+            }
+        }
+    }
     let parsed = match parse_message(&stripped) {
         Ok(p) => p,
         Err(_) => return Ok(false),
@@ -3150,7 +3206,13 @@ fn stream_axfr_if_requested(
             let rt = lock_zone(&zone);
             let serial = rt.published_serial();
             let catalog = catalog_of(&rt);
-            if !transfer_allowed(&rt, peer_ip, tsig_key, ctx.tls.as_ref()) {
+            if !transfer_allowed(
+                &rt,
+                peer_ip,
+                tsig_key,
+                ctx.tls.as_ref(),
+                sig0_name.as_deref(),
+            ) {
                 ev.set_str("acl", "allow_transfer_deny");
                 if let Some(m) = observe_metrics() {
                     m.record_xfr_out(rt.apex(), "axfr", "refused");
@@ -3440,11 +3502,17 @@ fn process_message(
     }
     ev.set_u64("request_bytes", buf.len() as u64);
 
-    let (tsig_store, required, primary) = {
+    let sig0_present = crate::inline::sig0::message_has_sig0(buf).unwrap_or(false);
+    let (tsig_store, sig0_store, required, primary) = {
         let st = lock_state(state);
         // Soften global TSIG requirement when a client cert is already verified.
-        let required = st.tsig_required && conn.tls.is_none();
-        (st.tsig.clone(), required, st.tsig.primary().cloned())
+        let required = st.tsig_required && conn.tls.is_none() && !sig0_present;
+        (
+            st.tsig.clone(),
+            st.sig0.clone(),
+            required,
+            st.tsig.primary().cloned(),
+        )
     };
 
     let id = if buf.len() >= 2 {
@@ -3459,7 +3527,7 @@ fn process_message(
     };
     ev.set_str("opcode", opcode_name(opcode_peek));
 
-    let (stripped, outcome) = verify_inbound(buf, &tsig_store, required)?;
+    let (mut stripped, outcome) = verify_inbound(buf, &tsig_store, required)?;
     let ctx = match outcome {
         VerifyOutcome::Signed(ctx) => {
             ev.set_bool("tsig", true);
@@ -3476,6 +3544,25 @@ fn process_message(
             return Ok(vec![error_tsig(id, opcode_peek, fail, primary.as_ref())?]);
         }
     };
+    let mut sig0_name = None;
+    if ctx.is_none() {
+        match verify_sig0_inbound(&stripped, &sig0_store) {
+            Ok(Some((s, name))) => {
+                stripped = s;
+                sig0_name = Some(name);
+                ev.set_bool("sig0", true);
+            }
+            Ok(None) => {
+                ev.set_bool("sig0", false);
+            }
+            Err(e) => {
+                ev.error(format!("sig0 failed: {e:#}"));
+                ev.set_str("rcode", rcode_name(RCODE_NOTAUTH));
+                record_dns_metrics(&ev, "", opcode_name(opcode_peek), "NOTAUTH");
+                return Ok(vec![build_error(id, opcode_peek, RCODE_NOTAUTH, None)?]);
+            }
+        }
+    }
 
     let parsed = match parse_message(&stripped) {
         Ok(p) => p,
@@ -3498,12 +3585,26 @@ fn process_message(
     let peer = conn.peer;
     let (mut replies, rcode_hint) = match parsed.opcode {
         OPCODE_QUERY => {
-            let (r, hint) =
-                handle_query_traced(&parsed, q.as_ref(), state, &mut ev, conn, tsig_key_name)?;
+            let (r, hint) = handle_query_traced(
+                &parsed,
+                q.as_ref(),
+                state,
+                &mut ev,
+                conn,
+                tsig_key_name,
+                sig0_name.as_deref(),
+            )?;
             (r, hint)
         }
         OPCODE_UPDATE => {
-            let (r, hint) = handle_update_traced(&parsed, q.as_ref(), state, &mut ev, peer)?;
+            let (r, hint) = handle_update_traced(
+                &parsed,
+                q.as_ref(),
+                state,
+                &mut ev,
+                peer,
+                sig0_name.as_deref(),
+            )?;
             (r, hint)
         }
         OPCODE_NOTIFY => {
@@ -3615,8 +3716,9 @@ fn handle_query_traced(
     ev: &mut WideEvent,
     conn: &ConnCtx,
     tsig_key: Option<&str>,
+    sig0_name: Option<&str>,
 ) -> Result<(Vec<Vec<u8>>, u8)> {
-    let replies = handle_query(parsed, q, state, ev, conn, tsig_key)?;
+    let replies = handle_query(parsed, q, state, ev, conn, tsig_key, sig0_name)?;
     let rc = replies
         .first()
         .and_then(|m| m.get(3).map(|b| b & 0x0f))
@@ -3630,8 +3732,9 @@ fn handle_update_traced(
     state: &Arc<Mutex<ServeState>>,
     ev: &mut WideEvent,
     peer: Option<std::net::SocketAddr>,
+    sig0_name: Option<&str>,
 ) -> Result<(Vec<Vec<u8>>, u8)> {
-    let replies = handle_update(parsed, q, state, ev, peer)?;
+    let replies = handle_update(parsed, q, state, ev, peer, sig0_name)?;
     let rc = replies
         .first()
         .and_then(|m| m.get(3).map(|b| b & 0x0f))
@@ -3661,6 +3764,7 @@ fn handle_query(
     ev: &mut WideEvent,
     conn: &ConnCtx,
     tsig_key: Option<&str>,
+    sig0_name: Option<&str>,
 ) -> Result<Vec<Vec<u8>>> {
     use crate::inline::acl::AuthIds;
     let Some(q) = q else {
@@ -3734,7 +3838,7 @@ fn handle_query(
                 ev.set_str("qtype_name", "AXFR");
                 let serial = rt.published_serial();
                 let catalog = catalog_of(&rt);
-                if !transfer_allowed(&rt, peer_ip, tsig_key, conn.tls.as_ref()) {
+                if !transfer_allowed(&rt, peer_ip, tsig_key, conn.tls.as_ref(), sig0_name) {
                     ev.set_str("acl", "allow_transfer_deny");
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(rt.apex(), "axfr", "refused");
@@ -3859,7 +3963,7 @@ fn handle_query(
                 ev.set_str("qtype_name", "IXFR");
                 let serial = rt.published_serial();
                 let catalog = catalog_of(&rt);
-                if !transfer_allowed(&rt, peer_ip, tsig_key, conn.tls.as_ref()) {
+                if !transfer_allowed(&rt, peer_ip, tsig_key, conn.tls.as_ref(), sig0_name) {
                     ev.set_str("acl", "allow_transfer_deny");
                     if let Some(m) = observe_metrics() {
                         m.record_xfr_out(rt.apex(), "ixfr", "refused");
@@ -4282,6 +4386,7 @@ fn handle_update(
     state: &Arc<Mutex<ServeState>>,
     ev: &mut WideEvent,
     peer: Option<std::net::SocketAddr>,
+    sig0_name: Option<&str>,
 ) -> Result<Vec<Vec<u8>>> {
     let Some(q) = q else {
         return Ok(vec![build_error(
@@ -4339,6 +4444,16 @@ fn handle_update(
     } else if !matches!(rt.allow_update, crate::inline::acl::PeerAcl::Any) {
         // No peer address (should not happen for TCP) → refuse unless open.
         ev.set_str("acl", "allow_update_no_peer");
+        return Ok(vec![build_error(
+            parsed.id,
+            OPCODE_UPDATE,
+            RCODE_REFUSED,
+            Some(q),
+        )?]);
+    }
+
+    if !rt.allow_update_sig0.is_empty() && !sig0_name_allowed(&rt.allow_update_sig0, sig0_name) {
+        ev.set_str("acl", "allow_update_sig0_deny");
         return Ok(vec![build_error(
             parsed.id,
             OPCODE_UPDATE,
@@ -4985,6 +5100,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                         insecure: false,
                         ..Default::default()
                     },
+                    sig0: None,
                 },
             )
             .unwrap();
@@ -5266,6 +5382,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                         client_key_file: Some(pki.client_key_path.clone()),
                         ..Default::default()
                     },
+                    sig0: None,
                 },
             )
             .unwrap();
@@ -5282,6 +5399,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                         ca_file: Some(pki.ca_path.clone()),
                         ..Default::default()
                     },
+                    sig0: None,
                 },
             );
             assert!(denied.is_err(), "mtls without client cert must refuse");
@@ -5324,6 +5442,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 &ConnectOpts {
                     tls: true,
                     tls_opts: tls_opts.clone(),
+                    sig0: None,
                 },
             );
             assert!(no_tsig.is_err(), "both without TSIG must refuse");
@@ -5335,6 +5454,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 &ConnectOpts {
                     tls: true,
                     tls_opts,
+                    sig0: None,
                 },
             )
             .unwrap();
@@ -5374,6 +5494,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                         ca_file: Some(pki.ca_path.clone()),
                         ..Default::default()
                     },
+                    sig0: None,
                 },
             )
             .unwrap();
@@ -6224,6 +6345,8 @@ ns.other.example. 3600 IN A 192.0.2.2
                 transfer_auth: crate::inline::acl::TransferAuth::Open,
                 allow_update: crate::inline::acl::PeerAcl::loopback(),
                 allow_notify: crate::inline::acl::PeerAcl::Any,
+                allow_update_sig0: Vec::new(),
+                transfer_sig0_keys: Vec::new(),
                 refresh_tx: None,
                 role: ZoneRole::Static,
                 resign: ResignPolicy::default(),
@@ -6394,6 +6517,7 @@ ns.other.example. 3600 IN A 192.0.2.2
             rt.upstreams.push(RuntimeUpstream {
                 addr,
                 tsig: None,
+                sig0: None,
                 tls: false,
                 tls_server_name: None,
                 tls_ca: None,

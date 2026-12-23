@@ -111,6 +111,7 @@ refresh = "7d"
 | `tsig_required` | bool | `false` | Require TSIG on transfers |
 | `transfer_auth` | enum | `open` | `open` \| `tsig` \| `mtls` \| `either` \| `both` (aliases: `ip`/`none`→open, `tls`→mtls, `any`/`or`→either, `all`/`and`→both) |
 | `transfer_tls_names` | [string] | `[]` | Allowed TLS client identities (SAN DNS / CN) |
+| `transfer_sig0_keys` | [string] | `[]` | SIG(0) signer names required for AXFR/IXFR when non-empty |
 
 ---
 
@@ -122,6 +123,7 @@ Upstream XFR pull.
 |-----|------|---------|-------------|
 | `upstream` | `host:port` | — | Primary. `host` may be a DNS name (**not recommended**; warning; see [Hostname DNS targets](../../guides/hostname-targets.md)) |
 | `upstream_tsig` | string | — | TSIG key name |
+| `upstream_sig0_key` | string | — | SIG(0) key name from `[[sig0.keys]]` (exclusive with `upstream_tsig`) |
 | `refresh_secs` | u64 | `0` | SOA poll interval; `0` = NOTIFY-driven |
 | `upstream_tls` | bool | `false` | XoT (RFC 9103) |
 | `upstream_tls_server_name` | string | — | SNI / cert name (required when upstream is an IP) |
@@ -171,6 +173,7 @@ IP/CIDR-only (inbound peers).
 | Key | Default when omitted | Description |
 |-----|----------------------|-------------|
 | `allow_update` | loopback (`127.0.0.1`, `::1`) | DDNS UPDATE peers (**UNRECOMMENDED** ingest; prefer upstream AXFR/IXFR) |
+| `allow_update_sig0` | `[]` | SIG(0) signer names allowed to UPDATE; empty = SIG(0) is not an UPDATE credential |
 | `allow_notify` | `any` | Inbound NOTIFY peers |
 | `allow_transfer` | unrestricted | Inbound AXFR/IXFR |
 

@@ -34,6 +34,7 @@ use std::sync::Arc;
 pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let mut state = ServeState::empty(cfg.tsig_keys.clone());
+    state.sig0 = cfg.sig0_keys.clone();
     state.tsig_required = cfg.zones.iter().any(|z| z.tsig_required)
         || cfg.catalogs.iter().any(|c| c.zone.tsig_required)
         || cfg.templates.values().any(|t| t.tsig_required)
@@ -77,6 +78,7 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
         let rt = load_zone_runtime(
             z,
             &cfg.tsig_keys,
+            &cfg.sig0_keys,
             now,
             ZoneRole::Static,
             cfg.memory_limit,
@@ -152,6 +154,7 @@ fn load_catalog(
     let rt = load_zone_runtime(
         &cat.zone,
         keys,
+        &state.sig0,
         now,
         ZoneRole::Catalog,
         state.memory_limit,
@@ -281,6 +284,7 @@ fn add_catalog_member(
     let rt = load_zone_runtime(
         &rz,
         keys,
+        &state.sig0,
         now,
         ZoneRole::CatalogMember {
             catalog: catalog_apex.to_string(),
@@ -917,6 +921,7 @@ fn load_zone_dns_keys(z: &ResolvedZone) -> Result<Vec<crate::crypto::keyfile::Dn
 pub fn load_zone_runtime(
     z: &ResolvedZone,
     keys: &crate::inline::tsig::TsigKeyStore,
+    sig0_keys: &crate::inline::sig0::Sig0KeyStore,
     now: i64,
     role: ZoneRole,
     memory_limit: Option<usize>,
@@ -931,7 +936,16 @@ pub fn load_zone_runtime(
     let dnssec_mode = durable_mode.unwrap_or(z.ingress_dnssec);
 
     if dnssec_mode.is_unsign() {
-        return load_zone_runtime_unsign(z, keys, now, role, memory_limit, live_store, dnssec_mode);
+        return load_zone_runtime_unsign(
+            z,
+            keys,
+            sig0_keys,
+            now,
+            role,
+            memory_limit,
+            live_store,
+            dnssec_mode,
+        );
     }
 
     let dns_keys = load_zone_dns_keys(z).with_context(|| {
@@ -1040,7 +1054,7 @@ pub fn load_zone_runtime(
                 )
                 .with_context(|| format!("bootstrap {}", boot.display()))?;
             } else if z.has_upstream() {
-                bootstrap_from_upstreams(&mut zone, z, keys, now)?;
+                bootstrap_from_upstreams(&mut zone, z, keys, sig0_keys, now)?;
             } else if empty {
                 bail!(
                     "zone {}: empty store needs bootstrap path or ingress.upstream",
@@ -1048,7 +1062,7 @@ pub fn load_zone_runtime(
                 );
             }
         } else if z.has_upstream() {
-            bootstrap_from_upstreams(&mut zone, z, keys, now)?;
+            bootstrap_from_upstreams(&mut zone, z, keys, sig0_keys, now)?;
         } else if empty {
             bail!(
                 "zone {}: empty store needs bootstrap path or ingress.upstream",
@@ -1134,6 +1148,7 @@ pub fn load_zone_runtime(
             Some(RuntimeUpstream {
                 addr: u.addr.clone(),
                 tsig,
+                sig0: u.sig0.as_ref().and_then(|n| sig0_keys.get(n).cloned()),
                 tls: u.tls,
                 tls_server_name: u.tls_server_name.clone(),
                 tls_ca: u.tls_ca.clone(),
@@ -1295,6 +1310,8 @@ pub fn load_zone_runtime(
         transfer_auth: z.transfer_auth,
         allow_update: z.allow_update.clone(),
         allow_notify: z.allow_notify.clone(),
+        allow_update_sig0: z.allow_update_sig0.clone(),
+        transfer_sig0_keys: z.transfer_sig0_keys.clone(),
         refresh_tx: None,
         role,
         resign: ResignPolicy {
@@ -1348,6 +1365,7 @@ pub fn load_zone_runtime(
 fn load_zone_runtime_unsign(
     z: &ResolvedZone,
     keys: &crate::inline::tsig::TsigKeyStore,
+    sig0_keys: &crate::inline::sig0::Sig0KeyStore,
     now: i64,
     role: ZoneRole,
     memory_limit: Option<usize>,
@@ -1384,7 +1402,7 @@ fn load_zone_runtime_unsign(
                 // Bootstrap injects DNSKEY for signed mode; strip for unsign.
                 ingress::strip_local_dnssec(&mut zone)?;
             } else if z.has_upstream() {
-                bootstrap_from_upstreams_with(&mut zone, z, keys, now, dnssec_mode)?;
+                bootstrap_from_upstreams_with(&mut zone, z, keys, sig0_keys, now, dnssec_mode)?;
             } else if empty {
                 bail!(
                     "zone {}: empty store needs bootstrap path or ingress.upstream",
@@ -1392,7 +1410,7 @@ fn load_zone_runtime_unsign(
                 );
             }
         } else if z.has_upstream() {
-            bootstrap_from_upstreams_with(&mut zone, z, keys, now, dnssec_mode)?;
+            bootstrap_from_upstreams_with(&mut zone, z, keys, sig0_keys, now, dnssec_mode)?;
         } else if empty {
             bail!(
                 "zone {}: empty store needs bootstrap path or ingress.upstream",
@@ -1429,6 +1447,7 @@ fn load_zone_runtime_unsign(
             Some(RuntimeUpstream {
                 addr: u.addr.clone(),
                 tsig,
+                sig0: u.sig0.as_ref().and_then(|n| sig0_keys.get(n).cloned()),
                 tls: u.tls,
                 tls_server_name: u.tls_server_name.clone(),
                 tls_ca: u.tls_ca.clone(),
@@ -1535,6 +1554,8 @@ fn load_zone_runtime_unsign(
         transfer_auth: z.transfer_auth,
         allow_update: z.allow_update.clone(),
         allow_notify: z.allow_notify.clone(),
+        allow_update_sig0: z.allow_update_sig0.clone(),
+        transfer_sig0_keys: z.transfer_sig0_keys.clone(),
         refresh_tx: None,
         role,
         resign: ResignPolicy {
@@ -1581,6 +1602,7 @@ fn bootstrap_from_upstreams_with(
     zone: &mut InlineZone,
     z: &ResolvedZone,
     keys: &crate::inline::tsig::TsigKeyStore,
+    sig0_keys: &crate::inline::sig0::Sig0KeyStore,
     now: i64,
     dnssec: crate::inline::dnssec_mode::DnssecMode,
 ) -> Result<()> {
@@ -1594,6 +1616,7 @@ fn bootstrap_from_upstreams_with(
             },
             None => default_tsig,
         };
+        let sig0 = u.sig0.as_ref().and_then(|n| sig0_keys.get(n).cloned());
         let plan = ingress::RefreshFetchPlan {
             apex: zone.cfg.apex.clone(),
             empty: zone.store.backend_is_empty()?,
@@ -1617,6 +1640,7 @@ fn bootstrap_from_upstreams_with(
                     client_cert_file: u.tls_client_cert.clone(),
                     client_key_file: u.tls_client_key.clone(),
                 },
+                sig0,
             },
         ) {
             Ok(fetched) => {
@@ -1640,6 +1664,7 @@ fn bootstrap_from_upstreams(
     zone: &mut InlineZone,
     z: &ResolvedZone,
     keys: &crate::inline::tsig::TsigKeyStore,
+    sig0_keys: &crate::inline::sig0::Sig0KeyStore,
     now: i64,
 ) -> Result<()> {
     let default_tsig = z.listen_tsig_names.first().and_then(|n| keys.get(n));
@@ -1662,6 +1687,7 @@ fn bootstrap_from_upstreams(
             },
             None => default_tsig,
         };
+        let sig0 = u.sig0.as_ref().and_then(|n| sig0_keys.get(n).cloned());
         emit_lifecycle(
             "zone.bootstrap_axfr",
             &[
@@ -1676,6 +1702,17 @@ fn bootstrap_from_upstreams(
             true,
             false,
             tsig,
+            &crate::inline::client::ConnectOpts {
+                tls: u.tls,
+                tls_opts: crate::inline::tls::ClientTlsOpts {
+                    server_name: u.tls_server_name.clone(),
+                    ca_file: u.tls_ca.clone(),
+                    insecure: u.tls_insecure,
+                    client_cert_file: u.tls_client_cert.clone(),
+                    client_key_file: u.tls_client_key.clone(),
+                },
+                sig0,
+            },
             &z.apex_txt,
             z.backend_version_rr_enabled(),
         ) {

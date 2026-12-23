@@ -14,6 +14,7 @@
 | `--signer-url` | `<SIGNER_URL>` | — | — | Signer control API base URL (pusher; parental only with --child-source axfr) |
 | `--signer-token` | `<SIGNER_TOKEN>` | — | — | Signer control bearer token |
 | `--tsig` | `<TSIG>` | — | — | Optional TSIG for parent UPDATE (and child AXFR with --child-source axfr): name:alg:base64secret |
+| `--sig0-key` | `<SIG0_KEY>` | — | — | BIND KEY / `.private` path for SIG(0) on parent UPDATE (and child AXFR). Exclusive with --tsig |
 | `--tsig-ds-queries` | flag | `off` | — | Also sign/verify parent DS queries with --tsig (off: many parents answer unsigned) |
 | `--cds-poll` | flag | `off` | — | Parental: run the CDS/CDNSKEY pass (default on when neither --cds-poll nor --csync-poll is given) |
 | `--csync-poll` | flag | `off` | — | Parental: run the CSYNC pass (default on when neither --cds-poll nor --csync-poll is given) |

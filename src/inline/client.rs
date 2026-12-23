@@ -48,6 +48,8 @@ const MAX_IN_MEMORY_XFR_RECORDS: usize = 10_000_000;
 pub struct ConnectOpts {
     pub tls: bool,
     pub tls_opts: ClientTlsOpts,
+    /// Optional SIG(0) key used to sign outbound queries and XFR.
+    pub sig0: Option<crate::inline::sig0::Sig0Key>,
 }
 
 #[allow(clippy::large_enum_variant)] // one short-lived stream per connection
@@ -166,14 +168,21 @@ fn query_bytes(id: u16, name: &str, qtype: u16) -> Result<Vec<u8>> {
     Ok(msg)
 }
 
-fn send_query(
-    stream: &mut impl Write,
-    id: u16,
-    zone: &str,
-    qtype: u16,
+fn sign_outbound(
+    msg: Vec<u8>,
     tsig: Option<&TsigKey>,
-) -> Result<Vec<u8>> {
-    send_query_opts(stream, id, zone, qtype, tsig, false)
+    sig0: Option<&crate::inline::sig0::Sig0Key>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    if tsig.is_some() && sig0.is_some() {
+        bail!("TSIG and SIG(0) cannot both sign the same request");
+    }
+    if let Some(key) = tsig {
+        tsig::sign_request(msg, key)
+    } else if let Some(key) = sig0 {
+        Ok((crate::inline::sig0::sign_request(msg, key)?, Vec::new()))
+    } else {
+        Ok((msg, Vec::new()))
+    }
 }
 
 fn send_query_opts(
@@ -183,19 +192,15 @@ fn send_query_opts(
     qtype: u16,
     tsig: Option<&TsigKey>,
     tls: bool,
+    sig0: Option<&crate::inline::sig0::Sig0Key>,
 ) -> Result<Vec<u8>> {
     let mut msg = query_bytes(id, zone, qtype)?;
     if qtype == QTYPE_AXFR {
         decorate_xfr_query(&mut msg, tls, tsig)?;
     }
-    if let Some(key) = tsig {
-        let (signed, mac) = tsig::sign_request(msg, key)?;
-        write_msg(stream, &signed)?;
-        Ok(mac)
-    } else {
-        write_msg(stream, &msg)?;
-        Ok(Vec::new())
-    }
+    let (wire, mac) = sign_outbound(msg, tsig, sig0)?;
+    write_msg(stream, &wire)?;
+    Ok(mac)
 }
 
 fn read_answer(
@@ -254,7 +259,15 @@ pub fn query_soa_serial_opts(
     opts: &ConnectOpts,
 ) -> Result<(u32, WireRr)> {
     let mut stream = connect(addr, opts)?;
-    let mut prior = send_query(&mut stream, 1, zone, QTYPE_SOA, tsig)?;
+    let mut prior = send_query_opts(
+        &mut stream,
+        1,
+        zone,
+        QTYPE_SOA,
+        tsig,
+        opts.tls,
+        opts.sig0.as_ref(),
+    )?;
     let mut continued = false;
     let p = read_answer(&mut stream, tsig, &mut prior, &mut continued)?;
     ensure!(
@@ -332,7 +345,15 @@ fn axfr_pull_each_progress(
         h.set_transport(stream.transport());
         h.set_phase(crate::inline::xfr_session::XfrPhase::Fetching);
     }
-    let mut prior = send_query_opts(&mut stream, 2, zone, QTYPE_AXFR, tsig, opts.tls)?;
+    let mut prior = send_query_opts(
+        &mut stream,
+        2,
+        zone,
+        QTYPE_AXFR,
+        tsig,
+        opts.tls,
+        opts.sig0.as_ref(),
+    )?;
 
     let mut n = 0usize;
     let mut saw_first_soa = false;
@@ -492,14 +513,8 @@ pub fn ixfr_pull_opts(
     msg.extend(crate::inline::dnsmsg::encode_rr(&soa)?);
     decorate_xfr_query(&mut msg, opts.tls, tsig)?;
 
-    let mut prior = if let Some(key) = tsig {
-        let (signed, mac) = tsig::sign_request(msg, key)?;
-        write_msg(&mut stream, &signed)?;
-        mac
-    } else {
-        write_msg(&mut stream, &msg)?;
-        Vec::new()
-    };
+    let (wire, mut prior) = sign_outbound(msg, tsig, opts.sig0.as_ref())?;
+    write_msg(&mut stream, &wire)?;
 
     let mut all = Vec::new();
     let mut continued = false;
@@ -670,14 +685,8 @@ pub fn ixfr_pull_spool_progress(
     msg.extend(crate::inline::dnsmsg::encode_rr(&soa)?);
     decorate_xfr_query(&mut msg, opts.tls, tsig)?;
 
-    let mut prior = if let Some(key) = tsig {
-        let (signed, mac) = tsig::sign_request(msg, key)?;
-        write_msg(&mut stream, &signed)?;
-        mac
-    } else {
-        write_msg(&mut stream, &msg)?;
-        Vec::new()
-    };
+    let (wire, mut prior) = sign_outbound(msg, tsig, opts.sig0.as_ref())?;
+    write_msg(&mut stream, &wire)?;
 
     let mut spool = AxfrSpoolWriter::create(spool_dir)?;
     let mut continued = false;

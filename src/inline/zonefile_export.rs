@@ -536,6 +536,8 @@ mod tests {
             transfer_auth: crate::inline::acl::TransferAuth::Open,
             allow_update: crate::inline::acl::PeerAcl::loopback(),
             allow_notify: crate::inline::acl::PeerAcl::Any,
+            allow_update_sig0: Vec::new(),
+            transfer_sig0_keys: Vec::new(),
             refresh_tx: None,
             role: ZoneRole::Static,
             resign: ResignPolicy::default(),

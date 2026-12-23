@@ -23,6 +23,7 @@
 | `--upstream-tsig-key` | `<UPSTREAM_TSIG_KEY>` | — | — | TSIG key for upstream XFR (defaults to --tsig-key) |
 | `--egress-tsig-key` | `<EGRESS_TSIG_KEY>` | — | — | TSIG for outbound NOTIFY/DDNS (defaults to upstream or listen key) |
 | `--tsig-required` | flag | `off` | — | Require TSIG on listen (default: on when any listen TSIG key is configured) |
+| `--sig0-key` | `<SIG0_KEY>` | — | — | BIND KEY / `.private` path for SIG(0): inbound verify and outbound XFR |
 | `--data-dir` | `<DATA_DIR>` | — | — | Durable redb zone store directory (omit = in-memory) |
 | `--rebootstrap` | flag | `off` | — | Force zonefile bootstrap even when --data-dir already has data |
 | `--log-level` | `<LOG_LEVEL>` | — | — | Log level: error\|warn\|info\|debug (default info; env DWG_LOG_LEVEL / RUST_LOG) |

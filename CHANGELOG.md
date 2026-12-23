@@ -18,6 +18,12 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- RFC 2931 SIG(0): sign and verify request signatures with KEY/DNSKEY
+  material (algorithms 8, 13, 14, 15; ±5 minute window). Inbound UPDATE
+  and transfer ACLs use `allow_update_sig0` and `transfer_sig0_keys`.
+  Outbound XFR uses `upstream_sig0_key` / `--sig0-key`; the parental
+  agent signs UPDATE (and lab AXFR) with `--sig0-key`.
+
 - RFC 7828 TCP keepalive and RFC 7830 padding: `[daemon] tcp_keepalive_secs`
   (default 60, `0` disables) answers edns-tcp-keepalive on TCP and TLS and
   sets the idle timeout to the advertised value. `[daemon] xfr_keepalive`

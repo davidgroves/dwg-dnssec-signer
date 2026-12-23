@@ -330,6 +330,99 @@ fn ddns_in_tsig_required_update() {
 }
 
 #[test]
+fn ddns_in_sig0_acl() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    keygen(&keys, "example.com.");
+    let sig0_dir = dir.path().join("sig0");
+    fs::create_dir_all(&sig0_dir).unwrap();
+    let priv_path = dwg_dnssec_signer::crypto::keygen::generate_key(
+        "update.example.",
+        dwg_dnssec_signer::crypto::algorithm::Algorithm::Ed25519,
+        false,
+        0,
+        &sig0_dir,
+    )
+    .unwrap();
+    let key = dwg_dnssec_signer::inline::sig0::load_sig0_key(&priv_path, Some("update.example."))
+        .unwrap();
+    let zone = dir.path().join("example.com.zone");
+    write_zone_file(&zone, "example.com.", 1);
+    let cfg = dir.path().join("inline.toml");
+    fs::write(
+        &cfg,
+        format!(
+            r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:0"
+log_level = "error"
+log_format = "text"
+metrics_listen = ""
+[[sig0.keys]]
+name = "update.example."
+key_file = "{}"
+[[zones]]
+name = "example.com."
+key_dir = "{}"
+bootstrap = "{}"
+[zones.denial]
+mode = "nsec"
+[zones.acl]
+allow_update = ["127.0.0.1", "::1"]
+allow_update_sig0 = ["update.example."]
+"#,
+            priv_path.display(),
+            keys.display(),
+            zone.display()
+        ),
+    )
+    .unwrap();
+    let d = DaemonBuilder::new().config(cfg).work_dir(dir).start();
+    let unsigned = update_add_a_rcode(
+        &d.addr,
+        "example.com.",
+        "nope.example.com.",
+        [198, 51, 100, 73],
+        None,
+    );
+    assert_eq!(unsigned, RCODE_REFUSED);
+
+    let msg = {
+        use dwg_dnssec_signer::inline::dnsmsg::{encode_name, OPCODE_UPDATE, QTYPE_SOA};
+        let mut update = Vec::new();
+        update.extend_from_slice(&3u16.to_be_bytes());
+        let flags = (u16::from(OPCODE_UPDATE) & 0x0f) << 11;
+        update.extend_from_slice(&flags.to_be_bytes());
+        update.extend_from_slice(&1u16.to_be_bytes());
+        update.extend_from_slice(&0u16.to_be_bytes());
+        update.extend_from_slice(&1u16.to_be_bytes());
+        update.extend_from_slice(&0u16.to_be_bytes());
+        update.extend(encode_name("example.com.").unwrap());
+        update.extend_from_slice(&QTYPE_SOA.to_be_bytes());
+        update.extend_from_slice(&CLASS_IN.to_be_bytes());
+        update.extend(dwg_dnssec_signer::name::wire::to_wire_name("sig0.example.com.").unwrap());
+        update.extend_from_slice(&T_A.to_be_bytes());
+        update.extend_from_slice(&CLASS_IN.to_be_bytes());
+        update.extend_from_slice(&300u32.to_be_bytes());
+        update.extend_from_slice(&4u16.to_be_bytes());
+        update.extend_from_slice(&[198, 51, 100, 74]);
+        dwg_dnssec_signer::inline::sig0::sign_request(update, &key).unwrap()
+    };
+    let resp = tcp_exchange(&d.addr, &msg);
+    let p = parse_message(&resp).unwrap();
+    assert_eq!(p.flags & 0x0f, RCODE_NOERROR as u16);
+    assert!(axfr_has_a(
+        &d.addr,
+        "example.com.",
+        "sig0.example.com.",
+        [198, 51, 100, 74],
+        None
+    ));
+}
+
+#[test]
 fn mock_update_peer_parses_opcode() {
     let peer = MockUpdatePeer::start();
     // Directly speak UPDATE to the mock to lock opcode/count parsing.

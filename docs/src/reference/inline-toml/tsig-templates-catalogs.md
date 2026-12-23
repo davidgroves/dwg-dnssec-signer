@@ -1,4 +1,4 @@
-# TSIG, templates, and catalogs
+# TSIG, SIG(0), templates, and catalogs
 
 ## `[[tsig.keys]]`
 
@@ -17,6 +17,24 @@ Named TSIG keys for listen, upstream, and egress. One of `secret_file` or
 name = "xfer.example."
 algorithm = "hmac-sha256"
 secret_file = "secrets/xfer.tsig"
+```
+
+## `[[sig0.keys]]`
+
+Named SIG(0) keys (RFC 2931) for inbound verify and outbound signing.
+`key_file` is a BIND `.key` / `.private` path (or the base name). Protocol
+must be 3; algorithms 8, 13, 14, and 15. A request may carry TSIG or
+SIG(0), not both.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `name` | string | required | Signer name (normalized to FQDN); must match the KEY owner used on the wire |
+| `key_file` | path | required | BIND KEY/DNSKEY file; matching `.private` is required to sign |
+
+```toml
+[[sig0.keys]]
+name = "update.example."
+key_file = "keys/Kupdate.example.+015+12345.key"
 ```
 
 ## `[[templates]]`

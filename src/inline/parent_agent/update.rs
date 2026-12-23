@@ -208,7 +208,7 @@ pub fn build_rr_update(id: u16, parent_zone: &str, ops: &[RrUpdateOp]) -> Result
     build_update(id, parent_zone, &[], ops)
 }
 
-/// Send an UPDATE over TCP (optionally TSIG-signed) and require NOERROR.
+/// Send an UPDATE over TCP (optionally TSIG- or SIG(0)-signed) and require NOERROR.
 ///
 /// `parent` may expand to several addresses (one primary, several
 /// interfaces); they are tried in order and the first answer wins.
@@ -218,12 +218,23 @@ pub fn send_update(
     tsig_key: Option<&TsigKey>,
     timeout: Duration,
 ) -> Result<()> {
+    send_update_signed(parent, msg, tsig_key, None, timeout)
+}
+
+/// Like [`send_update`], with an optional SIG(0) key (RFC 2931).
+pub fn send_update_signed(
+    parent: &str,
+    msg: Vec<u8>,
+    tsig_key: Option<&TsigKey>,
+    sig0: Option<&crate::inline::sig0::Sig0Key>,
+    timeout: Duration,
+) -> Result<()> {
     let addrs = crate::inline::dns_target::resolve_target(
         parent,
         crate::inline::dns_target::DEFAULT_DNS_PORT,
     )
     .with_context(|| format!("resolve parent {parent}"))?;
-    send_update_to(&addrs, msg, tsig_key, timeout)
+    send_update_to_signed(&addrs, msg, tsig_key, sig0, timeout)
 }
 
 /// Like [`send_update`] for already-resolved primary addresses.
@@ -236,10 +247,25 @@ pub fn send_update_to(
     tsig_key: Option<&TsigKey>,
     timeout: Duration,
 ) -> Result<()> {
+    send_update_to_signed(addrs, msg, tsig_key, None, timeout)
+}
+
+/// Like [`send_update_to`], with an optional SIG(0) key (RFC 2931).
+pub fn send_update_to_signed(
+    addrs: &[SocketAddr],
+    msg: Vec<u8>,
+    tsig_key: Option<&TsigKey>,
+    sig0: Option<&crate::inline::sig0::Sig0Key>,
+    timeout: Duration,
+) -> Result<()> {
     ensure!(!addrs.is_empty(), "no address for the parent primary");
-    let (wire, mac) = match tsig_key {
-        Some(k) => tsig::sign_request(msg, k)?,
-        None => (msg, Vec::new()),
+    if tsig_key.is_some() && sig0.is_some() {
+        bail!("TSIG and SIG(0) cannot both sign the same UPDATE");
+    }
+    let (wire, mac) = match (tsig_key, sig0) {
+        (Some(k), _) => tsig::sign_request(msg, k)?,
+        (None, Some(k)) => (crate::inline::sig0::sign_request(msg, k)?, Vec::new()),
+        (None, None) => (msg, Vec::new()),
     };
     let mut last = None;
     for &addr in addrs {
