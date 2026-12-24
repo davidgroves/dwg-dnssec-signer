@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# lab-nsupdate <server>
+# TSIG nsupdate with "server <server> 53" already set. Reads the rest from stdin.
+# If stdin is a terminal, type UPDATE commands and finish with: send
+set -euo pipefail
+# shellcheck disable=SC1091
+[ -f /etc/profile.d/lab.sh ] && . /etc/profile.d/lab.sh
+
+if [[ $# -lt 1 ]]; then
+    echo "usage: lab-nsupdate <server>" >&2
+    echo "example: lab-nsupdate primary <<'EOF'" >&2
+    echo "zone demo." >&2
+    echo "update add smoke.demo. 300 A 198.51.100.50" >&2
+    echo "send" >&2
+    echo "EOF" >&2
+    exit 1
+fi
+
+if [[ -z "${LAB_TSIG:-}" ]]; then
+    echo "missing /secrets/xfer.b64 — run demo/scripts/00-bootstrap.sh on the host" >&2
+    exit 1
+fi
+
+server="$1"
+body="$(cat)"
+
+# Append send when the caller omitted it (common in copy-paste).
+if ! printf '%s\n' "$body" | grep -Eq '^[[:space:]]*send[[:space:]]*$'; then
+    body="${body}"$'\n'"send"
+fi
+
+{
+    printf 'server %s 53\n' "$server"
+    printf '%s\n' "$body"
+} | nsupdate -v -y "$LAB_TSIG"

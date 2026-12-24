@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# ctl against the main lab signer. Token and URL are pre-wired.
+set -euo pipefail
+# shellcheck disable=SC1091
+[ -f /etc/profile.d/lab.sh ] && . /etc/profile.d/lab.sh
+
+token_file="${DWG_CONTROL_TOKEN_FILE:-/secrets/control.token}"
+url="${DWG_CONTROL_URL:-http://signer:9101}"
+
+if [[ ! -f "$token_file" ]]; then
+    echo "missing $token_file — run demo/scripts/00-bootstrap.sh on the host" >&2
+    exit 1
+fi
+
+exec dwg-dnssec-signer-inline ctl --url "$url" --token-file "$token_file" "$@"

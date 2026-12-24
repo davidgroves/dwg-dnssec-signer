@@ -163,7 +163,7 @@ cd demo && docker compose down -v
 | `lgtm`      | Grafana LGTM (Prom/Loki/OTLP; anon Admin) | 13000 UI, 14318 OTLP/HTTP |
 | `changer`   | Continuous zone + catalog mutations       | —                   |
 | `algcycle-driver` | Lab fiction: cycle DNSSEC algs on `child.algcycle.` via ctl | — |
-| `tools`     | BIND 9.21 CLI (`dig`, `nsupdate`, `delv`) | —                   |
+| `tools`     | Operator shell: BIND 9.21 CLI, `drill`, `rndc`, project CLIs, `lab_help` | —                   |
 | `kms`       | Cosmian/Eviden KMS (KMIP for `kmip`) | 19998 → 9998, 15696 → 5696 |
 | `samba-ad`  | Samba AD DC for GSS-TSIG (`GSS-TSIG-SAMBA.LAB`) | 15380 → 53 |
 
@@ -249,12 +249,14 @@ failures (strict switches: `NSEC_STRICT_CATALOG=1`, `NSEC_STRICT_VERIFY=1`,
 Note: the inline daemon answers ordinary QUERYs only for **SOA** (plus **AXFR/IXFR**).
 Use AXFR (or dig the distribution / `delv` the validator) to inspect A/RRSIG owners.
 
-Interactive shell:
+Interactive shell (TSIG, ctl token, and helpers are already loaded):
 
 ```bash
 cd demo
 docker compose exec tools bash
-# dig -y hmac-sha512:xfer.lab.:$(cat /secrets/xfer.b64) @signer demo SOA
+lab_help              # map, updates, distribution digs, key rolls, validator
+lab_help update
+lab-dig distribution www.demo A +dnssec
 ```
 
 ## Trust-anchor vs AXFR self-check
