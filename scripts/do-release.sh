@@ -476,6 +476,39 @@ gates = {
     "com_zone": None,
     "ixfr_report": None,
 }
+# Keep .com / IXFR measurement paths so the baseline is not written with com=null.
+prev = {}
+gp = rd / "gates.json"
+if gp.is_file():
+    try:
+        prev = json.loads(gp.read_text())
+    except json.JSONDecodeError:
+        prev = {}
+com_stage = stages.get("bench_com") or {}
+com_run = com_stage.get("com_run") or prev.get("com_run")
+com_zone = com_stage.get("com_zone") or prev.get("com_zone")
+if not com_run:
+    log = rd / "bench_com.log"
+    if log.is_file():
+        for line in log.read_text(errors="replace").splitlines():
+            if line.startswith("run="):
+                com_run = line.split("=", 1)[1].split()[0]
+                break
+if not com_zone:
+    for cand in (Path("zones/com.unsigned"), Path("comzone/com.txt")):
+        if cand.is_file():
+            com_zone = str(cand.resolve())
+            break
+ixfr_stage = stages.get("ixfr_e2e") or {}
+ixfr_report = ixfr_stage.get("report") or prev.get("ixfr_report")
+if not ixfr_report:
+    cand = rd / "ixfr-e2e" / "report.json"
+    if cand.is_file():
+        ixfr_report = str(cand)
+gates["com_run"] = com_run
+gates["com_zone"] = com_zone
+gates["ixfr_report"] = ixfr_report
+
 (rd / "gates.json").write_text(json.dumps(gates, indent=2) + "\n")
 PY
   if run_logged "$RUN_DIR/assemble_report.log" \
