@@ -10,7 +10,8 @@
     "token",
     "token-file",
     "api-key",
-    "quiet"
+    "quiet",
+    "output-format"
   ],
   "inline-ctl-api-keys-list": [
     "all"

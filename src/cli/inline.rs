@@ -246,12 +246,25 @@ pub struct CtlArgs {
     #[arg(long, env = "DWG_CONTROL_API_KEY")]
     pub api_key: Option<String>,
 
-    /// Suppress JSON body on success
+    /// Suppress the response body on success
     #[arg(long, default_value_t = false)]
     pub quiet: bool,
 
+    /// Response format for JSON control commands
+    #[arg(long, value_enum, default_value_t = CtlOutputFormat::Json)]
+    pub output_format: CtlOutputFormat,
+
     #[command(subcommand)]
     pub command: CtlCommand,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum CtlOutputFormat {
+    /// Tables and key/value lists for operators
+    Text,
+    /// Raw control API JSON (default; stable for scripts)
+    #[default]
+    Json,
 }
 
 #[derive(Debug, Subcommand)]

@@ -24,8 +24,11 @@ then cwd `control/break-glass.token` and `data/control/break-glass.token`
 (daemon auto-mint / `control-keygen` defaults). A minted `dwg_…` secret is
 also valid as `--token` (Bearer). Missing credentials → error.
 
-HTTP status ≥ 400 exits `1`. `--quiet` suppresses the JSON body on success
-(backup still writes its file).
+HTTP status ≥ 400 exits `1`. `--quiet` suppresses the response body on success
+(backup still writes its file). JSON control commands default to
+`--output-format json` (the raw API body). `--output-format text` prints
+key/value lists and tables. `zonefile`, `config`, `config-effective`,
+`config-fmt`, and `backup` keep their native TOML, zone, or dump output.
 
 ## Global options
 

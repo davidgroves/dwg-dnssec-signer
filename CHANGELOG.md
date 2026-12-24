@@ -18,6 +18,9 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- `ctl --output-format text|json` selects operator tables or the raw control
+  API JSON. JSON remains the default so scripts keep parsing stdout.
+
 - `ctl transfers` and `ctl transfer-watch` accept `--live` (in-flight only)
   and `--recent` (completed history only). The control API already filtered
   with `?live=true|false`.

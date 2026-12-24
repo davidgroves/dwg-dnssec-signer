@@ -1,6 +1,7 @@
 //! Command-line interface.
 
 pub mod complete;
+pub mod ctl_output;
 pub mod ds;
 pub mod genzone;
 pub mod inline;

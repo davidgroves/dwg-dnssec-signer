@@ -8,8 +8,8 @@
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use dwg_dnssec_signer::cli::inline::{
-    Cli, Commands, ControlKeygenArgs, CtlApiKeyCommand, CtlArgs, CtlCommand, DenialCli, LoadArgs,
-    ServeArgs, SmokeArgs,
+    Cli, Commands, ControlKeygenArgs, CtlApiKeyCommand, CtlArgs, CtlCommand, CtlOutputFormat,
+    DenialCli, LoadArgs, ServeArgs, SmokeArgs,
 };
 use dwg_dnssec_signer::crypto::algorithm::Algorithm;
 use dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir;
@@ -850,7 +850,16 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
     };
     let base = args.url.trim_end_matches('/').to_string();
     if let CtlCommand::RolloverWatch { zone, interval_ms } = &args.command {
-        return run_ctl_rollover_watch(&base, &token, zone.as_deref(), *interval_ms, args.quiet);
+        return run_ctl_rollover_watch(
+            &base,
+            &token,
+            zone.as_deref(),
+            *interval_ms,
+            CtlPrint {
+                quiet: args.quiet,
+                format: args.output_format,
+            },
+        );
     }
     if let CtlCommand::TransferWatch {
         interval_ms,
@@ -866,7 +875,10 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             r#type.as_deref(),
             *live,
             *recent,
-            args.quiet,
+            CtlPrint {
+                quiet: args.quiet,
+                format: args.output_format,
+            },
         );
     }
     if let CtlCommand::Zonefile {
@@ -912,7 +924,17 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         force,
     } = &args.command
     {
-        return run_ctl_restore(&base, &token, file, *apply_toml, *force, args.quiet);
+        return run_ctl_restore(
+            &base,
+            &token,
+            file,
+            *apply_toml,
+            *force,
+            CtlPrint {
+                quiet: args.quiet,
+                format: args.output_format,
+            },
+        );
     }
     if let CtlCommand::Config { output } = &args.command {
         return run_ctl_config_toml(&base, &token, "/v1/config", output.as_deref(), args.quiet);
@@ -1590,7 +1612,7 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
                 if text.is_empty() {
                     println!("{}", status.as_u16());
                 } else {
-                    println!("{text}");
+                    print_ctl_body(&text, args.output_format);
                 }
             }
             if status.as_u16() >= 400 {
@@ -1781,13 +1803,19 @@ fn run_ctl_backup(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct CtlPrint {
+    quiet: bool,
+    format: CtlOutputFormat,
+}
+
 fn run_ctl_restore(
     base: &str,
     token: &str,
     file: &std::path::Path,
     apply_toml: bool,
     force: bool,
-    quiet: bool,
+    print: CtlPrint,
 ) -> Result<()> {
     let body = std::fs::read_to_string(file)
         .with_context(|| format!("reading dump {}", file.display()))?;
@@ -1803,8 +1831,8 @@ fn run_ctl_restore(
         .body_mut()
         .read_to_string()
         .unwrap_or_else(|_| String::new());
-    if !quiet {
-        println!("{text}");
+    if !print.quiet {
+        print_ctl_body(&text, print.format);
     }
     if status.as_u16() >= 400 {
         bail!("restore failed: HTTP {}", status.as_u16());
@@ -1819,7 +1847,7 @@ fn run_ctl_transfer_watch(
     kind: Option<&str>,
     live: bool,
     recent: bool,
-    quiet: bool,
+    print: CtlPrint,
 ) -> Result<()> {
     let mut qs = vec![format!("interval_ms={interval_ms}")];
     if let Some(t) = kind {
@@ -1860,8 +1888,8 @@ fn run_ctl_transfer_watch(
     for line in reader.lines() {
         let line = line.context("reading SSE")?;
         if line.is_empty() {
-            if !data.is_empty() && !quiet {
-                println!("{data}");
+            if !data.is_empty() && !print.quiet {
+                print_ctl_body(&data, print.format);
                 println!();
             }
             data.clear();
@@ -1886,7 +1914,7 @@ fn run_ctl_rollover_watch(
     token: &str,
     zone: Option<&str>,
     interval_ms: u64,
-    quiet: bool,
+    print: CtlPrint,
 ) -> Result<()> {
     let path = match zone {
         Some(z) => format!(
@@ -1927,11 +1955,11 @@ fn run_ctl_rollover_watch(
     for line in reader.lines() {
         let line = line.context("reading SSE")?;
         if line.is_empty() {
-            if !data.is_empty() && !quiet {
+            if !data.is_empty() && !print.quiet {
                 if event != "message" {
                     println!("event: {event}");
                 }
-                println!("{data}");
+                print_ctl_body(&data, print.format);
                 println!();
             }
             data.clear();
@@ -1952,6 +1980,14 @@ fn run_ctl_rollover_watch(
         }
     }
     Ok(())
+}
+
+fn print_ctl_body(text: &str, format: CtlOutputFormat) {
+    let rendered = dwg_dnssec_signer::cli::ctl_output::format_ctl_body(text, format);
+    print!("{rendered}");
+    if !rendered.ends_with('\n') {
+        println!();
+    }
 }
 
 fn enc_apex(s: &str) -> String {
