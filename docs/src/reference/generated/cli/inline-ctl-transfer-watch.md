@@ -5,3 +5,5 @@
 |--------|-------|---------|----------|-------------|
 | `--interval-ms` | `<INTERVAL_MS>` | `250` | — |  |
 | `--type` | `<TYPE>` | — | — | axfr or ixfr |
+| `--live` | flag | `off` | — | Only sessions that are still running |
+| `--recent` | flag | `off` | — | Only completed sessions still held in history |

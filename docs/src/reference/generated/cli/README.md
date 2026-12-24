@@ -76,8 +76,8 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-ctl-skr-show`](inline-ctl-skr-show.md) | `dwg-dnssec-signer-inline ctl skr-show` | 1 |
 | [`inline-ctl-status`](inline-ctl-status.md) | `dwg-dnssec-signer-inline ctl status` | 0 |
 | [`inline-ctl-transfer-cancel`](inline-ctl-transfer-cancel.md) | `dwg-dnssec-signer-inline ctl transfer-cancel` | 1 |
-| [`inline-ctl-transfer-watch`](inline-ctl-transfer-watch.md) | `dwg-dnssec-signer-inline ctl transfer-watch` | 2 |
-| [`inline-ctl-transfers`](inline-ctl-transfers.md) | `dwg-dnssec-signer-inline ctl transfers` | 3 |
+| [`inline-ctl-transfer-watch`](inline-ctl-transfer-watch.md) | `dwg-dnssec-signer-inline ctl transfer-watch` | 4 |
+| [`inline-ctl-transfers`](inline-ctl-transfers.md) | `dwg-dnssec-signer-inline ctl transfers` | 5 |
 | [`inline-ctl-unblock`](inline-ctl-unblock.md) | `dwg-dnssec-signer-inline ctl unblock` | 1 |
 | [`inline-ctl-unfreeze`](inline-ctl-unfreeze.md) | `dwg-dnssec-signer-inline ctl unfreeze` | 1 |
 | [`inline-ctl-zone`](inline-ctl-zone.md) | `dwg-dnssec-signer-inline ctl zone` | 1 |

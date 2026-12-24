@@ -855,9 +855,19 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
     if let CtlCommand::TransferWatch {
         interval_ms,
         r#type,
+        live,
+        recent,
     } = &args.command
     {
-        return run_ctl_transfer_watch(&base, &token, *interval_ms, r#type.as_deref(), args.quiet);
+        return run_ctl_transfer_watch(
+            &base,
+            &token,
+            *interval_ms,
+            r#type.as_deref(),
+            *live,
+            *recent,
+            args.quiet,
+        );
     }
     if let CtlCommand::Zonefile {
         apex,
@@ -925,6 +935,8 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             r#type,
             direction,
             zone,
+            live,
+            recent,
         } => {
             let mut qs = Vec::new();
             if let Some(t) = r#type {
@@ -935,6 +947,11 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             }
             if let Some(z) = zone {
                 qs.push(format!("zone={}", enc_apex(z)));
+            }
+            if *live {
+                qs.push("live=true".to_string());
+            } else if *recent {
+                qs.push("live=false".to_string());
             }
             let path = if qs.is_empty() {
                 "/v1/transfers".to_string()
@@ -1800,12 +1817,20 @@ fn run_ctl_transfer_watch(
     token: &str,
     interval_ms: u64,
     kind: Option<&str>,
+    live: bool,
+    recent: bool,
     quiet: bool,
 ) -> Result<()> {
-    let path = match kind {
-        Some(t) => format!("/v1/transfers/stream?interval_ms={interval_ms}&type={t}"),
-        None => format!("/v1/transfers/stream?interval_ms={interval_ms}"),
-    };
+    let mut qs = vec![format!("interval_ms={interval_ms}")];
+    if let Some(t) = kind {
+        qs.push(format!("type={t}"));
+    }
+    if live {
+        qs.push("live=true".to_string());
+    } else if recent {
+        qs.push("live=false".to_string());
+    }
+    let path = format!("/v1/transfers/stream?{}", qs.join("&"));
     let url = format!("{base}{path}");
     let (hname, hval) = ctl_auth_header(token);
     let agent = ureq::Agent::config_builder()
