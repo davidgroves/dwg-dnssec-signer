@@ -154,8 +154,10 @@ fn load_for_zone(base: &Path, zone: Option<&str>) -> Result<Option<DnssecKey>> {
     }
     ensure!(protocol == 3, "DNSKEY protocol must be 3");
     // 256 = ZSK, 257 = KSK/CSK (SEP), 384/385 = same with RFC 5011 REVOKE bit.
+    // Bit 14 (ADT, 0x0002) may be set on any of those combinations.
+    let base_flags = flags & !crate::rr::deleg::DNSKEY_FLAG_ADT;
     ensure!(
-        matches!(flags, 256 | 257 | 384 | 385),
+        matches!(base_flags, 256 | 257 | 384 | 385),
         "unsupported DNSKEY flags {flags}"
     );
     let priv_txt = std::fs::read_to_string(&priv_path)

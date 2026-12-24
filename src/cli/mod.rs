@@ -881,6 +881,10 @@ pub struct KeygenArgs {
     /// Write `Spare: yes` (for-later pool); key is not published until a rollover claims it
     #[arg(long, default_value_t = false)]
     pub spare: bool,
+
+    /// Set the DNSKEY ADT flag (Authoritative Delegation Types) for DELEG downgrade protection
+    #[arg(long, default_value_t = false)]
+    pub adt: bool,
 }
 
 #[derive(Debug, Clone, Parser)]

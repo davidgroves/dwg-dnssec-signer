@@ -645,6 +645,8 @@ pub struct SignPipeline {
     pending_backend_version: std::sync::Mutex<Option<OwnerBlock>>,
     /// Matched SKR bundle RRSIGs for apex DNSKEY/CDS/CDNSKEY (opt-in offline KSK).
     skr_bundle: std::sync::OnceLock<crate::crypto::offline_ksk::SkrBundle>,
+    /// Warn once when the zone publishes DELEG without an ADT DNSKEY.
+    deleg_adt_warned: std::sync::atomic::AtomicBool,
 }
 
 impl SignPipeline {
@@ -681,6 +683,7 @@ impl SignPipeline {
             apex_ttls: std::sync::OnceLock::new(),
             pending_backend_version: std::sync::Mutex::new(None),
             skr_bundle: std::sync::OnceLock::new(),
+            deleg_adt_warned: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -2040,6 +2043,21 @@ impl SignPipeline {
         seq_base: u64,
         chain_sink: &mut dyn FnMut(&str, TypeBitmap) -> Result<()>,
     ) -> Result<Vec<SignJob>> {
+        if sign_types.contains(&types::T_DELEG)
+            && !self
+                .cfg
+                .keys
+                .iter()
+                .any(|k| k.flags & crate::rr::deleg::DNSKEY_FLAG_ADT != 0)
+            && !self
+                .deleg_adt_warned
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            eprintln!(
+                "warning: zone publishes DELEG but no DNSKEY has the ADT flag; \
+                 generate keys with --adt (changing flags on an existing key changes its key tag)"
+            );
+        }
         let mut jobs = Vec::new();
         let mut nsec_rec: Option<NsecRecord> = None;
         let include_chain = !(matches!(class, OwnerClass::Glue | OwnerClass::Occluded)
@@ -2069,7 +2087,7 @@ impl SignPipeline {
                         .records
                         .iter()
                         .map(|r| r.rtype)
-                        .filter(|&t| !at_cut || t == types::T_NS || t == types::T_DS)
+                        .filter(|&t| !at_cut || types::bitmap_at_cut(t))
                         .collect();
                     if self.cfg.zonemd.is_some() && block.owner == self.cfg.zone {
                         types.push(types::T_ZONEMD);
