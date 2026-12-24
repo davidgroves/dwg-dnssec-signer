@@ -24,7 +24,9 @@ fn enclosing_cut(zone: &InlineZone, owner: &str, key: &SortKey) -> Option<OwnerD
     while cur != zone.cfg.apex {
         if let Ok(pk) = zone.owner_key(&cur) {
             if let Ok(Some(data)) = zone.store.get_data(&pk) {
-                if (data.has_type(types::T_NS) || data.has_type(types::T_DNAME))
+                if (data.has_type(types::T_NS)
+                    || data.has_type(types::T_DNAME)
+                    || data.has_type(types::T_DELEG))
                     && pk.is_ancestor_of(key)
                 {
                     return Some(data);
@@ -47,15 +49,16 @@ pub fn classify_owner(zone: &InlineZone, data: &OwnerData) -> OwnerClass {
         return OwnerClass::Apex;
     }
     if enclosing_cut(zone, &data.owner, &key).is_some() {
-        if data.has_type(types::T_NS) {
+        if data.has_type(types::T_NS) || data.has_type(types::T_DELEG) {
             return OwnerClass::Occluded;
         }
         return OwnerClass::Glue;
     }
     let has_ns = data.has_type(types::T_NS);
+    let has_deleg = data.has_type(types::T_DELEG);
     let has_ds = data.has_type(types::T_DS);
-    if has_ns {
-        if has_ds {
+    if has_ns || has_deleg {
+        if has_ds || has_deleg {
             OwnerClass::SecureDelegation
         } else {
             OwnerClass::InsecureDelegation

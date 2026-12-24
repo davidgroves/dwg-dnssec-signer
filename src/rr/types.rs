@@ -23,6 +23,8 @@ pub const T_DNSKEY: RrType = 48;
 pub const T_NSEC3: RrType = 50;
 pub const T_NSEC3PARAM: RrType = 51;
 pub const T_TLSA: RrType = 52;
+/// Extensible Delegation Indirection (TEMPORARY IANA allocation).
+pub const T_DELEGPARAM: RrType = 54;
 pub const T_CDS: RrType = 59;
 pub const T_CDNSKEY: RrType = 60;
 pub const T_OPENPGPKEY: RrType = 61;
@@ -33,7 +35,24 @@ pub const T_HTTPS: RrType = 65;
 /// Generalized NOTIFY endpoint discovery ([RFC 9859](https://www.rfc-editor.org/rfc/rfc9859.html)).
 pub const T_DSYNC: RrType = 66;
 pub const T_CAA: RrType = 257;
+/// Extensible Delegation (TEMPORARY IANA allocation, NS-omitting).
+pub const T_DELEG: RrType = 61440;
 pub const T_ANY: RrType = 255;
+
+/// True when this type creates a zone cut (NS, DNAME, or DELEG).
+pub fn creates_zone_cut(t: RrType) -> bool {
+    matches!(t, T_NS | T_DNAME | T_DELEG)
+}
+
+/// Authoritative types signed at a delegation (DS and DELEG).
+pub fn signed_at_cut(t: RrType) -> bool {
+    matches!(t, T_DS | T_DELEG)
+}
+
+/// Types that belong in the NSEC/NSEC3 bitmap at a cut.
+pub fn bitmap_at_cut(t: RrType) -> bool {
+    matches!(t, T_NS | T_DS | T_DELEG)
+}
 
 /// Types stripped from input when resigning from scratch.
 pub fn is_dnssec_meta(t: RrType) -> bool {
@@ -93,6 +112,7 @@ pub fn rr_type_from_str(s: &str) -> Option<RrType> {
         "NSEC3" => T_NSEC3,
         "NSEC3PARAM" => T_NSEC3PARAM,
         "TLSA" => T_TLSA,
+        "DELEGPARAM" => T_DELEGPARAM,
         "CDS" => T_CDS,
         "CDNSKEY" => T_CDNSKEY,
         "OPENPGPKEY" => T_OPENPGPKEY,
@@ -102,6 +122,7 @@ pub fn rr_type_from_str(s: &str) -> Option<RrType> {
         "HTTPS" => T_HTTPS,
         "DSYNC" => T_DSYNC,
         "CAA" => T_CAA,
+        "DELEG" => T_DELEG,
         _ => {
             if let Some(rest) = u.strip_prefix("TYPE") {
                 return rest.parse().ok();
@@ -134,6 +155,7 @@ pub fn rr_type_to_str(t: RrType) -> String {
         T_NSEC3 => "NSEC3".into(),
         T_NSEC3PARAM => "NSEC3PARAM".into(),
         T_TLSA => "TLSA".into(),
+        T_DELEGPARAM => "DELEGPARAM".into(),
         T_CDS => "CDS".into(),
         T_CDNSKEY => "CDNSKEY".into(),
         T_OPENPGPKEY => "OPENPGPKEY".into(),
@@ -143,6 +165,7 @@ pub fn rr_type_to_str(t: RrType) -> String {
         T_HTTPS => "HTTPS".into(),
         T_DSYNC => "DSYNC".into(),
         T_CAA => "CAA".into(),
+        T_DELEG => "DELEG".into(),
         other => format!("TYPE{other}"),
     }
 }

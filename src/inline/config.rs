@@ -460,6 +460,9 @@ pub struct DaemonSection {
     /// Hostname DNS-target lookups: `off` (default) or `require` (DNSSEC Secure only).
     #[serde(default = "default_hostname_target_dnssec")]
     pub hostname_target_dnssec: String,
+    /// Accept inbound XFR even when a present ZONEMD fails RFC 8976 verification.
+    #[serde(default)]
+    pub ignore_bad_import_zonemd: bool,
 }
 
 /// `[daemon.quic]` — inbound DoQ listen (UDP). Certificate material comes from `[daemon.tls]`.
@@ -565,6 +568,7 @@ impl Default for DaemonSection {
             tls: None,
             quic: None,
             hostname_target_dnssec: default_hostname_target_dnssec(),
+            ignore_bad_import_zonemd: false,
         }
     }
 }
@@ -1587,6 +1591,8 @@ pub struct ResolvedConfig {
     pub otlp_service_name: Option<String>,
     /// Hostname-target DNSSEC policy (`off` or `require`).
     pub hostname_target_dnssec: crate::inline::dns_target::HostnameTargetDnssec,
+    /// Accept inbound XFR even when a present ZONEMD fails verification.
+    pub ignore_bad_import_zonemd: bool,
     /// Top-level `[hooks]` (inherited by zones without an override).
     pub hooks: Option<HookConfig>,
     /// Top-level `[review]` (inherited by zones without an override).
@@ -1856,6 +1862,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         otlp_endpoint,
         otlp_service_name,
         hostname_target_dnssec,
+        ignore_bad_import_zonemd: raw.daemon.ignore_bad_import_zonemd,
         hooks: raw.hooks,
         review: raw.review,
         tsig_keys,

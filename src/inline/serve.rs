@@ -1089,6 +1089,8 @@ pub struct ServeState {
     pub paths: ResolvedPaths,
     /// Current-RSS serving bound when set. Over-limit warns and keeps serving.
     pub memory_limit: Option<usize>,
+    /// Accept inbound XFR even when a present ZONEMD fails verification.
+    pub ignore_bad_import_zonemd: bool,
     /// At most one live outbound data AXFR/IXFR per zone.
     pub single_outgoing_xfr: bool,
     /// Daemon-wide live state (`state.redb`); shared with control API keys.
@@ -1124,6 +1126,7 @@ impl ServeState {
             catalog_claims: crate::inline::catalog::CatalogClaimLedger::default(),
             paths: ResolvedPaths::default(),
             memory_limit: None,
+            ignore_bad_import_zonemd: false,
             single_outgoing_xfr: false,
             live_store: None,
             live_auth: Arc::new(std::sync::RwLock::new(
@@ -2541,10 +2544,10 @@ fn arm_refresh_locked(st: &mut ServeState, state: &Arc<Mutex<ServeState>>, apex:
 
 fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshRequest) -> Result<()> {
     // 1) Snapshot fetch plan under the zone lock (no network).
-    let zone = {
+    let (zone, ignore_bad_import_zonemd) = {
         let st = lock_state(state);
         match st.zone_arc(apex) {
-            Some(z) => z,
+            Some(z) => (z, st.ignore_bad_import_zonemd),
             None => return Ok(()),
         }
     };
@@ -2705,6 +2708,7 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
             backend_version_rr,
             dnssec,
             Some(&inbound),
+            ignore_bad_import_zonemd,
         ) {
             Ok(o) => o,
             Err(e) => {

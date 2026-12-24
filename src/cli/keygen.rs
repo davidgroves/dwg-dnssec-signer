@@ -1,5 +1,5 @@
 use crate::cli::{KeyRole, KeygenArgs};
-use crate::crypto::keygen::{generate_key_format, KeyFormat};
+use crate::crypto::keygen::{generate_key_format_adt, KeyFormat};
 use anyhow::{bail, Context, Result};
 
 pub fn run(args: KeygenArgs) -> Result<()> {
@@ -27,7 +27,7 @@ pub fn run(args: KeygenArgs) -> Result<()> {
         } else if crate::crypto::hsm::global_hsm().is_none() {
             bail!("--engine requires --hsm-config (or an already-installed HSM registry)");
         }
-        crate::crypto::hsm::generate_hsm_key_spare(
+        crate::crypto::hsm::generate_hsm_key_spare_adt(
             &args.zone,
             args.algorithm,
             sep,
@@ -36,12 +36,13 @@ pub fn run(args: KeygenArgs) -> Result<()> {
             engine,
             server,
             args.spare,
+            args.adt,
         )?
     } else {
         if args.hsm_server.is_some() || args.hsm_config.is_some() {
             bail!("--hsm-server / --hsm-config require --engine pkcs11|kmip");
         }
-        generate_key_format(
+        generate_key_format_adt(
             &args.zone,
             args.algorithm,
             sep,
@@ -49,6 +50,7 @@ pub fn run(args: KeygenArgs) -> Result<()> {
             &args.out_dir,
             format,
             args.spare,
+            args.adt,
         )?
     };
     println!("{}", base.display());

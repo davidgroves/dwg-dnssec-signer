@@ -686,7 +686,11 @@ pub fn ixfr_pull_opts(
 /// Daemon IXFR/AXFR pull: incremental diffs stay in RAM; AXFR-shaped replies spool.
 pub enum IxfrSpoolResult {
     UpToDate,
-    Diffs(Vec<crate::inline::apply::UnsignedDelta>),
+    Diffs {
+        deltas: Vec<crate::inline::apply::UnsignedDelta>,
+        /// True when the IXFR payload included a ZONEMD RR (stripped from `deltas`).
+        saw_zonemd: bool,
+    },
     Axfr(crate::inline::xfr_spool::AxfrSpool),
 }
 
@@ -839,6 +843,7 @@ pub fn ixfr_pull_spool_progress(
     }
 
     let all = load_spool(spool.path())?;
+    let saw_zonemd = all.iter().any(|r| r.rtype == types::T_ZONEMD);
     let mut deltas = Vec::new();
     let mut i = 1;
     while i < all.len() {
@@ -879,7 +884,7 @@ pub fn ixfr_pull_spool_progress(
             break;
         }
     }
-    Ok(IxfrSpoolResult::Diffs(deltas))
+    Ok(IxfrSpoolResult::Diffs { deltas, saw_zonemd })
 }
 
 pub fn soa_serial_from_rdata(rdata: &[u8]) -> Result<u32> {

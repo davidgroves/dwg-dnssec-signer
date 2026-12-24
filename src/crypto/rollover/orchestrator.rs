@@ -12,7 +12,6 @@ use super::state::{
 use super::strategy::MintPolicy;
 use super::timing::TimingPolicy;
 use crate::crypto::keyfile::{find_oldest_spare, load_key_pair, StorageAffinity};
-use crate::crypto::keygen::generate_key;
 use crate::crypto::settime::{apply_timing_to_key, set_key_timing, KeyTimingUpdate};
 use crate::crypto::{Algorithm, DnssecKey};
 use crate::sign::rrsig::SigningPlan;
@@ -692,12 +691,16 @@ fn ensure_successor(
         (_, None) => 0,
     };
     // Automatic HSM / PKCS#8 mint when the peer key uses the same storage engine.
+    // Successors keep ADT when any current key already publishes it.
+    let adt = keys
+        .iter()
+        .any(|k| k.flags & crate::rr::deleg::DNSKEY_FLAG_ADT != 0);
     let base = if let Some(peer) = hsm_peer {
         let peer_base = key_base_from(peer);
         if crate::crypto::hsm::EngineFields::read_from_base(&peer_base)?.is_some() {
             crate::crypto::hsm::generate_hsm_successor(zone, alg, sep, bits, key_dir, &peer_base)?
         } else if crate::crypto::pkcs8::private_is_pkcs8(&peer_base)? {
-            crate::crypto::keygen::generate_key_format(
+            crate::crypto::keygen::generate_key_format_adt(
                 zone,
                 alg,
                 sep,
@@ -705,12 +708,31 @@ fn ensure_successor(
                 key_dir,
                 crate::crypto::keygen::KeyFormat::Pkcs8,
                 false,
+                adt,
             )?
         } else {
-            generate_key(zone, alg, sep, bits, key_dir)?
+            crate::crypto::keygen::generate_key_format_adt(
+                zone,
+                alg,
+                sep,
+                bits,
+                key_dir,
+                crate::crypto::keygen::KeyFormat::Bind,
+                false,
+                adt,
+            )?
         }
     } else {
-        generate_key(zone, alg, sep, bits, key_dir)?
+        crate::crypto::keygen::generate_key_format_adt(
+            zone,
+            alg,
+            sep,
+            bits,
+            key_dir,
+            crate::crypto::keygen::KeyFormat::Bind,
+            false,
+            adt,
+        )?
     };
     if let Ok(k) = load_key_pair(&base) {
         emit_key_lifecycle_hook(

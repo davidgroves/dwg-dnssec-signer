@@ -34,6 +34,7 @@
 | `--otlp-endpoint` | `<OTLP_ENDPOINT>` | — | — | OTLP/HTTP logs endpoint (e.g. http://collector:4318). Overrides config/env |
 | `--memory-limit` | `<MEMORY_LIMIT>` | — | — | Current-RSS serving bound (`auto` / `8G` / …). Requires --data-dir (or config data_dir). Overrides [daemon].memory_limit. Exceeding the cap logs memory.limit_exceeded and keeps serving |
 | `--hostname-target-dnssec` | `<HOSTNAME_TARGET_DNSSEC>` | — | — | Hostname DNS-target DNSSEC policy: off (default) or require. Overrides [daemon].hostname_target_dnssec |
+| `--ignore-bad-import-zonemd` | flag | `off` | — | Accept inbound XFR even when a present ZONEMD fails verification. Overrides [daemon].ignore_bad_import_zonemd |
 | `--control-listen` | `<CONTROL_LISTEN>` | — | — | Control REST API listen (empty disables). Overrides [daemon].control_listen |
 | `--control-token` | `<CONTROL_TOKEN>` | — | — | Bearer token for the control API (or DWG_CONTROL_TOKEN / --control-token-file) |
 | `--control-token-file` | `<CONTROL_TOKEN_FILE>` | — | — | File containing the control Bearer token |

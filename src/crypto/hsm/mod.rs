@@ -362,7 +362,12 @@ pub fn generate_hsm_successor(
     let old = EngineFields::read_from_base(old_base)?
         .context("old key is not HSM-backed (missing Engine:)")?;
     #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
-    let flags: u16 = if sep { 257 } else { 256 };
+    let flags: u16 = {
+        let adt = crate::crypto::keyfile::load_key_pair(old_base)
+            .map(|k| k.flags & crate::rr::deleg::DNSKEY_FLAG_ADT != 0)
+            .unwrap_or(false);
+        crate::crypto::keygen::dnskey_flags(sep, adt)
+    };
     match old.engine.as_str() {
         "pkcs11" => {
             #[cfg(feature = "hsm-pkcs11")]
@@ -539,8 +544,25 @@ pub fn generate_hsm_key_spare(
     server: &str,
     spare: bool,
 ) -> Result<PathBuf> {
+    generate_hsm_key_spare_adt(zone, alg, sep, bits, out_dir, engine, server, spare, false)
+}
+
+/// Like [`generate_hsm_key_spare`], optionally setting the DNSKEY ADT flag.
+pub fn generate_hsm_key_spare_adt(
+    zone: &str,
+    alg: crate::crypto::algorithm::Algorithm,
+    sep: bool,
+    bits: u32,
+    out_dir: &Path,
+    engine: &str,
+    server: &str,
+    spare: bool,
+    adt: bool,
+) -> Result<PathBuf> {
     #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
-    let flags: u16 = if sep { 257 } else { 256 };
+    let flags: u16 = crate::crypto::keygen::dnskey_flags(sep, adt);
+    #[cfg(not(any(feature = "hsm-pkcs11", feature = "hsm-kmip")))]
+    let _ = adt;
     let engine = engine.to_ascii_lowercase();
     match engine.as_str() {
         "pkcs11" => {

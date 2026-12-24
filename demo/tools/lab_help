@@ -1,0 +1,607 @@
+#!/usr/bin/env bash
+# In-lab operator guide. Run from: docker compose exec tools bash
+set -euo pipefail
+# shellcheck disable=SC1091
+[ -f /etc/profile.d/lab.sh ] && . /etc/profile.d/lab.sh
+
+topic="${1:-index}"
+
+hr() { printf '\n======== %s ========\n\n' "$1"; }
+
+index() {
+    cat <<'EOF'
+Lab tools shell — human operator guide
+
+You are inside the compose `tools` container on the lab network (10.66.0.50).
+TSIG, the control token, and ctl URLs are already loaded.
+
+Start here:
+  lab_help map         every endpoint (DNS names, IPs, host ports, TSIG)
+  lab_help update      1. change unsigned content on the primaries
+  lab_help dist        2. dig the distributions to see signed results
+  lab_help roll        3. key rolls with ctl, and the digs that show them
+  lab_help validator   4. query the fake validating resolver
+
+More of the lab:
+  lab_help catalog     add/remove a catalog member
+  lab_help parent      parent DS on fake-root and TLD parents
+  lab_help dual        Model 2 dual. peers
+  lab_help hsm         pkcs11. and kmip. zones
+  lab_help rndc        BIND rndc from this shell
+  lab_help offline     dwg-dnssec-signer verify / keygen in this container
+  lab_help ui          Web UI, Grafana, DNSViz (open these on the host)
+  lab_help trouble     REFUSED, stale serial, missing publish
+
+Helpers (already on PATH):
+  lab-dig <host> …     dig; TSIG added for signer / dual / AXFR
+  lab-nsupdate <host>  TSIG nsupdate; server line already set
+  ctl …                main signer control CLI
+  ctl0 … / ctl1 …      dual-signer0 / dual-signer1
+
+Stock tools still work: dig  nsupdate  drill  delv  rndc  dnssec-verify
+  dwg-dnssec-signer    dwg-dnssec-signer-inline
+
+Raw TSIG form (same secret the helpers use):
+  dig -y "$LAB_TSIG" @signer demo SOA
+EOF
+}
+
+map() {
+    cat <<'EOF'
+Compose DNS names are reachable from this shell. Host ports are for the
+machine that ran docker compose (browser / host dig). Scripts and this
+shell always use the compose names.
+
+Need TSIG (helpers add it):
+  signer, dual-signer0, dual-signer1  — listen TSIG required
+  AXFR/IXFR from primary              — allow-transfer is TSIG or signer IPs
+
+No TSIG for ordinary QUERY:
+  primary, fake-root, distribution*, validator, ddns-sink, samba-ad
+
+Role                         Name                      Lab IP        Host port
+-----                        ----                      ------        ---------
+Unsigned primaries           primary                   10.66.0.10    15354
+Fake root / parent DS        fake-root                 10.66.0.11    (lab only)
+Inline signer                signer                    10.66.0.20    15353 DNS
+                                                                  15358 XoT/DoQ
+                                                                  19100 metrics
+                                                                  19101 control
+Model 2 peer A               dual-signer0              10.66.0.21    15361 / 19104
+Model 2 peer B               dual-signer1              10.66.0.22    15362 / 19105
+DDNS sink (UNRECOMMENDED)    ddns-sink                 10.66.0.23    (lab only)
+BIND distribution            distribution              10.66.0.30    15355
+Knot XoT distribution        distribution-knot-xot     10.66.0.31    15357
+Knot DoQ distribution        distribution-knot-doq     10.66.0.32    15359
+dual0 slave                  distribution-dual0        10.66.0.33    15363
+dual1 slave                  distribution-dual1        10.66.0.34    15364
+Impaired slaves              distribution-slow         10.66.0.37    15367
+                             distribution-lossy        10.66.0.38    15368
+                             distribution-highlatency  10.66.0.39    15369
+                             distribution-jittery      10.66.0.43    15370
+Validating resolver          validator                 10.66.0.40    15356
+This shell                   tools                     10.66.0.50    (exec only)
+Grafana                      lgtm                      10.66.0.60    13000
+UI proxy                     ui-proxy                  10.66.0.71    19180
+DNSViz                       dnsviz                    10.66.0.75    19170
+KMIP KMS                     kms                       10.66.0.80    19998 / 15696
+Samba AD (GSS-TSIG)          samba-ad                  10.66.0.81    15380
+
+Optional --profile mtl:
+  mtl-nsd                    mtl-nsd                   10.66.0.41    15365
+  mtl-unbound                mtl-unbound               10.66.0.42    15366
+
+Signer QUERY answers SOA / AXFR / IXFR only. For A, AAAA, DNSKEY, RRSIG,
+NSEC3, dig a distribution (or the validator).
+
+Files in this container:
+  /secrets/xfer.b64          lab TSIG secret
+  /secrets/control.token     break-glass ctl token
+  /trust/root.keys           validator / delv trust anchor
+  /keys                      signer key directories (read-only)
+  /zones                     lab zone files
+  /config/inline.toml        main signer TOML
+EOF
+}
+
+update() {
+    cat <<'EOF'
+1. DNS changes on the primaries
+
+Preferred path: UPDATE the unsigned primary, let the signer IXFR + re-sign,
+then read the signed answer on distribution.
+
+demo. uses periodic publish (15 minutes). After the signer ingests the
+change, flush it:
+
+  ctl publish demo.
+
+--- Add a name on demo. ---
+
+  lab-dig primary demo SOA +short
+
+  lab-nsupdate primary <<'EOF'
+  zone demo.
+  update add labdemo.demo. 300 A 198.51.100.77
+  send
+  EOF
+
+Bump the unsigned SOA if you want a visible serial step (BIND UPDATE does
+not always bump SOA unless you include it):
+
+  serial=$(lab-dig primary demo SOA +short | awk '{print $3}')
+  next=$((serial + 1))
+  lab-nsupdate primary <<EOF
+  zone demo.
+  update delete demo. SOA
+  update add demo. 3600 SOA ns.demo. admin.demo. ${next} 7200 3600 1209600 3600
+  send
+  EOF
+
+Wait for the signer, then publish:
+
+  lab-dig signer demo SOA +short
+  ctl zone demo.
+  ctl publish demo.
+
+See the signed result (lab_help dist):
+
+  lab-dig primary labdemo.demo A +short
+  lab-dig signer demo AXFR | grep labdemo
+  lab-dig distribution labdemo.demo A +dnssec
+
+Delete it:
+
+  lab-nsupdate primary <<'EOF'
+  zone demo.
+  update delete labdemo.demo. A
+  send
+  EOF
+  ctl publish demo.
+
+--- Other primaries ---
+
+Same nsupdate target (`primary`) for slow. lossy. highlatency. jittery.
+pkcs11. kmip. catalog members, dual., and the manual-*-roll zones.
+
+  lab-nsupdate primary <<'EOF'
+  zone manual-zsk-roll.
+  update add hello.manual-zsk-roll. 10 A 198.51.100.10
+  send
+  EOF
+
+Parent DS for TLDs lives on fake-root, not primary. Child DS for
+child.fastroll. lives in the fastroll. zone on primary (parent-agents
+write those; see lab_help parent).
+
+Inbound UPDATE to the signer itself is UNRECOMMENDED (no catch-up if a
+NOTIFY is missed). If you still want that path:
+
+  lab-nsupdate signer <<'EOF'
+  zone demo.
+  update add smoke.demo. 300 A 198.51.100.50
+  send
+  EOF
+  ctl publish demo.
+EOF
+}
+
+dist() {
+    cat <<'EOF'
+2. Where to dig signed results
+
+The signer is the stealth primary: QUERY is SOA/AXFR/IXFR only.
+Distributions serve ordinary signed answers.
+
+BIND distribution (unshaped demo. and most TLDs):
+
+  lab-dig distribution demo SOA
+  lab-dig distribution www.demo A +dnssec
+  lab-dig distribution demo DNSKEY +dnssec
+  lab-dig distribution demo AXFR
+
+Knot slaves (same signed demo., different XFR transport):
+
+  lab-dig distribution-knot-xot www.demo A +dnssec
+  lab-dig distribution-knot-doq www.demo A +dnssec
+
+Impaired hops (each slave serves only its own TLD):
+
+  lab-dig distribution-slow slow SOA
+  lab-dig distribution-lossy lossy SOA
+  lab-dig distribution-highlatency highlatency SOA
+  lab-dig distribution-jittery jittery SOA
+
+Model 2:
+
+  lab-dig distribution-dual0 www.dual A +dnssec
+  lab-dig distribution-dual1 www.dual A +dnssec
+
+Signer published view (AXFR needs TSIG; lab-dig adds it):
+
+  lab-dig signer demo SOA
+  lab-dig signer demo AXFR | head
+  lab-dig signer demo TXT          # apex TXT, including #Unsigned_Serial
+
+Compare serials after a change + ctl publish demo.:
+
+  lab-dig primary demo SOA +short
+  lab-dig signer demo SOA +short
+  lab-dig distribution demo SOA +short
+  lab-dig distribution-knot-xot demo SOA +short
+
+Raw dig without the helper (distribution QUERY needs no TSIG):
+
+  dig @distribution www.demo A +dnssec
+  dig -y "$LAB_TSIG" @signer demo AXFR
+EOF
+}
+
+roll() {
+    cat <<'EOF'
+3. Key rolls with ctl, and the digs that show them
+
+Use the manual-* zones. Strategy is manual: you start the roll and
+advance each gate. Timing is compressed (~10s steps). Publish interval
+is 10s; `ctl publish <zone>` still makes digs immediate.
+
+  manual-zsk-roll.   ZSK  default method zsk_pre_publication   (no parent DS)
+  manual-ksk-roll.   KSK  default method ksk_double_ds        (DS in fake-root .)
+  manual-csk-roll.   CSK  method csk                          (DS in fake-root .)
+
+Parent-agents for the KSK/CSK zones UPDATE DS in fake-root and can
+auto-ack. You can still ack by hand.
+
+UI alternative (host browser): http://127.0.0.1:19180/
+  Key roll → pick the zone → Approve / Next. Dual peers: /dual0/ /dual1/
+
+--- Status and watch ---
+
+  ctl zones
+  ctl rollover-status manual-zsk-roll.
+  ctl rollover-watch --zone manual-zsk-roll.
+
+--- ZSK roll (manual-zsk-roll.) ---
+
+  ctl rollover-start manual-zsk-roll. --method zsk_pre_publication
+  # wait ~20s for publish + TTL
+  ctl rollover-advance manual-zsk-roll. --resign-percent 100
+  ctl rollover-status manual-zsk-roll.
+
+Observe DNSKEY count grow, then shrink when the old ZSK retires:
+
+  ctl publish manual-zsk-roll.
+  lab-dig distribution manual-zsk-roll DNSKEY +dnssec
+  lab-dig distribution www.manual-zsk-roll A +dnssec
+
+Keep advancing until phase=done:
+
+  ctl rollover-advance manual-zsk-roll. --resign-percent 100
+
+Abort (lab):
+
+  ctl rollover-abort --zone manual-zsk-roll.
+
+--- KSK roll (manual-ksk-roll.) ---
+
+  ctl rollover-start manual-ksk-roll. --method ksk_double_ds
+  ctl rollover-watch --zone manual-ksk-roll.
+
+At wait_parent_ds the parent-agent writes DS. Watch both sides:
+
+  lab-dig distribution manual-ksk-roll DNSKEY +dnssec
+  lab-dig distribution manual-ksk-roll CDS +dnssec
+  lab-dig fake-root manual-ksk-roll DS +dnssec
+  ctl rollover-ds --zone manual-ksk-roll.
+
+If the roll is waiting on a human ack:
+
+  ctl rollover-ack --zone manual-ksk-roll. --kind parent_ds_seen
+  ctl rollover-advance manual-ksk-roll. --resign-percent 100
+
+--- CSK roll (manual-csk-roll.) ---
+
+  ctl rollover-start manual-csk-roll. --method csk
+  # same observe/advance/ack pattern as KSK
+  lab-dig fake-root manual-csk-roll DS
+  lab-dig distribution manual-csk-roll DNSKEY +dnssec
+
+--- Continuous rolls (no typing) ---
+
+  child.fastroll.       ZSK ~4m / KSK ~12m
+  child.veryfastroll.   ultra-fast
+  child.algcycle.       algorithm cycle (lab fiction)
+  dual. on dual-signer0 lab_fast ZSK/KSK
+
+  lab-dig distribution child.veryfastroll DNSKEY +dnssec
+  lab-dig distribution veryfastroll DS
+  ctl rollover-status child.veryfastroll.
+
+JFDI break-glass (lab only, logged):
+
+  ctl rollover-advance manual-ksk-roll. --jfdi 'lab break-glass'
+EOF
+}
+
+validator() {
+    cat <<'EOF'
+4. Query the fake validating resolver
+
+`validator` (10.66.0.40) is a BIND recursor. Trust anchor is the lab
+root KSK from bootstrap (`/trust/root.keys`). It stub-walks fake-root
+(10.66.0.11) then the signed TLD on distribution.
+
+Ordinary validating query (look for the AD flag):
+
+  lab-dig validator www.demo A +dnssec
+  dig @validator www.demo A +dnssec +comments
+
+delv with the lab root anchor:
+
+  delv -a /trust/root.keys @validator www.demo A
+  delv -a /trust/root.keys @validator www.demo A +rtrace
+
+drill (ldns) DNSSEC walk:
+
+  drill -S @validator www.demo A
+  drill @validator www.demo A
+  # drill -S chases DNSSEC; delv -a /trust/root.keys is the trust-anchor check.
+
+Walk the fake root yourself (no recursion):
+
+  lab-dig fake-root . SOA +dnssec
+  lab-dig fake-root . DNSKEY +dnssec
+  lab-dig fake-root demo NS
+  lab-dig fake-root demo DS +dnssec
+  lab-dig fake-root ns.demo A
+
+Host port (from the machine that started compose):
+
+  dig @127.0.0.1 -p 15356 www.demo A +dnssec
+
+A BOGUS / SERVFAIL answer usually means DS on fake-root does not match
+the DNSKEY on distribution, or the trust anchor is stale. Re-run
+demo/scripts/00-bootstrap.sh only after a root KSK rotation, then
+restart validator.
+
+Alg 19 (mtl. / sigtag.mtl.) is not on this validator. Use
+`docker compose --profile mtl` and dig @mtl-unbound.
+EOF
+}
+
+catalog() {
+    cat <<'EOF'
+Catalog zones (RFC 9432)
+
+catalog. on primary lists members as PTR records. The signer refreshes
+about every 15s and loads new members from the signed-secondary template.
+
+Current members:
+
+  lab-dig primary catalog AXFR
+  lab-dig signer catalog AXFR
+  lab-dig signer member SOA
+  lab-dig signer newmember SOA
+
+newmember. is already a PTR in the seed catalog (m2.zones.catalog.).
+If the signer is not serving it yet:
+
+  ctl refresh catalog.
+  lab-dig signer newmember SOA
+  lab-dig signer newmember AXFR | grep hello
+
+Add a member (zone file must already exist on primary):
+
+  lab-nsupdate primary <<'EOF'
+  zone catalog.
+  update add m3.zones.catalog. 3600 PTR newmember.
+  send
+  EOF
+  ctl refresh catalog.
+
+Remove:
+
+  lab-nsupdate primary <<'EOF'
+  zone catalog.
+  update delete m2.zones.catalog. PTR
+  send
+  EOF
+
+Group templates: TXT "nsec-group" or "unsign-group" on the member
+PTR owner. See host scripts 25-catalog-groups-nsec.sh and
+35-catalog-unsign.sh.
+EOF
+}
+
+parent() {
+    cat <<'EOF'
+Parent DS
+
+TLD DS (demo., dual., manual-ksk-roll., …) lives on fake-root zone ".".
+Child DS (child.fastroll. …) lives in the TLD zone on primary, then the
+signer re-signs that TLD onto distribution.
+
+  lab-dig fake-root demo DS +dnssec
+  lab-dig fake-root manual-ksk-roll DS
+  lab-dig primary fastroll AXFR | grep DS
+  lab-dig distribution fastroll DS +dnssec
+  lab-dig distribution child.fastroll DNSKEY +dnssec
+
+parent-agent (demo.) receives signer hooks and TSIG-UPDATEs fake-root.
+Logs (from the host):
+
+  docker compose logs -f parent-agent
+
+CDS/CDNSKEY on the child (distribution):
+
+  lab-dig distribution demo CDS +dnssec
+  lab-dig distribution demo CDNSKEY +dnssec
+EOF
+}
+
+dual() {
+    cat <<'EOF'
+Model 2 dual signers (zone dual.)
+
+Two signers share unsigned content from primary and publish a union
+DNSKEY/CDS set. dual-signer0 runs continuous lab_fast ZSK/KSK.
+dual-driver keeps peer keys in sync.
+
+  lab-dig dual-signer0 dual SOA
+  lab-dig dual-signer1 dual SOA
+  lab-dig distribution-dual0 www.dual A +dnssec
+  lab-dig distribution-dual1 dual DNSKEY +dnssec
+  lab-dig fake-root dual DS
+  lab-dig fake-root dual NS
+
+  ctl0 status
+  ctl1 status
+  ctl0 rollover-status dual.
+  ctl0 peer-dnskey-list dual.
+  ctl1 peer-dnskey-list dual.
+
+Host UI: http://127.0.0.1:19180/dual0/  and  /dual1/
+EOF
+}
+
+hsm() {
+    cat <<'EOF'
+HSM zones
+
+  pkcs11.   SoftHSM PKCS#11 CSK
+  kmip.     Cosmian KMIP CSK (compose service kms)
+
+  lab-dig distribution pkcs11 SOA
+  lab-dig distribution www.pkcs11 A +dnssec
+  lab-dig distribution kmip DNSKEY +dnssec
+  ctl rollover-status pkcs11.
+  ctl keys-reload pkcs11.
+
+Start a CSK roll the same way as lab_help roll:
+
+  ctl rollover-start pkcs11. --method csk
+
+Keys are under /keys/pkcs11 and /keys/kmip (read-only here).
+Provisioning is host bootstrap: demo/scripts/11-hsm-pkcs11.sh and
+12-hsm-kmip.sh.
+EOF
+}
+
+rndc_topic() {
+    cat <<'EOF'
+rndc from this shell
+
+/etc/rndc.conf uses the lab rndc-key. BIND controls listen on the lab
+network (not published to the host). Knot hops have no rndc.
+
+  rndc -s primary status
+  rndc -s fake-root status
+  rndc -s distribution status
+  rndc -s validator status
+  rndc -s distribution-slow status
+  rndc -s distribution-dual0 status
+
+  rndc -s distribution zonestatus demo
+  rndc -s distribution retransfer demo
+  rndc -s validator flush
+  rndc -s primary reload demo
+
+If primary is still loading a huge zone (for example ixfrstress), rndc
+to primary can fail until named finishes. Other BIND hops stay usable.
+EOF
+}
+
+offline() {
+    cat <<'EOF'
+Offline CLI in this container
+
+  dwg-dnssec-signer --help
+  dwg-dnssec-signer-inline --help
+  dwg-dnssec-signer verify --help
+
+Verify a signed file already under /zones (scripts drop AXFRs there):
+
+  dwg-dnssec-signer verify --zone demo. --input /zones/demo.signed
+
+BIND independent check (alg 18 needs this 9.21 image):
+
+  dnssec-verify -V
+  named-checkzone demo /zones/demo.signed
+
+ctl talks to the live daemons; dwg-dnssec-signer is the offline signer.
+EOF
+}
+
+ui() {
+    cat <<'EOF'
+Host browser / ports (not inside this container)
+
+  UI proxy     http://127.0.0.1:19180/          demo / demo
+  dual0 UI     http://127.0.0.1:19180/dual0/
+  dual1 UI     http://127.0.0.1:19180/dual1/
+  Grafana      http://127.0.0.1:13000/
+  DNSViz       http://127.0.0.1:19170/
+  Control API  http://127.0.0.1:19101/docs      Bearer token
+  Metrics      http://127.0.0.1:19100/metrics
+
+From this shell the control API is http://signer:9101 (ctl already uses it).
+
+  curl -sS -H "Authorization: Bearer $(tr -d '\n' </secrets/control.token)" \
+    http://signer:9101/v1/status | jq .
+EOF
+}
+
+trouble() {
+    cat <<'EOF'
+Troubleshooting
+
+dig @signer … REFUSED
+  Listen TSIG is required. Use lab-dig signer … or dig -y "$LAB_TSIG".
+
+dig @signer www.demo A returns empty / REFUSED for non-SOA
+  Expected. QUERY on the signer is SOA/AXFR/IXFR only. Dig distribution.
+
+UPDATE on primary succeeded but distribution still has the old name
+  demo. is periodic publish (15m). Run: ctl publish demo.
+  Then compare SOA on signer and distribution.
+
+ctl: connection refused / missing token
+  Signer not healthy, or bootstrap did not write /secrets/control.token.
+  Host: docker compose logs signer
+
+rndc: connection refused
+  Recreate the BIND container after named.conf gained lab controls:
+  docker compose up -d primary fake-root distribution validator
+
+delv / validator SERVFAIL
+  Check fake-root DS vs distribution DNSKEY. Trust anchor: /trust/root.keys
+
+Reset unsigned primary files (host):
+  ./scripts/reset-primary-zones.sh
+EOF
+}
+
+case "$topic" in
+    index|help|-h|--help) index ;;
+    topics)
+        printf '%s\n' map update dist roll validator catalog parent dual hsm rndc offline ui trouble
+        ;;
+    map) map ;;
+    update|primary|nsupdate) update ;;
+    dist|distribution) dist ;;
+    roll|rollover|keys) roll ;;
+    validator|delv|resolve) validator ;;
+    catalog) catalog ;;
+    parent|ds) parent ;;
+    dual) dual ;;
+    hsm) hsm ;;
+    rndc) rndc_topic ;;
+    offline|verify) offline ;;
+    ui|grafana|dnsviz) ui ;;
+    trouble|troubleshooting) trouble ;;
+    *)
+        echo "unknown topic: $topic" >&2
+        echo "run: lab_help   or   lab_help topics" >&2
+        exit 1
+        ;;
+esac

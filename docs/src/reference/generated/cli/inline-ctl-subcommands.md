@@ -540,6 +540,8 @@ _No options or arguments._
 |--------|-------|---------|----------|-------------|
 | `--interval-ms` | `<INTERVAL_MS>` | `250` | — |  |
 | `--type` | `<TYPE>` | — | — | axfr or ixfr |
+| `--live`, `--in-flight` | flag | `off` | — | Only sessions that are still running |
+| `--recent` | flag | `off` | — | Only completed sessions still held in history |
 
 ### `transfers`
 
@@ -549,6 +551,8 @@ _No options or arguments._
 | `--type` | `<TYPE>` | — | — | axfr or ixfr |
 | `--direction` | `<DIRECTION>` | — | — | in or out |
 | `--zone` | `<ZONE>` | — | — |  |
+| `--live`, `--in-flight` | flag | `off` | — | Only sessions that are still running |
+| `--recent` | flag | `off` | — | Only completed sessions still held in history |
 
 ### `unblock`
 

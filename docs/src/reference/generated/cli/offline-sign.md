@@ -6,6 +6,7 @@
 | `--zone` | `<ZONE>` | — | yes | Zone apex (e.g. com.) |
 | `--input` | `<INPUT>` | — | — | Input zone file (required unless `--axfr-from`) |
 | `--axfr-from` | `<ADDRESS:PORT>` | — | — | TCP AXFR source `<ADDRESS>:<PORT>` (IPv6 as `[ADDR]:PORT`). QNAME is `--zone` |
+| `--ignore-bad-import-zonemd` | flag | `off` | — | Accept `--axfr-from` even when a present ZONEMD fails RFC 8976 verification |
 | `--tsig-file` | `<FILE>` | — | — | BIND-style TSIG key file (preferred; argv TSIG secrets appear in process lists) |
 | `--output` | `<OUTPUT>` | — | yes | Output signed zone file |
 | `--key-dir` | `<KEY_DIR>` | — | — | Directory containing BIND K*.key / K*.private pairs |

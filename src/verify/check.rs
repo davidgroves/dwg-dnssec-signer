@@ -159,6 +159,8 @@ pub struct Checker<'a> {
     ttl_first: Option<String>,
     tmp_dir: std::path::PathBuf,
     store_mem: usize,
+    saw_deleg: bool,
+    saw_adt: bool,
 }
 
 fn present_types(b: &OwnerBlock) -> Vec<RrType> {
@@ -400,6 +402,8 @@ impl<'a> Checker<'a> {
             ttl_first: None,
             tmp_dir: tmp_dir.to_path_buf(),
             store_mem: (budget.remaining() / 4).min(512 << 20),
+            saw_deleg: false,
+            saw_adt: false,
         })
     }
 
@@ -612,6 +616,9 @@ impl<'a> Checker<'a> {
     fn classify(&mut self, b: &OwnerBlock, present: &[RrType]) -> Class {
         if b.key == self.apex_key {
             self.cut = None;
+            if present.contains(&types::T_DELEG) {
+                self.report.error("DELEG cannot appear at the zone apex");
+            }
             return Class::Apex;
         }
         if let Some(c) = &self.cut {
@@ -625,9 +632,21 @@ impl<'a> Checker<'a> {
         if present.contains(&types::T_NSEC3) {
             return Class::DenialOwner;
         }
-        if present.contains(&types::T_NS) {
+        if present.contains(&types::T_DELEG) && b.owner.starts_with("*.") {
+            self.report
+                .error(format!("{}: DELEG cannot appear at a wildcard", b.owner));
+        }
+        if present.contains(&types::T_DELEGPARAM)
+            && (present.contains(&types::T_NS) || present.contains(&types::T_DELEG))
+        {
+            self.report.error(format!(
+                "{}: DELEGPARAM cannot appear at a delegation",
+                b.owner
+            ));
+        }
+        if present.contains(&types::T_NS) || present.contains(&types::T_DELEG) {
             self.cut = Some(b.key.clone());
-            return if present.contains(&types::T_DS) {
+            return if present.contains(&types::T_DS) || present.contains(&types::T_DELEG) {
                 Class::SecureDeleg
             } else {
                 Class::InsecureDeleg
@@ -741,6 +760,19 @@ impl<'a> Checker<'a> {
         }
 
         let present = present_types(b);
+        if present.contains(&types::T_DELEG) {
+            self.saw_deleg = true;
+        }
+        if present.contains(&types::T_DNSKEY) {
+            for r in b.records.iter().filter(|r| r.rtype == types::T_DNSKEY) {
+                if r.rdata.len() >= 2 {
+                    let flags = u16::from_be_bytes([r.rdata[0], r.rdata[1]]);
+                    if flags & crate::rr::deleg::DNSKEY_FLAG_ADT != 0 {
+                        self.saw_adt = true;
+                    }
+                }
+            }
+        }
         let class = self.classify(b, &present);
         let owner = b.owner.as_str();
 
@@ -759,15 +791,15 @@ impl<'a> Checker<'a> {
                 }
             }
             Class::SecureDeleg | Class::InsecureDeleg => {
-                // Only DS (and NSEC) are authoritative at a cut; NS and any
+                // DS, DELEG, and NSEC are authoritative at a cut; NS and any
                 // glue at the cut owner must be unsigned.
-                for &t in &[types::T_DS, types::T_NSEC] {
+                for &t in &[types::T_DS, types::T_DELEG, types::T_NSEC] {
                     if present.contains(&t) {
                         self.check_coverage(owner, t, &info);
                     }
                 }
                 for &t in &info.covered {
-                    if t != types::T_DS && t != types::T_NSEC {
+                    if t != types::T_DS && t != types::T_DELEG && t != types::T_NSEC {
                         self.report.error(format!(
                             "{owner}: RRSIG covers non-authoritative {} at a delegation",
                             rr_type_to_str(t)
@@ -813,15 +845,9 @@ impl<'a> Checker<'a> {
     fn expected_types(class: Class, present: &[RrType], nsec: bool) -> Vec<RrType> {
         let mut v: Vec<RrType> = Vec::new();
         if class.is_delegation() {
-            v.extend(
-                present
-                    .iter()
-                    .copied()
-                    .filter(|&t| t == types::T_NS || t == types::T_DS),
-            );
-            // Only a secure delegation has a signed (DS) RRset; NSEC is
-            // itself signed.
-            if present.contains(&types::T_DS) || nsec {
+            v.extend(present.iter().copied().filter(|&t| types::bitmap_at_cut(t)));
+            // A cut with DS or DELEG has a signed RRset; NSEC is itself signed.
+            if present.contains(&types::T_DS) || present.contains(&types::T_DELEG) || nsec {
                 v.push(types::T_RRSIG);
             }
         } else {
@@ -1213,6 +1239,9 @@ impl<'a> Checker<'a> {
         }
         if self.mode == Mode::Nsec3 {
             self.finish_nsec3()?;
+        }
+        if self.saw_deleg && !self.saw_adt {
+            eprintln!("verify: warning: zone publishes DELEG but no DNSKEY has the ADT flag");
         }
         if let Some(first) = &self.ttl_first {
             let msg = format!(
