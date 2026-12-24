@@ -1415,6 +1415,51 @@ fn control_transfers_list_filter_and_auth() {
         String::from_utf8_lossy(&ctl.stdout),
         String::from_utf8_lossy(&ctl.stderr)
     );
+
+    let live = Command::new(&bin)
+        .args(["ctl", "--url", url, "--token", token, "transfers", "--live"])
+        .output()
+        .unwrap();
+    assert!(
+        live.status.success(),
+        "ctl transfers --live: {} {}",
+        String::from_utf8_lossy(&live.stdout),
+        String::from_utf8_lossy(&live.stderr)
+    );
+    let live_body: serde_json::Value = serde_json::from_slice(&live.stdout).unwrap();
+    for t in live_body["transfers"].as_array().unwrap() {
+        assert_eq!(t["live"], true, "{t}");
+    }
+
+    let recent = Command::new(&bin)
+        .args([
+            "ctl",
+            "--url",
+            url,
+            "--token",
+            token,
+            "transfers",
+            "--recent",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        recent.status.success(),
+        "ctl transfers --recent: {} {}",
+        String::from_utf8_lossy(&recent.stdout),
+        String::from_utf8_lossy(&recent.stderr)
+    );
+    let recent_body: serde_json::Value = serde_json::from_slice(&recent.stdout).unwrap();
+    let recent_rows = recent_body["transfers"].as_array().unwrap();
+    assert!(
+        recent_rows
+            .iter()
+            .any(|t| t["direction"] == "out" && t["kind"] == "axfr"),
+        "completed AXFR should appear under --recent: {recent_body}"
+    );
+    for t in recent_rows {
+        assert_eq!(t["live"], false, "{t}");
+    }
 }
 
 #[test]

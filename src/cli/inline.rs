@@ -272,6 +272,12 @@ pub enum CtlCommand {
         direction: Option<String>,
         #[arg(long)]
         zone: Option<String>,
+        /// Only sessions that are still running
+        #[arg(long, conflicts_with = "recent")]
+        live: bool,
+        /// Only completed sessions still held in history
+        #[arg(long)]
+        recent: bool,
     },
     /// Cancel a live outbound AXFR/IXFR
     TransferCancel {
@@ -285,6 +291,12 @@ pub enum CtlCommand {
         /// axfr or ixfr
         #[arg(long)]
         r#type: Option<String>,
+        /// Only sessions that are still running
+        #[arg(long, conflicts_with = "recent")]
+        live: bool,
+        /// Only completed sessions still held in history
+        #[arg(long)]
+        recent: bool,
     },
     /// Queue upstream refresh / transfer
     Refresh {

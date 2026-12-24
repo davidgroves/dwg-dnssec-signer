@@ -18,6 +18,10 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- `ctl transfers` and `ctl transfer-watch` accept `--live` (in-flight only)
+  and `--recent` (completed history only). The control API already filtered
+  with `?live=true|false`.
+
 - DELEG / DELEGPARAM (draft-ietf-deleg, draft-ietf-dnsop-delext): parse and
   sign DELEG at zone cuts, include DELEG in NSEC/NSEC3 bitmaps, and keep
   DELEG-only cuts in the NSEC3 chain under opt-out. `keygen --adt` sets the

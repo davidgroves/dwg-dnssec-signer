@@ -283,12 +283,16 @@
   ],
   "inline-ctl-transfer-watch": [
     "interval-ms",
-    "type"
+    "type",
+    "live",
+    "recent"
   ],
   "inline-ctl-transfers": [
     "type",
     "direction",
-    "zone"
+    "zone",
+    "live",
+    "recent"
   ],
   "inline-ctl-unblock": [
     "apex"
