@@ -822,6 +822,48 @@ def build_checks(ev: Evidence) -> list[Check]:
             )
         )
 
+    systest_status = None
+    if ev.gates and ev.gates.get("system_tests_status"):
+        systest_status = ev.gates["system_tests_status"]
+    elif ev.gates and "system_tests_passed" in ev.gates:
+        systest_status = "passed" if ev.gates["system_tests_passed"] else "failed"
+    if systest_status == "passed":
+        checks.append(
+            Check(
+                "Container system tests",
+                "pass",
+                "Small-zone BIND/ldns + XFR E2E in the systest image",
+                "run_system_tests.sh PASS",
+            )
+        )
+    elif systest_status == "failed":
+        checks.append(
+            Check(
+                "Container system tests",
+                "fail",
+                "Small-zone BIND/ldns + XFR E2E in the systest image",
+                "run_system_tests.sh failed — see system_tests.log",
+            )
+        )
+    elif systest_status == "skipped":
+        checks.append(
+            Check(
+                "Container system tests",
+                "skip",
+                "Small-zone BIND/ldns + XFR E2E in the systest image",
+                "SKIP_SYSTEM_TESTS=1 — not tag-ready",
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "Container system tests",
+                "skip",
+                "Small-zone BIND/ldns + XFR E2E in the systest image",
+                "No system_tests result — run run_system_tests.sh / --run-gates",
+            )
+        )
+
     stress_ok = ev.stress_passed
     if ev.gates and "stress_passed" in ev.gates:
         stress_ok = ev.gates["stress_passed"]
@@ -1289,9 +1331,11 @@ def build_charts(ev: Evidence) -> str:
 
 
 def overall_banner(checks: list[Check]) -> tuple[str, str]:
-    """Required stages: cargo integration, RSS stress, .com.
+    """Required stages: cargo integration, system tests, RSS stress, .com.
 
     Any required skip/missing → INCOMPLETE (never PASS). Any fail → FAIL.
+    Optional stages (offline matrix, IXFR, MTL) fail the banner when present
+    and failed; a skip stays optional.
     """
     if any(c.status == "fail" for c in checks):
         return "FAIL", "fail"
@@ -1300,6 +1344,7 @@ def overall_banner(checks: list[Check]) -> tuple[str, str]:
         n = c.name.lower()
         return (
             "cargo integration" in n
+            or "container system tests" in n
             or "rss stress (6m" in n
             or n.startswith(".com nsec3")
         )

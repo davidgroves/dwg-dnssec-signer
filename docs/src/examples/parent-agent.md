@@ -1,7 +1,8 @@
 # Example: parent DS agent
 
 `dwg-dnssec-parent-agent` has two modes; pick by who runs it. Concepts and
-the full rule list: [Parent DS](../guides/parent-ds.md).
+the full rule list: [Parent DS](../guides/parent-ds.md). Kubernetes:
+[Helm parent-agent](../deploy/helm-parent-agent.md).
 
 ## Child operator: pusher mode
 

@@ -671,10 +671,81 @@ fn t13_memory_store_failed_apply_restores_zone() {
     assert_axfr_one_generation("example.com.", &after);
 }
 
-/// T14: stream ZONEMD failure injection needs a product hook; skipped this pass.
+/// T14: stream ZONEMD failure must roll back so AXFR never serves a serial
+/// whose digest does not match the zone.
 #[test]
-#[ignore = "T14 needs a deterministic ZONEMD failure hook; skipped in the repro pass"]
-fn t14_stream_zonemd_failure_does_not_publish_mismatched_serial() {}
+fn t14_stream_zonemd_failure_does_not_publish_mismatched_serial() {
+    let dir = TempDir::new().unwrap();
+    let state = materialize_memory(&dir, 4);
+    let arc = zone_rt(&state, "example.com.");
+    {
+        let mut rt = lock_zone(&arc);
+        rt.zonemd = Some(crate::cli::ZonemdHash::Sha384);
+        rt.zonemd_scheme = crate::cli::ZonemdScheme::Merkle3;
+        rt.zonemd_ttl = None;
+        rt.merkle3 = None;
+        if let Ok(snap) = crate::inline::store::snapshot_memory(rt.zone.store.as_ref()) {
+            rt.stream_zonemd_good = Some(snap);
+        }
+        add_a(&mut rt, "good.example.com.", [198, 51, 100, 10]);
+    }
+    let (before_serial, before) = {
+        let rt = lock_zone(&arc);
+        let rrs = snapshot_axfr(&rt);
+        (soa_serial_from_rdata(&rrs[0].rdata).unwrap(), rrs)
+    };
+    assert!(
+        name_in_axfr(&before, "good.example.com.", T_A),
+        "setup mutation must publish"
+    );
+    crate::inline::zonemd::test_fail::arm();
+    {
+        let mut rt = lock_zone(&arc);
+        add_a(&mut rt, "bad.example.com.", [198, 51, 100, 11]);
+    }
+    let after = {
+        let rt = lock_zone(&arc);
+        snapshot_axfr(&rt)
+    };
+    let after_serial = soa_serial_from_rdata(&after[0].rdata).unwrap();
+    assert_eq!(
+        after_serial, before_serial,
+        "stream ZONEMD failure must not publish a new serial"
+    );
+    assert!(
+        !name_in_axfr(&after, "bad.example.com.", T_A),
+        "failed stream ZONEMD left the mutated name in the served zone"
+    );
+    assert_axfr_one_generation("example.com.", &after);
+    {
+        let rt = lock_zone(&arc);
+        let hash = rt.zonemd.expect("zonemd");
+        let apex = rt.apex().to_string();
+        let apex_key = crate::name::encode_sort_key(&apex, &apex).unwrap();
+        let data = rt.zone.store.get_data(&apex_key).unwrap().expect("apex");
+        let zonemd = data
+            .records
+            .iter()
+            .find(|r| r.rtype == crate::rr::types::T_ZONEMD)
+            .expect("apex ZONEMD missing after rollback");
+        let serial = rt.zone.store.soa_serial().unwrap();
+        let digest = crate::inline::zonemd::compute_digest(
+            rt.zone.store.as_ref(),
+            &apex,
+            rt.zone.cfg.denial,
+            rt.zone.cfg.nsec3.as_ref(),
+            hash,
+            rt.zonemd_scheme,
+        )
+        .unwrap();
+        let expect =
+            crate::output::ZonemdHasher::rdata_scheme(serial, rt.zonemd_scheme, hash, &digest);
+        assert_eq!(
+            zonemd.rdata, expect,
+            "rolled-back ZONEMD digest does not match the served serial"
+        );
+    }
+}
 
 /// T17: exec hook `timeout_ms` must end a hung child.
 #[test]

@@ -1,0 +1,144 @@
+# Parent-agent has no TOML. These values become CLI flags.
+# Install fails until agent.parent and agent.parentZone are set
+# (see examples/pusher-values.yaml and examples/parental-values.yaml).
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/davidgroves/dwg-dnssec-signer
+  # Pin to a release tag (matches Chart.yaml appVersion). The project is Experimental.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  fsGroup: 65532
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+
+agent:
+  # pusher | parental
+  mode: pusher
+  parent: ""
+  parentZone: ""
+  parentPrimary: ""
+  confirmServers: []
+  children: []
+  signerUrl: ""
+  childSource: dns
+  childServer: ""
+  resolvers: []
+  cdsPoll: false
+  csyncPoll: false
+  pollIntervalSecs: 30
+  digestTypes: "2,4"
+  algorithms: ""
+  cdnskeyDigest: 2
+  stablePolls: 2
+  allowDelete: false
+  deleteHoldDownSecs: 3600
+  bootstrapResolvers: []
+  bootstrapAcceptAfterSecs: ""
+  confirmTimeoutSecs: 300
+  dsTtl: 3600
+  csyncTtl: ""
+  cdsOwnedTags: ""
+  nsUnreachableSecs: 86400
+  hostnameTargetDnssec: "off"
+  tsigDsQueries: false
+  # Prefer SIG(0) files from a Secret. TSIG in values is visible in helm get values.
+  tsig: ""
+  gssPrincipal: ""
+  reportSmtp: ""
+  reportFrom: ""
+  reportWebhook: ""
+
+# Secret keys mounted or injected as env. Required for pusher (token + hook).
+secrets:
+  existingSecret: ""
+  signerTokenKey: signer.token
+  hookSecretKey: hook.secret
+  # Optional SIG(0) BIND KEY / .private files. Mounted at /keys.
+  sig0Secret: ""
+  sig0KeyFile: ""
+  # Optional GSS keytab (needs a --features gssapi image; release GHCR omits it).
+  gssSecret: ""
+  gssKeytabFile: keytab
+
+# Optional ConfigMap with key children (one child zone per line).
+childrenConfigMap: ""
+
+dsync:
+  enabled: false
+  port: 5359
+  targetPort: 5359
+
+service:
+  http:
+    type: ClusterIP
+    port: 9053
+    targetPort: 9053
+    annotations: {}
+    labels: {}
+  dsync:
+    type: ClusterIP
+    annotations: {}
+    labels: {}
+
+probes:
+  liveness:
+    enabled: true
+    path: /health
+    initialDelaySeconds: 5
+    periodSeconds: 20
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    enabled: true
+    path: /health
+    initialDelaySeconds: 2
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+terminationGracePeriodSeconds: 30
+
+resources: {}
+  # requests:
+  #   cpu: 50m
+  #   memory: 64Mi
+  # limits:
+  #   memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+env: []
+extraArgs: []
+extraVolumeMounts: []
+extraVolumes: []

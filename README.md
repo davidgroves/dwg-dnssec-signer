@@ -24,6 +24,7 @@ the [maturity contract](docs/src/appendix/maturity.md).
 | Binary tarball | [GitHub Releases](https://github.com/davidgroves/dwg-dnssec-signer/releases) |
 | Container | `docker pull ghcr.io/davidgroves/dwg-dnssec-signer:latest` |
 | Helm (inline) | [Helm](docs/src/deploy/helm.md) |
+| Helm (parent-agent) | [Helm parent-agent](docs/src/deploy/helm-parent-agent.md) |
 
 Three experimental binaries: `dwg-dnssec-signer`, `dwg-dnssec-signer-inline`,
 and `dwg-dnssec-parent-agent`. Details (systemd, paths, containers):

@@ -119,7 +119,7 @@ verdict = man.get("verdict")
 if verdict != "PASS":
     raise SystemExit(f"FAIL: manifest verdict is {verdict!r}, need PASS")
 stages = man.get("stages") or {}
-for req in ("integration", "stress_rss", "bench_com"):
+for req in ("integration", "system_tests", "stress_rss", "bench_com"):
     st = (stages.get(req) or {}).get("status")
     if st != "passed":
         raise SystemExit(f"FAIL: stage {req} status={st!r}, need passed")

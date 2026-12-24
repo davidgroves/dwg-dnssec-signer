@@ -140,7 +140,7 @@ cd demo && docker compose down -v
 | `dual-driver` | Peer sync + coordinated algorithm rolls on `dual.` | — |
 | `distribution-dual0` | Slave of dual-signer0 | 15363 → 53 |
 | `distribution-dual1` | Slave of dual-signer1 | 15364 → 53 |
-| `parent-agent-dual0` / `dual1` | CDS owned-tags + CSYNC-poll + **DSYNC listen :5359** for `dual.` | — |
+| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack` | — |
 | `ui-proxy`  | Caddy → control UIs (`/` + `/dual0/` + `/dual1/`); basic auth by default, OIDC via `40-oidc-up.sh` | 19180 → 80 |
 | `auth-gateway` / `entra` / `oauth2-proxy` | Optional IdP front (`--profile auth`) | 18444 → Entra |
 | `parent-agent` | Hook → DS UPDATE in fake-root `.` for `demo.` | 19200 → 9200 |

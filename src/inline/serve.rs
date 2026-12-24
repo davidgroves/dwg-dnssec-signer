@@ -212,6 +212,10 @@ pub struct ZoneRuntime {
     pub zonemd_ttl: Option<u32>,
     /// MERKLE3 leaf index for incremental digest updates.
     pub merkle3: Option<crate::inline::zonemd::Merkle3ZoneState>,
+    /// Last stream-mode generation whose ZONEMD matched the published serial.
+    /// Restored when a later stream ZONEMD update fails so AXFR cannot serve a
+    /// mismatched serial.
+    pub stream_zonemd_good: Option<crate::inline::store::MemoryStore>,
     /// Signer-owned apex TXT annotation rules.
     pub apex_txt: Vec<crate::apex_txt::ApexTxtRule>,
     /// Honour EDNS ZONEVERSION SOA-SERIAL (RFC 9660).
@@ -483,12 +487,28 @@ impl ZoneRuntime {
                         }) {
                             self.zone.abort_write();
                             eprintln!("warning: stream ZONEMD failed for {}: {e:#}", self.apex());
-                        } else {
-                            if let Some(st) = self.merkle3.as_ref() {
-                                let _ = self.zone.store.save_merkle3_blob(&st.encode());
+                            if let Some(good) = self.stream_zonemd_good.as_ref() {
+                                if let Err(re) =
+                                    restore_store_from_memory(self.zone.store.as_mut(), good)
+                                {
+                                    eprintln!(
+                                        "warning: stream ZONEMD rollback failed for {}: {re:#}",
+                                        self.apex()
+                                    );
+                                }
                             }
-                            diff.changes.extend(zdiff.changes);
-                            diff.coalesce();
+                            if let Some(m) = observe_metrics() {
+                                m.set_soa_serial(self.apex(), self.zone.soa_serial());
+                            }
+                            return EgressPlan::none();
+                        }
+                        if let Some(st) = self.merkle3.as_ref() {
+                            let _ = self.zone.store.save_merkle3_blob(&st.encode());
+                        }
+                        diff.changes.extend(zdiff.changes);
+                        diff.coalesce();
+                        if let Ok(snap) = snapshot_memory(self.zone.store.as_ref()) {
+                            self.stream_zonemd_good = Some(snap);
                         }
                     }
                     if let Some(m) = observe_metrics() {
@@ -1195,6 +1215,7 @@ impl ServeState {
                 zonemd_scheme: crate::cli::ZonemdScheme::Simple,
                 zonemd_ttl: None,
                 merkle3: None,
+                stream_zonemd_good: None,
                 apex_txt: Vec::new(),
                 provide_zoneversion: true,
                 provide_backend_version: false,
@@ -3225,6 +3246,9 @@ fn stream_axfr_if_requested(
                     build_error(parsed.id, OPCODE_QUERY, RCODE_NOTAUTH, Some(q))?,
                     tsig_ctx.as_ref(),
                     &gss,
+                    parsed.id,
+                    OPCODE_QUERY,
+                    Some(q),
                 )?;
                 write_tcp_msg(stream, &reply)?;
                 return Ok("NOTAUTH");
@@ -3258,10 +3282,8 @@ fn stream_axfr_if_requested(
                 let mut reply = build_error(parsed.id, OPCODE_QUERY, RCODE_REFUSED, Some(q))?;
                 if let Some(tc) = &tsig_ctx {
                     let gss = lock_state(state).gss.clone();
-                    reply = sign_replies(vec![reply], tc, &gss)?
-                        .into_iter()
-                        .next()
-                        .unwrap();
+                    reply =
+                        signed_tcp_or_servfail(reply, tc, &gss, parsed.id, OPCODE_QUERY, Some(q))?;
                 }
                 write_tcp_msg(stream, &reply)?;
                 return Ok("REFUSED");
@@ -3285,10 +3307,8 @@ fn stream_axfr_if_requested(
                 let mut reply = refuse_zone_blocked(&parsed, q)?;
                 if let Some(tc) = &tsig_ctx {
                     let gss = lock_state(state).gss.clone();
-                    reply = sign_replies(vec![reply], tc, &gss)?
-                        .into_iter()
-                        .next()
-                        .unwrap();
+                    reply =
+                        signed_tcp_or_servfail(reply, tc, &gss, parsed.id, OPCODE_QUERY, Some(q))?;
                 }
                 write_tcp_msg(stream, &reply)?;
                 return Ok("REFUSED");
@@ -3345,8 +3365,14 @@ fn stream_axfr_if_requested(
             StreamAxfrPrep::Busy => {
                 ev.set_str("axfr", "busy");
                 let gss = lock_state(state).gss.clone();
-                let reply =
-                    maybe_sign_tcp_reply(xfr_busy_error(&parsed, q)?, tsig_ctx.as_ref(), &gss)?;
+                let reply = maybe_sign_tcp_reply(
+                    xfr_busy_error(&parsed, q)?,
+                    tsig_ctx.as_ref(),
+                    &gss,
+                    parsed.id,
+                    OPCODE_QUERY,
+                    Some(q),
+                )?;
                 write_tcp_msg(stream, &reply)?;
                 return Ok("SERVFAIL");
             }
@@ -3709,6 +3735,15 @@ fn process_message(
     if let Some(ctx) = ctx {
         let gss = lock_state(state).gss.clone();
         replies = sign_replies(replies, &ctx, &gss)?;
+        if replies.is_empty() {
+            ev.error("TSIG/GSS sign produced no reply");
+            replies = vec![build_error(
+                parsed.id,
+                parsed.opcode,
+                RCODE_SERVFAIL,
+                q.as_ref(),
+            )?];
+        }
     }
 
     let rcode = replies
@@ -3758,16 +3793,30 @@ fn rcode_name(rc: u8) -> &'static str {
     }
 }
 
+fn signed_tcp_or_servfail(
+    msg: Vec<u8>,
+    ctx: &TsigContext,
+    gss: &crate::inline::gss_tsig::GssState,
+    id: u16,
+    opcode: u8,
+    q: Option<&Question>,
+) -> Result<Vec<u8>> {
+    match sign_replies(vec![msg], ctx, gss)?.into_iter().next() {
+        Some(reply) => Ok(reply),
+        None => build_error(id, opcode, RCODE_SERVFAIL, q),
+    }
+}
+
 fn maybe_sign_tcp_reply(
     msg: Vec<u8>,
     ctx: Option<&TsigContext>,
     gss: &crate::inline::gss_tsig::GssState,
+    id: u16,
+    opcode: u8,
+    q: Option<&Question>,
 ) -> Result<Vec<u8>> {
     match ctx {
-        Some(tc) => Ok(sign_replies(vec![msg], tc, gss)?
-            .into_iter()
-            .next()
-            .unwrap()),
+        Some(tc) => signed_tcp_or_servfail(msg, tc, gss, id, opcode, q),
         None => Ok(msg),
     }
 }
@@ -4700,19 +4749,33 @@ fn handle_update(
         now_unix: Some(time::OffsetDateTime::now_utc().unix_timestamp()),
         skip_dnssec: rt.is_unsign(),
     };
+    if rt.zonemd.is_some() && !rt.publish.is_periodic() && rt.stream_zonemd_good.is_none() {
+        if let Ok(snap) = snapshot_memory(rt.zone.store.as_ref()) {
+            rt.stream_zonemd_good = Some(snap);
+        }
+    }
     let (reply, egress) = match apply_rr_delta_with(&mut rt.zone, &deltas, opts) {
         Ok(diff) => {
             ev.set_u64("serial_from", u64::from(diff.from_serial));
-            ev.set_u64("serial_to", u64::from(rt.published_serial()));
             ev.set_u64("rr_changes", diff.changes.len() as u64);
             if let Some(m) = observe_metrics() {
                 m.record_update_rr_changes(rt.apex(), diff.changes.len() as f64);
             }
+            let want_serial = diff.to_serial;
             let egress = rt.after_mutation(MutationKind::Diff(diff));
-            (
-                build_response(parsed.id, OPCODE_UPDATE, RCODE_NOERROR, Some(q), &[])?,
-                egress,
-            )
+            let got_serial = rt.zone.soa_serial();
+            ev.set_u64("serial_to", u64::from(rt.published_serial()));
+            if rt.zonemd.is_some() && got_serial != want_serial {
+                (
+                    build_error(parsed.id, OPCODE_UPDATE, RCODE_SERVFAIL, Some(q))?,
+                    EgressPlan::none(),
+                )
+            } else {
+                (
+                    build_response(parsed.id, OPCODE_UPDATE, RCODE_NOERROR, Some(q), &[])?,
+                    egress,
+                )
+            }
         }
         Err(e) => {
             ev.error(format!("{e:#}"));
@@ -6511,6 +6574,7 @@ ns.other.example. 3600 IN A 192.0.2.2
                 zonemd_scheme: crate::cli::ZonemdScheme::Simple,
                 zonemd_ttl: None,
                 merkle3: None,
+                stream_zonemd_good: None,
                 apex_txt: Vec::new(),
                 provide_zoneversion: true,
                 provide_backend_version: false,

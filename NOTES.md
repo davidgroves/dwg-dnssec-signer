@@ -1,12 +1,12 @@
 # Notes
 
-Design rationale for the two signers in this package. Operator docs:
+Design rationale for the signers in this package. Operator docs:
 [docs book](docs/src/SUMMARY.md). Build, layout, and tests:
 [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Purpose
 
-The package ships two related but independent components:
+The package ships three related binaries:
 
 1. **Offline signer** (`dwg-dnssec-signer`, experimental) — batch from-scratch
    signing of text master files under an explicit peak-RSS limit. A practical
@@ -17,6 +17,9 @@ The package ships two related but independent components:
    signed secondaries / validators: ingest via AXFR/IXFR or UPDATE, keep
    denial and RRSIGs current for small deltas, and serve AXFR/IXFR (plus
    NOTIFY, catalogs, control API, and related operator plumbing).
+3. **Parent-agent** (`dwg-dnssec-parent-agent`, experimental) — parent DS
+   automation. Pusher mode applies signer rollover hooks; parental mode
+   polls child CDS/CDNSKEY/CSYNC and never calls the signer.
 
 They share crypto, key formats, denial rules, and much of the DNSSEC
 vocabulary, but they are separate binaries with separate runtime models.

@@ -164,8 +164,8 @@ notes for recursive/validator path.
 | Component | During break | Rationale |
 |-----------|--------------|-----------|
 | `dual-driver` | **Stopped** before break | Avoid alg-roll start / peer sync errors |
-| `parent-agent-dual0` | Optional stop; default **leave running** | Will fail CDS/CSYNC polls against dead signer — noisy logs OK; must **not** delete the other provider’s DS (`--cds-owned-tags` / refreshed owned tags) |
-| `parent-agent-dual1` | Keep running | Continues CDS/CSYNC for survivor; DS set should remain dual-SEP |
+| `parent-agent-dual0` | Optional stop; default **leave running** | Parental DNS source: polls fail while dual-signer0 is down — noisy logs OK; must **not** delete the other provider’s DS |
+| `parent-agent-dual1` | Keep running | Parental legacy AXFR + `--cds-owned-tags`; continues CDS/CSYNC for survivor; DS set should remain dual-SEP |
 | dual-signer1 `lab_fast` | Intervals `0` (auto-advance only) | No new scheduled ZSK/KSK while peer0 is gone; still OK |
 | dual-signer0 | Stopped | No rolls |
 

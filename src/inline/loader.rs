@@ -1343,6 +1343,7 @@ pub fn load_zone_runtime(
         zonemd_scheme: z.zonemd_scheme,
         zonemd_ttl: z.zonemd_ttl,
         merkle3,
+        stream_zonemd_good: None,
         apex_txt: z.apex_txt.clone(),
         provide_zoneversion: z.provide_zoneversion,
         provide_backend_version: z.provide_backend_version,
@@ -1365,6 +1366,11 @@ pub fn load_zone_runtime(
     if !rt.key_dir.as_os_str().is_empty() && !rt.is_unsign() {
         if let Ok((_, Some(diff))) = rt.reload_keys_for_roll(now) {
             rt.pending.note_diff(diff);
+        }
+    }
+    if rt.zonemd.is_some() && !rt.publish.is_periodic() {
+        if let Ok(snap) = crate::inline::store::snapshot_memory(rt.zone.store.as_ref()) {
+            rt.stream_zonemd_good = Some(snap);
         }
     }
     Ok(rt)
@@ -1589,6 +1595,7 @@ fn load_zone_runtime_unsign(
         zonemd_scheme: z.zonemd_scheme,
         zonemd_ttl: z.zonemd_ttl,
         merkle3: None,
+        stream_zonemd_good: None,
         apex_txt: z.apex_txt.clone(),
         provide_zoneversion: z.provide_zoneversion,
         provide_backend_version: z.provide_backend_version,

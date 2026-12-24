@@ -496,6 +496,7 @@ mod tests {
             zonemd_scheme: crate::cli::ZonemdScheme::Simple,
             zonemd_ttl: None,
             merkle3: None,
+            stream_zonemd_good: None,
             apex_txt: Vec::new(),
             provide_zoneversion: true,
             provide_backend_version: false,

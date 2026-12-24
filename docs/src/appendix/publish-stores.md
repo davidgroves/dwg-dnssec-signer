@@ -26,7 +26,7 @@ rebuild — see [recovery](../operate/day2.md).
   egress wait until `publish_interval` (or `ctl publish`). SIMPLE ZONEMD and
   review gates require periodic mode.
 
-**Highly recommended** for production and distributor-fed zones: `periodic`
+**Highly recommended** for distributor-fed zones: `periodic`
 with a **short** `publish_interval` (especially `1s`) so secondaries see at
 most about one coalesced publish per second. That also fits
 `signing.serial_policy = "unixtime"` (native 1 Hz); `unixtime` with `stream`

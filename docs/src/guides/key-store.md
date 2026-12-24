@@ -62,7 +62,8 @@ Inline: `ctl keys-import` / `keys-export` (and REST
 ## Sealed KeyBundle (dual credentials)
 
 Separate from [`SignerDump`](../operate/backup-restore.md) (which still stores
-key files as cleartext base64 unless `--redact-secrets`). Use KeyBundle for
+public key files as base64; private material is omitted unless
+`--include-secrets` / `redact_secrets=false`). Use KeyBundle for
 HSM-like transport of **software** private keys.
 
 | Mode | Credentials to decrypt | Use |
@@ -93,4 +94,5 @@ vendor Backup-HSM remains out of band ([HSM keys](hsm.md)).
 
 - Prefer KeyBundle for private-key transport between hosts.
 - Keep using `ctl backup` / `restore` for live state + optional key_dir snapshot;
-  use `--redact-secrets` when dumps must not carry privates.
+  default dumps omit privates; pass `--include-secrets` only when restore
+  must rewrite `key_dir`.

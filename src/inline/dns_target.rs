@@ -184,18 +184,18 @@ fn now_ms() -> u64 {
 /// Install hostname-target DNSSEC policy. Clears the address cache when the
 /// mode changes so a previous unsigned set cannot satisfy `require`.
 pub fn configure_hostname_resolver(mode: HostnameTargetDnssec) {
-    let mut current = dnssec_mode().lock().expect("dnssec mode");
+    let mut current = lock_or_recover(dnssec_mode());
     if *current != mode {
         *current = mode;
         drop(current);
-        cache().lock().expect("dns target cache").entries.clear();
-        *resolver_slot().lock().expect("dns resolver") = None;
+        lock_or_recover(cache()).entries.clear();
+        *lock_or_recover(resolver_slot()) = None;
     }
 }
 
 /// Current hostname-target DNSSEC policy.
 pub fn hostname_target_dnssec() -> HostnameTargetDnssec {
-    *dnssec_mode().lock().expect("dnssec mode")
+    *lock_or_recover(dnssec_mode())
 }
 
 /// Parse `host:port`, `ipv4:port`, `[ipv6]:port`, bare hostname, or bare IP.
@@ -345,7 +345,7 @@ fn resolve_hostname(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     let key = (host.to_string(), port);
     let now = now_ms();
     {
-        let guard = cache().lock().expect("dns target cache");
+        let guard = lock_or_recover(cache());
         if let Some(ent) = guard.entries.get(&key) {
             if now < ent.refresh_at_ms && !ent.addrs.is_empty() {
                 return Ok(ent.addrs.clone());
@@ -363,7 +363,7 @@ fn resolve_hostname(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
                 .collect();
             sort_addrs(&mut addrs);
             addrs.dedup();
-            let mut guard = cache().lock().expect("dns target cache");
+            let mut guard = lock_or_recover(cache());
             guard.entries.insert(
                 key,
                 CacheEntry {
@@ -382,7 +382,7 @@ fn resolve_hostname(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
 fn keep_last_good_or_fail(host: &str, port: u16, fail: LookupFail) -> Result<Vec<SocketAddr>> {
     let key = (host.to_string(), port);
     let now = now_ms();
-    let mut guard = cache().lock().expect("dns target cache");
+    let mut guard = lock_or_recover(cache());
     if let Some(ent) = guard.entries.get_mut(&key) {
         if ent.last_good && !ent.addrs.is_empty() {
             ent.refresh_at_ms = now.saturating_add(u64::from(FAILURE_RETRY_SECS) * 1000);
@@ -436,11 +436,7 @@ fn sort_addrs(addrs: &mut [SocketAddr]) {
 }
 
 fn current_lookup() -> Arc<dyn HostLookup> {
-    if let Some(over) = lookup_override()
-        .lock()
-        .expect("dns lookup override")
-        .clone()
-    {
+    if let Some(over) = lock_or_recover(lookup_override()).clone() {
         return over;
     }
     Arc::new(SystemLookup)
@@ -503,6 +499,10 @@ impl HostLookup for SystemLookup {
     }
 }
 
+fn lock_or_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn apply_resolver_opts(opts: &mut ResolverOpts, mode: HostnameTargetDnssec) {
     opts.ip_strategy = LookupIpStrategy::Ipv6AndIpv4;
     opts.timeout = QUERY_TIMEOUT;
@@ -519,7 +519,7 @@ fn apply_resolver_opts(opts: &mut ResolverOpts, mode: HostnameTargetDnssec) {
 fn system_resolver() -> Result<TokioResolver, LookupFail> {
     let mode = hostname_target_dnssec();
     {
-        let slot = resolver_slot().lock().expect("dns resolver");
+        let slot = lock_or_recover(resolver_slot());
         if let Some((cached_mode, resolver)) = slot.as_ref() {
             if *cached_mode == mode {
                 return Ok(resolver.clone());
@@ -532,33 +532,35 @@ fn system_resolver() -> Result<TokioResolver, LookupFail> {
     let resolver = builder
         .build()
         .map_err(|e| LookupFail::Other(format!("build stub resolver: {e}")))?;
-    *resolver_slot().lock().expect("dns resolver") = Some((mode, resolver.clone()));
+    *lock_or_recover(resolver_slot()) = Some((mode, resolver.clone()));
     Ok(resolver)
 }
 
-fn resolver_runtime() -> &'static tokio::runtime::Runtime {
+fn resolver_runtime() -> Result<&'static tokio::runtime::Runtime, LookupFail> {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .thread_name("dwg-dns-target")
-            .build()
-            .expect("hostname resolver runtime")
-    })
+    if let Some(rt) = RT.get() {
+        return Ok(rt);
+    }
+    let built = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("dwg-dns-target")
+        .build()
+        .map_err(|e| LookupFail::Other(format!("hostname resolver runtime: {e}")))?;
+    Ok(RT.get_or_init(|| built))
 }
 
-fn block_on_resolver<T: Send>(fut: impl Future<Output = T> + Send) -> T {
-    let rt = resolver_runtime();
+fn block_on_resolver<T: Send>(fut: impl Future<Output = T> + Send) -> Result<T, LookupFail> {
+    let rt = resolver_runtime()?;
     if tokio::runtime::Handle::try_current().is_ok() {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| rt.block_on(fut))
                 .join()
-                .unwrap_or_else(|_| panic!("hostname resolver thread panicked"))
+                .map_err(|_| LookupFail::Other("hostname resolver thread panicked".into()))
         })
     } else {
-        rt.block_on(fut)
+        Ok(rt.block_on(fut))
     }
 }
 
@@ -574,7 +576,7 @@ fn lookup_with_resolver(
             .await
             .map_err(classify_net_error)?;
         answer_from_lookup(&lookup, mode)
-    })
+    })?
 }
 
 fn answer_from_lookup(

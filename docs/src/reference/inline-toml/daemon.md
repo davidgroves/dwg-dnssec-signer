@@ -79,6 +79,10 @@ behind a header-rewriting proxy). Wiring:
 | `operator_groups` | Operator privilege |
 | `admin_groups` | Admin privilege |
 
+Empty `[daemon.authz]` lists grant **read and operator** to any proxied
+identity. Fill the group lists before exposing the control plane through a
+proxy.
+
 Tenant catalog/zone groups live in top-level `[[authz.groups]]`, not in
 `[daemon.authz]`. See [Multi-tenant control authz](../../guides/multi-tenant-authz.md).
 

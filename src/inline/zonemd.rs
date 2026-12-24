@@ -468,6 +468,10 @@ pub fn apply_zonemd_at_publish(
     dirty_owners: &BTreeSet<String>,
     force_rebuild: bool,
 ) -> Result<Duration> {
+    #[cfg(test)]
+    if test_fail::take() {
+        anyhow::bail!("injected stream ZONEMD failure");
+    }
     let start = std::time::Instant::now();
     let apex = zone.cfg.apex.clone();
     let apex_key = zone.apex_key()?;
@@ -665,6 +669,22 @@ pub fn compute_digest(
             apply_leaf_batch(&mut state, apex, leaves)?;
             state.root()
         }
+    }
+}
+
+/// Test-only fail-next hook for stream ZONEMD rollback coverage.
+#[cfg(test)]
+pub mod test_fail {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FAIL_NEXT: AtomicBool = AtomicBool::new(false);
+
+    pub fn arm() {
+        FAIL_NEXT.store(true, Ordering::SeqCst);
+    }
+
+    pub fn take() -> bool {
+        FAIL_NEXT.swap(false, Ordering::SeqCst)
     }
 }
 

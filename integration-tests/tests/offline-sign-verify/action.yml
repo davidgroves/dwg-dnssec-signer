@@ -32,7 +32,8 @@ runs:
         }
 
         # Headline algs × denial modes (small zone only).
-        for alg in 8 13 14 15; do
+        # Alg 16 (Ed448) and 18 (ML-DSA-44) need BIND ≥ 9.21.28 in this image.
+        for alg in 8 13 14 15 16 18; do
           run_one "$alg" nsec
           run_one "$alg" nsec3
           run_one "$alg" nsec3optout

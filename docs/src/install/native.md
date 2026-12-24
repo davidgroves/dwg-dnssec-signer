@@ -65,11 +65,11 @@ Without adding a repo:
 ```bash
 # example — pick the asset for your distro/arch from the Release page
 sudo dnf install \
-  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.6.0/dwg-dnssec-signer-0.6.0-1.el9.x86_64.rpm
+  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.9.0/dwg-dnssec-signer-0.9.0-1.el9.x86_64.rpm
 
 curl -fsSL -O \
-  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.6.0/dwg-dnssec-signer_0.6.0-1~trixie_amd64.deb
-sudo apt install ./dwg-dnssec-signer_0.6.0-1~trixie_amd64.deb
+  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.9.0/dwg-dnssec-signer_0.9.0-1~trixie_amd64.deb
+sudo apt install ./dwg-dnssec-signer_0.9.0-1~trixie_amd64.deb
 ```
 
 ## Homebrew (Apple Silicon)
@@ -95,6 +95,9 @@ cargo install dwg-dnssec-signer --locked
 
 Optional HSM backends need feature flags at build time (`--features hsm`,
 `hsm-pkcs11`, or `hsm-kmip`). See [HSM keys](../guides/hsm.md).
+GSS-TSIG needs `--features gssapi` and a system GSSAPI library. Release
+tarballs, distro packages, and the GHCR image are built **without** `hsm`
+and **without** `gssapi`; those paths need a source build.
 
 ## Release tarballs
 

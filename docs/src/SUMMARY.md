@@ -38,6 +38,7 @@
 - [Control plane and reverse proxy](deploy/reverse-proxy.md)
 - [XFR-over-TLS and mTLS](deploy/xfr-tls.md)
 - [Helm (Kubernetes)](deploy/helm.md)
+- [Helm parent-agent](deploy/helm-parent-agent.md)
 
 # Operate
 

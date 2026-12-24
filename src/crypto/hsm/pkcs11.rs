@@ -28,10 +28,12 @@ impl std::fmt::Debug for Pkcs11Pool {
     }
 }
 
+type ModuleCache = HashMap<(PathBuf, String), Arc<Pkcs11>>;
+
 fn shared_module(module: &Path) -> Result<Arc<Pkcs11>> {
     // SoftHSM reads SOFTHSM2_CONF at C_Initialize; include it in the cache key
     // so lab/tests that swap token dirs do not reuse a stale context.
-    static MODULES: OnceLock<Mutex<HashMap<(PathBuf, String), Arc<Pkcs11>>>> = OnceLock::new();
+    static MODULES: OnceLock<Mutex<ModuleCache>> = OnceLock::new();
     let map = MODULES.get_or_init(|| Mutex::new(HashMap::new()));
     let path = std::fs::canonicalize(module).unwrap_or_else(|_| module.to_path_buf());
     let conf = std::env::var("SOFTHSM2_CONF").unwrap_or_default();
@@ -42,7 +44,7 @@ fn shared_module(module: &Path) -> Result<Arc<Pkcs11>> {
     }
     // PKCS#11 allows one live C_Initialize per process. Finalize any prior
     // SoftHSM context before re-init with a new SOFTHSM2_CONF.
-    if guard.len() > 0 {
+    if !guard.is_empty() {
         guard.clear();
         // Best-effort: cryptoki drops finalize on Drop of the last Arc.
     }

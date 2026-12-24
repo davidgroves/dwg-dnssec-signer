@@ -1,0 +1,160 @@
+{{- include "dwg-dnssec-parent-agent.validate" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "dwg-dnssec-parent-agent.fullname" . }}
+  labels:
+    {{- include "dwg-dnssec-parent-agent.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "dwg-dnssec-parent-agent.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "dwg-dnssec-parent-agent.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "dwg-dnssec-parent-agent.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: parent-agent
+          image: {{ include "dwg-dnssec-parent-agent.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /usr/local/bin/dwg-dnssec-parent-agent
+          args:
+            {{- include "dwg-dnssec-parent-agent.args" . | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.http.targetPort }}
+              protocol: TCP
+            {{- if .Values.dsync.enabled }}
+            - name: dsync-tcp
+              containerPort: {{ .Values.dsync.targetPort }}
+              protocol: TCP
+            - name: dsync-udp
+              containerPort: {{ .Values.dsync.targetPort }}
+              protocol: UDP
+            {{- end }}
+          {{- $tokenFromSecret := and .Values.secrets.existingSecret (or (eq (.Values.agent.mode | default "pusher") "pusher") .Values.agent.signerUrl) }}
+          {{- if or $tokenFromSecret .Values.env }}
+          env:
+            {{- if $tokenFromSecret }}
+            - name: DWG_SIGNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | quote }}
+                  key: {{ .Values.secrets.signerTokenKey | quote }}
+            {{- end }}
+            {{- with .Values.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          volumeMounts:
+            {{- if .Values.secrets.existingSecret }}
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.sig0Secret }}
+            - name: sig0
+              mountPath: /keys
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.gssSecret }}
+            - name: gss
+              mountPath: /gss
+              readOnly: true
+            {{- end }}
+            {{- if .Values.childrenConfigMap }}
+            - name: children
+              mountPath: /config
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if .Values.probes.liveness.enabled }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.probes.liveness.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+          {{- end }}
+          {{- if .Values.probes.readiness.enabled }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.probes.readiness.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        {{- if .Values.secrets.existingSecret }}
+        - name: secrets
+          secret:
+            secretName: {{ .Values.secrets.existingSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.secrets.sig0Secret }}
+        - name: sig0
+          secret:
+            secretName: {{ .Values.secrets.sig0Secret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.secrets.gssSecret }}
+        - name: gss
+          secret:
+            secretName: {{ .Values.secrets.gssSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.childrenConfigMap }}
+        - name: children
+          configMap:
+            name: {{ .Values.childrenConfigMap | quote }}
+            items:
+              - key: children
+                path: children
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

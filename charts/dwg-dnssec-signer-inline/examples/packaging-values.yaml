@@ -8,7 +8,7 @@ secrets:
   existingSecret: signer-secrets
 
 image:
-  tag: "0.6.0"
+  tag: "0.9.0"
 
 persistence:
   data:

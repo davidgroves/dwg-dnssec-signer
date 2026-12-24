@@ -27,7 +27,7 @@
   "inline-ctl-backup": [
     "output",
     "no-toml",
-    "redact-secrets"
+    "include-secrets"
   ],
   "inline-ctl-block": [
     "apex"

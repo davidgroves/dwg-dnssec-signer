@@ -3363,7 +3363,7 @@ pub async fn backup_get(
         return e.into_response();
     }
     let include_toml = q.include_toml.unwrap_or(true);
-    let redact_secrets = q.redact_secrets.unwrap_or(false);
+    let redact_secrets = q.redact_secrets.unwrap_or(true);
     let toml_path = state.reload.as_ref().map(|r| r.config_path.clone());
     let serve = state.serve.clone();
     match tokio::task::spawn_blocking(move || {

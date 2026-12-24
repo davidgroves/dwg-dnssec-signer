@@ -1,0 +1,33 @@
+dwg-dnssec-parent-agent ({{ .Chart.AppVersion }})
+
+Mode: {{ .Values.agent.mode | default "pusher" }}
+Parent: {{ .Values.agent.parent }}  zone {{ .Values.agent.parentZone }}
+
+The parent-agent has no TOML. Mode, parent, children, and DSYNC live in Helm
+values. Secrets stay in Kubernetes Secrets.
+
+HTTP (POST /hook in pusher, GET /health /status /metrics):
+  {{ include "dwg-dnssec-parent-agent.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.http.port }}
+
+{{- if eq (.Values.agent.mode | default "pusher") "pusher" }}
+
+Point the signer [hooks] url at:
+  http://{{ include "dwg-dnssec-parent-agent.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.http.port }}/hook
+
+HTTP 200 from a hook is not an ack. The agent acks only after the parent DS
+UPDATE is visible on every confirm server.
+{{- else }}
+
+Parental mode never calls the signer. Set [zones.parent_ds] auto_ack = true
+on the child signer if rolls should complete from parent evidence.
+{{- if .Values.dsync.enabled }}
+
+DSYNC NOTIFY (UDP+TCP):
+  {{ include "dwg-dnssec-parent-agent.fullname" . }}-dsync.{{ .Release.Namespace }}.svc:{{ .Values.dsync.port }}
+{{- end }}
+{{- end }}
+
+Keep replicaCount at 1. /metrics is unauthenticated — keep the HTTP Service
+on a management network.
+
+Docs: deploy/helm-parent-agent.md in the project docs book.

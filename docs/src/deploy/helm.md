@@ -84,7 +84,7 @@ helm install signer ./charts/dwg-dnssec-signer-inline -n dnssec \
   -f ./charts/dwg-dnssec-signer-inline/examples/packaging-values.yaml
 ```
 
-Edit the example TOML before production use: upstream/NOTIFY addresses, ACL
+Edit the example TOML before any real deployment: upstream/NOTIFY addresses, ACL
 CIDRs (use your Pod/peer Service ranges, not the demo lab `10.66.0.0/24`), and
 key directories on the keys PVC.
 
@@ -119,7 +119,9 @@ keys_root = "/keys"
   secondaries or primaries outside the cluster need `:53`.
 - **Control / metrics:** separate ClusterIP Services; optional Ingress fronts
   control only. Terminate TLS and auth at a reverse proxy — see
-  [Control plane and reverse proxy](reverse-proxy.md).
+  [Control plane and reverse proxy](reverse-proxy.md). Prometheus `/metrics`
+  has no auth; keep the metrics Service cluster-local. Empty `[daemon.authz]`
+  lists grant read+operator to any proxied identity.
 - **Probes:** HTTP `GET /health` on the control port (distroless has no
   `dig`/`curl`). Keep `control_listen` enabled when using the chart defaults.
 
@@ -145,8 +147,11 @@ Back up the data and keys PVCs like a database ([Backup and restore](../operate/
 ## Parent-agent
 
 `dwg-dnssec-parent-agent` ships in the same image but is **not** part of this
-chart by default. Run it as a separate workload and point `[hooks]` in the
-mounted TOML at its Service — see [Parent DS and parent-agent](../guides/parent-ds.md).
+chart. Install the sibling chart
+[`charts/dwg-dnssec-parent-agent`](https://github.com/davidgroves/dwg-dnssec-signer/tree/main/charts/dwg-dnssec-parent-agent)
+and point `[hooks]` in the mounted TOML at its Service — see
+[Helm parent-agent](helm-parent-agent.md) and
+[Parent DS and parent-agent](../guides/parent-ds.md).
 
 ## Related
 

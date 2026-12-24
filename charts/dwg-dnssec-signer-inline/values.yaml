@@ -5,7 +5,7 @@ replicaCount: 1
 
 image:
   repository: ghcr.io/davidgroves/dwg-dnssec-signer
-  # Pin to a release tag in production (matches Chart.yaml appVersion).
+  # Pin to a release tag (matches Chart.yaml appVersion). The project is Experimental.
   tag: ""
   pullPolicy: IfNotPresent
 
@@ -145,7 +145,7 @@ tolerations: []
 affinity: {}
 
 # Extra env (e.g. DWG_LOG_LEVEL). Prefer control_token_file in TOML over
-# DWG_CONTROL_TOKEN in values for production.
+# DWG_CONTROL_TOKEN in values.
 env: []
   # - name: DWG_LOG_LEVEL
   #   value: info

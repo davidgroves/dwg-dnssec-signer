@@ -21,6 +21,15 @@ dwg-dnssec-signer-inline ctl rollover-ack \
 
 Companion binary (Experimental) with two separate modes. Ship it from the
 same release tarball / GHCR image (`--entrypoint dwg-dnssec-parent-agent`).
+Kubernetes: [`charts/dwg-dnssec-parent-agent`](https://github.com/davidgroves/dwg-dnssec-signer/tree/main/charts/dwg-dnssec-parent-agent).
+
+### Upgrading from 0.8
+
+Pusher mode (the default) **no longer accepts** `--cds-poll`, `--csync-poll`,
+or `--dsync-listen`. Those flags belong to `--mode parental`. A 0.8 pusher
+unit that polled CDS/CSYNC must switch to parental mode (and typically
+`[zones.parent_ds] auto_ack = true` on the signer) or drop the poll flags
+and keep hook-driven pusher behaviour.
 
 | Mode | Run by | Input | Talks to the signer |
 |------|--------|-------|---------------------|

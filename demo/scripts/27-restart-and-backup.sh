@@ -175,7 +175,7 @@ has_marker signer || fail "marker ${MARK} missing from signer AXFR"
 if [[ "${BACKUP_SKIP_BACKUP:-0}" != "1" ]]; then
   header "2. ctl backup → ${BACKUP_DIR#"$DEMO_ROOT"/}/signer.dump"
   mkdir -p "$BACKUP_DIR"
-  ctl --quiet backup -o "$DUMP_IN_CONTAINER" >/dev/null || fail "ctl backup failed"
+  ctl --quiet backup --include-secrets -o "$DUMP_IN_CONTAINER" >/dev/null || fail "ctl backup failed"
   compose exec -T signer cat "$DUMP_IN_CONTAINER" >"$BACKUP_DIR/signer.dump"
   python3 - "$BACKUP_DIR/signer.dump" <<'PY' || fail "backup dump is not a valid signer dump"
 import json, sys
