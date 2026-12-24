@@ -286,7 +286,7 @@ pub enum CtlCommand {
         #[arg(long)]
         zone: Option<String>,
         /// Only sessions that are still running
-        #[arg(long, conflicts_with = "recent")]
+        #[arg(long, visible_alias = "in-flight", conflicts_with = "recent")]
         live: bool,
         /// Only completed sessions still held in history
         #[arg(long)]
@@ -305,7 +305,7 @@ pub enum CtlCommand {
         #[arg(long)]
         r#type: Option<String>,
         /// Only sessions that are still running
-        #[arg(long, conflicts_with = "recent")]
+        #[arg(long, visible_alias = "in-flight", conflicts_with = "recent")]
         live: bool,
         /// Only completed sessions still held in history
         #[arg(long)]

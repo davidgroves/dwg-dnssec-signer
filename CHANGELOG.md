@@ -19,11 +19,12 @@ The project remains **Experimental** and not for production use; see
 ### Added
 
 - `ctl --output-format text|json` selects operator tables or the raw control
-  API JSON. JSON remains the default so scripts keep parsing stdout.
+  API JSON. JSON remains the default so scripts keep parsing stdout. Text
+  tables use compact columns and exit cleanly when piped to a pager.
 
-- `ctl transfers` and `ctl transfer-watch` accept `--live` (in-flight only)
-  and `--recent` (completed history only). The control API already filtered
-  with `?live=true|false`.
+- `ctl transfers` and `ctl transfer-watch` accept `--live` / `--in-flight`
+  (in-flight only) and `--recent` (completed history only). The control API
+  already filtered with `?live=true|false`.
 
 - DELEG / DELEGPARAM (draft-ietf-deleg, draft-ietf-dnsop-delext): parse and
   sign DELEG at zone cuts, include DELEG in NSEC/NSEC3 bitmaps, and keep

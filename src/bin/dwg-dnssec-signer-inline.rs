@@ -824,6 +824,7 @@ fn ctl_auth_header(token: &str) -> (&'static str, String) {
 }
 
 fn run_ctl(args: CtlArgs) -> Result<()> {
+    reset_sigpipe();
     if let CtlCommand::ConfigFmt {
         file,
         outfile,
@@ -1982,11 +1983,33 @@ fn run_ctl_rollover_watch(
     Ok(())
 }
 
+fn reset_sigpipe() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 fn print_ctl_body(text: &str, format: CtlOutputFormat) {
+    use std::io::{self, Write};
     let rendered = dwg_dnssec_signer::cli::ctl_output::format_ctl_body(text, format);
-    print!("{rendered}");
-    if !rendered.ends_with('\n') {
-        println!();
+    let mut stdout = io::stdout();
+    let write = stdout
+        .write_all(rendered.as_bytes())
+        .and_then(|_| {
+            if rendered.ends_with('\n') {
+                Ok(())
+            } else {
+                stdout.write_all(b"\n")
+            }
+        })
+        .and_then(|_| stdout.flush());
+    if let Err(err) = write {
+        if err.kind() == io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("{err}");
+        std::process::exit(1);
     }
 }
 

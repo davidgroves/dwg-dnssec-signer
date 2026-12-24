@@ -1459,6 +1459,29 @@ fn control_transfers_list_filter_and_auth() {
         assert_eq!(t["live"], true, "{t}");
     }
 
+    let in_flight = Command::new(&bin)
+        .args([
+            "ctl",
+            "--url",
+            url,
+            "--token",
+            token,
+            "transfers",
+            "--in-flight",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        in_flight.status.success(),
+        "ctl transfers --in-flight: {} {}",
+        String::from_utf8_lossy(&in_flight.stdout),
+        String::from_utf8_lossy(&in_flight.stderr)
+    );
+    let in_flight_body: serde_json::Value = serde_json::from_slice(&in_flight.stdout).unwrap();
+    for t in in_flight_body["transfers"].as_array().unwrap() {
+        assert_eq!(t["live"], true, "{t}");
+    }
+
     let recent = Command::new(&bin)
         .args([
             "ctl",

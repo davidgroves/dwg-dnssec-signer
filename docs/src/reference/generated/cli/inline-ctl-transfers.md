@@ -6,5 +6,5 @@
 | `--type` | `<TYPE>` | — | — | axfr or ixfr |
 | `--direction` | `<DIRECTION>` | — | — | in or out |
 | `--zone` | `<ZONE>` | — | — |  |
-| `--live` | flag | `off` | — | Only sessions that are still running |
+| `--live`, `--in-flight` | flag | `off` | — | Only sessions that are still running |
 | `--recent` | flag | `off` | — | Only completed sessions still held in history |
