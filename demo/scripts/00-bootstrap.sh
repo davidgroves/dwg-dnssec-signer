@@ -505,7 +505,7 @@ ns.jittery.		A	10.66.0.43
 $JITTERY_DS
 ; RFC 9615: signal.lab is signed; boot.lab is signed but has no parent DS.
 signal.lab.		NS	ns.signal.lab.
-ns.signal.lab.		A	10.66.0.20
+ns.signal.lab.		A	${DIST_A}
 $SIGNAL_DS
 boot.lab.		NS	ns.signal.lab.
 ; Alg 19 MTL TLD → mtl-mode-nsd (not BIND distribution).

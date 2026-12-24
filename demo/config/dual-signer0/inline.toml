@@ -117,7 +117,7 @@ auto_ack_interval_secs = 5
 notify = true
 parent_zone = "."
 resolvers = ["fake-root:53"]
-endpoints = ["parent-agent-dual0:5359", "parent-agent-dual1:5359"]
+endpoints = ["10.66.0.35:5359", "10.66.0.36:5359"]
 delay_ms = 500
 # Local distribution only — peer never puts our KSK in its DNSKEY (Model 2).
 [zones.dnskey_evidence]

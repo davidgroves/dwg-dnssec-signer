@@ -4,9 +4,9 @@ Interactive docker-compose lab under [`demo/`](demo/). Topology models
 **Primary → Signer → Distribution** (Edge is outside this lab). Operator
 walkthrough and scripts: [`demo/README.md`](demo/README.md).
 
-Host RAM: **8 GiB** recommended. Idle default stack is about **3.5 GiB**
-working memory; Grafana LGTM and BIND account for most of it. Details in
-[`demo/README.md`](demo/README.md#prerequisites).
+Host RAM: **8 GiB** recommended. Idle default stack is about **3.8 GiB**
+working memory; Grafana LGTM, BIND, and Samba AD account for most of it.
+Details in [`demo/README.md`](demo/README.md#prerequisites).
 
 ## Diagram
 
@@ -144,6 +144,7 @@ flowchart TB
 | `auth-gateway` / `entra` / `oauth2-proxy` | Optional Entra emulator + oauth2-proxy (`docker-compose.auth.yml`) |
 | `tools` | BIND 9.21 CLI container |
 | `kms` | Cosmian KMIP for `kmip` zone keys (mTLS) |
+| `samba-ad` | Samba AD DC (`GSS-TSIG-SAMBA.LAB`) for GSS-TSIG; DNS `:15380` |
 | SoftHSM | Host-side PKCS#11 token for `pkcs11` zone |
 | `demo/tls/` | Shared lab CA + signer leaf/fullchain for Knot `ca-file` / cert-hostname; KMIP leaves under `demo/hsm/kmip/` use the same CA |
 
@@ -161,6 +162,7 @@ flowchart TB
 | signer → lgtm | Prometheus scrape + OTLP/HTTP logs | lab network |
 | signer ↔ kms | KMIP over TLS | mTLS client certs |
 | host → ui-proxy → control | HTTP | basic-auth or oauth2-proxy → `X-Auth-Request-*` |
+| host GSS client → `samba-ad` | TKEY + GSS-TSIG (`gss-tsig.`) | Kerberos (`GSS-TSIG-SAMBA.LAB`); lab script `42-gss-tsig-ad.sh` |
 | dual-signer0 ↔ dual-signer1 | — | **none** (Model 2: owner helper imports public keys; see `31-dual-fastroll-watch.sh`) |
 
 ### Model 2 (`dual.`)

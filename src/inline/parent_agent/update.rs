@@ -293,14 +293,9 @@ pub fn send_update_to_signed(
             }
         };
         let resp = if use_gss {
-            let (stripped, outcome, _) = crate::inline::gss_tsig::verify_inbound(&gss, &resp)?;
-            match outcome {
-                crate::inline::tsig::VerifyOutcome::Signed(_) => stripped,
-                crate::inline::tsig::VerifyOutcome::Failed(f) => {
-                    bail!("GSS-TSIG UPDATE response failed: {f:?}");
-                }
-                crate::inline::tsig::VerifyOutcome::Unsigned => resp,
-            }
+            crate::inline::gss_tsig::verify_response(&gss, &resp, &mac, false)
+                .with_context(|| "GSS-TSIG UPDATE response failed")?
+                .0
         } else {
             match tsig_key {
                 Some(k) => tsig::verify_response(&resp, k, &mac, false)?.0,

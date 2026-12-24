@@ -7,4 +7,4 @@ $TTL 10
 			10
 			)
 		NS	ns.signal.lab.
-ns		A	10.66.0.20
+ns		A	10.66.0.30

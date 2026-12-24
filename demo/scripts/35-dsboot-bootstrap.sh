@@ -12,12 +12,14 @@ source "$SCRIPT_DIR/lib.sh"
 
 need_secret
 
-echo "==> Signal name on the signer"
-sig="$(compose exec -T signer dig +norecurse @127.0.0.1 \
+echo "==> Signal name on distribution (signer is XFR-only)"
+sig="$(compose exec -T distribution dig +norecurse @127.0.0.1 \
   _dsboot.boot.lab._signal.ns.signal.lab. CDS || true)"
 echo "$sig" | head -20
 if ! echo "$sig" | grep -q 'CDS'; then
-  echo "FAIL: signer is not publishing the RFC 9615 CDS signal" >&2
+  echo "FAIL: distribution is not publishing the RFC 9615 CDS signal" >&2
+  echo "    signer AXFR excerpt:" >&2
+  axfr_has signer signal.lab. '_dsboot|CDS|CDNSKEY' | head -10 >&2 || true
   exit 1
 fi
 

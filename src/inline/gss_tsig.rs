@@ -199,6 +199,25 @@ pub fn verify_inbound(
     }
 }
 
+/// Verify a GSS-TSIG response. `prior_mac` is the request MAC, or the previous
+/// response MAC when `continued` is set (AXFR/IXFR).
+pub fn verify_response(
+    state: &GssState,
+    msg: &[u8],
+    prior_mac: &[u8],
+    continued: bool,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    #[cfg(not(feature = "gssapi"))]
+    {
+        let _ = (state, msg, prior_mac, continued);
+        bail!("GSS-TSIG requires building with --features gssapi");
+    }
+    #[cfg(feature = "gssapi")]
+    {
+        verify_response_gss(state, msg, prior_mac, continued)
+    }
+}
+
 /// Sign a request with a negotiated GSS-TSIG context.
 pub fn sign_request(state: &GssState, msg: Vec<u8>, key_name: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     #[cfg(not(feature = "gssapi"))]
@@ -279,10 +298,15 @@ fn mac_input(
     fudge: u16,
     prior: Option<&[u8]>,
     continued: bool,
+    prior_len_prefix: bool,
 ) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     if let Some(mac) = prior {
-        data.extend_from_slice(&(mac.len() as u16).to_be_bytes());
+        // RFC 8945 prefixes the prior MAC with a 16-bit length. Samba AD
+        // GSS-TSIG digests the raw MAC bytes instead.
+        if prior_len_prefix {
+            data.extend_from_slice(&(mac.len() as u16).to_be_bytes());
+        }
         data.extend_from_slice(mac);
     }
     data.extend_from_slice(message);
@@ -465,7 +489,7 @@ fn verify_inbound_gss(
     ensure!(ar >= 1, "ARCOUNT");
     stripped[10..12].copy_from_slice(&(ar - 1).to_be_bytes());
     stripped[0..2].copy_from_slice(&original_id.to_be_bytes());
-    let input = mac_input(&stripped, &key_name, time_signed, fudge, None, false)?;
+    let input = mac_input(&stripped, &key_name, time_signed, fudge, None, false, true)?;
     let mut g = state.inner.lock().expect("gss lock");
     let Some(sess) = g.contexts.get_mut(&key_name) else {
         return Ok((msg.to_vec(), VerifyOutcome::Failed(TsigFail::BadKey), None));
@@ -495,6 +519,61 @@ fn verify_inbound_gss(
 }
 
 #[cfg(feature = "gssapi")]
+fn verify_response_gss(
+    state: &GssState,
+    msg: &[u8],
+    prior_mac: &[u8],
+    continued: bool,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    use libgssapi::context::SecurityContext;
+    let Some((key_name, time_signed, fudge, mac, original_id, rr_start)) =
+        tsig::peek_tsig_parts(msg)?
+    else {
+        bail!("response missing GSS-TSIG");
+    };
+    let now = tsig::now_unix_pub();
+    ensure!(
+        now.abs_diff(time_signed) <= u64::from(fudge),
+        "GSS-TSIG BADTIME"
+    );
+    let mut stripped = msg[..rr_start].to_vec();
+    ensure!(stripped.len() >= 12, "stripped message too short");
+    let ar = u16::from_be_bytes([stripped[10], stripped[11]]);
+    ensure!(ar >= 1, "ARCOUNT");
+    stripped[10..12].copy_from_slice(&(ar - 1).to_be_bytes());
+    stripped[0..2].copy_from_slice(&original_id.to_be_bytes());
+
+    let mut g = state.inner.lock().expect("gss lock");
+    let Some(sess) = g.contexts.get_mut(&key_name) else {
+        bail!("no GSS-TSIG context {key_name}");
+    };
+    if now_unix() > sess.expires {
+        g.contexts.remove(&key_name);
+        bail!("GSS-TSIG context expired");
+    }
+    // RFC 8945 length-prefixed prior MAC first; Samba AD omits the length.
+    for prefix in [true, false] {
+        let input = mac_input(
+            &stripped,
+            &key_name,
+            time_signed,
+            fudge,
+            Some(prior_mac),
+            continued,
+            prefix,
+        )?;
+        let ok = match &mut sess.ctx {
+            GssCtx::Server(c) => c.verify_mic(&input, &mac).is_ok(),
+            GssCtx::Client(c) => c.verify_mic(&input, &mac).is_ok(),
+        };
+        if ok {
+            return Ok((stripped, mac));
+        }
+    }
+    bail!("GSS-TSIG response failed: BadSig");
+}
+
+#[cfg(feature = "gssapi")]
 fn sign_gss(
     state: &GssState,
     mut msg: Vec<u8>,
@@ -506,7 +585,7 @@ fn sign_gss(
     use libgssapi::context::SecurityContext;
     let id = u16::from_be_bytes([msg[0], msg[1]]);
     let time = tsig::now_unix_pub();
-    let input = mac_input(&msg, key_name, time, DEFAULT_FUDGE, prior, continued)?;
+    let input = mac_input(&msg, key_name, time, DEFAULT_FUDGE, prior, continued, true)?;
     let mut g = state.inner.lock().expect("gss lock");
     let sess = g
         .contexts
