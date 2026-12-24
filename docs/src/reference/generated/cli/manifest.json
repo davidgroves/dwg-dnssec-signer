@@ -10,7 +10,8 @@
     "token",
     "token-file",
     "api-key",
-    "quiet"
+    "quiet",
+    "output-format"
   ],
   "inline-ctl-api-keys-list": [
     "all"
@@ -283,12 +284,16 @@
   ],
   "inline-ctl-transfer-watch": [
     "interval-ms",
-    "type"
+    "type",
+    "live",
+    "recent"
   ],
   "inline-ctl-transfers": [
     "type",
     "direction",
-    "zone"
+    "zone",
+    "live",
+    "recent"
   ],
   "inline-ctl-unblock": [
     "apex"
@@ -386,7 +391,8 @@
     "engine",
     "hsm-server",
     "hsm-config",
-    "spare"
+    "spare",
+    "adt"
   ],
   "offline-keys-backup": [
     "zone",

@@ -20,6 +20,8 @@ RFCs and drafts, and the [RFC Editor](https://www.rfc-editor.org/) for errata.
 | [draft-aklpdw-dnsop-zonemd-incremental-00](https://datatracker.ietf.org/doc/html/draft-aklpdw-dnsop-zonemd-incremental-00) | Experimental ZONEMD **MERKLE3** collation (private-use scheme **240**) |
 | [draft-axu-dnsop-catalog-zone-xfr-properties-02](https://datatracker.ietf.org/doc/html/draft-axu-dnsop-catalog-zone-xfr-properties-02) | Catalog XFR properties (`primaries`, `notify`, `allow-transfer`, …) for the inline daemon |
 | [draft-ietf-dnsop-multi-alg-rules-00](https://datatracker.ietf.org/doc/html/draft-ietf-dnsop-multi-alg-rules-00) | Opt-in selective RRSIG coverage (`--multi-alg-policy multi-alg-rules` / `signing.multi_alg_policy`); see § Multi-algorithm coverage |
+| [draft-ietf-deleg-13](https://datatracker.ietf.org/doc/html/draft-ietf-deleg-13) | DELEG (TYPE 61440) and DELEGPARAM (TYPE 54); parse/sign at the cut; DELEGPARAM is ordinary data |
+| [draft-ietf-dnsop-delext-14](https://datatracker.ietf.org/doc/html/draft-ietf-dnsop-delext-14) | Delegation Types at cuts; DNSKEY ADT flag (bit 14); NSEC/NSEC3 bitmaps include DELEG |
 
 Underlying ML-DSA crypto for algs 18/19: [NIST FIPS 204](https://csrc.nist.gov/pubs/fips/204/final).
 

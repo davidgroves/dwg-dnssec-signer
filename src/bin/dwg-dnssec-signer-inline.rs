@@ -8,8 +8,8 @@
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use dwg_dnssec_signer::cli::inline::{
-    Cli, Commands, ControlKeygenArgs, CtlApiKeyCommand, CtlArgs, CtlCommand, DenialCli, LoadArgs,
-    ServeArgs, SmokeArgs,
+    Cli, Commands, ControlKeygenArgs, CtlApiKeyCommand, CtlArgs, CtlCommand, CtlOutputFormat,
+    DenialCli, LoadArgs, ServeArgs, SmokeArgs,
 };
 use dwg_dnssec_signer::crypto::algorithm::Algorithm;
 use dwg_dnssec_signer::crypto::keyfile::load_keys_from_dir;
@@ -824,6 +824,7 @@ fn ctl_auth_header(token: &str) -> (&'static str, String) {
 }
 
 fn run_ctl(args: CtlArgs) -> Result<()> {
+    reset_sigpipe();
     if let CtlCommand::ConfigFmt {
         file,
         outfile,
@@ -850,14 +851,36 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
     };
     let base = args.url.trim_end_matches('/').to_string();
     if let CtlCommand::RolloverWatch { zone, interval_ms } = &args.command {
-        return run_ctl_rollover_watch(&base, &token, zone.as_deref(), *interval_ms, args.quiet);
+        return run_ctl_rollover_watch(
+            &base,
+            &token,
+            zone.as_deref(),
+            *interval_ms,
+            CtlPrint {
+                quiet: args.quiet,
+                format: args.output_format,
+            },
+        );
     }
     if let CtlCommand::TransferWatch {
         interval_ms,
         r#type,
+        live,
+        recent,
     } = &args.command
     {
-        return run_ctl_transfer_watch(&base, &token, *interval_ms, r#type.as_deref(), args.quiet);
+        return run_ctl_transfer_watch(
+            &base,
+            &token,
+            *interval_ms,
+            r#type.as_deref(),
+            *live,
+            *recent,
+            CtlPrint {
+                quiet: args.quiet,
+                format: args.output_format,
+            },
+        );
     }
     if let CtlCommand::Zonefile {
         apex,
@@ -902,7 +925,17 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
         force,
     } = &args.command
     {
-        return run_ctl_restore(&base, &token, file, *apply_toml, *force, args.quiet);
+        return run_ctl_restore(
+            &base,
+            &token,
+            file,
+            *apply_toml,
+            *force,
+            CtlPrint {
+                quiet: args.quiet,
+                format: args.output_format,
+            },
+        );
     }
     if let CtlCommand::Config { output } = &args.command {
         return run_ctl_config_toml(&base, &token, "/v1/config", output.as_deref(), args.quiet);
@@ -925,6 +958,8 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             r#type,
             direction,
             zone,
+            live,
+            recent,
         } => {
             let mut qs = Vec::new();
             if let Some(t) = r#type {
@@ -935,6 +970,11 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             }
             if let Some(z) = zone {
                 qs.push(format!("zone={}", enc_apex(z)));
+            }
+            if *live {
+                qs.push("live=true".to_string());
+            } else if *recent {
+                qs.push("live=false".to_string());
             }
             let path = if qs.is_empty() {
                 "/v1/transfers".to_string()
@@ -1573,7 +1613,7 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
                 if text.is_empty() {
                     println!("{}", status.as_u16());
                 } else {
-                    println!("{text}");
+                    print_ctl_body(&text, args.output_format);
                 }
             }
             if status.as_u16() >= 400 {
@@ -1764,13 +1804,19 @@ fn run_ctl_backup(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct CtlPrint {
+    quiet: bool,
+    format: CtlOutputFormat,
+}
+
 fn run_ctl_restore(
     base: &str,
     token: &str,
     file: &std::path::Path,
     apply_toml: bool,
     force: bool,
-    quiet: bool,
+    print: CtlPrint,
 ) -> Result<()> {
     let body = std::fs::read_to_string(file)
         .with_context(|| format!("reading dump {}", file.display()))?;
@@ -1786,8 +1832,8 @@ fn run_ctl_restore(
         .body_mut()
         .read_to_string()
         .unwrap_or_else(|_| String::new());
-    if !quiet {
-        println!("{text}");
+    if !print.quiet {
+        print_ctl_body(&text, print.format);
     }
     if status.as_u16() >= 400 {
         bail!("restore failed: HTTP {}", status.as_u16());
@@ -1800,12 +1846,20 @@ fn run_ctl_transfer_watch(
     token: &str,
     interval_ms: u64,
     kind: Option<&str>,
-    quiet: bool,
+    live: bool,
+    recent: bool,
+    print: CtlPrint,
 ) -> Result<()> {
-    let path = match kind {
-        Some(t) => format!("/v1/transfers/stream?interval_ms={interval_ms}&type={t}"),
-        None => format!("/v1/transfers/stream?interval_ms={interval_ms}"),
-    };
+    let mut qs = vec![format!("interval_ms={interval_ms}")];
+    if let Some(t) = kind {
+        qs.push(format!("type={t}"));
+    }
+    if live {
+        qs.push("live=true".to_string());
+    } else if recent {
+        qs.push("live=false".to_string());
+    }
+    let path = format!("/v1/transfers/stream?{}", qs.join("&"));
     let url = format!("{base}{path}");
     let (hname, hval) = ctl_auth_header(token);
     let agent = ureq::Agent::config_builder()
@@ -1835,8 +1889,8 @@ fn run_ctl_transfer_watch(
     for line in reader.lines() {
         let line = line.context("reading SSE")?;
         if line.is_empty() {
-            if !data.is_empty() && !quiet {
-                println!("{data}");
+            if !data.is_empty() && !print.quiet {
+                print_ctl_body(&data, print.format);
                 println!();
             }
             data.clear();
@@ -1861,7 +1915,7 @@ fn run_ctl_rollover_watch(
     token: &str,
     zone: Option<&str>,
     interval_ms: u64,
-    quiet: bool,
+    print: CtlPrint,
 ) -> Result<()> {
     let path = match zone {
         Some(z) => format!(
@@ -1902,11 +1956,11 @@ fn run_ctl_rollover_watch(
     for line in reader.lines() {
         let line = line.context("reading SSE")?;
         if line.is_empty() {
-            if !data.is_empty() && !quiet {
+            if !data.is_empty() && !print.quiet {
                 if event != "message" {
                     println!("event: {event}");
                 }
-                println!("{data}");
+                print_ctl_body(&data, print.format);
                 println!();
             }
             data.clear();
@@ -1927,6 +1981,36 @@ fn run_ctl_rollover_watch(
         }
     }
     Ok(())
+}
+
+fn reset_sigpipe() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+fn print_ctl_body(text: &str, format: CtlOutputFormat) {
+    use std::io::{self, Write};
+    let rendered = dwg_dnssec_signer::cli::ctl_output::format_ctl_body(text, format);
+    let mut stdout = io::stdout();
+    let write = stdout
+        .write_all(rendered.as_bytes())
+        .and_then(|_| {
+            if rendered.ends_with('\n') {
+                Ok(())
+            } else {
+                stdout.write_all(b"\n")
+            }
+        })
+        .and_then(|_| stdout.flush());
+    if let Err(err) = write {
+        if err.kind() == io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
 }
 
 fn enc_apex(s: &str) -> String {

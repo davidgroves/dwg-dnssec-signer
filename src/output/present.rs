@@ -126,6 +126,7 @@ fn rdata_to_text(rtype: RrType, rdata: &[u8]) -> Result<String> {
             let iter = u16::from_be_bytes([rdata[2], rdata[3]]);
             Ok(format!("{} {} {iter} {salt}", rdata[0], rdata[1]))
         }
+        types::T_DELEG | types::T_DELEGPARAM => crate::rr::deleg::to_presentation(rdata),
         types::T_ZONEMD => {
             if rdata.len() < 6 {
                 anyhow::bail!("bad ZONEMD");

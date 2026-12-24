@@ -555,6 +555,9 @@ pub(crate) fn parse_rdata_general(rtype: RrType, text: &str, origin: &str) -> Re
             out.extend(hex::decode(digest)?);
             return Ok(out);
         }
+        types::T_DELEG | types::T_DELEGPARAM => {
+            return crate::rr::deleg::parse_presentation(text, origin);
+        }
         types::T_DSYNC => {
             // Presentation: <RRtype> <Scheme> <Port> <Target>
             let rrtype_tok = fields.next().context("missing DSYNC RRtype")?;

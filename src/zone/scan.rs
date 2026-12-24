@@ -37,7 +37,7 @@ pub enum ScanEvent {
         block: OwnerBlock,
         class: OwnerClass,
         bitmap: TypeBitmap,
-        /// Types to sign (at delegations, only DS).
+        /// Types to sign (at delegations, DS and DELEG).
         sign_types: Vec<RrType>,
         /// Next owner in the zone's NSEC chain; `None` for the last owner
         /// (NSEC wraps to the apex). Only meaningful for NSEC denial.
@@ -144,6 +144,7 @@ impl ZoneScan {
             self.fix_apex_soa(&mut block);
         }
 
+        self.validate_deleg(&block)?;
         let class = self.classify(&block);
         match class {
             OwnerClass::Occluded => {
@@ -168,7 +169,7 @@ impl ZoneScan {
             && block
                 .records
                 .iter()
-                .any(|r| matches!(r.rtype, types::T_NS | types::T_DNAME)))
+                .any(|r| types::creates_zone_cut(r.rtype)))
         .then(|| block.key.clone());
 
         let opted_out = self.cfg.denial_nsec3
@@ -239,9 +240,12 @@ impl ZoneScan {
         // Under a cut?
         if let Some(cut) = &self.current_cut {
             if cut.is_ancestor_of(&block.key) {
-                let has_ns = block.records.iter().any(|r| r.rtype == types::T_NS);
+                let nested_cut = block
+                    .records
+                    .iter()
+                    .any(|r| matches!(r.rtype, types::T_NS | types::T_DELEG));
                 // glue at or below cut
-                if has_ns {
+                if nested_cut {
                     // nested delegation under cut — still occluded from parent view
                     return OwnerClass::Occluded;
                 }
@@ -249,9 +253,11 @@ impl ZoneScan {
             }
         }
         let has_ns = block.records.iter().any(|r| r.rtype == types::T_NS);
+        let has_deleg = block.records.iter().any(|r| r.rtype == types::T_DELEG);
         let has_ds = block.records.iter().any(|r| r.rtype == types::T_DS);
-        if has_ns {
-            if has_ds {
+        if has_ns || has_deleg {
+            // DELEG is signed at the cut, so opt-out cannot omit it.
+            if has_ds || has_deleg {
                 OwnerClass::SecureDelegation
             } else {
                 OwnerClass::InsecureDelegation
@@ -259,6 +265,28 @@ impl ZoneScan {
         } else {
             OwnerClass::Auth
         }
+    }
+
+    fn validate_deleg(&self, block: &OwnerBlock) -> Result<()> {
+        let has_deleg = block.records.iter().any(|r| r.rtype == types::T_DELEG);
+        let has_delegparam = block.records.iter().any(|r| r.rtype == types::T_DELEGPARAM);
+        if has_deleg && block.key == self.cfg.apex_key {
+            anyhow::bail!("{}: DELEG cannot appear at the zone apex", block.owner);
+        }
+        if has_deleg && block.owner.starts_with("*.") {
+            anyhow::bail!("{}: DELEG cannot appear at a wildcard", block.owner);
+        }
+        if has_delegparam {
+            let at_cut = block.key != self.cfg.apex_key
+                && block
+                    .records
+                    .iter()
+                    .any(|r| matches!(r.rtype, types::T_NS | types::T_DELEG));
+            if at_cut {
+                anyhow::bail!("{}: DELEGPARAM cannot appear at a delegation", block.owner);
+            }
+        }
+        Ok(())
     }
 
     fn fix_apex_soa(&mut self, block: &mut OwnerBlock) {
@@ -315,7 +343,7 @@ pub fn bitmap_for_block(
     );
     // Never include glue at a delegation owner in the denial bitmap.
     let mut types: Vec<RrType> = rrset_types(block)
-        .filter(|&t| !at_cut || matches!(t, types::T_NS | types::T_DS))
+        .filter(|&t| !at_cut || types::bitmap_at_cut(t))
         .collect();
     if has_zonemd && class == OwnerClass::Apex {
         types.push(types::T_ZONEMD);
@@ -353,9 +381,11 @@ pub fn sign_types_for(block: &OwnerBlock, class: OwnerClass) -> Vec<RrType> {
             }
         }
         OwnerClass::SecureDelegation | OwnerClass::InsecureDelegation => {
-            // Only DS is signed at delegations
-            if block.records.iter().any(|r| r.rtype == types::T_DS) {
-                out.push(types::T_DS);
+            // DS and DELEG are authoritative at delegations.
+            for t in rrset_types(block) {
+                if types::signed_at_cut(t) {
+                    out.push(t);
+                }
             }
         }
         OwnerClass::Occluded | OwnerClass::Glue => {}
@@ -785,5 +815,27 @@ mod tests {
         let b = block("www.example.com.", &[types::T_A]);
         let bm = bitmap_for_block(&b, OwnerClass::Auth, true, false);
         assert!(bm.contains(types::T_A) && bm.contains(types::T_RRSIG));
+    }
+
+    #[test]
+    fn deleg_cut_signs_deleg_and_lists_it_in_the_bitmap() {
+        let b = block("child.com.", &[types::T_DELEG, types::T_A]);
+        assert_eq!(
+            sign_types_for(&b, OwnerClass::SecureDelegation),
+            vec![types::T_DELEG]
+        );
+        let bm = bitmap_for_block(&b, OwnerClass::SecureDelegation, false, false);
+        assert!(bm.contains(types::T_DELEG));
+        assert!(!bm.contains(types::T_A));
+        let mut scan = ZoneScan::new(config(false, false));
+        scan.push(block("com.", &[types::T_SOA, types::T_NS]))
+            .unwrap();
+        scan.push(b).unwrap();
+        let flushed = scan.finish().unwrap();
+        let class = flushed.iter().find_map(|ev| match ev {
+            ScanEvent::Owner { block, class, .. } if block.owner == "child.com." => Some(*class),
+            _ => None,
+        });
+        assert_eq!(class, Some(OwnerClass::SecureDelegation));
     }
 }

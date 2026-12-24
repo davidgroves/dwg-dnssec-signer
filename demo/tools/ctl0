@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# ctl against Model 2 peer dual-signer0.
+set -euo pipefail
+# shellcheck disable=SC1091
+[ -f /etc/profile.d/lab.sh ] && . /etc/profile.d/lab.sh
+
+token_file="${DWG_CONTROL_TOKEN_FILE_DUAL0:-/secrets/control.token}"
+url="${DWG_CONTROL_URL_DUAL0:-http://dual-signer0:9101}"
+
+if [[ ! -f "$token_file" ]]; then
+    echo "missing $token_file — run demo/scripts/00-bootstrap.sh on the host" >&2
+    exit 1
+fi
+
+exec dwg-dnssec-signer-inline ctl --url "$url" --token-file "$token_file" "$@"
