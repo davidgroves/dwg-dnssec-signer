@@ -90,6 +90,7 @@ services:
     restart: unless-stopped
 
   signer:
+    image: dwg-inline-lab-signer
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -1062,8 +1063,16 @@ services:
     restart: unless-stopped
 
   tools:
-    <<: *bind_image
+    image: dwg-inline-lab-tools
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.tools
+      args:
+        BIND_IMAGE: ${BIND_IMAGE:-internetsystemsconsortium/bind9:9.21}
+      additional_contexts:
+        signerbin: service:signer
     hostname: tools
+    working_dir: /lab
     networks:
       lab:
         ipv4_address: 10.66.0.50
@@ -1074,6 +1083,11 @@ services:
       - ./zones:/zones:ro
       - ./keys:/keys:ro
       - ./config/validator/trust-anchors:/trust:ro
+      - ./tls:/tls:ro
+      - ./hsm:/hsm:ro
+      - ./config/signer:/config:ro
+      # BIND image declares VOLUME /etc/bind, which hides files copied there.
+      - ./tools/rndc.conf:/etc/bind/rndc.conf:ro
     depends_on:
       - primary
       - signer

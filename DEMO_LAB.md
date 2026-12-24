@@ -21,7 +21,7 @@ flowchart TB
   subgraph Drivers["Lab drivers"]
     CH["changer<br/>nsupdate / catalog churn"]
     ALG["algcycle-driver<br/>ctl algorithm rolls<br/>15→13→14→8→16"]
-    TOOLS["tools<br/>dig / nsupdate / delv"]
+    TOOLS["tools<br/>dig / nsupdate / drill / rndc / ctl<br/>lab_help"]
   end
 
   subgraph Upstream["Unsigned / parent"]
@@ -142,7 +142,7 @@ flowchart TB
 | `lgtm` | Grafana + Prometheus + Loki + OTLP (anon Admin) |
 | `ui-proxy` | Caddy front: `/` (main), `/dual0/`, `/dual1/` (basic auth; optional OIDC via `40-oidc-up.sh`) |
 | `auth-gateway` / `entra` / `oauth2-proxy` | Optional Entra emulator + oauth2-proxy (`docker-compose.auth.yml`) |
-| `tools` | BIND 9.21 CLI container |
+| `tools` | Operator shell (`lab_help`, dig, nsupdate, drill, rndc, ctl) |
 | `kms` | Cosmian KMIP for `kmip` zone keys (mTLS) |
 | `samba-ad` | Samba AD DC (`GSS-TSIG-SAMBA.LAB`) for GSS-TSIG; DNS `:15380` |
 | SoftHSM | Host-side PKCS#11 token for `pkcs11` zone |
