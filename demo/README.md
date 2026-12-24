@@ -15,11 +15,11 @@ has no catch-up path. The lab still exercises both legs on isolated
 ## Prerequisites
 
 - Docker with Compose v2 (`docker compose`)
-- Host RAM: **8 GiB** recommended. The idle default stack uses about **3.5 GiB**
+- Host RAM: **8 GiB** recommended. The idle default stack uses about **3.8 GiB**
   working memory (Grafana LGTM ~1.3 GiB, six BIND processes ~1.4 GiB, main
-  signer ~0.3 GiB; parent-agents and drivers are a few MiB each). Optional
-  `--profile mtl` and the OIDC front (`40-oidc-up.sh`) add well under 100 MiB.
-  Loading the ~100k `bench.` zone grows the signer toward its lab
+  signer ~0.3 GiB, Samba AD ~0.3 GiB; parent-agents and drivers are a few MiB
+  each). Optional `--profile mtl` and the OIDC front (`40-oidc-up.sh`) add well
+  under 100 MiB. Loading the ~100k `bench.` zone grows the signer toward its lab
   `memory_limit = "2G"`. Compose sets no container memory limits.
 - Rust toolchain (bootstrap builds `dwg-dnssec-signer` if no binary is on `PATH`)
 - SoftHSM2 on the host (`softhsm2-util` + `libsofthsm2.so`) for `pkcs11`
@@ -55,11 +55,14 @@ docker compose up --build -d
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
 ```
 
-GSS-TSIG / Samba AD (optional; needs a `--features gssapi` inline binary):
+GSS-TSIG / Samba AD starts with the default stack (`samba-ad` at `10.66.0.81`,
+DNS published on host port 15380). The exercise needs a host
+`--features gssapi` inline binary; the compose signer image is built without
+GSS:
 
 ```bash
+cargo build --locked --features gssapi --bin dwg-dnssec-signer-inline
 cd demo
-docker compose --profile ad up -d
 ./scripts/42-gss-tsig-ad.sh
 ```
 
@@ -162,6 +165,7 @@ cd demo && docker compose down -v
 | `algcycle-driver` | Lab fiction: cycle DNSSEC algs on `child.algcycle.` via ctl | — |
 | `tools`     | BIND 9.21 CLI (`dig`, `nsupdate`, `delv`) | —                   |
 | `kms`       | Cosmian/Eviden KMS (KMIP for `kmip`) | 19998 → 9998, 15696 → 5696 |
+| `samba-ad`  | Samba AD DC for GSS-TSIG (`GSS-TSIG-SAMBA.LAB`) | 15380 → 53 |
 
 Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **inside** the compose network (`@signer`, `@primary`, …) so host BIND tools are not required.
 
@@ -184,6 +188,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `06-delv-trust-anchor.sh` | `delv @validator` from the lab root trust-anchor |
 | `41-dnsviz.sh` | DNSViz UI analyzes `www.demo` from the lab root (optional; not in default smoke) |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
+| `42-gss-tsig-ad.sh` | GSS-TSIG SOA refresh and UPDATE against the default `samba-ad` DC; needs a host `--features gssapi` inline binary |
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `30-multi-signer-csync.sh` | Model 2 `dual-signer0/1`: peer DNSKEY/CDS union, CSYNC publish, parental NS sync |
 | `33-dsync-notify.sh` | RFC 9859: dig `dual._dsync` on fake-root; CSYNC publish → NOTIFY nudges both dual parent-agents |

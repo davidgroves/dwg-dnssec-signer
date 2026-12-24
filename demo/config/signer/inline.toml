@@ -368,6 +368,12 @@ mode = "nsec"
 [zones.signing]
 journal = 32
 publish_mode = "stream"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.signals]
 children = ["boot.lab."]
 interval_secs = 10
@@ -380,6 +386,12 @@ mode = "nsec"
 [zones.signing]
 journal = 32
 publish_mode = "stream"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 
 # Parent DS for TLD demo. lives in fake-root zone ".".
 [zones.parent_ds]

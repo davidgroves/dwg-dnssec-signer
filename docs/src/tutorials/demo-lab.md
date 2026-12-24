@@ -74,6 +74,16 @@ the signer for `ddnslab.`, then signed UPDATE out to Knot `ddns-sink`
 Script `demo/scripts/38-ddns-out.sh`. Prefer the `demo.` AXFR/IXFR + NOTIFY
 distribution path for real topologies.
 
+### GSS-TSIG (`samba-ad`)
+
+The default stack starts a Samba AD DC (`GSS-TSIG-SAMBA.LAB`) for RFC 3645. Exercise it
+with a host `--features gssapi` inline binary:
+
+```bash
+cargo build --locked --features gssapi --bin dwg-dnssec-signer-inline
+./demo/scripts/42-gss-tsig-ad.sh
+```
+
 ## How this relates to the book
 
 Use the lab to **see** behaviours; use this book for **how to operate** them

@@ -250,20 +250,18 @@ fn read_answer_signed(
     let body = if gss_key.is_some() {
         if crate::inline::gss_tsig::message_has_gss_tsig(&body)? {
             signed = true;
-            let (stripped, outcome, _) = crate::inline::gss_tsig::verify_inbound(
+            ensure!(
+                !prior_mac.is_empty(),
+                "missing request MAC for GSS-TSIG verify"
+            );
+            let (stripped, mac) = crate::inline::gss_tsig::verify_response(
                 &crate::inline::gss_tsig::daemon_state(),
                 &body,
+                prior_mac,
+                *continued,
             )?;
-            match outcome {
-                crate::inline::tsig::VerifyOutcome::Signed(ctx) => {
-                    *prior_mac = ctx.request_mac;
-                    stripped
-                }
-                crate::inline::tsig::VerifyOutcome::Failed(f) => {
-                    bail!("GSS-TSIG response failed: {f:?}");
-                }
-                crate::inline::tsig::VerifyOutcome::Unsigned => body,
-            }
+            *prior_mac = mac;
+            stripped
         } else {
             let rcode = if body.len() >= 4 { body[3] & 0x0f } else { 0 };
             ensure!(*continued || rcode != 0, "response missing GSS-TSIG");
