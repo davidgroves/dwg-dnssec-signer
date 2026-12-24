@@ -386,7 +386,8 @@
     "engine",
     "hsm-server",
     "hsm-config",
-    "spare"
+    "spare",
+    "adt"
   ],
   "offline-keys-backup": [
     "zone",

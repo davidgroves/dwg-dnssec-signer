@@ -13,3 +13,4 @@
 | `--hsm-server` | `<HSM_SERVER>` | — | — | Named HSM server id from `--hsm-config` / `[hsm]` |
 | `--hsm-config` | `<HSM_CONFIG>` | — | — | HSM TOML when using `--engine` offline |
 | `--spare` | flag | `off` | — | Write `Spare: yes` (for-later pool); key is not published until a rollover claims it |
+| `--adt` | flag | `off` | — | Set the DNSKEY ADT flag (Authoritative Delegation Types) for DELEG downgrade protection |

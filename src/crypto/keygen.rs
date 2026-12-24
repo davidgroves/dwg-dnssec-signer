@@ -44,6 +44,15 @@ pub fn generate_key(
     generate_key_format(zone, alg, sep, bits, out_dir, KeyFormat::Bind, false)
 }
 
+/// DNSKEY flags for a newly generated key.
+pub fn dnskey_flags(sep: bool, adt: bool) -> u16 {
+    let mut flags: u16 = if sep { 257 } else { 256 };
+    if adt {
+        flags |= crate::rr::deleg::DNSKEY_FLAG_ADT;
+    }
+    flags
+}
+
 /// Generate a BIND key pair, optionally as a spare (`Spare: yes`, not published).
 pub fn generate_key_spare(
     zone: &str,
@@ -69,6 +78,20 @@ pub fn generate_key_format(
     format: KeyFormat,
     spare: bool,
 ) -> Result<PathBuf> {
+    generate_key_format_adt(zone, alg, sep, bits, out_dir, format, spare, false)
+}
+
+/// Like [`generate_key_format`], optionally setting the DNSKEY ADT flag.
+pub fn generate_key_format_adt(
+    zone: &str,
+    alg: Algorithm,
+    sep: bool,
+    bits: u32,
+    out_dir: &Path,
+    format: KeyFormat,
+    spare: bool,
+    adt: bool,
+) -> Result<PathBuf> {
     if zone.contains(std::path::is_separator) || zone.contains(char::is_whitespace) {
         bail!("invalid zone for key file name");
     }
@@ -77,7 +100,7 @@ pub fn generate_key_format(
     if !name.ends_with('.') {
         name.push('.');
     }
-    let flags: u16 = if sep { 257 } else { 256 };
+    let flags = dnskey_flags(sep, adt);
 
     for _ in 0..KEYTAG_MINT_ATTEMPTS {
         let generated = match alg {

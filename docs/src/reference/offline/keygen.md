@@ -17,6 +17,10 @@ HSM engine stubs). On success, prints the key base path on stdout.
 `--hsm-config` without `--engine` is an error. HSM engines need a build with
 `--features hsm-pkcs11` or `--features hsm-kmip`.
 
+`--adt` sets DNSKEY flag bit 14 (Authoritative Delegation Types). Zones that
+publish DELEG need at least one ADT DNSKEY. Set the flag when generating a
+new key: changing flags on an existing key changes its key tag.
+
 Algorithm names: see [Offline CLI](../offline-cli.md#algorithms).
 
 ## Options
