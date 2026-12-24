@@ -170,7 +170,7 @@ These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
 |----------|---------|
 | [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136) | Dynamic UPDATE (prerequisites, CLASS ANY/NONE deletes); parent-agent DS add/delete; DDNS egress |
 | [RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945) | TSIG (HMAC-SHA256 / SHA384 / SHA512); multi-message TCP digest behaviour aligned with [RFC 2845](https://datatracker.ietf.org/doc/html/rfc2845) practice |
-| [RFC 2931](https://datatracker.ietf.org/doc/html/rfc2931) | SIG(0) request signatures (algs 8/13/14/15); inbound `allow_update_sig0` / `transfer_sig0_keys`; outbound `--sig0-key` and `upstream_sig0_key`. A message may carry TSIG or SIG(0), not both |
+| [RFC 2931](https://datatracker.ietf.org/doc/html/rfc2931) | SIG(0) request signatures (algs 8/13/14/15/16/18/19); inbound `allow_update_sig0` / `transfer_sig0_keys`; outbound `--sig0-key` and `upstream_sig0_key`. A message may carry TSIG or SIG(0), not both |
 | [RFC 2930](https://datatracker.ietf.org/doc/html/rfc2930) | TKEY (type 249) GSS-API mode for GSS-TSIG negotiation |
 | [RFC 3645](https://datatracker.ietf.org/doc/html/rfc3645) | GSS-TSIG (`gss-tsig.` / `gss.microsoft.com.`) behind cargo feature `gssapi`; inbound `allow_gss_principals`; outbound `--gss-keytab` / `--gss-principal` and `upstream_gss` / `notify_gss` |
 | [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891) | EDNS(0) OPT |

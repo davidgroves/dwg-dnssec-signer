@@ -18,6 +18,9 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- RFC 2931 SIG(0) accepts the same DNSSEC algorithms as zone signing:
+  8, 13, 14, 15, 16 (Ed448), 18 (ML-DSA-44), and 19 (MTL-ML-DSA-44).
+
 - Inbound XFR (inline daemon and offline `sign --axfr-from`) verifies an
   upstream ZONEMD when one is present, before stripping DNSSEC material and
   re-signing. A mismatch, malformed record, or serial disagreement rejects
