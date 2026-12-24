@@ -666,8 +666,12 @@ pub enum CtlCommand {
         /// Omit TOML from the dump
         #[arg(long, default_value_t = false)]
         no_toml: bool,
-        /// Omit private key material (.private / .pem)
+        /// Include `.private` / `.pem` files in the dump (needed to restore keys).
+        /// Default dumps omit private material.
         #[arg(long, default_value_t = false)]
+        include_secrets: bool,
+        /// Omit private key material (default). Kept for compatibility.
+        #[arg(long, default_value_t = true, hide = true)]
         redact_secrets: bool,
     },
     /// Restore a signer backup dump

@@ -37,6 +37,10 @@ Your mounted TOML should use absolute paths that match the chart mounts, e.g.:
   keys_root = "/keys"
   zones_root = "/zones"
 
+Empty `[daemon.authz]` lists grant read+operator to any proxied identity.
+Prometheus `/metrics` has no auth; keep the metrics Service cluster-local
+or scrape through a proxy.
+
 Day-2: edit the ConfigMap (not helm --set) for zone/ACL/denial changes, then
 ctl reload / restart as appropriate. Image bumps: helm upgrade with a new tag.
 

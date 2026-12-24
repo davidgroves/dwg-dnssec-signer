@@ -73,6 +73,9 @@ cryptoki = { version = "0.12", optional = true }
 libgssapi = { version = "0.11", optional = true }
 ratatui = "0.30"
 domain = { version = "0.13", default-features = false, features = ["bytes", "std", "zonefile"] }
+# Pinned pre-release: crates.io has no stable 0.14 (stable 0.9.0 is API-incompatible).
+# Do not bump without RFC 8032 + RFC 8080/errata 4935 KATs in tests/vectors.rs
+# and crypto::ed448.
 ed448-goldilocks = { version = "=0.14.0-pre.15", features = ["signing"] }
 flate2 = "1"
 hex = "0.4"

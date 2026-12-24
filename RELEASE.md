@@ -348,9 +348,14 @@ log, then runs these suites:
 | `--test e2e_sign` | Full offline pipeline (incl. review gates, apex TXT, alg 18/19) | No (in-tree) |
 | `--test algorithm_roll_offline` | Offline algorithm CSK roll | No |
 | `--test delegation_matrix` | Cuts, glue, ENTs, DNAME across denial modes | **Yes — BIND container** (+ optional dnspython ZONEMD) |
+| `--test offline_ksk` | Air-gapped KSK ceremony (KSR/SKR) | No |
+| `--test offline_axfr` | Offline `sign --axfr-from` | No |
+| `--test multi_alg_rules` / `multi_signer_*` | Multi-algorithm coverage and Model 2 peer DNSKEY | No |
+| `--test parent_agent_smoke` | Subprocess smoke of `dwg-dnssec-parent-agent` (`/health`, pusher flag reject) | No |
 | `--test inline_serve` | SOA / AXFR / UPDATE / IXFR and redb serial persistence across restart | No |
 | `--test inline_ddns` | DDNS in helpers + DDNS out to a mock UPDATE peer (success, TSIG, unreachable peer) | No (in-process mock) |
 | `--test inline_xfr_notify` | Transfer / NOTIFY / TSIG / NSEC3 wire / catalogs / multi-zone; after in-tree verify, ISC container `named-checkzone` + `dnssec-verify -z` | **Yes — BIND container required** |
+| `--test inline_concurrency` / `inline_single_outgoing_xfr` | Concurrent AXFR/UPDATE snapshots; single outbound XFR gate | No |
 | `--test inline_control` | Control REST API regressions | No |
 | `--test zsk_roll_offline` | Offline ZSK pre-publication roll failures | No (in-tree) |
 | `--test inline_zsk_roll` | Inline ZSK roll via control API | No (in-tree) |

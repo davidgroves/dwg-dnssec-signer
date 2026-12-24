@@ -89,7 +89,7 @@ control-plane island.
 | [pre-commit](https://pre-commit.com/) | Optional local `cargo fmt` / `clippy` hooks. |
 | [cargo-deb](https://github.com/kornelski/cargo-deb), [cargo-generate-rpm](https://github.com/cat-in-136/cargo-generate-rpm) | `.deb` / `.rpm` assets on tagged releases. |
 | [Rust](https://www.rust-lang.org/), Cargo, crates.io | Language, build, lockfile, and crate publish (Trusted Publishing). |
-| [Helm](https://helm.sh/) | In-tree chart for the inline daemon. |
+| [Helm](https://helm.sh/) | In-tree charts for the inline daemon and parent-agent. |
 
 ## Independent DNS, HSM, and lab software
 

@@ -75,7 +75,7 @@ Settled product decisions (do not reopen without the user asking):
 | Key rollover (RFC 6781/7583) | `src/crypto/rollover/`, `src/crypto/settime.rs`, `src/inline/keys.rs`, `src/inline/rollover_api.rs` |
 | Roll propose / candidate AXFR (point-in-time; invalidate on mutation) | `src/inline/candidate.rs`, `src/inline/review_serve.rs` (`[daemon].review_listen` / `review_tls` / `review_tls_names`); control `…/rollover/propose` + `…/candidate` |
 | Parent DS hooks / observer / agent | `src/inline/parent_ds.rs`, `src/inline/parent_agent/`, `src/bin/dwg-dnssec-parent-agent.rs`, `[hooks]` / `[zones.parent_ds]` in `src/inline/config.rs` |
-| RFC 9859 DSYNC / generalized NOTIFY | `src/inline/dsync.rs`, `[zones.dsync]`; parent-agent `--dsync-listen` nudges `--cds-poll` / `--csync-poll`; type 66 in `src/rr/types.rs` |
+| RFC 9859 DSYNC / generalized NOTIFY | `src/inline/dsync.rs`, `[zones.dsync]`; parental-mode parent-agent `--dsync-listen` polls the named child now (`--cds-poll` / `--csync-poll` are parental-only); type 66 in `src/rr/types.rs` |
 | Multi-signer Model 2 peer ZSK/SEP + CSYNC (experimental) | `src/crypto/peer_dnskey.rs`, `src/inline/csync.rs`, `[zones.multi_signer]`, control `…/peer-dnskeys` / `…/csync`, `ctl peer-dnskey-*` / `csync-*`, offline `--extra-dnskey`; parent-agent `--cds-owned-tags` (refreshed from `owned_sep_key_tags`) / `--csync-poll`; demo `dual-signer0/1` + `dual-driver` (peer sync + coordinated alg rolls) + `scripts/30-multi-signer-csync.sh` / `31-dual-fastroll-watch.sh` / `32-dual-resilience.sh`; docs `docs/src/guides/multi-signer.md` |
 | Multi-signer NS merge + join/leave (experimental) | `src/inline/peer_ns.rs`, `src/inline/multi_signer_recipe.rs`, `src/inline/multi_signer_auto.rs`, `[zones.multi_signer] ns_merge` / `local_ns` / `peer_ns` / `step_timeout` (legacy `peer_nameservers` alone does **not** enable merge), control `…/multi-signer` / `…/ns` / `…/join` / `…/leave` / `…/recipe`, `ctl ms-*`; auto observation + wait timers, manual acks `keys`/`ds`/`parent_ns` as override; demo `scripts/34-multi-signer-join-leave.sh` |
 | Review gates (blocking approve/reject) | `src/review/`; offline `--review-unsigned` / `--review-signed`; inline `[review]` / `[zones.review]` (periodic publish only) |
@@ -87,6 +87,7 @@ Settled product decisions (do not reopen without the user asking):
 | Progress UI | `src/progress.rs` |
 | Incremental / inline daemon | `src/inline/`, `src/bin/dwg-dnssec-signer-inline.rs` |
 | Helm chart (inline; mount TOML) | `charts/dwg-dnssec-signer-inline/`; docs `docs/src/deploy/helm.md` |
+| Helm chart (parent-agent) | `charts/dwg-dnssec-parent-agent/`; docs `docs/src/deploy/helm-parent-agent.md` |
 | Inline TOML config / multi-zone load | `src/inline/config.rs`, `src/inline/loader.rs` |
 | Catalog zones (RFC 9432) / templates | `src/inline/catalog/`, `[[templates]]` / `[[catalogs]]` |
 | Catalog XFR properties (draft-axu) | `src/inline/catalog/props.rs`, `src/inline/acl.rs`; per-catalog `[catalogs.xfr_properties]` |

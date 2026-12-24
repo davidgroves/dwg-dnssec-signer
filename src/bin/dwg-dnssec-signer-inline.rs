@@ -602,6 +602,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             zonemd_scheme: dwg_dnssec_signer::cli::ZonemdScheme::Simple,
             zonemd_ttl: None,
             merkle3: None,
+            stream_zonemd_good: None,
             apex_txt: Vec::new(),
             provide_zoneversion: true,
             provide_backend_version: false,
@@ -880,7 +881,8 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
     if let CtlCommand::Backup {
         output,
         no_toml,
-        redact_secrets,
+        include_secrets,
+        redact_secrets: _,
     } = &args.command
     {
         return run_ctl_backup(
@@ -888,7 +890,7 @@ fn run_ctl(args: CtlArgs) -> Result<()> {
             &token,
             output.as_deref(),
             !*no_toml,
-            *redact_secrets,
+            !*include_secrets,
             args.quiet,
         );
     }

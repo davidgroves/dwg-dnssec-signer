@@ -392,7 +392,7 @@ Client-side: [Backup and restore](../operate/backup-restore.md).
 ### `backup`
 
 ```text
-dwg-dnssec-signer-inline ctl backup [-o FILE] [--no-toml] [--redact-secrets]
+dwg-dnssec-signer-inline ctl backup [-o FILE] [--no-toml] [--include-secrets]
 ```
 
 ### `restore`

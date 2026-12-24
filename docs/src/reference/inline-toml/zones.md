@@ -87,7 +87,7 @@ iterations = 0
 | `rrsig_algorithms` | list string | `""` | Explicit signing set (`13` or `13,18`). Setting while `all` switches to `multi-alg-rules` |
 | `ds_algorithms` | list string | `""` | DS/TA algorithm set for multi-alg-rules |
 
-**Production tip:** prefer `publish_mode = "periodic"` with a short
+**Operator tip:** prefer `publish_mode = "periodic"` with a short
 `publish_interval` (e.g. `1s`) for distributor-fed zones.
 
 ```toml

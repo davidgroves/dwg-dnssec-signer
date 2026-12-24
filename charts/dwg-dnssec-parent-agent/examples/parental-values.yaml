@@ -1,0 +1,19 @@
+# Parental mode: poll child CDS/CDNSKEY/CSYNC, never call the signer.
+# Pair with [zones.parent_ds] auto_ack = true on the child signer.
+
+agent:
+  mode: parental
+  parent: "192.0.2.53:53"
+  parentZone: "example."
+  children:
+    - example.com.
+  childSource: dns
+  resolvers:
+    - "192.0.2.1:53"
+  pollIntervalSecs: 30
+
+dsync:
+  enabled: true
+
+image:
+  tag: "0.9.0"

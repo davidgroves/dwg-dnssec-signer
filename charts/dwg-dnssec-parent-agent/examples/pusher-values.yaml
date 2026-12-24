@@ -1,0 +1,19 @@
+# Pusher mode: signer hooks → parent DS UPDATE → ack.
+# Create the Secret first:
+#   kubectl -n dnssec create secret generic parent-agent-secrets \
+#     --from-file=signer.token=./control.token \
+#     --from-file=hook.secret=./hook.secret
+
+agent:
+  mode: pusher
+  parent: "192.0.2.53:53"
+  parentZone: "example."
+  children:
+    - example.com.
+  signerUrl: "http://signer-control.dnssec.svc:9101"
+
+secrets:
+  existingSecret: parent-agent-secrets
+
+image:
+  tag: "0.9.0"

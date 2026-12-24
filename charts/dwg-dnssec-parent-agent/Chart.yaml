@@ -1,0 +1,21 @@
+apiVersion: v2
+name: dwg-dnssec-parent-agent
+description: >
+  Kubernetes packaging for dwg-dnssec-parent-agent. The agent has no TOML;
+  mode, parent, children, and secrets are Helm values. Same GHCR image as the
+  inline signer, with the parent-agent entrypoint.
+type: application
+version: 0.1.0
+appVersion: "0.9.0"
+home: https://github.com/davidgroves/dwg-dnssec-signer
+sources:
+  - https://github.com/davidgroves/dwg-dnssec-signer
+keywords:
+  - dns
+  - dnssec
+  - parent-agent
+maintainers:
+  - name: dwg
+    url: https://github.com/davidgroves/dwg-dnssec-signer
+annotations:
+  category: Networking

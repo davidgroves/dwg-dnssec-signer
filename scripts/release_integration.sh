@@ -113,11 +113,19 @@ run cargo test "${CARGO_PROFILE_ARGS[@]}" --test denial_ttl
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test e2e_sign
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test algorithm_roll_offline
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test delegation_matrix
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test offline_ksk
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test offline_axfr
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test multi_alg_rules
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test multi_signer_peer_dnskey
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test multi_signer_disjoint_alg
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test parent_agent_smoke
 
 # Inline
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_serve
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_ddns
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_xfr_notify
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_concurrency
+run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_single_outgoing_xfr
 # free_port() is TOCTOU under parallel DaemonBuilder binds.
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_control -- --test-threads=1
 run cargo test "${CARGO_PROFILE_ARGS[@]}" --test inline_observe

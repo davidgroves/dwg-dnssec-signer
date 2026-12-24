@@ -35,7 +35,7 @@ _No options or arguments._
 |--------|-------|---------|----------|-------------|
 | `-o`, `--output` | `<OUTPUT>` | — | — | Output file (default: stdout) |
 | `--no-toml` | flag | `off` | — | Omit TOML from the dump |
-| `--redact-secrets` | flag | `off` | — | Omit private key material (.private / .pem) |
+| `--include-secrets` | flag | `off` | — | Include `.private` / `.pem` files in the dump (needed to restore keys). Default dumps omit private material |
 
 ### `block`
 

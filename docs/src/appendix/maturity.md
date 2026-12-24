@@ -6,7 +6,7 @@ There is no Supported claim and no SLA. The software is **not expected for
 production use** — see [Security](security.md) and
 [`SECURITY.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/SECURITY.md).
 
-Feedback tags (including the v0.6.x line) exist so reviewers can try the
+Feedback tags on the current 0.x line exist so reviewers can try the
 tree, not so operators can rely on it.
 
 ## Relative stability
@@ -58,3 +58,4 @@ None of the following is claimed met:
 Product non-goals (rate limiting, `dnssec-signzone` flag compatibility,
 in-daemon OIDC, …) stay in [Limits](limits.md). Kubernetes packaging for the
 inline daemon is the in-tree Helm chart — see [Helm (Kubernetes)](../deploy/helm.md).
+The parent-agent has a sibling chart — [Helm parent-agent](../deploy/helm-parent-agent.md).

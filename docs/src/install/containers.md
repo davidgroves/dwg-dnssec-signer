@@ -6,8 +6,9 @@
 ghcr.io/davidgroves/dwg-dnssec-signer
 ```
 
-Tags: `latest`, `X.Y`, and exact `vX.Y.Z`. Platforms: `linux/amd64`,
-`linux/arm64`.
+Tags: `latest`, `X.Y`, and exact `X.Y.Z` (no `v` prefix). Platforms:
+`linux/amd64`, `linux/arm64`. The release image is built without `--features
+hsm` and without `--features gssapi`.
 
 The image is **distroless** (`gcr.io/distroless/cc-debian13:nonroot`) and
 ships all three binaries under `/usr/local/bin`. Default `ENTRYPOINT` is the
@@ -18,6 +19,9 @@ docker pull ghcr.io/davidgroves/dwg-dnssec-signer:latest
 docker run --rm ghcr.io/davidgroves/dwg-dnssec-signer:latest --version
 
 docker run --rm --entrypoint dwg-dnssec-signer-inline \
+  ghcr.io/davidgroves/dwg-dnssec-signer:latest --help
+
+docker run --rm --entrypoint dwg-dnssec-parent-agent \
   ghcr.io/davidgroves/dwg-dnssec-signer:latest --help
 ```
 
@@ -60,8 +64,9 @@ addresses the container actually listens on (often `0.0.0.0` inside the
 network namespace), and terminate TLS + auth at a reverse proxy on the host —
 see [Control plane and reverse proxy](../deploy/reverse-proxy.md).
 
-For Kubernetes, use the in-tree Helm chart (mount your own `inline.toml`
-ConfigMap; values are packaging only) — [Helm (Kubernetes)](../deploy/helm.md).
+For Kubernetes, use the in-tree Helm charts: inline daemon
+([Helm](../deploy/helm.md), mount your own `inline.toml`) and parent-agent
+([Helm parent-agent](../deploy/helm-parent-agent.md)).
 
 ### Minimal compose (illustrative)
 

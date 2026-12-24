@@ -31,7 +31,7 @@ algorithm = "hmac-sha256"
 secret_file = "/secrets/xfer.b64"
 
 [[zones]]
-apex = "example."
+name = "example."
 key_dir = "/keys/example."
 
 [zones.denial]

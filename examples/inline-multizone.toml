@@ -15,6 +15,13 @@ listen_udp = true
 # Concurrent TCP DNS connections (0 = unlimited) and idle timeout
 # max_connections = 256
 # tcp_idle_secs = 60
+# RFC 7828 TCP keepalive advertised idle timeout (0 disables)
+# tcp_keepalive_secs = 60
+# RFC 7830 pad block for XFR on TLS/QUIC (0 disables)
+# xfr_pad_block = 468
+# GSS-TSIG (RFC 3645) needs a --features gssapi build:
+# gss_keytab = "secrets/dns.keytab"
+# gss_principal = "DNS/signer.example@REALM"
 # Per-connection transfer chart history at 1 Hz (default 3600 ≈ 1 hour)
 # transfer_sample_cap = 3600
 # At most one live outbound AXFR/IXFR per zone (restart to change)
@@ -97,6 +104,11 @@ name = "xfer.example."
 algorithm = "hmac-sha256"
 secret_file = "secrets/xfer.b64"
 
+# SIG(0) request signatures (RFC 2931). Exclusive with TSIG on a given message.
+# [[sig0.keys]]
+# name = "update.example."
+# key_file = "keys/Kupdate.example.+015+12345.key"
+
 # Optional: parental / lifecycle hooks (e.g. dwg-dnssec-parent-agent).
 # [hooks]
 # retries = 2
@@ -115,10 +127,28 @@ secret_file = "secrets/xfer.b64"
 # enabled = true
 # cds_poll_scope = "owned"   # parent-agent --cds-owned-tags from local SEPs
 # peer_nameservers = ["ns1.other.example."]   # Phase 2 DNSKEY evidence
+# ns_merge = false
+# step_timeout = "24h"       # stall a parent wait for operator attention
 # [[zones.multi_signer.peer_dnskeys]]
 # # ZSK (256) → DNSKEY; SEP (257) → CDS/CDNSKEY
 # path = "peers/Kexample.com.+013+34567.key"
 # provider = "other"
+
+# Parental-mode signer ack from parent evidence (no pusher hooks).
+# [zones.parent_ds]
+# servers = ["192.0.2.53:53"]
+# parent_zone = "example."
+# auto_ack = true
+
+# RFC 9859 DSYNC + RFC 10026 Report-Channel on outgoing NOTIFY.
+# [zones.dsync]
+# notify = true
+# parent_zone = "example."
+# report_agent = "errors.ns.example."
+
+# RFC 9615: republish child CDS/CDNSKEY as _dsboot.<child>._signal.<ns>
+# [zones.signals]
+# children = ["child.example."]
 
 # Optional: signed-publish review gate (requires publish_mode=periodic).
 # [review]

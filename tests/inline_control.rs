@@ -379,6 +379,25 @@ fn control_backup_mutate_restore_roundtrip() {
     assert_eq!(live1["frozen"], true);
     assert!(live1["strategy_override"].is_object());
 
+    let mut default_dump = agent
+        .get(&format!("{url}/v1/backup?include_toml=false"))
+        .header("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(default_dump.status().as_u16(), 200);
+    let default_dump: serde_json::Value =
+        serde_json::from_str(&default_dump.body_mut().read_to_string().unwrap()).unwrap();
+    assert_eq!(default_dump["redact_secrets"], true);
+    if let Some(files) = default_dump["keys"]["example.com."].as_object() {
+        assert!(
+            files.keys().all(|k| {
+                let lower = k.to_ascii_lowercase();
+                !lower.ends_with(".private") && !lower.ends_with(".pem")
+            }),
+            "default backup must omit private key material: {files:?}"
+        );
+    }
+
     let mut dump_resp = agent
         .get(&format!(
             "{url}/v1/backup?include_toml=false&redact_secrets=false"
@@ -487,6 +506,7 @@ fn control_backup_mutate_restore_roundtrip() {
             "-o",
             dump_path.to_str().unwrap(),
             "--no-toml",
+            "--include-secrets",
         ])
         .output()
         .unwrap();

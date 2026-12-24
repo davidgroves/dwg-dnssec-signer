@@ -37,6 +37,14 @@ name = "update.example."
 key_file = "keys/Kupdate.example.+015+12345.key"
 ```
 
+## Choosing TSIG, SIG(0), or GSS-TSIG
+
+| Mechanism | When to use |
+|-----------|-------------|
+| TSIG (`[[tsig.keys]]`) | Shared HMAC secret with a peer you already provision (XFR, NOTIFY, UPDATE). Default lab and most operator setups. |
+| SIG(0) (`[[sig0.keys]]`) | Asymmetric request signatures (RFC 2931) when you do not want a shared HMAC. Algorithms 8/13/14/15. A message may carry TSIG **or** SIG(0), not both. |
+| GSS-TSIG | Kerberos/AD environments (RFC 3645). Requires a `--features gssapi` build; release packages and GHCR omit that feature. |
+
 ## GSS-TSIG (RFC 3645)
 
 TKEY negotiation (RFC 2930, mode 3) plus per-message TSIG with algorithm

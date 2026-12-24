@@ -18,6 +18,13 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- Helm chart `charts/dwg-dnssec-parent-agent` for the parent-agent binary
+  (same GHCR image, entrypoint override). Packaging values only for image
+  and Services; agent flags live in values because the agent has no TOML.
+
+- Demo lab: Samba GSS-TSIG response MAC verification, and the AD DC starts
+  by default (`lab/gss-tsig-samba-response-mac`).
+
 - Multi-signer join/leave now runs the DNSSEC automation draft
   (§5.3 / §5.4) on each signer: parent DS/NS and peer DNSKEY
   observation, DS/DNSKEY/NS/RRSIG wait times, and automatic advance.
@@ -109,6 +116,20 @@ The project remains **Experimental** and not for production use; see
   `parent-agent-dual1` the legacy AXFR source; dual signers use `auto_ack`
   instead of hooks, and the fake-root `dual.` stale delegation now points at
   real `dual.` servers.
+- `GET /v1/backup` and `ctl backup` omit `.private` / `.pem` by default.
+  Pass `redact_secrets=false` or `ctl backup --include-secrets` to dump
+  private keys. Restore of key material needs a dump that included secrets.
+- Stream-mode ZONEMD failure rolls the working store back to the last
+  generation whose digest matched the published serial.
+
+### Notes
+
+- Upgrading parent-agent from 0.8: pusher mode no longer accepts
+  `--cds-poll` / `--csync-poll` / `--dsync-listen` (use `--mode parental`).
+- Release tarballs, distro packages, and GHCR are built without `--features
+  hsm` and without `--features gssapi`.
+- Inline `[daemon].memory_limit` is a current-RSS serving bound that keeps
+  answering; offline `--memory-limit` is a hard peak-RSS gate.
 
 ## [0.8.0] — 2026-12-23
 

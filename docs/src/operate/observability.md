@@ -101,6 +101,14 @@ survive a restart.
 Prometheus `metrics_listen` stays an unauthenticated scrape of every zone.
 Keep it on a management network; tenant groups do not filter that socket.
 
+## Parent-agent metrics
+
+`dwg-dnssec-parent-agent` serves Prometheus `GET /metrics` on the same
+`--listen` address as `/health` and `/status` (series prefix `parent_agent_`).
+The demo lab scrapes every agent and ships a **Parent agents** Grafana
+dashboard. Series and CDS/CSYNC state names:
+[Parent DS and parent-agent](../guides/parent-ds.md).
+
 ## Lab example
 
 `demo/config/lgtm/` provisions Prometheus + dashboards. Assert with

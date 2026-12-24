@@ -16,7 +16,10 @@ A live-state store must exist (`paths.data_root` or
 | Live state from `state.redb`: publish gates, roll state/history/schedule, strategy overrides, hashed API keys, catalog member claim order, API-created tenant groups | Scratch / candidate redb under `data_dir/candidate/` |
 | Regular files in each zone `key_dir` (base64); skips `.dwg-*` sidecars | — |
 
-`--redact-secrets` drops `*.private` and `*.pem` from the dump.
+Default dumps **omit** `*.private` and `*.pem`. Pass
+`redact_secrets=false` (REST) or `ctl backup --include-secrets` when the
+dump must restore private keys. A dump with secrets is key material: store
+it like `key_dir`.
 
 For **encrypted, dual-credential** private-key transport between signers, use
 the sealed [`KeyBundle`](../guides/key-store.md) (`keys backup` / `keys restore`)
@@ -34,15 +37,20 @@ flowchart LR
 ## Backup
 
 ```bash
+# Default: live state + public keys; private material omitted
 dwg-dnssec-signer-inline ctl --token "$DWG_CONTROL_TOKEN" \
   backup -o signer.dump
 
-# omit TOML / redact private material:
-dwg-dnssec-signer-inline ctl backup -o signer.dump --no-toml --redact-secrets
+# Include private keys (treat the file as secret):
+dwg-dnssec-signer-inline ctl backup -o signer.dump --include-secrets
+
+# Omit TOML as well:
+dwg-dnssec-signer-inline ctl backup -o signer.dump --no-toml
 ```
 
-REST: `GET /v1/backup?include_toml=&redact_secrets=` (admin). Without `-o`,
-`ctl backup` writes to stdout.
+REST: `GET /v1/backup?include_toml=&redact_secrets=` (admin).
+`redact_secrets` defaults to **true**. Pass `redact_secrets=false` to
+include private keys. Without `-o`, `ctl backup` writes to stdout.
 
 ## Restore
 

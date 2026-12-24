@@ -9,13 +9,13 @@ operate, reference, and guides). The GitHub README is a short landing page
 (install teaser, quick start, map into this book). Contributor build/test
 layout and release gates live in `DEVELOPMENT.md` and `RELEASE.md`.
 
-## Two products in one tree
+## Three binaries in one tree
 
 | Binary | Role | Status |
 |--------|------|--------|
 | `dwg-dnssec-signer` | Offline bulk sign / verify / keygen / rollover CLI | **Experimental** (most stable; still under-assured) |
 | `dwg-dnssec-signer-inline` | Incremental multi-zone daemon (AXFR/IXFR, UPDATE, catalogs, control UI) | **Experimental** (rapidly evolving) |
-| `dwg-dnssec-parent-agent` | Companion for parent DS publish + ack during KSK/CSK rolls | **Experimental** (rapidly evolving) |
+| `dwg-dnssec-parent-agent` | Parent DS agent: pusher (signer hooks + ack) or parental (RFC 7344 poll, no signer contact) | **Experimental** (rapidly evolving) |
 
 Default install paths (cargo, release tarball, GHCR) ship all three. The
 container image entrypoint is the **offline** signer; override it for inline.

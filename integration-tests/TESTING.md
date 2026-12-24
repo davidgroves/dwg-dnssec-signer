@@ -6,6 +6,10 @@ Cascade-style suite: [`system-tests.yml`](system-tests.yml) runs via
 
 - **BIND 9.21.x** from Debian **experimental** (build asserts ≥ 9.21.28 for alg 18)
 - **Knot / NSD / ldns** and base tooling from **sid**
+- Alg 16 is accepted by in-image BIND and stock `ldns-verify-zone`. Alg 18
+  is accepted by BIND; stock ldns 1.9.x does not implement ML-DSA-44, so
+  verify uses Verisign `pqc_ldns` when that image is on the host, otherwise
+  BIND is the independent check.
 
 The host only needs Docker/Podman, `act`, and (unless `+build-inside`) a Rust
 toolchain to build signer binaries.
@@ -57,7 +61,7 @@ scale gates keep in-tree verify (+ samples).
 
 ## Jobs (correctness)
 
-- **offline-sign-verify** — NSEC / NSEC3 / opt-out × algs 8/13/14/15; BIND+ldns
+- **offline-sign-verify** — NSEC / NSEC3 / opt-out × algs 8/13/14/15/16/18; BIND, plus ldns (pqc_ldns for alg 18 when available)
 - **inline-axfr-verify** — daemon AXFR → BIND+ldns
 - **denial-mutations** — ENT/occlusion/hash-boundary fixtures
 - **mid-roll-verify** — ZSK double-signature phases re-verified
