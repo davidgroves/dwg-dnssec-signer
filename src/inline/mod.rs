@@ -31,6 +31,7 @@ pub mod dsync;
 pub mod egress;
 pub mod go_insecure;
 pub mod gss_tsig;
+pub mod import_zonemd;
 pub mod ingress;
 pub mod journal;
 pub mod keys;

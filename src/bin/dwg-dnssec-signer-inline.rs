@@ -255,6 +255,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             log_format: args.log_format.clone(),
             memory_limit: cli_memory_limit,
             hostname_target_dnssec: args.hostname_target_dnssec.clone(),
+            ignore_bad_import_zonemd: args.ignore_bad_import_zonemd,
         };
         apply_cli_overrides(&mut cfg, &overrides)?;
         // CLI --control-token-file pointing at a missing path: mint there.
@@ -495,6 +496,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             .unwrap_or_else(|_| DiffJournal::new(args.journal));
 
         let mut state = ServeState::empty(tsig);
+        state.ignore_bad_import_zonemd = args.ignore_bad_import_zonemd;
         state.tsig_required = tsig_required;
         if let Some(k) = sig0.clone() {
             state.sig0.insert(k);
