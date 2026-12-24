@@ -48,6 +48,7 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
     state.templates = cfg.templates.clone();
     state.paths = cfg.paths.clone();
     state.memory_limit = cfg.memory_limit;
+    state.ignore_bad_import_zonemd = cfg.ignore_bad_import_zonemd;
     state.single_outgoing_xfr = cfg.single_outgoing_xfr;
     state.xfr.set_sample_cap(cfg.transfer_sample_cap);
 
@@ -89,6 +90,7 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
             ZoneRole::Static,
             cfg.memory_limit,
             live_store.clone(),
+            cfg.ignore_bad_import_zonemd,
         )?;
         emit_lifecycle(
             "zone.loaded",
@@ -165,6 +167,7 @@ fn load_catalog(
         ZoneRole::Catalog,
         state.memory_limit,
         state.live_store.clone(),
+        state.ignore_bad_import_zonemd,
     )?;
     emit_lifecycle(
         "catalog.loaded",
@@ -297,6 +300,7 @@ fn add_catalog_member(
         },
         state.memory_limit,
         state.live_store.clone(),
+        state.ignore_bad_import_zonemd,
     )?;
     emit_lifecycle(
         "catalog.member_add",
@@ -932,6 +936,7 @@ pub fn load_zone_runtime(
     role: ZoneRole,
     memory_limit: Option<usize>,
     live_store: Option<Arc<LiveStateStore>>,
+    ignore_bad_import_zonemd: bool,
 ) -> Result<ZoneRuntime> {
     let memory_capped = memory_limit.is_some();
     // Durable go-insecure / unsign override wins over TOML until cleared.
@@ -951,6 +956,7 @@ pub fn load_zone_runtime(
             memory_limit,
             live_store,
             dnssec_mode,
+            ignore_bad_import_zonemd,
         );
     }
 
@@ -1060,7 +1066,14 @@ pub fn load_zone_runtime(
                 )
                 .with_context(|| format!("bootstrap {}", boot.display()))?;
             } else if z.has_upstream() {
-                bootstrap_from_upstreams(&mut zone, z, keys, sig0_keys, now)?;
+                bootstrap_from_upstreams(
+                    &mut zone,
+                    z,
+                    keys,
+                    sig0_keys,
+                    now,
+                    ignore_bad_import_zonemd,
+                )?;
             } else if empty {
                 bail!(
                     "zone {}: empty store needs bootstrap path or ingress.upstream",
@@ -1068,7 +1081,7 @@ pub fn load_zone_runtime(
                 );
             }
         } else if z.has_upstream() {
-            bootstrap_from_upstreams(&mut zone, z, keys, sig0_keys, now)?;
+            bootstrap_from_upstreams(&mut zone, z, keys, sig0_keys, now, ignore_bad_import_zonemd)?;
         } else if empty {
             bail!(
                 "zone {}: empty store needs bootstrap path or ingress.upstream",
@@ -1385,6 +1398,7 @@ fn load_zone_runtime_unsign(
     memory_limit: Option<usize>,
     live_store: Option<Arc<LiveStateStore>>,
     dnssec_mode: crate::inline::dnssec_mode::DnssecMode,
+    ignore_bad_import_zonemd: bool,
 ) -> Result<ZoneRuntime> {
     let memory_capped = memory_limit.is_some();
     let icfg = z.inline_config(now)?;
@@ -1416,7 +1430,15 @@ fn load_zone_runtime_unsign(
                 // Bootstrap injects DNSKEY for signed mode; strip for unsign.
                 ingress::strip_local_dnssec(&mut zone)?;
             } else if z.has_upstream() {
-                bootstrap_from_upstreams_with(&mut zone, z, keys, sig0_keys, now, dnssec_mode)?;
+                bootstrap_from_upstreams_with(
+                    &mut zone,
+                    z,
+                    keys,
+                    sig0_keys,
+                    now,
+                    dnssec_mode,
+                    ignore_bad_import_zonemd,
+                )?;
             } else if empty {
                 bail!(
                     "zone {}: empty store needs bootstrap path or ingress.upstream",
@@ -1424,7 +1446,15 @@ fn load_zone_runtime_unsign(
                 );
             }
         } else if z.has_upstream() {
-            bootstrap_from_upstreams_with(&mut zone, z, keys, sig0_keys, now, dnssec_mode)?;
+            bootstrap_from_upstreams_with(
+                &mut zone,
+                z,
+                keys,
+                sig0_keys,
+                now,
+                dnssec_mode,
+                ignore_bad_import_zonemd,
+            )?;
         } else if empty {
             bail!(
                 "zone {}: empty store needs bootstrap path or ingress.upstream",
@@ -1622,6 +1652,7 @@ fn bootstrap_from_upstreams_with(
     sig0_keys: &crate::inline::sig0::Sig0KeyStore,
     now: i64,
     dnssec: crate::inline::dnssec_mode::DnssecMode,
+    ignore_bad_import_zonemd: bool,
 ) -> Result<()> {
     let default_tsig = z.listen_tsig_names.first().and_then(|n| keys.get(n));
     let mut last_err = None;
@@ -1669,6 +1700,7 @@ fn bootstrap_from_upstreams_with(
                     &z.apex_txt,
                     z.backend_version_rr_enabled(),
                     dnssec,
+                    ignore_bad_import_zonemd,
                 )?;
                 return Ok(());
             }
@@ -1684,6 +1716,7 @@ fn bootstrap_from_upstreams(
     keys: &crate::inline::tsig::TsigKeyStore,
     sig0_keys: &crate::inline::sig0::Sig0KeyStore,
     now: i64,
+    ignore_bad_import_zonemd: bool,
 ) -> Result<()> {
     let default_tsig = z.listen_tsig_names.first().and_then(|n| keys.get(n));
     let mut last_err = None;
@@ -1734,6 +1767,7 @@ fn bootstrap_from_upstreams(
             },
             &z.apex_txt,
             z.backend_version_rr_enabled(),
+            ignore_bad_import_zonemd,
         ) {
             Ok(_) => return Ok(()),
             Err(e) => last_err = Some(e),

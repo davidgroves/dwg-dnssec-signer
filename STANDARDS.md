@@ -107,7 +107,7 @@ Digest types **1** (SHA-1) and others are not offered for DS/CDS generation.
 
 | Document | Support |
 |----------|---------|
-| [RFC 8976](https://datatracker.ietf.org/doc/html/rfc8976) | ZONEMD; **SIMPLE** collation (scheme 1); SHA-384 / SHA-512 digests; TTL SHOULD match SOA |
+| [RFC 8976](https://datatracker.ietf.org/doc/html/rfc8976) | ZONEMD; **SIMPLE** collation (scheme 1); SHA-384 / SHA-512 digests; TTL SHOULD match SOA. Inbound XFR verifies a present upstream ZONEMD before strip-and-resign unless `--ignore-bad-import-zonemd` |
 | [draft-aklpdw-dnsop-zonemd-incremental-00](https://datatracker.ietf.org/doc/html/draft-aklpdw-dnsop-zonemd-incremental-00) | Experimental **MERKLE3** (scheme 240); offline + inline |
 
 ## Key lifecycle and rollover

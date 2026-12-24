@@ -103,7 +103,7 @@ dwg-dnssec-signer-inline serve \
 override TOML when set: `--listen`, `--no-udp`, `--metrics-listen`,
 `--control-listen`, `--control-token` / `--control-token-file`,
 `--otlp-endpoint`, `--log-level`, `--log-format`, `--memory-limit`,
-`--hostname-target-dnssec`, `--ui-dir`.
+`--hostname-target-dnssec`, `--ignore-bad-import-zonemd`, `--ui-dir`.
 
 **CLI-only mode**: requires `--zone`, `--input`, and `--key-dir` at runtime.
 Defaults include listen `127.0.0.1:5353`, metrics `127.0.0.1:9100`, log

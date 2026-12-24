@@ -34,6 +34,7 @@ Controls global listeners, observability, control plane, and resource caps.
 | `review_tls` | bool | `false` | Wrap review listener in TLS (needs `[daemon.tls]`) |
 | `review_tls_names` | [string] | `[]` | mTLS SAN/CN allowlist for review listener |
 | `hostname_target_dnssec` | string | `off` | Hostname DNS-target lookups: `off` or `require` (DNSSEC Secure only). See [Hostname DNS targets](../../guides/hostname-targets.md) |
+| `ignore_bad_import_zonemd` | bool | `false` | Accept inbound XFR even when a present ZONEMD fails RFC 8976 verification. Default: reject the transfer. CLI `--ignore-bad-import-zonemd` |
 
 Related CLI overrides: see [Inline daemon CLI](../inline-daemon-cli.md) (`serve`).
 

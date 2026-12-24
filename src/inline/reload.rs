@@ -38,6 +38,8 @@ pub struct CliOverrides {
     pub log_format: Option<String>,
     pub memory_limit: Option<usize>,
     pub hostname_target_dnssec: Option<String>,
+    /// When true, force `ignore_bad_import_zonemd`.
+    pub ignore_bad_import_zonemd: bool,
 }
 
 /// Daemon bind / observe settings as they were when the process started.
@@ -150,6 +152,9 @@ pub fn apply_cli_overrides(cfg: &mut ResolvedConfig, o: &CliOverrides) -> Result
             .context("--hostname-target-dnssec")?;
     }
     crate::inline::dns_target::configure_hostname_resolver(cfg.hostname_target_dnssec);
+    if o.ignore_bad_import_zonemd {
+        cfg.ignore_bad_import_zonemd = true;
+    }
     if let Some(lim) = o.memory_limit {
         cfg.memory_limit = Some(lim);
         for z in cfg.zones.iter().chain(cfg.catalogs.iter().map(|c| &c.zone)) {
@@ -210,8 +215,9 @@ fn apply_resolved(
     collect_daemon_skips(boot, &cfg, &mut report.skipped);
 
     {
-        let st = lock_state(serve);
+        let mut st = lock_state(serve);
         st.xfr.set_sample_cap(cfg.transfer_sample_cap);
+        st.ignore_bad_import_zonemd = cfg.ignore_bad_import_zonemd;
         let mut live = st.live_auth.write().expect("live_auth");
         live.proxy = crate::inline::control::ProxyAuthConfig {
             enabled: cfg.proxy_auth.enabled,
@@ -309,6 +315,7 @@ fn apply_resolved(
             ZoneRole::Static,
             boot.memory_limit,
             live_store.clone(),
+            cfg.ignore_bad_import_zonemd,
         )
         .with_context(|| format!("reload_invalid: loading new zone {apex}"))?;
         new_static.insert(apex, rt);
@@ -322,6 +329,7 @@ fn apply_resolved(
             ZoneRole::Catalog,
             boot.memory_limit,
             live_store.clone(),
+            cfg.ignore_bad_import_zonemd,
         )
         .with_context(|| format!("reload_invalid: loading new catalog {apex}"))?;
         new_catalog_apex.insert(apex, (cat, rt));
@@ -1274,6 +1282,7 @@ mod tests {
             otlp_endpoint: None,
             otlp_service_name: None,
             hostname_target_dnssec: crate::inline::dns_target::HostnameTargetDnssec::Off,
+            ignore_bad_import_zonemd: false,
             hooks: None,
             review: None,
             tsig_keys: TsigKeyStore::new(),
@@ -1329,6 +1338,7 @@ mod tests {
             otlp_endpoint: None,
             otlp_service_name: None,
             hostname_target_dnssec: crate::inline::dns_target::HostnameTargetDnssec::Off,
+            ignore_bad_import_zonemd: false,
             hooks: None,
             review: None,
             tsig_keys: TsigKeyStore::new(),

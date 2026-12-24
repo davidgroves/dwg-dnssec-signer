@@ -207,6 +207,10 @@ pub struct ServeArgs {
     #[arg(long)]
     pub hostname_target_dnssec: Option<String>,
 
+    /// Accept inbound XFR even when a present ZONEMD fails verification. Overrides [daemon].ignore_bad_import_zonemd
+    #[arg(long, default_value_t = false)]
+    pub ignore_bad_import_zonemd: bool,
+
     /// Control REST API listen (empty disables). Overrides [daemon].control_listen
     #[arg(long)]
     pub control_listen: Option<String>,

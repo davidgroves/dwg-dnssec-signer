@@ -23,6 +23,10 @@ blocks). `--tsig-algo` / `--tsig-name` / `--tsig-value` also work but are hidden
 from `--help`: secrets on argv are visible in process lists. TSIG flags require
 `--axfr-from`. IPv6 sources use `[ADDRESS]:PORT`. IXFR is not used.
 
+When the AXFR includes a ZONEMD record, `sign` verifies that digest (RFC 8976)
+before stripping DNSSEC material. A mismatch rejects the transfer unless
+`--ignore-bad-import-zonemd` is set.
+
 Require `inception <= now < expiration`. `--jitter` adds a deterministic
 nonnegative offset to expiration; the total interval including jitter must be
 under 2³¹ seconds.

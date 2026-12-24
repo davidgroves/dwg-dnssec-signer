@@ -16,6 +16,15 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Added
+
+- Inbound XFR (inline daemon and offline `sign --axfr-from`) verifies an
+  upstream ZONEMD when one is present, before stripping DNSSEC material and
+  re-signing. A mismatch, malformed record, or serial disagreement rejects
+  the transfer unless `--ignore-bad-import-zonemd` (or
+  `[daemon].ignore_bad_import_zonemd`) is set. IXFR that carries ZONEMD is
+  re-fetched as AXFR so the digest can be checked against the full zone.
+
 ## [0.9.0] — 2026-12-24
 
 ### Added

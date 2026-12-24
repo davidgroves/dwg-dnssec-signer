@@ -150,13 +150,28 @@ fn load_axfr_tsig(args: &SignArgs) -> Result<Option<TsigKey>> {
 }
 
 /// Stream AXFR records to a presentation master. One DNS message is held at a time.
-fn dump_axfr_zone(addr: &str, zone: &str, tsig: Option<&TsigKey>, path: &Path) -> Result<()> {
+fn dump_axfr_zone(
+    addr: &str,
+    zone: &str,
+    tsig: Option<&TsigKey>,
+    path: &Path,
+    ignore_bad_import_zonemd: bool,
+) -> Result<()> {
     require_axfr_address_port(addr)?;
+    let qname = apex_qname(zone);
+    let spool = crate::inline::client::axfr_pull_spool_opts(
+        addr,
+        &qname,
+        tsig,
+        &crate::inline::client::ConnectOpts::default(),
+        path.parent(),
+    )
+    .with_context(|| format!("AXFR {qname} from {addr}"))?;
+    crate::inline::import_zonemd::verify_import_spool(&qname, &spool, ignore_bad_import_zonemd)?;
     let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut out = BufWriter::new(file);
     let mut saw_soa = false;
-    let qname = apex_qname(zone);
-    crate::inline::client::axfr_pull_each(addr, &qname, tsig, |rr| {
+    crate::inline::xfr_spool::for_each_spool_rr(spool.path(), |rr| {
         if rr.rtype == crate::inline::dnsmsg::TYPE_OPT || rr.rtype == crate::inline::tsig::T_TSIG {
             return Ok(());
         }
@@ -172,8 +187,7 @@ fn dump_axfr_zone(addr: &str, zone: &str, tsig: Option<&TsigKey>, path: &Path) -
             .with_context(|| format!("presenting AXFR RR {owner} type {}", rr.rtype))?;
         writeln!(out, "{line}")?;
         Ok(())
-    })
-    .with_context(|| format!("AXFR {qname} from {addr}"))?;
+    })?;
     ensure!(saw_soa, "AXFR from {addr} contained no SOA for {qname}");
     out.flush()
         .with_context(|| format!("flushing {}", path.display()))?;
@@ -222,7 +236,13 @@ pub fn run(mut args: SignArgs) -> Result<()> {
 
     if let Some(addr) = args.axfr_from.clone() {
         let dump = work.path().join("axfr-unsigned.zone");
-        dump_axfr_zone(&addr, &args.zone, tsig.as_ref(), &dump)?;
+        dump_axfr_zone(
+            &addr,
+            &args.zone,
+            tsig.as_ref(),
+            &dump,
+            args.ignore_bad_import_zonemd,
+        )?;
         args.input = Some(dump);
     }
 

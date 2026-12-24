@@ -516,6 +516,10 @@ pub struct SignArgs {
     )]
     pub axfr_from: Option<String>,
 
+    /// Accept `--axfr-from` even when a present ZONEMD fails RFC 8976 verification
+    #[arg(long, default_value_t = false, requires = "axfr_from")]
+    pub ignore_bad_import_zonemd: bool,
+
     /// BIND-style TSIG key file (preferred; argv TSIG secrets appear in process lists)
     #[arg(
         long = "tsig-file",
