@@ -23,7 +23,7 @@ secret_file = "secrets/xfer.tsig"
 
 Named SIG(0) keys (RFC 2931) for inbound verify and outbound signing.
 `key_file` is a BIND `.key` / `.private` path (or the base name). Protocol
-must be 3; algorithms 8, 13, 14, and 15. A request may carry TSIG or
+must be 3; algorithms 8, 13, 14, 15, 16, 18, and 19. A request may carry TSIG or
 SIG(0), not both.
 
 | Key | Type | Default | Description |
@@ -42,7 +42,7 @@ key_file = "keys/Kupdate.example.+015+12345.key"
 | Mechanism | When to use |
 |-----------|-------------|
 | TSIG (`[[tsig.keys]]`) | Shared HMAC secret with a peer you already provision (XFR, NOTIFY, UPDATE). Default lab and most operator setups. |
-| SIG(0) (`[[sig0.keys]]`) | Asymmetric request signatures (RFC 2931) when you do not want a shared HMAC. Algorithms 8/13/14/15. A message may carry TSIG **or** SIG(0), not both. |
+| SIG(0) (`[[sig0.keys]]`) | Asymmetric request signatures (RFC 2931) when you do not want a shared HMAC. Algorithms 8/13/14/15/16/18/19. A message may carry TSIG **or** SIG(0), not both. |
 | GSS-TSIG | Kerberos/AD environments (RFC 3645). Requires a `--features gssapi` build; release packages and GHCR omit that feature. |
 
 ## GSS-TSIG (RFC 3645)

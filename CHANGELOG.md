@@ -18,6 +18,9 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- RFC 2931 SIG(0) accepts the same DNSSEC algorithms as zone signing:
+  8, 13, 14, 15, 16 (Ed448), 18 (ML-DSA-44), and 19 (MTL-ML-DSA-44).
+
 - `ctl --output-format text|json` selects operator tables or the raw control
   API JSON. JSON remains the default so scripts keep parsing stdout. Text
   tables use compact columns and exit cleanly when piped to a pager.

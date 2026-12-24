@@ -102,6 +102,9 @@ fn alg_ok(alg: Algorithm) -> bool {
             | Algorithm::Ecdsap256sha256
             | Algorithm::Ecdsap384sha384
             | Algorithm::Ed25519
+            | Algorithm::Ed448
+            | Algorithm::Mldsa44
+            | Algorithm::Mtlmldsa44
     )
 }
 
@@ -118,7 +121,7 @@ pub fn load_sig0_key(path: &Path, name_override: Option<&str>) -> Result<Sig0Key
     let algorithm = Algorithm::from_number(alg_num)?;
     ensure!(
         alg_ok(algorithm),
-        "SIG(0) supports algorithms 8, 13, 14, and 15"
+        "SIG(0) supports algorithms 8, 13, 14, 15, 16, 18, and 19"
     );
     let name = normalize_name(name_override.unwrap_or(&file_name));
     let key_tag = compute_key_tag(flags, protocol, alg_num, &public_key);
@@ -219,7 +222,13 @@ fn load_signer(
             Arc::new(awslc::EcdsaP384Key::from_bind(&fields, flags, public_key)?)
         }
         Algorithm::Ed25519 => Arc::new(awslc::Ed25519Key::from_bind(&fields, flags, public_key)?),
-        other => bail!("SIG(0) algorithm {other:?} is not supported"),
+        Algorithm::Ed448 => Arc::new(crate::crypto::ed448::Ed448Key::from_bind(
+            &fields, flags, public_key,
+        )?),
+        Algorithm::Mldsa44 => Arc::new(awslc::MlDsa44Key::from_bind(&fields, flags, public_key)?),
+        Algorithm::Mtlmldsa44 => Arc::new(crate::crypto::mtl::MtlMlDsa44Key::from_bind(
+            &fields, flags, public_key,
+        )?),
     })
 }
 
@@ -390,6 +399,10 @@ pub fn sign_request_at(mut msg: Vec<u8>, key: &Sig0Key, now: u32, fudge: u32) ->
     let signature = signer.sign(&data)?;
     let mut rdata = prefix;
     rdata.extend_from_slice(&signature);
+    ensure!(
+        rdata.len() <= u16::MAX as usize,
+        "SIG(0) RDATA exceeds 65535 bytes"
+    );
     // Owner root, CLASS ANY, TTL 0.
     msg.push(0);
     msg.extend_from_slice(&T_SIG.to_be_bytes());
@@ -482,7 +495,11 @@ mod tests {
     }
 
     fn load_generated(dir: &TempDir, name: &str) -> Sig0Key {
-        generate_key(name, Algorithm::Ed25519, false, 0, dir.path()).unwrap();
+        load_generated_alg(dir, name, Algorithm::Ed25519)
+    }
+
+    fn load_generated_alg(dir: &TempDir, name: &str, alg: Algorithm) -> Sig0Key {
+        generate_key(name, alg, false, 0, dir.path()).unwrap();
         let mut found = None;
         for ent in std::fs::read_dir(dir.path()).unwrap() {
             let p = ent.unwrap().path();
@@ -531,5 +548,20 @@ mod tests {
         let mut store = Sig0KeyStore::new();
         store.insert(b);
         assert!(verify_request(&signed, &store).is_err());
+    }
+
+    #[test]
+    fn sign_verify_ed448_mldsa_and_mtl() {
+        for alg in [Algorithm::Ed448, Algorithm::Mldsa44, Algorithm::Mtlmldsa44] {
+            let dir = TempDir::new().unwrap();
+            let key = load_generated_alg(&dir, "sig0.example.", alg);
+            assert_eq!(key.algorithm, alg);
+            let signed = sign_request(sample_query(), &key).unwrap();
+            let mut store = Sig0KeyStore::new();
+            store.insert(key);
+            let (stripped, name) = verify_request(&signed, &store).unwrap();
+            assert_eq!(name, "sig0.example.");
+            assert_eq!(stripped, sample_query());
+        }
     }
 }
