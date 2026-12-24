@@ -1,0 +1,49 @@
+# Lab operator shell: BIND 9.21 CLI (alg 18) + drill/rndc/bash + project CLIs.
+# Build context = repository root. Compose also passes the signer image as
+# additional context `signerbin` so this image does not recompile Rust.
+#
+#   docker compose -f demo/docker-compose.yml build signer tools
+
+ARG BIND_IMAGE=internetsystemsconsortium/bind9:9.21
+
+FROM ${BIND_IMAGE}
+
+USER root
+
+# ISC BIND 9.21 image is Alpine. Signer binaries are glibc (debian bookworm).
+RUN apk add --no-cache \
+        bash \
+        ca-certificates \
+        curl \
+        drill \
+        jq \
+        less
+
+# glibc loader + libs so dwg-dnssec-signer* run on Alpine without gcompat.
+COPY --from=signerbin /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+COPY --from=signerbin /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libc.so.6
+COPY --from=signerbin /lib/x86_64-linux-gnu/libm.so.6 /lib/x86_64-linux-gnu/libm.so.6
+COPY --from=signerbin /lib/x86_64-linux-gnu/libgcc_s.so.1 /lib/x86_64-linux-gnu/libgcc_s.so.1
+COPY --from=signerbin /usr/local/bin/dwg-dnssec-signer /usr/local/bin/
+COPY --from=signerbin /usr/local/bin/dwg-dnssec-signer-inline /usr/local/bin/
+
+COPY demo/tools/lab_help /usr/local/bin/lab_help
+COPY demo/tools/ctl /usr/local/bin/ctl
+COPY demo/tools/ctl0 /usr/local/bin/ctl0
+COPY demo/tools/ctl1 /usr/local/bin/ctl1
+COPY demo/tools/lab-dig /usr/local/bin/lab-dig
+COPY demo/tools/lab-nsupdate /usr/local/bin/lab-nsupdate
+COPY demo/tools/lab-env.sh /etc/profile.d/lab.sh
+COPY demo/tools/bashrc /root/.bashrc
+COPY demo/tools/rndc.conf /etc/rndc.conf
+
+RUN chmod 755 /usr/local/bin/lab_help /usr/local/bin/ctl /usr/local/bin/ctl0 \
+        /usr/local/bin/ctl1 /usr/local/bin/lab-dig /usr/local/bin/lab-nsupdate \
+        /etc/profile.d/lab.sh \
+    && mkdir -p /lab \
+    && dwg-dnssec-signer --help >/dev/null \
+    && dwg-dnssec-signer-inline --help >/dev/null \
+    && drill -h >/dev/null 2>&1 || true
+
+WORKDIR /lab
+ENTRYPOINT ["sleep", "infinity"]

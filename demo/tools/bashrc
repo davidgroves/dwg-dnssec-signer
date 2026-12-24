@@ -1,0 +1,2 @@
+# Interactive non-login bash (docker compose exec tools bash).
+[ -f /etc/profile.d/lab.sh ] && . /etc/profile.d/lab.sh

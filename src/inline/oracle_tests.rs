@@ -6,7 +6,7 @@ use crate::inline::apply::{apply_rr_delta, UnsignedDelta};
 use crate::inline::bootstrap::bootstrap_from_zonefile;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
 use crate::inline::verify_chain::{assert_matches_rebuild, verify_denial_chain};
-use crate::rr::types::{T_A, T_DS, T_NS};
+use crate::rr::types::{T_A, T_DELEG, T_DS, T_NS};
 use std::fs;
 use tempfile::TempDir;
 
@@ -284,6 +284,27 @@ fn oracle_opt_out_omits_ent_leading_only_to_insecure_delegation() {
         apply_checked(
             &mut zone,
             &[UnsignedDelta::delete_name("child.region.example.com.")],
+        );
+    }
+}
+
+#[test]
+fn oracle_deleg_only_cut_stays_in_opt_out_chain() {
+    for (mode, flags) in all_modes() {
+        let (_dir, mut zone) = make_zone_flags(mode, flags);
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::add(
+                "delegonly.example.com.",
+                T_DELEG,
+                3600,
+                crate::rr::deleg::parse_presentation("server-ipv4=192.0.2.53", "example.com.")
+                    .unwrap(),
+            )],
+        );
+        apply_checked(
+            &mut zone,
+            &[UnsignedDelta::delete_name("delegonly.example.com.")],
         );
     }
 }

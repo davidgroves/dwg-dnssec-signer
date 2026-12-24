@@ -16,6 +16,28 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Added
+
+- `ctl --output-format text|json` selects operator tables or the raw control
+  API JSON. JSON remains the default so scripts keep parsing stdout. Text
+  tables use compact columns and exit cleanly when piped to a pager.
+
+- `ctl transfers` and `ctl transfer-watch` accept `--live` / `--in-flight`
+  (in-flight only) and `--recent` (completed history only). The control API
+  already filtered with `?live=true|false`.
+
+- DELEG / DELEGPARAM (draft-ietf-deleg, draft-ietf-dnsop-delext): parse and
+  sign DELEG at zone cuts, include DELEG in NSEC/NSEC3 bitmaps, and keep
+  DELEG-only cuts in the NSEC3 chain under opt-out. `keygen --adt` sets the
+  DNSKEY ADT flag. Signing warns when a zone publishes DELEG without ADT.
+
+- Inbound XFR (inline daemon and offline `sign --axfr-from`) verifies an
+  upstream ZONEMD when one is present, before stripping DNSSEC material and
+  re-signing. A mismatch, malformed record, or serial disagreement rejects
+  the transfer unless `--ignore-bad-import-zonemd` (or
+  `[daemon].ignore_bad_import_zonemd`) is set. IXFR that carries ZONEMD is
+  re-fetched as AXFR so the digest can be checked against the full zone.
+
 ## [0.9.0] — 2026-12-24
 
 ### Added

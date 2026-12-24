@@ -8,7 +8,7 @@ Soft reload never rebinds listen / control / metrics sockets.
 
 | Class | Examples | Soft reload | How to apply |
 |-------|----------|-------------|--------------|
-| Soft | add/remove static zones, templates, TSIG keys, SIG(0) keys, GSS principals, refresh/notify/DDNS peers, ACLs, resign timers, `signing.serial_policy`, `signing.publish_interval` (same periodic mode), log level, `[daemon.proxy_auth]`, `[daemon.authz]`, `[[authz.groups]]`, `[daemon].hostname_target_dnssec`, `[daemon].transfer_sample_cap` | Applied live | — |
+| Soft | add/remove static zones, templates, TSIG keys, SIG(0) keys, GSS principals, refresh/notify/DDNS peers, ACLs, resign timers, `signing.serial_policy`, `signing.publish_interval` (same periodic mode), log level, `[daemon.proxy_auth]`, `[daemon.authz]`, `[[authz.groups]]`, `[daemon].hostname_target_dnssec`, `[daemon].ignore_bad_import_zonemd`, `[daemon].transfer_sample_cap` | Applied live | — |
 | Daemon restart | `listen`, `control_listen`, `metrics_listen`, `memory_limit`, `single_outgoing_xfr`, `max_connections`, `tcp_idle_secs`, `tcp_keepalive_secs`, `xfr_keepalive`, `xfr_pad_block`, `log_format`, OTLP | Skipped (WARN) | Restart `serve` |
 | Zone-disruptive | `data_dir`, denial/NSEC3 params, `key_dir`, `publish_mode`, `rebootstrap` on non-empty store | Skipped (WARN) | Restart; for denial/store rebuild set `rebootstrap = true` (or clear `data_dir`) first |
 

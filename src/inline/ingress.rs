@@ -207,6 +207,7 @@ pub fn apply_fetched_xfr(
         apex_txt,
         backend_version_rr,
         crate::inline::dnssec_mode::DnssecMode::StripResign,
+        false,
     )
 }
 
@@ -218,6 +219,7 @@ pub fn apply_fetched_xfr_with(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
     dnssec: crate::inline::dnssec_mode::DnssecMode,
+    ignore_bad_import_zonemd: bool,
 ) -> Result<RefreshOutcome> {
     apply_fetched_xfr_progress(
         zone,
@@ -227,6 +229,7 @@ pub fn apply_fetched_xfr_with(
         backend_version_rr,
         dnssec,
         None,
+        ignore_bad_import_zonemd,
     )
 }
 
@@ -238,6 +241,7 @@ pub fn apply_fetched_xfr_progress(
     backend_version_rr: bool,
     dnssec: crate::inline::dnssec_mode::DnssecMode,
     progress: Option<&crate::inline::xfr_session::XfrHandle>,
+    ignore_bad_import_zonemd: bool,
 ) -> Result<RefreshOutcome> {
     match fetched {
         FetchedXfr::Unchanged { .. } => Ok(RefreshOutcome::Unchanged),
@@ -315,6 +319,11 @@ pub fn apply_fetched_xfr_progress(
                 );
                 h.set_reason(reason);
             }
+            crate::inline::import_zonemd::verify_import_spool(
+                zone.cfg.apex.as_str(),
+                &spool,
+                ignore_bad_import_zonemd,
+            )?;
             load_axfr_from_spool_progress(
                 zone,
                 &spool,
@@ -338,10 +347,19 @@ pub fn refresh_from_upstreams(
     force_axfr: bool,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
+    ignore_bad_import_zonemd: bool,
 ) -> Result<RefreshOutcome> {
     let plan = fetch_plan_for_zone(zone)?;
     let fetched = fetch_from_upstreams(&plan, upstreams, force, force_axfr)?;
-    apply_fetched_xfr(zone, fetched, now, apex_txt, backend_version_rr)
+    apply_fetched_xfr_with(
+        zone,
+        fetched,
+        now,
+        apex_txt,
+        backend_version_rr,
+        crate::inline::dnssec_mode::DnssecMode::StripResign,
+        ignore_bad_import_zonemd,
+    )
 }
 
 /// Network pull only (no zone mutation). Safe to run without ServeState locked.
@@ -444,7 +462,24 @@ pub fn fetch_from_upstream_progress(
             peer,
             remote_serial,
         }),
-        Ok(IxfrSpoolResult::Diffs(deltas)) => {
+        Ok(IxfrSpoolResult::Diffs { deltas, saw_zonemd }) => {
+            // RFC 8976 hashes the full transferred zone. An IXFR delta cannot
+            // reconstruct the upstream signed image, so a ZONEMD-bearing IXFR
+            // is re-fetched as AXFR and verified before strip.
+            if saw_zonemd {
+                if let Some(h) = progress {
+                    h.set_kind(crate::inline::xfr_session::XfrKind::Axfr, true);
+                    h.set_reason("zonemd_ixfr");
+                }
+                let spool = client::axfr_pull_spool_progress(
+                    upstream, apex, tsig, connect, spool_dir, progress,
+                )?;
+                return Ok(FetchedXfr::Axfr {
+                    peer,
+                    reason: "zonemd_ixfr",
+                    spool,
+                });
+            }
             // Empty after stripping DNSSEC meta / apex key material means the
             // upstream only re-signed — bump serial to match, do not AXFR.
             if deltas.is_empty() && remote_serial == plan.local_serial {
@@ -509,10 +544,19 @@ pub fn refresh_from_upstream(
     connect: &ConnectOpts,
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
+    ignore_bad_import_zonemd: bool,
 ) -> Result<RefreshOutcome> {
     let plan = fetch_plan_for_zone(zone)?;
     let fetched = fetch_from_upstream(&plan, upstream, force, force_axfr, tsig, connect)?;
-    apply_fetched_xfr(zone, fetched, now, apex_txt, backend_version_rr)
+    apply_fetched_xfr_with(
+        zone,
+        fetched,
+        now,
+        apex_txt,
+        backend_version_rr,
+        crate::inline::dnssec_mode::DnssecMode::StripResign,
+        ignore_bad_import_zonemd,
+    )
 }
 
 /// Apply upstream IXFR deltas, set SOA to `remote_serial`, and return one signed
@@ -617,6 +661,7 @@ pub fn load_axfr_into_zone(
         apex_txt,
         backend_version_rr,
         crate::inline::dnssec_mode::DnssecMode::StripResign,
+        false,
     )
 }
 
@@ -655,7 +700,13 @@ pub fn load_axfr_into_zone_with(
     apex_txt: &[crate::apex_txt::ApexTxtRule],
     backend_version_rr: bool,
     dnssec: crate::inline::dnssec_mode::DnssecMode,
+    ignore_bad_import_zonemd: bool,
 ) -> Result<()> {
+    crate::inline::import_zonemd::verify_import_rrs(
+        zone.cfg.apex.as_str(),
+        rrs,
+        ignore_bad_import_zonemd,
+    )?;
     load_axfr_with_source(
         zone,
         |sink| {
@@ -1332,7 +1383,8 @@ mod tests {
                 rdata: vec![192, 0, 2, 80],
             },
         ];
-        load_axfr_into_zone_with(&mut zone, &rrs, now, &[], false, DnssecMode::Unsign).unwrap();
+        load_axfr_into_zone_with(&mut zone, &rrs, now, &[], false, DnssecMode::Unsign, false)
+            .unwrap();
         let apex = zone
             .store
             .get_data(&zone.apex_key().unwrap())
@@ -1378,5 +1430,93 @@ mod tests {
             .rrsig_keys_for_owner(&zone.apex_key().unwrap())
             .unwrap()
             .is_empty());
+    }
+
+    fn axfr_with_zonemd(serial: u32, corrupt: bool) -> Vec<WireRr> {
+        use crate::cli::ZonemdHash;
+        use crate::inline::import_zonemd::{simple_digest_for_test, zonemd_rdata};
+        use crate::name::wire::to_wire_name;
+        use crate::rr::types::{T_A, T_NS, T_SOA, T_ZONEMD};
+
+        let mut soa = Vec::new();
+        soa.extend(to_wire_name("ns.example.com.").unwrap());
+        soa.extend(to_wire_name("a.example.com.").unwrap());
+        soa.extend_from_slice(&serial.to_be_bytes());
+        soa.extend_from_slice(&7200u32.to_be_bytes());
+        soa.extend_from_slice(&3600u32.to_be_bytes());
+        soa.extend_from_slice(&1_209_600u32.to_be_bytes());
+        soa.extend_from_slice(&3600u32.to_be_bytes());
+        let mut rrs = vec![
+            WireRr {
+                owner: "example.com.".into(),
+                rtype: T_SOA,
+                ttl: 3600,
+                rdata: soa.clone(),
+            },
+            WireRr {
+                owner: "example.com.".into(),
+                rtype: T_NS,
+                ttl: 3600,
+                rdata: to_wire_name("ns.example.com.").unwrap(),
+            },
+            WireRr {
+                owner: "www.example.com.".into(),
+                rtype: T_A,
+                ttl: 300,
+                rdata: vec![192, 0, 2, 80],
+            },
+        ];
+        let digest = simple_digest_for_test("example.com.", ZonemdHash::Sha384, &rrs).unwrap();
+        let mut zd = zonemd_rdata(serial, 1, 1, &digest);
+        if corrupt {
+            zd[6] ^= 0xff;
+        }
+        rrs.push(WireRr {
+            owner: "example.com.".into(),
+            rtype: T_ZONEMD,
+            ttl: 3600,
+            rdata: zd,
+        });
+        rrs.push(WireRr {
+            owner: "example.com.".into(),
+            rtype: T_SOA,
+            ttl: 3600,
+            rdata: soa,
+        });
+        rrs
+    }
+
+    #[test]
+    fn axfr_accepts_matching_import_zonemd() {
+        let (_dir, mut zone) = zone_with_example();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        load_axfr_into_zone(&mut zone, &axfr_with_zonemd(9, false), now, &[], false).unwrap();
+        assert_eq!(zone.unsigned_soa_serial(), 9);
+    }
+
+    #[test]
+    fn axfr_rejects_bad_import_zonemd() {
+        let (_dir, mut zone) = zone_with_example();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let err = load_axfr_into_zone(&mut zone, &axfr_with_zonemd(9, true), now, &[], false)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("digest mismatch"), "{err:#}");
+    }
+
+    #[test]
+    fn axfr_ignore_bad_import_zonemd_accepts_mismatch() {
+        let (_dir, mut zone) = zone_with_example();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        load_axfr_into_zone_with(
+            &mut zone,
+            &axfr_with_zonemd(9, true),
+            now,
+            &[],
+            false,
+            crate::inline::dnssec_mode::DnssecMode::StripResign,
+            true,
+        )
+        .unwrap();
+        assert_eq!(zone.unsigned_soa_serial(), 9);
     }
 }

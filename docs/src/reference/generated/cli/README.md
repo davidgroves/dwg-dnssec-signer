@@ -9,7 +9,7 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | Id | Command | Args |
 |----|---------|------|
 | [`inline-control-keygen`](inline-control-keygen.md) | `dwg-dnssec-signer-inline control-keygen` | 4 |
-| [`inline-ctl`](inline-ctl.md) | `dwg-dnssec-signer-inline ctl` | 5 |
+| [`inline-ctl`](inline-ctl.md) | `dwg-dnssec-signer-inline ctl` | 6 |
 | [`inline-ctl-api-keys-list`](inline-ctl-api-keys-list.md) | `dwg-dnssec-signer-inline ctl api-keys list` | 1 |
 | [`inline-ctl-api-keys-mint`](inline-ctl-api-keys-mint.md) | `dwg-dnssec-signer-inline ctl api-keys mint` | 3 |
 | [`inline-ctl-api-keys-revoke`](inline-ctl-api-keys-revoke.md) | `dwg-dnssec-signer-inline ctl api-keys revoke` | 1 |
@@ -76,20 +76,20 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-ctl-skr-show`](inline-ctl-skr-show.md) | `dwg-dnssec-signer-inline ctl skr-show` | 1 |
 | [`inline-ctl-status`](inline-ctl-status.md) | `dwg-dnssec-signer-inline ctl status` | 0 |
 | [`inline-ctl-transfer-cancel`](inline-ctl-transfer-cancel.md) | `dwg-dnssec-signer-inline ctl transfer-cancel` | 1 |
-| [`inline-ctl-transfer-watch`](inline-ctl-transfer-watch.md) | `dwg-dnssec-signer-inline ctl transfer-watch` | 2 |
-| [`inline-ctl-transfers`](inline-ctl-transfers.md) | `dwg-dnssec-signer-inline ctl transfers` | 3 |
+| [`inline-ctl-transfer-watch`](inline-ctl-transfer-watch.md) | `dwg-dnssec-signer-inline ctl transfer-watch` | 4 |
+| [`inline-ctl-transfers`](inline-ctl-transfers.md) | `dwg-dnssec-signer-inline ctl transfers` | 5 |
 | [`inline-ctl-unblock`](inline-ctl-unblock.md) | `dwg-dnssec-signer-inline ctl unblock` | 1 |
 | [`inline-ctl-unfreeze`](inline-ctl-unfreeze.md) | `dwg-dnssec-signer-inline ctl unfreeze` | 1 |
 | [`inline-ctl-zone`](inline-ctl-zone.md) | `dwg-dnssec-signer-inline ctl zone` | 1 |
 | [`inline-ctl-zonefile`](inline-ctl-zonefile.md) | `dwg-dnssec-signer-inline ctl zonefile` | 5 |
 | [`inline-ctl-zones`](inline-ctl-zones.md) | `dwg-dnssec-signer-inline ctl zones` | 0 |
 | [`inline-load`](inline-load.md) | `dwg-dnssec-signer-inline load` | 8 |
-| [`inline-serve`](inline-serve.md) | `dwg-dnssec-signer-inline serve` | 35 |
+| [`inline-serve`](inline-serve.md) | `dwg-dnssec-signer-inline serve` | 36 |
 | [`inline-smoke`](inline-smoke.md) | `dwg-dnssec-signer-inline smoke` | 3 |
 | [`offline-completion`](offline-completion.md) | `dwg-dnssec-signer completion` | 0 |
 | [`offline-ds`](offline-ds.md) | `dwg-dnssec-signer ds` | 4 |
 | [`offline-genzone`](offline-genzone.md) | `dwg-dnssec-signer genzone` | 7 |
-| [`offline-keygen`](offline-keygen.md) | `dwg-dnssec-signer keygen` | 10 |
+| [`offline-keygen`](offline-keygen.md) | `dwg-dnssec-signer keygen` | 11 |
 | [`offline-keys-backup`](offline-keys-backup.md) | `dwg-dnssec-signer keys backup` | 12 |
 | [`offline-keys-export`](offline-keys-export.md) | `dwg-dnssec-signer keys export` | 7 |
 | [`offline-keys-gen-transport-key`](offline-keys-gen-transport-key.md) | `dwg-dnssec-signer keys gen-transport-key` | 2 |
@@ -111,6 +111,6 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`offline-rollover-start`](offline-rollover-start.md) | `dwg-dnssec-signer rollover start` | 15 |
 | [`offline-rollover-status`](offline-rollover-status.md) | `dwg-dnssec-signer rollover status` | 2 |
 | [`offline-settime`](offline-settime.md) | `dwg-dnssec-signer settime` | 5 |
-| [`offline-sign`](offline-sign.md) | `dwg-dnssec-signer sign` | 56 |
+| [`offline-sign`](offline-sign.md) | `dwg-dnssec-signer sign` | 57 |
 | [`offline-verify`](offline-verify.md) | `dwg-dnssec-signer verify` | 14 |
 | [`parent-agent`](parent-agent.md) | `dwg-dnssec-parent-agent` | 41 |

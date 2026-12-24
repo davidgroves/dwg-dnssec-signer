@@ -18,6 +18,7 @@ It is **not** a production architecture and is **not** a CI gate.
 ```bash
 ./demo/scripts/00-bootstrap.sh
 cd demo && docker compose up --build -d
+docker compose exec tools bash   # then: lab_help
 ```
 
 Plan for **8 GiB** of host RAM. The idle compose stack uses about **3.5 GiB**

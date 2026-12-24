@@ -117,7 +117,11 @@ refresh = "7d"
 
 ## `[zones.ingress]`
 
-Upstream XFR pull.
+Upstream XFR pull. When the transfer includes a ZONEMD record, the daemon
+verifies that digest before stripping DNSSEC material and re-signing. A bad
+digest rejects the transfer unless `[daemon].ignore_bad_import_zonemd` or
+`--ignore-bad-import-zonemd` is set. IXFR that carries ZONEMD is re-fetched as
+AXFR so the digest can be checked against the full zone.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|

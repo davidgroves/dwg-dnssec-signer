@@ -57,6 +57,9 @@ pub fn apply_cli_overrides_to_file(raw: &mut FileConfig, o: &CliOverrides) {
     if let Some(mode) = &o.hostname_target_dnssec {
         raw.daemon.hostname_target_dnssec = mode.clone();
     }
+    if o.ignore_bad_import_zonemd {
+        raw.daemon.ignore_bad_import_zonemd = true;
+    }
 }
 
 /// Overlay boot-time daemon bindings that soft reload cannot change.

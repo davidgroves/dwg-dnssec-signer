@@ -207,6 +207,10 @@ pub struct ServeArgs {
     #[arg(long)]
     pub hostname_target_dnssec: Option<String>,
 
+    /// Accept inbound XFR even when a present ZONEMD fails verification. Overrides [daemon].ignore_bad_import_zonemd
+    #[arg(long, default_value_t = false)]
+    pub ignore_bad_import_zonemd: bool,
+
     /// Control REST API listen (empty disables). Overrides [daemon].control_listen
     #[arg(long)]
     pub control_listen: Option<String>,
@@ -242,12 +246,25 @@ pub struct CtlArgs {
     #[arg(long, env = "DWG_CONTROL_API_KEY")]
     pub api_key: Option<String>,
 
-    /// Suppress JSON body on success
+    /// Suppress the response body on success
     #[arg(long, default_value_t = false)]
     pub quiet: bool,
 
+    /// Response format for JSON control commands
+    #[arg(long, value_enum, default_value_t = CtlOutputFormat::Json)]
+    pub output_format: CtlOutputFormat,
+
     #[command(subcommand)]
     pub command: CtlCommand,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum CtlOutputFormat {
+    /// Tables and key/value lists for operators
+    Text,
+    /// Raw control API JSON (default; stable for scripts)
+    #[default]
+    Json,
 }
 
 #[derive(Debug, Subcommand)]
@@ -268,6 +285,12 @@ pub enum CtlCommand {
         direction: Option<String>,
         #[arg(long)]
         zone: Option<String>,
+        /// Only sessions that are still running
+        #[arg(long, visible_alias = "in-flight", conflicts_with = "recent")]
+        live: bool,
+        /// Only completed sessions still held in history
+        #[arg(long)]
+        recent: bool,
     },
     /// Cancel a live outbound AXFR/IXFR
     TransferCancel {
@@ -281,6 +304,12 @@ pub enum CtlCommand {
         /// axfr or ixfr
         #[arg(long)]
         r#type: Option<String>,
+        /// Only sessions that are still running
+        #[arg(long, visible_alias = "in-flight", conflicts_with = "recent")]
+        live: bool,
+        /// Only completed sessions still held in history
+        #[arg(long)]
+        recent: bool,
     },
     /// Queue upstream refresh / transfer
     Refresh {

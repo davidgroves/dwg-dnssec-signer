@@ -1,6 +1,7 @@
 //! Command-line interface.
 
 pub mod complete;
+pub mod ctl_output;
 pub mod ds;
 pub mod genzone;
 pub mod inline;
@@ -516,6 +517,10 @@ pub struct SignArgs {
     )]
     pub axfr_from: Option<String>,
 
+    /// Accept `--axfr-from` even when a present ZONEMD fails RFC 8976 verification
+    #[arg(long, default_value_t = false, requires = "axfr_from")]
+    pub ignore_bad_import_zonemd: bool,
+
     /// BIND-style TSIG key file (preferred; argv TSIG secrets appear in process lists)
     #[arg(
         long = "tsig-file",
@@ -877,6 +882,10 @@ pub struct KeygenArgs {
     /// Write `Spare: yes` (for-later pool); key is not published until a rollover claims it
     #[arg(long, default_value_t = false)]
     pub spare: bool,
+
+    /// Set the DNSKEY ADT flag (Authoritative Delegation Types) for DELEG downgrade protection
+    #[arg(long, default_value_t = false)]
+    pub adt: bool,
 }
 
 #[derive(Debug, Clone, Parser)]

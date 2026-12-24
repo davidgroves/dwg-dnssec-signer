@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# lab-dig <host> [dig args...]
+# Adds lab TSIG for signer hops, and for AXFR/IXFR against any lab server.
+set -euo pipefail
+# shellcheck disable=SC1091
+[ -f /etc/profile.d/lab.sh ] && . /etc/profile.d/lab.sh
+
+if [[ $# -lt 1 ]]; then
+    echo "usage: lab-dig <host> [dig args...]" >&2
+    echo "example: lab-dig distribution www.demo A +dnssec" >&2
+    exit 1
+fi
+
+host="$1"
+shift
+
+need_tsig=0
+case "$host" in
+    signer|dual-signer0|dual-signer1) need_tsig=1 ;;
+esac
+
+for arg in "$@"; do
+    case "$arg" in
+        AXFR|axfr|IXFR|ixfr|AXFR=*|axfr=*|IXFR=*|ixfr=*) need_tsig=1 ;;
+    esac
+done
+
+if [[ "$need_tsig" -eq 1 ]]; then
+    if [[ -z "${LAB_TSIG:-}" ]]; then
+        echo "missing /secrets/xfer.b64 — run demo/scripts/00-bootstrap.sh on the host" >&2
+        exit 1
+    fi
+    exec dig +time=3 +tries=2 -y "$LAB_TSIG" @"$host" "$@"
+fi
+
+exec dig +time=3 +tries=2 @"$host" "$@"
