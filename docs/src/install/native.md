@@ -68,8 +68,8 @@ sudo dnf install \
   https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.9.0/dwg-dnssec-signer-0.9.0-1.el9.x86_64.rpm
 
 curl -fsSL -O \
-  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.9.0/dwg-dnssec-signer_0.9.0-1~trixie_amd64.deb
-sudo apt install ./dwg-dnssec-signer_0.9.0-1~trixie_amd64.deb
+  https://github.com/davidgroves/dwg-dnssec-signer/releases/download/v0.9.0/dwg-dnssec-signer_0.9.0-1.trixie_amd64.deb
+sudo apt install ./dwg-dnssec-signer_0.9.0-1.trixie_amd64.deb
 ```
 
 ## Homebrew (Apple Silicon)
