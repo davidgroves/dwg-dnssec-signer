@@ -9,7 +9,7 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | Id | Command | Args |
 |----|---------|------|
 | [`inline-control-keygen`](inline-control-keygen.md) | `dwg-dnssec-signer-inline control-keygen` | 4 |
-| [`inline-ctl`](inline-ctl.md) | `dwg-dnssec-signer-inline ctl` | 5 |
+| [`inline-ctl`](inline-ctl.md) | `dwg-dnssec-signer-inline ctl` | 6 |
 | [`inline-ctl-api-keys-list`](inline-ctl-api-keys-list.md) | `dwg-dnssec-signer-inline ctl api-keys list` | 1 |
 | [`inline-ctl-api-keys-mint`](inline-ctl-api-keys-mint.md) | `dwg-dnssec-signer-inline ctl api-keys mint` | 3 |
 | [`inline-ctl-api-keys-revoke`](inline-ctl-api-keys-revoke.md) | `dwg-dnssec-signer-inline ctl api-keys revoke` | 1 |
