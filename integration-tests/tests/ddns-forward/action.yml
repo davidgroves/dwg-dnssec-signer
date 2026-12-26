@@ -59,7 +59,7 @@ runs:
         server:
           listen: 127.0.0.1@${SINK_PORT}
           rundir: "$RUNDDIR"
-          user: root
+          # Keep the container uid; jobs run as dwg.
         log:
           - target: "$DWG_WORKDIR/logs/ddns-sink.log"
             any: info

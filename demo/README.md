@@ -25,6 +25,7 @@ has no catch-up path. The lab still exercises both legs on isolated
 - SoftHSM2 on the host (`softhsm2-util` + `libsofthsm2.so`) for `pkcs11`
 - Docker image pull for Cosmian KMS (`kmip`; bootstrap runs `12-hsm-kmip.sh`)
 - Linux only: Docker `swtpm` for zone `tpm.` (`13-tpm.sh`), plus host `libtss2-dev` / `libtss2-tcti-swtpm0` so bootstrap can `keygen --engine tpm`. TPM signing is **unsupported on macOS**.
+- Lab images we build run as user `dwg`. Compose sets `user: "${DWG_LAB_UID:-1000}:${DWG_LAB_GID:-1000}"` so bind-mounted `0600` keys stay readable by the host operator. Override `DWG_LAB_UID` / `DWG_LAB_GID` when your uid/gid is not 1000. Impair and xfr sidecars start as root only long enough to grant ambient `NET_ADMIN`, then drop to that uid. After an older root-running lab, reset named volumes (`docker compose down -v`) and recreate `demo/hsm/tpm` if swtpm cannot write its state.
 
 Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
 lab-only — never reuse outside this compose stack**). Bootstrap generates

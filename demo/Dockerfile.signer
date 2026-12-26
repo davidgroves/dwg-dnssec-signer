@@ -39,13 +39,23 @@ RUN apt-get update \
         libtss2-tctildr0 \
         libtss2-tcti-swtpm0 \
         libtss2-tcti-device0 \
-    && rm -rf /var/lib/apt/lists/*
+        libcap2-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 --shell /usr/sbin/nologin dwg \
+    && mkdir -p /lab /data \
+    && chown dwg:dwg /lab /data
 
 COPY --from=builder /src/target/release/dwg-dnssec-signer /usr/local/bin/
 COPY --from=builder /src/target/release/dwg-dnssec-signer-inline /usr/local/bin/
 COPY --from=builder /src/target/release/dwg-dnssec-parent-agent /usr/local/bin/
 
+# Non-root processes need file caps to bind 53/853 when the runtime sysctl
+# still treats those ports as privileged.
+RUN setcap cap_net_bind_service=+ep /usr/local/bin/dwg-dnssec-signer-inline \
+    && setcap cap_net_bind_service=+ep /usr/local/bin/dwg-dnssec-parent-agent
+
 WORKDIR /lab
+USER dwg
 EXPOSE 53/tcp 53/udp 9100/tcp
 ENTRYPOINT ["/usr/local/bin/dwg-dnssec-signer-inline"]
 CMD ["serve", "--config", "/config/inline.toml", "--listen", "0.0.0.0:53"]

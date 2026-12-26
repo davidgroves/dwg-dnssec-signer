@@ -1,6 +1,8 @@
 # System/integration tests for dwg-dnssec-signer (Cascade-style).
 # Run via ./act-wrapper from the repo root — NOT on every PR.
 # Peer servers + dnssec-verify/ldns-verify-zone live in the systest image.
+# Jobs run as image user dwg (uid 1000). ./act-wrapper passes --user via
+# --container-options (override DWG_SYSTEST_UID / DWG_SYSTEST_GID).
 #
 # TL;DR: ./act-wrapper
 #         ./act-wrapper --job offline-sign-verify

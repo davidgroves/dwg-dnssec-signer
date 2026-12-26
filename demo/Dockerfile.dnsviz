@@ -21,6 +21,10 @@ RUN apt-get update \
 
 COPY dnsviz/app.py /opt/dnsviz-web/app.py
 
+RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin dwg \
+    && mkdir -p /lab /trust \
+    && chown dwg:dwg /lab /trust /opt/dnsviz-web
+
 ENV DNSVIZ_LISTEN=0.0.0.0:8080 \
     DNSVIZ_TRUST_FILE=/trust/root.dnskey \
     DNSVIZ_SHARE_PATH=/usr/local/share/dnsviz \
@@ -31,4 +35,5 @@ EXPOSE 8080
 HEALTHCHECK --interval=5s --timeout=3s --retries=12 --start-period=10s \
     CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"
 
+USER dwg
 CMD ["python3", "/opt/dnsviz-web/app.py"]

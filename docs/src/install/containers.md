@@ -94,6 +94,7 @@ services:
 | | Release (`Dockerfile`) | Demo lab (`demo/Dockerfile.signer`) |
 |--|------------------------|-------------------------------------|
 | Base | distroless Debian 13 | `debian:bookworm-slim` + tools |
+| Runtime user | distroless `nonroot` (uid 65532) | `dwg`; compose `DWG_LAB_UID` / `DWG_LAB_GID` (default 1000) |
 | Default entrypoint | offline signer | `inline serve …` |
 | HSM features | not enabled in release CI image | built with `--features hsm,tpm` (TPM Linux only) |
 | Purpose | shipping artifact | interactive compose lab |

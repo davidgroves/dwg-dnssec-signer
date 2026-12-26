@@ -3,10 +3,14 @@ FROM debian:bookworm-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends swtpm \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 --shell /usr/sbin/nologin dwg \
+    && mkdir -p /tpm \
+    && chown dwg:dwg /tpm
 
 VOLUME ["/tpm"]
 EXPOSE 2321/tcp 2322/tcp
+USER dwg
 CMD ["swtpm", "socket", "--tpm2", "--tpmstate", "dir=/tpm", \
      "--server", "type=tcp,port=2321,bindaddr=0.0.0.0", \
      "--ctrl", "type=tcp,port=2322,bindaddr=0.0.0.0", \

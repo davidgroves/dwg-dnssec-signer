@@ -1,4 +1,6 @@
 # Lab sidecar: Linux tc/netem and BIND rndc/dig in the distribution netns.
+# PID 1 starts as root, then drop-to-dwg sets ambient NET_ADMIN and becomes dwg.
+# iproute2 drop_cap() otherwise clears capabilities on non-root `ip`.
 FROM debian:bookworm-slim
 
 RUN apt-get update \
@@ -7,6 +9,14 @@ RUN apt-get update \
         bind9-dnsutils \
         bind9-utils \
         iproute2 \
-    && rm -rf /var/lib/apt/lists/*
+        libcap2-bin \
+        util-linux \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 --shell /bin/bash dwg \
+    && setcap cap_net_admin=+ep "$(readlink -f "$(command -v tc)")"
 
+COPY drop-to-dwg.sh /usr/local/bin/drop-to-dwg
+RUN chmod 755 /usr/local/bin/drop-to-dwg
+
+ENTRYPOINT ["/usr/local/bin/drop-to-dwg"]
 CMD ["sleep", "infinity"]

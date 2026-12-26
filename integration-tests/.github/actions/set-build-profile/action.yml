@@ -1,5 +1,5 @@
 name: "Set dwg-dnssec-signer build profile"
-description: "Point /usr/local/bin at host-mounted or build-inside cargo profile bins"
+description: "Point /opt/dwg/bin at host-mounted or build-inside cargo profile bins"
 defaults:
   run:
     shell: bash --noprofile --norc -eo pipefail -x {0}
@@ -15,19 +15,19 @@ runs:
       run: |
         BUILD_PROFILE="${{ inputs.build-profile }}"
         [[ "$BUILD_PROFILE" =~ ^(debug|release)$ ]]
-        mkdir -p /root/cargo-${BUILD_PROFILE}/bin
+        mkdir -p /opt/dwg/cargo-${BUILD_PROFILE}/bin /opt/dwg/bin
         # Prefer profile bins; fall back to the other profile if only one was mounted.
         for bin in dwg-dnssec-signer dwg-dnssec-signer-inline dwg-dnssec-parent-agent; do
-          src="/root/cargo-${BUILD_PROFILE}/bin/${bin}"
+          src="/opt/dwg/cargo-${BUILD_PROFILE}/bin/${bin}"
           if [[ ! -x "$src" ]]; then
             other=debug
             [[ "$BUILD_PROFILE" == debug ]] && other=release
-            src="/root/cargo-${other}/bin/${bin}"
+            src="/opt/dwg/cargo-${other}/bin/${bin}"
           fi
-          [[ -x "$src" ]] || { echo "missing binary $bin under /root/cargo-*/bin" >&2; ls -la /root/cargo-*/bin || true; exit 1; }
-          ln -sfn "$src" "/usr/local/bin/${bin}"
+          [[ -x "$src" ]] || { echo "missing binary $bin under /opt/dwg/cargo-*/bin" >&2; ls -la /opt/dwg/cargo-*/bin || true; exit 1; }
+          ln -sfn "$src" "/opt/dwg/bin/${bin}"
         done
-        echo "::notice:: using $(readlink -f /usr/local/bin/dwg-dnssec-signer)"
+        echo "::notice:: using $(readlink -f /opt/dwg/bin/dwg-dnssec-signer)"
         dwg-dnssec-signer --version
         dwg-dnssec-signer-inline --version
         # Hard-require independent tools from the image (never soft-skip).
