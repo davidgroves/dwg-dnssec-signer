@@ -8,7 +8,7 @@ ghcr.io/davidgroves/dwg-dnssec-signer
 
 Tags: `latest`, `X.Y`, and exact `X.Y.Z` (no `v` prefix). Platforms:
 `linux/amd64`, `linux/arm64`. The release image is built without `--features
-hsm` and without `--features gssapi`.
+hsm`, without `--features tpm`, and without `--features gssapi`.
 
 The image is **distroless** (`gcr.io/distroless/cc-debian13:nonroot`) and
 ships all three binaries under `/usr/local/bin`. Default `ENTRYPOINT` is the

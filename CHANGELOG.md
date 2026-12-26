@@ -21,14 +21,21 @@ The project remains **Experimental** and not for production use; see
 - Inline `[zones.acl] allow_transfer` / `[templates.acl] allow_transfer` /
   `[catalogs.acl] allow_transfer` is required. Use `["none"]` to deny
   AXFR/IXFR, or `["0.0.0.0/0", "::/0"]` (or `["any"]`) to allow any peer.
+  Configs that omitted the key and relied on unrestricted transfer must add
+  an explicit ACL before upgrade.
+- Helm charts pin `appVersion` and packaging example image tags to `0.10.0`.
+  Inline chart version is `0.2.1`; parent-agent chart version is `0.1.1`.
 
 ### Fixed
 
 - Key export, database key-dir mirrors, and restore write `.private` / `.pem`
   files as `0600`.
 - Control `--ui-dir` serves files only from inside the configured directory.
-- Database DEK/KEK, AEAD plaintext, and HSM PIN/password buffers are wiped on
-  drop. `Debug` for key material and HSM credentials redacts secrets.
+- Database DEK/KEK, AEAD plaintext, and HSM/TPM PIN/password buffers are wiped
+  on drop. `Debug` for key material and HSM/TPM credentials redacts secrets.
+- TPM signing keeps each wrapped key loaded after the first `TPM2_Load` and
+  reuses one HMAC auth session for later signatures.
+- Native install examples point at the published trixie `.deb` filename.
 
 ### Security
 
@@ -36,6 +43,16 @@ The project remains **Experimental** and not for production use; see
 - Vulnerability reports can use GitHub private vulnerability reporting.
 
 ### Added
+
+- Linux TPM 2.0 signing for DNSSEC algorithms **8** and **13**
+  (`--features tpm`, `Engine: tpm`, `[[hsm.tpm]]`). **Linux only;
+  unsupported on macOS.** Release tarballs, distro packages, and the GHCR
+  image are built without `tpm`. TPM signing is serialized and slow; use it
+  for a KSK or a very small zone. See the TPM keys guide.
+
+- `[zones.keys] kek_tpm` / `--kek-tpm` seals the `keys.redb` KEK to a TPM so
+  a stolen disk or backup cannot unlock software keys. The running process
+  still holds the unsealed keys in memory.
 
 - RFC 2931 SIG(0) accepts the same DNSSEC algorithms as zone signing:
   8, 13, 14, 15, 16 (Ed448), 18 (ML-DSA-44), and 19 (MTL-ML-DSA-44).
@@ -59,6 +76,8 @@ The project remains **Experimental** and not for production use; see
   the transfer unless `--ignore-bad-import-zonemd` (or
   `[daemon].ignore_bad_import_zonemd`) is set. IXFR that carries ZONEMD is
   re-fetched as AXFR so the digest can be checked against the full zone.
+
+- Demo lab tools container is an operator shell with `lab_help`.
 
 ## [0.9.0] — 2026-12-24
 
