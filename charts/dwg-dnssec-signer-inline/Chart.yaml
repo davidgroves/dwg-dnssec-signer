@@ -5,8 +5,8 @@ description: >
   ConfigMap; Helm values are packaging knobs only (image, PVC, Service), not
   DNSSEC policy.
 type: application
-version: 0.2.0
-appVersion: "0.9.0"
+version: 0.2.1
+appVersion: "0.10.0"
 home: https://github.com/davidgroves/dwg-dnssec-signer
 sources:
   - https://github.com/davidgroves/dwg-dnssec-signer

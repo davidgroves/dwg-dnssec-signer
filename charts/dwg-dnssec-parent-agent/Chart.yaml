@@ -5,8 +5,8 @@ description: >
   mode, parent, children, and secrets are Helm values. Same GHCR image as the
   inline signer, with the parent-agent entrypoint.
 type: application
-version: 0.1.0
-appVersion: "0.9.0"
+version: 0.1.1
+appVersion: "0.10.0"
 home: https://github.com/davidgroves/dwg-dnssec-signer
 sources:
   - https://github.com/davidgroves/dwg-dnssec-signer

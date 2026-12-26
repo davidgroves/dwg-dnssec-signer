@@ -16,4 +16,4 @@ secrets:
   existingSecret: parent-agent-secrets
 
 image:
-  tag: "0.9.0"
+  tag: "0.10.0"
