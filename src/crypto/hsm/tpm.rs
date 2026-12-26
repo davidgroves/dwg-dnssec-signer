@@ -1,7 +1,8 @@
 //! Native TPM 2.0 DNSSEC signer (algorithms 8 and 13).
 //!
-//! Linux only. Private keys stay as TPM wrapped blobs on disk (`K*.tpm`);
-//! signing loads the blob under an owner-hierarchy SRK and calls `TPM2_Sign`.
+//! Linux only. Private keys stay as TPM wrapped blobs on disk (`K*.tpm`).
+//! The first signature loads the blob under an owner-hierarchy SRK; later
+//! signatures reuse that transient handle and one HMAC auth session.
 
 use super::{read_secret, TpmServerConfig};
 use crate::crypto::algorithm::Algorithm;
@@ -9,19 +10,23 @@ use crate::crypto::awslc::rsa_dnskey_from_components;
 use crate::crypto::traits::Signer;
 use anyhow::{bail, ensure, Context as _, Result};
 use base64::Engine;
+use std::collections::HashMap;
 use std::convert::TryFrom;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
+use tss_esapi::attributes::SessionAttributesBuilder;
 use tss_esapi::constants::tss::{TPM2_RH_NULL, TPM2_ST_HASHCHECK};
-use tss_esapi::handles::KeyHandle;
+use tss_esapi::constants::SessionType;
+use tss_esapi::handles::{KeyHandle, SessionHandle};
 use tss_esapi::interface_types::algorithm::{HashingAlgorithm, RsaSchemeAlgorithm};
 use tss_esapi::interface_types::ecc::EccCurve;
 use tss_esapi::interface_types::key_bits::RsaKeyBits;
 use tss_esapi::interface_types::resource_handles::Hierarchy;
+use tss_esapi::interface_types::session_handles::AuthSession;
 use tss_esapi::structures::{
     Auth, Digest, EccScheme, HashScheme, HashcheckTicket, Private, Public, RsaExponent, RsaScheme,
-    Signature, SignatureScheme, SymmetricDefinitionObject,
+    Signature, SignatureScheme, SymmetricDefinition, SymmetricDefinitionObject,
 };
 use tss_esapi::traits::{Marshall, UnMarshall};
 use tss_esapi::tss2_esys::TPMT_TK_HASHCHECK;
@@ -41,9 +46,16 @@ pub struct TpmPool {
     inner: Mutex<TpmInner>,
 }
 
+struct LoadedKey {
+    handle: KeyHandle,
+    algorithm: Algorithm,
+}
+
 struct TpmInner {
     ctx: Context,
     srk: KeyHandle,
+    keys: HashMap<PathBuf, LoadedKey>,
+    session: Option<AuthSession>,
 }
 
 impl std::fmt::Debug for TpmPool {
@@ -87,7 +99,12 @@ impl TpmPool {
             id: cfg.id.clone(),
             tcti,
             auth,
-            inner: Mutex::new(TpmInner { ctx, srk }),
+            inner: Mutex::new(TpmInner {
+                ctx,
+                srk,
+                keys: HashMap::new(),
+                session: None,
+            }),
         })
     }
 
@@ -118,6 +135,38 @@ impl TpmPool {
     }
 
     fn sign_digest(&self, sidecar: &Path, alg: Algorithm, digest: &[u8]) -> Result<Vec<u8>> {
+        let digest =
+            Digest::try_from(digest.to_vec()).map_err(|e| anyhow::anyhow!("TPM digest: {e}"))?;
+        let scheme = signature_scheme(alg)?;
+        let ticket = null_hashcheck_ticket()?;
+        let mut inner = self.inner.lock().expect("tpm lock");
+        let session = ensure_session(&mut inner)?;
+        let loaded = self.ensure_loaded(&mut inner, sidecar, alg, session)?;
+        let sig = inner
+            .ctx
+            .execute_with_session(Some(session), |ctx| {
+                ctx.sign(loaded, digest, scheme, ticket)
+            })
+            .map_err(|e| anyhow::anyhow!("TPM2_Sign: {e}"))?;
+        signature_to_dnssec(sig, alg)
+    }
+
+    fn ensure_loaded(
+        &self,
+        inner: &mut TpmInner,
+        sidecar: &Path,
+        alg: Algorithm,
+        session: AuthSession,
+    ) -> Result<KeyHandle> {
+        if let Some(cached) = inner.keys.get(sidecar) {
+            ensure!(
+                cached.algorithm == alg,
+                "TPM sidecar algorithm {} does not match key algorithm {}",
+                cached.algorithm.mnemonic(),
+                alg.mnemonic()
+            );
+            return Ok(cached.handle);
+        }
         let blob = std::fs::read(sidecar)
             .with_context(|| format!("reading TPM sidecar {}", sidecar.display()))?;
         let (stored_alg, public, private) = decode_sidecar(&blob)?;
@@ -127,28 +176,70 @@ impl TpmPool {
             stored_alg.mnemonic(),
             alg.mnemonic()
         );
-        let digest =
-            Digest::try_from(digest.to_vec()).map_err(|e| anyhow::anyhow!("TPM digest: {e}"))?;
-        let scheme = signature_scheme(alg)?;
-        let ticket = null_hashcheck_ticket()?;
-        let mut inner = self.inner.lock().expect("tpm lock");
         let srk = inner.srk;
         let auth = self.auth.clone();
-        let sig = inner.ctx.execute_with_nullauth_session(|ctx| {
-            let loaded = ctx
-                .load(srk, private, public)
-                .map_err(|e| anyhow::anyhow!("TPM2_Load: {e}"))?;
-            let signed = (|| {
-                ctx.tr_set_auth(loaded.into(), auth)
-                    .map_err(|e| anyhow::anyhow!("TPM auth: {e}"))?;
-                ctx.sign(loaded, digest, scheme, ticket)
-                    .map_err(|e| anyhow::anyhow!("TPM2_Sign: {e}"))
-            })();
-            let _ = ctx.flush_context(loaded.into());
-            signed
-        })?;
-        signature_to_dnssec(sig, alg)
+        let loaded = inner
+            .ctx
+            .execute_with_session(Some(session), |ctx| ctx.load(srk, private, public))
+            .map_err(|e| anyhow::anyhow!("TPM2_Load: {e}"))?;
+        inner
+            .ctx
+            .tr_set_auth(loaded.into(), auth)
+            .map_err(|e| anyhow::anyhow!("TPM auth: {e}"))?;
+        inner.keys.insert(
+            sidecar.to_path_buf(),
+            LoadedKey {
+                handle: loaded,
+                algorithm: stored_alg,
+            },
+        );
+        Ok(loaded)
     }
+}
+
+impl Drop for TpmPool {
+    fn drop(&mut self) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let handles: Vec<KeyHandle> = inner.keys.drain().map(|(_, key)| key.handle).collect();
+        for handle in handles {
+            let _ = inner.ctx.flush_context(handle.into());
+        }
+        if let Some(session) = inner.session.take() {
+            let _ = inner.ctx.flush_context(SessionHandle::from(session).into());
+        }
+        let srk = inner.srk;
+        let _ = inner.ctx.flush_context(srk.into());
+    }
+}
+
+fn ensure_session(inner: &mut TpmInner) -> Result<AuthSession> {
+    if let Some(session) = inner.session {
+        return Ok(session);
+    }
+    let session = inner
+        .ctx
+        .start_auth_session(
+            None,
+            None,
+            None,
+            SessionType::Hmac,
+            SymmetricDefinition::AES_128_CFB,
+            HashingAlgorithm::Sha256,
+        )
+        .map_err(|e| anyhow::anyhow!("TPM2_StartAuthSession: {e}"))?
+        .ok_or_else(|| anyhow::anyhow!("TPM returned no auth session"))?;
+    let (attrs, mask) = SessionAttributesBuilder::new()
+        .with_decrypt(true)
+        .with_encrypt(true)
+        .build();
+    inner
+        .ctx
+        .tr_sess_set_attributes(session, attrs, mask)
+        .map_err(|e| anyhow::anyhow!("TPM session attributes: {e}"))?;
+    inner.session = Some(session);
+    Ok(session)
 }
 
 impl TpmSigner {
