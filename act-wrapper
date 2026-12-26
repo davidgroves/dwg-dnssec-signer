@@ -79,19 +79,23 @@ done
 RUST_VERSION="$(grep -E '^rust-version' Cargo.toml | head -1 | sed -E 's/.*"([0-9.]+)".*/\1/')"
 RUST_VERSION="${RUST_VERSION:-1.89}"
 
+# Jobs run as the image user dwg (uid 1000). Override with DWG_SYSTEST_UID/GID.
+systest_user="${DWG_SYSTEST_UID:-1000}:${DWG_SYSTEST_GID:-1000}"
+container_opts=(--user "$systest_user")
+
 # Host-mounted bins: always attach volumes (including +nobuild), unless +build-inside.
 if [[ "$build_inside" != true ]]; then
   for bin in dwg-dnssec-signer dwg-dnssec-signer-inline dwg-dnssec-parent-agent; do
     [[ -x "$PWD/target/$build_profile/$bin" ]] \
       || { echo "ERROR: missing $PWD/target/$build_profile/$bin — build first or drop +nobuild" >&2; exit 1; }
   done
-  volume_opts=(
-    -v "$PWD/target/$build_profile/dwg-dnssec-signer:/root/cargo-$build_profile/bin/dwg-dnssec-signer:ro"
-    -v "$PWD/target/$build_profile/dwg-dnssec-signer-inline:/root/cargo-$build_profile/bin/dwg-dnssec-signer-inline:ro"
-    -v "$PWD/target/$build_profile/dwg-dnssec-parent-agent:/root/cargo-$build_profile/bin/dwg-dnssec-parent-agent:ro"
+  container_opts+=(
+    -v "$PWD/target/$build_profile/dwg-dnssec-signer:/opt/dwg/cargo-$build_profile/bin/dwg-dnssec-signer:ro"
+    -v "$PWD/target/$build_profile/dwg-dnssec-signer-inline:/opt/dwg/cargo-$build_profile/bin/dwg-dnssec-signer-inline:ro"
+    -v "$PWD/target/$build_profile/dwg-dnssec-parent-agent:/opt/dwg/cargo-$build_profile/bin/dwg-dnssec-parent-agent:ro"
   )
-  act_args+=(--container-options "${volume_opts[*]}")
 fi
+act_args+=(--container-options "${container_opts[*]}")
 
 if [[ "$no_build" != true ]]; then
   if [[ "$build_inside" != true ]]; then

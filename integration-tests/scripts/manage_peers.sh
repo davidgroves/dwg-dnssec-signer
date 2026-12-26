@@ -79,7 +79,7 @@ setup_knot_secondary() {
 server:
   listen: 127.0.0.1@${DWG_KNOT_SECONDARY_PORT}
   rundir: "$rundir"
-  user: root
+  # Keep the container uid; jobs run as dwg.
 
 log:
   - target: "$DWG_LOGDIR/knot-secondary.log"
@@ -155,6 +155,9 @@ server:
   xfrdfile: "$dir/xfrd/xfrd.state"
   logfile: "$DWG_LOGDIR/nsd-secondary.log"
   username: ""
+
+remote-control:
+  control-enable: no
 
 pattern:
   name: "secondary"

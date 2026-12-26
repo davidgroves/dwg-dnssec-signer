@@ -80,7 +80,7 @@ RUN mkdir -p /var/lib/softhsm/tokens \
       --pin 1234 --so-pin 1234
 
 # Placeholder dirs for host-mounted or build-inside binaries.
-RUN mkdir -p /root/cargo-debug/bin /root/cargo-release/bin
+RUN mkdir -p /opt/dwg/cargo-debug/bin /opt/dwg/cargo-release/bin /opt/dwg/bin
 
 # Optional: build signer inside the image (+build-inside). Default is mount host bins.
 ARG REBUILD_INSIDE=false
@@ -115,7 +115,7 @@ RUN if [[ "$REBUILD_INSIDE" == "true" ]]; then \
              --bin dwg-dnssec-parent-agent ;; \
            *) echo "bad BUILD_PROFILE=$BUILD_PROFILE" >&2; exit 1 ;; \
          esac \
-      && cp -v -t "/root/cargo-${BUILD_PROFILE}/bin/" \
+      && cp -v -t "/opt/dwg/cargo-${BUILD_PROFILE}/bin/" \
            "target/${BUILD_PROFILE}/dwg-dnssec-signer" \
            "target/${BUILD_PROFILE}/dwg-dnssec-signer-inline" \
            "target/${BUILD_PROFILE}/dwg-dnssec-parent-agent" \
@@ -149,3 +149,12 @@ need = tuple(int(x) for x in min_v.split("."))
 assert got >= need, f"BIND {got} < required {need} (experimental pin failed?)"
 print(f"BIND OK: {got[0]}.{got[1]}.{got[2]} >= {min_v}")
 PY
+
+# Runtime user for act jobs. Work dirs and SoftHSM tokens must be writable.
+RUN useradd --create-home --uid 1000 --shell /bin/bash dwg \
+ && mkdir -p /opt/dwg/cargo-debug/bin /opt/dwg/cargo-release/bin /opt/dwg/bin \
+ && chown -R dwg:dwg /opt/dwg /var/lib/softhsm /home/dwg
+
+ENV PATH="/opt/dwg/bin:${PATH}" \
+    HOME=/home/dwg
+USER dwg

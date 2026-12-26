@@ -17,7 +17,9 @@ RUN apk add --no-cache \
         curl \
         drill \
         jq \
-        less
+        less \
+    && addgroup -g 1000 dwg \
+    && adduser -D -u 1000 -G dwg -h /home/dwg -s /bin/bash dwg
 
 # glibc loader + libs so dwg-dnssec-signer* run on Alpine without gcompat.
 COPY --from=signerbin /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
@@ -40,16 +42,18 @@ COPY demo/tools/ctl1 /usr/local/bin/ctl1
 COPY demo/tools/lab-dig /usr/local/bin/lab-dig
 COPY demo/tools/lab-nsupdate /usr/local/bin/lab-nsupdate
 COPY demo/tools/lab-env.sh /etc/profile.d/lab.sh
-COPY demo/tools/bashrc /root/.bashrc
+COPY demo/tools/bashrc /home/dwg/.bashrc
 COPY demo/tools/rndc.conf /etc/rndc.conf
 
 RUN chmod 755 /usr/local/bin/lab_help /usr/local/bin/ctl /usr/local/bin/ctl0 \
         /usr/local/bin/ctl1 /usr/local/bin/lab-dig /usr/local/bin/lab-nsupdate \
         /etc/profile.d/lab.sh \
     && mkdir -p /lab \
+    && chown dwg:dwg /lab /home/dwg /home/dwg/.bashrc \
     && dwg-dnssec-signer --help >/dev/null \
     && dwg-dnssec-signer-inline --help >/dev/null \
     && drill -h >/dev/null 2>&1 || true
 
 WORKDIR /lab
+USER dwg
 ENTRYPOINT ["sleep", "infinity"]

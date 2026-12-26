@@ -10,6 +10,11 @@ x-bind-image: &bind_image
 x-knot-image: &knot_image
   image: ${KNOT_IMAGE:-cznic/knot:3.6}
 
+# Images we build. Override DWG_LAB_UID / DWG_LAB_GID so bind-mounted 0600
+# keys stay readable by the host operator (default 1000:1000).
+x-lab-user: &lab_user
+  user: "${DWG_LAB_UID:-1000}:${DWG_LAB_GID:-1000}"
+
 services:
   primary:
     <<: *bind_image
@@ -90,6 +95,9 @@ services:
     restart: unless-stopped
 
   signer:
+    <<: *lab_user
+    cap_add:
+      - NET_BIND_SERVICE
     image: dwg-inline-lab-signer
     build:
       context: ..
@@ -177,6 +185,7 @@ services:
 
   # Receives signer [hooks] parent-DS events; UPDATEs DS in fake-root zone `.`.
   parent-agent:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -213,6 +222,7 @@ services:
 
   # Parent-agent for manual-ksk-roll → DS UPDATEs in fake-root `.`.
   parent-agent-manual-ksk:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -248,6 +258,7 @@ services:
 
   # Parent-agent for manual-csk-roll → DS UPDATEs in fake-root `.`.
   parent-agent-manual-csk:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -283,6 +294,7 @@ services:
 
   # Parent-agent for child.fastroll → DS UPDATEs in primary `fastroll.` (signer re-signs).
   parent-agent-fastroll:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -318,6 +330,7 @@ services:
 
   # Parent-agent for child.veryfastroll → DS UPDATEs in primary `veryfastroll.` (signer re-signs).
   parent-agent-veryfastroll:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -353,6 +366,7 @@ services:
 
   # Parent-agent for child.algcycle → DS UPDATEs in primary `algcycle.` (signer re-signs).
   parent-agent-algcycle:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -390,6 +404,9 @@ services:
   # Model 2 dual-signer peers (zone dual.) — separate from the main `signer`.
   # ---------------------------------------------------------------------------
   dual-signer0:
+    <<: *lab_user
+    cap_add:
+      - NET_BIND_SERVICE
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -440,6 +457,9 @@ services:
     restart: unless-stopped
 
   dual-signer1:
+    <<: *lab_user
+    cap_add:
+      - NET_BIND_SERVICE
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -538,6 +558,7 @@ services:
     restart: unless-stopped
 
   parent-agent-dual0:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -578,6 +599,7 @@ services:
     restart: unless-stopped
 
   parent-agent-boot:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -615,6 +637,7 @@ services:
     restart: unless-stopped
 
   parent-agent-dual1:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -785,6 +808,9 @@ services:
     network_mode: "service:distribution-slow"
     cap_add:
       - NET_ADMIN
+    environment:
+      DWG_LAB_UID: ${DWG_LAB_UID:-1000}
+      DWG_LAB_GID: ${DWG_LAB_GID:-1000}
     depends_on:
       distribution-slow:
         condition: service_started
@@ -797,6 +823,9 @@ services:
     network_mode: "service:distribution-lossy"
     cap_add:
       - NET_ADMIN
+    environment:
+      DWG_LAB_UID: ${DWG_LAB_UID:-1000}
+      DWG_LAB_GID: ${DWG_LAB_GID:-1000}
     depends_on:
       distribution-lossy:
         condition: service_started
@@ -809,6 +838,9 @@ services:
     network_mode: "service:distribution-highlatency"
     cap_add:
       - NET_ADMIN
+    environment:
+      DWG_LAB_UID: ${DWG_LAB_UID:-1000}
+      DWG_LAB_GID: ${DWG_LAB_GID:-1000}
     depends_on:
       distribution-highlatency:
         condition: service_started
@@ -821,6 +853,9 @@ services:
     network_mode: "service:distribution-jittery"
     cap_add:
       - NET_ADMIN
+    environment:
+      DWG_LAB_UID: ${DWG_LAB_UID:-1000}
+      DWG_LAB_GID: ${DWG_LAB_GID:-1000}
     depends_on:
       distribution-jittery:
         condition: service_started
@@ -833,11 +868,13 @@ services:
     network_mode: "service:distribution-slow"
     cap_add:
       - NET_ADMIN
-    entrypoint: ["/bin/bash", "/scripts/slow-xfr-loop.sh"]
+    entrypoint: ["/usr/local/bin/drop-to-dwg", "/bin/bash", "/scripts/slow-xfr-loop.sh"]
     volumes:
       - ./secrets:/secrets:ro
       - ./scripts:/scripts:ro
     environment:
+      DWG_LAB_UID: ${DWG_LAB_UID:-1000}
+      DWG_LAB_GID: ${DWG_LAB_GID:-1000}
       SLOW_XFR_PROFILE: ${SLOW_XFR_PROFILE:-slow30}
       SLOW_XFR_ZONE: slow
       SLOW_XFR_LOOP_GAP: ${SLOW_XFR_LOOP_GAP:-5}
@@ -858,11 +895,13 @@ services:
     network_mode: "service:distribution-lossy"
     cap_add:
       - NET_ADMIN
-    entrypoint: ["/bin/bash", "/scripts/slow-xfr-loop.sh"]
+    entrypoint: ["/usr/local/bin/drop-to-dwg", "/bin/bash", "/scripts/slow-xfr-loop.sh"]
     volumes:
       - ./secrets:/secrets:ro
       - ./scripts:/scripts:ro
     environment:
+      DWG_LAB_UID: ${DWG_LAB_UID:-1000}
+      DWG_LAB_GID: ${DWG_LAB_GID:-1000}
       SLOW_XFR_PROFILE: lossy
       SLOW_XFR_ZONE: lossy
       SLOW_XFR_LOOP_GAP: ${SLOW_XFR_LOOP_GAP:-5}
@@ -883,11 +922,13 @@ services:
     network_mode: "service:distribution-highlatency"
     cap_add:
       - NET_ADMIN
-    entrypoint: ["/bin/bash", "/scripts/slow-xfr-loop.sh"]
+    entrypoint: ["/usr/local/bin/drop-to-dwg", "/bin/bash", "/scripts/slow-xfr-loop.sh"]
     volumes:
       - ./secrets:/secrets:ro
       - ./scripts:/scripts:ro
     environment:
+      DWG_LAB_UID: ${DWG_LAB_UID:-1000}
+      DWG_LAB_GID: ${DWG_LAB_GID:-1000}
       SLOW_XFR_PROFILE: highlatency
       SLOW_XFR_ZONE: highlatency
       SLOW_XFR_RATE: ${SLOW_XFR_CHART_RATE:-128kbit}
@@ -909,11 +950,13 @@ services:
     network_mode: "service:distribution-jittery"
     cap_add:
       - NET_ADMIN
-    entrypoint: ["/bin/bash", "/scripts/slow-xfr-loop.sh"]
+    entrypoint: ["/usr/local/bin/drop-to-dwg", "/bin/bash", "/scripts/slow-xfr-loop.sh"]
     volumes:
       - ./secrets:/secrets:ro
       - ./scripts:/scripts:ro
     environment:
+      DWG_LAB_UID: ${DWG_LAB_UID:-1000}
+      DWG_LAB_GID: ${DWG_LAB_GID:-1000}
       SLOW_XFR_PROFILE: jittery
       SLOW_XFR_ZONE: jittery
       SLOW_XFR_RATE: ${SLOW_XFR_CHART_RATE:-128kbit}
@@ -1065,6 +1108,7 @@ services:
     restart: unless-stopped
 
   tools:
+    <<: *lab_user
     image: dwg-inline-lab-tools
     build:
       context: ..
@@ -1123,6 +1167,7 @@ services:
   # Model 2 dual.: continuous peer sync + coordinated algorithm rolls.
   # dual-signer0 also runs lab_fast ZSK/KSK; dual-signer1 auto-advances only.
   dual-driver:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -1163,6 +1208,7 @@ services:
 
   # Lab fiction: cycle DNSSEC algorithms on child.algcycle via ctl rollover-start.
   algcycle-driver:
+    <<: *lab_user
     build:
       context: ..
       dockerfile: demo/Dockerfile.signer
@@ -1196,6 +1242,7 @@ services:
   # DNSViz web: live notices, legend, and graph from the lab fake-root + bootstrap KSK.
   # Open http://127.0.0.1:19170/ (override DNSVIZ_PORT). No history.
   dnsviz:
+    <<: *lab_user
     build:
       context: .
       dockerfile: Dockerfile.dnsviz
@@ -1237,6 +1284,7 @@ services:
 
   # Lab TPM emulator for tpm. (Linux only; unsupported on macOS hosts).
   swtpm:
+    <<: *lab_user
     image: dwg-inline-lab-swtpm
     build:
       context: .

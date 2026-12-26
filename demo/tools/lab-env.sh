@@ -1,4 +1,4 @@
-# Lab tools shell environment. Sourced from /etc/profile.d and /root/.bashrc.
+# Lab tools shell environment. Sourced from /etc/profile.d and /home/dwg/.bashrc.
 # Safe to source more than once.
 
 if [ -z "${LAB_ENV_LOADED:-}" ]; then
