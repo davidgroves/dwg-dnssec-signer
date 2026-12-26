@@ -40,7 +40,7 @@ pub fn run(args: KeygenArgs) -> Result<()> {
         )?
     } else {
         if args.hsm_server.is_some() || args.hsm_config.is_some() {
-            bail!("--hsm-server / --hsm-config require --engine pkcs11|kmip");
+            bail!("--hsm-server / --hsm-config require --engine pkcs11|kmip|tpm");
         }
         generate_key_format_adt(
             &args.zone,

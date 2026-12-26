@@ -1,11 +1,15 @@
 # Lab HSM backends
 
-Two demo zones name the **wire protocol** they use:
+Three demo zones name the **backend** they use:
 
 | Zone | Protocol | Backend | Provision |
 |------|----------|---------|-----------|
 | `pkcs11` | **PKCS#11** | SoftHSM in the signer | `11-hsm-pkcs11.sh` |
 | `kmip` | **KMIP** | Cosmian/Eviden KMS (`kms` service) | `12-hsm-kmip.sh` |
+| `tpm` | **TPM 2.0** | swtpm (`swtpm` service) | `13-tpm.sh` |
+
+TPM keys are **Linux only** and **unsupported on macOS**. The lab uses
+swtpm, not the host firmware TPM.
 
 File-backed Ed25519 CSKs remain on `demo` and the catalog/member zones.
 
@@ -51,6 +55,22 @@ ctl rollover-start kmip. --method csk
 ```
 
 Host-side keygen uses `demo/hsm/kmip-host.toml` (`127.0.0.1:15696`).
+
+## TPM (swtpm)
+
+**Linux only; unsupported on macOS.**
+
+1. `./demo/scripts/13-tpm.sh` (also from bootstrap on Linux)
+2. Compose: `swtpm` on `10.66.0.82`, data `:2321`, ctrl `:2322`
+3. Signer `[[hsm.tpm]]` uses `tcti = "swtpm:host=swtpm,port=2321"`
+4. Keys: `demo/keys/tpm/` (`Engine: tpm`, wrapped `.tpm` sidecar)
+
+```bash
+dig -y hmac-sha512:xfer.lab.:$(cat demo/secrets/xfer.b64) @signer tpm SOA
+ctl rollover-start tpm. --method csk
+```
+
+Host-side keygen uses `demo/hsm/tpm-host.toml` (`127.0.0.1:2321`).
 
 ### Optional: cascade-hsm-bridge (not vendored)
 

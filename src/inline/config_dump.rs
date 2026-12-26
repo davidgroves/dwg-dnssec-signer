@@ -326,6 +326,7 @@ mod tests {
                     insecure: true,
                     tls_server_name: None,
                 }],
+                tpm: vec![],
             },
         }
     }

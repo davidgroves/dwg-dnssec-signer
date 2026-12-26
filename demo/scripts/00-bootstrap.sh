@@ -19,6 +19,7 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/demo" \
   "$KEYS/pkcs11" \
   "$KEYS/kmip" \
+  "$KEYS/tpm" \
   "$KEYS/catalog" \
   "$KEYS/member" \
   "$KEYS/newmember" \
@@ -360,6 +361,9 @@ echo "==> SoftHSM CSK for pkcs11 (PKCS#11)"
 echo "==> Cosmian CSK for kmip (KMIP; starts compose kms)"
 "$DEMO/scripts/12-hsm-kmip.sh"
 
+echo "==> swtpm CSK for tpm (TPM; Linux only)"
+"$DEMO/scripts/13-tpm.sh"
+
 echo "==> BIND alg 8 RSA-2048 keys for fake-root zone ."
 ensure_bind_alg8_ksk_zsk "$FAKE_ROOT_KEYS/root" "."
 
@@ -458,6 +462,10 @@ CSK_DS="$(ds_line_for_keydir "$KEYS/manual-csk-roll" manual-csk-roll)"
 ZSKROLL_DS="$(ds_line_for_keydir "$KEYS/manual-zsk-roll" manual-zsk-roll)"
 PKCS11_DS="$(ds_line_for_keydir "$KEYS/pkcs11" pkcs11)"
 KMIP_DS="$(ds_line_for_keydir "$KEYS/kmip" kmip)"
+TPM_DS=""
+if compgen -G "$KEYS/tpm/Ktpm+*" >/dev/null 2>&1; then
+  TPM_DS="$(ds_line_for_keydir "$KEYS/tpm" tpm)"
+fi
 BENCH_DS="$(ds_line_for_keydir "$KEYS/bench" bench)"
 IXFR_DS="$(ds_line_for_keydir "$KEYS/ixfrstress" ixfrstress)"
 SLOW_DS="$(ds_line_for_keydir "$KEYS/slow" slow)"
@@ -529,6 +537,15 @@ $PKCS11_DS
 kmip.			NS	ns.kmip.
 ns.kmip.		A	${DIST_A}
 $KMIP_DS
+EOF
+if [[ -n "$TPM_DS" ]]; then
+  cat >>"$FAKE_ROOT/root.zone" <<EOF
+tpm.			NS	ns.tpm.
+ns.tpm.		A	${DIST_A}
+$TPM_DS
+EOF
+fi
+cat >>"$FAKE_ROOT/root.zone" <<EOF
 ; Catalog / churn stay on unsigned primary (signer listen is TSIG-only).
 ; No DS: publishing DS while the child is unsigned would be bogus.
 catalog.		NS	ns.catalog.

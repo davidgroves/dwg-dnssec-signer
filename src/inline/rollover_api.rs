@@ -281,7 +281,7 @@ pub fn mint_zone_key_spare(
         if engine == "disk" {
             return crate::crypto::keygen::generate_key_spare(zone, alg, sep, bits, key_dir, spare);
         }
-        let server = hsm_server.context("hsm_server required for pkcs11|kmip")?;
+        let server = hsm_server.context("hsm_server required for pkcs11|kmip|tpm")?;
         crate::crypto::hsm::generate_hsm_key_spare(
             zone, alg, sep, bits, key_dir, engine, server, spare,
         )

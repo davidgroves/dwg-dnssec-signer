@@ -22,12 +22,14 @@ pub struct EngineFields {
     pub module: Option<String>,
     pub token_label: Option<String>,
     pub slot: Option<u64>,
+    /// Sidecar path (`Path:`) for `Engine: tpm` wrapped blobs.
+    pub path: Option<String>,
 }
 
 impl EngineFields {
     pub fn from_private_map(fields: &BTreeMap<String, String>) -> Option<Self> {
         let engine = fields.get("Engine")?.to_ascii_lowercase();
-        if engine != "pkcs11" && engine != "kmip" {
+        if engine != "pkcs11" && engine != "kmip" && engine != "tpm" {
             return None;
         }
         Some(Self {
@@ -40,6 +42,7 @@ impl EngineFields {
             module: fields.get("Module").cloned(),
             token_label: fields.get("TokenLabel").cloned(),
             slot: fields.get("Slot").and_then(|s| s.parse().ok()),
+            path: fields.get("Path").cloned(),
         })
     }
 
@@ -148,6 +151,9 @@ pub fn write_engine_key_pair_spare(
     if let Some(s) = &engine.public_id {
         priv_body.push_str(&format!("PublicId: {s}\n"));
     }
+    if let Some(s) = &engine.path {
+        priv_body.push_str(&format!("Path: {s}\n"));
+    }
     if spare {
         priv_body.push_str(&format!("Created: {ts}\nSpare: yes\n"));
     } else {
@@ -183,6 +189,36 @@ fn write_pair(base: &Path, public: &[u8], private: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Append or replace `Path:` on an existing Engine `.private` file.
+pub fn set_private_path(base: &Path, path_field: &str) -> Result<()> {
+    let priv_path = with_suffix(base, ".private");
+    let txt = std::fs::read_to_string(&priv_path)
+        .with_context(|| format!("reading {}", priv_path.display()))?;
+    let mut out = String::new();
+    let mut saw = false;
+    for line in txt.lines() {
+        if line.trim().starts_with("Path:") {
+            out.push_str("Path: ");
+            out.push_str(path_field);
+            out.push('\n');
+            saw = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !saw {
+        // Keep Path with the Engine pointers, before Created/Publish timing.
+        if let Some(idx) = out.find("Created:") {
+            out.insert_str(idx, &format!("Path: {path_field}\n"));
+        } else {
+            out.push_str(&format!("Path: {path_field}\n"));
+        }
+    }
+    std::fs::write(&priv_path, out).with_context(|| format!("writing {}", priv_path.display()))?;
+    Ok(())
+}
+
 /// Unique SoftHSM/KMIP object label for a successor key.
 pub fn successor_label(zone: &str, alg: Algorithm, sep: bool) -> String {
     use std::hash::{Hash, Hasher};
@@ -195,4 +231,23 @@ pub fn successor_label(zone: &str, alg: Algorithm, sep: bool) -> String {
     std::thread::current().id().hash(&mut h);
     let salt = h.finish() as u32;
     format!("dwg-{z}-{}-{role}-{nanos:x}-{salt:08x}", alg.number())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn engine_fields_accept_tpm_path() {
+        let mut fields = BTreeMap::new();
+        fields.insert("Engine".into(), "tpm".into());
+        fields.insert("Server".into(), "local".into());
+        fields.insert("Label".into(), "dwg-example.com-013-zsk".into());
+        fields.insert("Path".into(), "Kexample.com.+013+12345.tpm".into());
+        let parsed = EngineFields::from_private_map(&fields).expect("tpm engine");
+        assert_eq!(parsed.engine, "tpm");
+        assert_eq!(parsed.server.as_deref(), Some("local"));
+        assert_eq!(parsed.path.as_deref(), Some("Kexample.com.+013+12345.tpm"));
+    }
 }

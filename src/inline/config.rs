@@ -175,7 +175,7 @@ pub struct FileConfig {
     /// Incompatible with `signing.publish_mode = "stream"`.
     #[serde(default)]
     pub review: Option<ReviewConfig>,
-    /// Named PKCS#11 / KMIP HSM backends (`[hsm]` / `[[hsm.pkcs11]]` / `[[hsm.kmip]]`).
+    /// Named PKCS#11 / KMIP / TPM backends (`[hsm]` / `[[hsm.pkcs11]]` / `[[hsm.kmip]]` / `[[hsm.tpm]]`).
     #[serde(default)]
     pub hsm: crate::crypto::hsm::HsmSection,
 }
@@ -1627,7 +1627,7 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
         raw.version
     );
 
-    // Install HSM pools before zone key load (Engine: pkcs11/kmip + Server=).
+    // Install HSM/TPM pools before zone key load (Engine: pkcs11/kmip/tpm + Server=).
     install_hsm_registry(&raw.hsm, base)?;
 
     let mut tsig_keys = TsigKeyStore::new();
@@ -3378,7 +3378,12 @@ fn install_hsm_registry(hsm: &crate::crypto::hsm::HsmSection, base: &Path) -> Re
             s.tls_client_key = Some(abs(base, p));
         }
     }
-    if cfg.pkcs11.is_empty() && cfg.kmip.is_empty() {
+    for s in &mut cfg.tpm {
+        if let Some(p) = s.pin_file.take() {
+            s.pin_file = Some(abs(base, p));
+        }
+    }
+    if cfg.pkcs11.is_empty() && cfg.kmip.is_empty() && cfg.tpm.is_empty() {
         set_global_hsm(None);
         return Ok(());
     }

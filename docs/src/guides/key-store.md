@@ -34,7 +34,7 @@ kek_file = "/var/lib/signer/keys.kek"
 With `backend = "database"`, the daemon loads from `keys.redb` and **mirrors**
 into `key_dir` so rollover / settime file APIs keep working.
 
-HSM (`Engine: pkcs11|kmip`) and `Engine: offline` stubs are inventory rows /
+HSM (`Engine: pkcs11|kmip`), TPM (`Engine: tpm`, Linux only), and `Engine: offline` stubs are inventory rows /
 refs only — private material stays in the token or on the air gap.
 
 ## Keytag uniqueness
@@ -92,6 +92,9 @@ Mode B1: `--dest-pub` / `--dest-priv` plus `--passphrase`.
 
 HSM-backed keys in a bundle export **public + Engine refs + timing only**;
 vendor Backup-HSM remains out of band ([HSM keys](hsm.md)).
+TPM-backed keys also carry the wrapped `.tpm` sidecar. Restore works only
+on the originating TPM ([TPM keys](tpm.md); **Linux only; unsupported on
+macOS**).
 
 ## Relation to SignerDump
 

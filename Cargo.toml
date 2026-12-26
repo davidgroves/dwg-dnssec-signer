@@ -57,6 +57,8 @@ force-scalar = []
 hsm-pkcs11 = ["dep:cryptoki"]
 hsm-kmip = ["dep:kmip-protocol"]
 hsm = ["hsm-pkcs11", "hsm-kmip"]
+# Native TPM 2.0 (Linux only; needs libtss2-esys). Not part of umbrella `hsm`.
+tpm = ["dep:tss-esapi"]
 # GSS-TSIG (RFC 3645) via the system GSSAPI. Default builds stay unchanged.
 gssapi = ["dep:libgssapi"]
 
@@ -72,6 +74,8 @@ crossterm = "0.29"
 crossbeam-channel = "0.5"
 cryptoki = { version = "0.12", optional = true }
 libgssapi = { version = "0.11", optional = true }
+# TPM 2.0 ESAPI (feature `tpm`). Links the system TSS; Linux only.
+tss-esapi = { version = "7.7.0", optional = true }
 ratatui = "0.30"
 domain = { version = "0.13", default-features = false, features = ["bytes", "std", "zonefile"] }
 # Pinned pre-release: crates.io has no stable 0.14 (stable 0.9.0 is API-incompatible).

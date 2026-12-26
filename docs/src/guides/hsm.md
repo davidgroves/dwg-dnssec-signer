@@ -2,6 +2,8 @@
 
 Optional. Build with `--features hsm` (or `hsm-pkcs11` / `hsm-kmip`).
 SoftHSM walkthrough: [SoftHSM keys example](../examples/hsm-softhsm.md).
+Native TPM keys (algorithms 8 and 13, **Linux only; unsupported on macOS**):
+[TPM keys](tpm.md).
 
 Private BIND files may set `Engine: pkcs11` or `Engine: kmip` instead of
 software key material; the public `.key` (and timing fields) stay on disk.
@@ -93,7 +95,8 @@ not drive vendor backup tools.
 
 ## Lab vs release image
 
-The **demo lab** image builds with HSM features and SoftHSM/Cosmian wiring
-(`demo/config/hsm/README.md`, scripts `11-hsm-pkcs11.sh` / `12-hsm-kmip.sh`).
-The **GHCR release** distroless image is not built with HSM features — use a
-native/feature build or a custom image when you need PKCS#11/KMIP.
+The **demo lab** image builds with HSM and TPM features and SoftHSM/Cosmian/swtpm wiring
+(`demo/config/hsm/README.md`, scripts `11-hsm-pkcs11.sh` / `12-hsm-kmip.sh` / `13-tpm.sh`).
+The **GHCR release** distroless image is not built with HSM or TPM features — use a
+native/feature build or a custom image when you need PKCS#11/KMIP/TPM.
+TPM is **Linux only; unsupported on macOS**.

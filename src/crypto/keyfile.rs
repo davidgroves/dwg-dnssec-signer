@@ -210,9 +210,17 @@ fn load_for_zone(base: &Path, zone: Option<&str>) -> Result<Option<DnssecKey>> {
             &public_key,
         )
         .with_context(|| format!("PKCS#8 Engine in {}", priv_path.display()))?,
-        Some(engine) if engine == "pkcs11" || engine == "kmip" => {
-            build_hsm_signer(&engine, &fields, algorithm, flags, &public_key, key_tag)
-                .with_context(|| format!("HSM Engine={engine} in {}", priv_path.display()))?
+        Some(engine) if engine == "pkcs11" || engine == "kmip" || engine == "tpm" => {
+            build_hsm_signer(
+                &engine,
+                &fields,
+                algorithm,
+                flags,
+                &public_key,
+                key_tag,
+                &priv_path,
+            )
+            .with_context(|| format!("HSM Engine={engine} in {}", priv_path.display()))?
         }
         Some(other) => bail!("unsupported private key Engine {other:?}"),
         None => match algorithm {
@@ -324,6 +332,7 @@ pub fn purge_key_files(base: &Path) -> Result<()> {
         with_suffix(base, ".key"),
         priv_path,
         with_suffix(base, ".pem"),
+        with_suffix(base, ".tpm"),
     ];
     for path in candidates.into_iter().chain(extras) {
         if path.exists() {
@@ -553,6 +562,7 @@ fn build_hsm_signer(
     flags: u16,
     public_key: &[u8],
     key_tag: u16,
+    priv_path: &Path,
 ) -> Result<Arc<dyn Signer>> {
     let registry = crate::crypto::hsm::global_hsm();
     match engine {
@@ -667,6 +677,43 @@ fn build_hsm_signer(
             {
                 let _ = (fields, algorithm, flags, public_key, key_tag, registry);
                 bail!("Engine: kmip requires building with --features hsm-kmip (or hsm)");
+            }
+        }
+        "tpm" => {
+            #[cfg(feature = "tpm")]
+            {
+                use crate::crypto::hsm::{tpm, TpmSigner};
+                let server = fields
+                    .get("Server")
+                    .context("Engine: tpm requires Server=")?;
+                let pool = if let Some(reg) = registry {
+                    if let Some(p) = reg.tpm.get(server) {
+                        p.clone()
+                    } else {
+                        bail!("unknown TPM server id {server}");
+                    }
+                } else {
+                    bail!("Engine: tpm with Server= requires [[hsm.tpm]] / --hsm-config");
+                };
+                let path_field = fields
+                    .get("Path")
+                    .context("Engine: tpm requires Path= sidecar")?;
+                let sidecar = tpm::resolve_sidecar_path(priv_path, path_field)?;
+                Ok(Arc::new(TpmSigner::new(
+                    pool,
+                    sidecar,
+                    algorithm,
+                    flags,
+                    public_key.to_vec(),
+                    key_tag,
+                )?))
+            }
+            #[cfg(not(feature = "tpm"))]
+            {
+                let _ = (
+                    fields, algorithm, flags, public_key, key_tag, registry, priv_path,
+                );
+                bail!("Engine: tpm requires building with --features tpm (Linux only)");
             }
         }
         other => bail!("unsupported Engine {other}"),
@@ -978,7 +1025,7 @@ Coefficient: Vw0YnciS9EYGzkvfMI0e5b4UpCpEy+48VeJJbzpT7bW8WqWGiL8iQpg8TByHR0yrsT1
         assert!(e.contains("missing.pem"), "{e}");
 
         // HSM engines fail without registry / feature / required fields; never succeed.
-        for engine in ["pkcs11", "kmip"] {
+        for engine in ["pkcs11", "kmip", "tpm"] {
             fs::write(&priv_path, format!("{orig}Engine: {engine}\n")).unwrap();
             let e = err_text(load_key_pair(&base));
             assert!(e.contains(&format!("HSM Engine={engine}")), "{e}");

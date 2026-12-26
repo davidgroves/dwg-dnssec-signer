@@ -482,10 +482,10 @@ pub enum CtlCommand {
         /// zsk | ksk | csk
         #[arg(long)]
         role: String,
-        /// disk | pkcs11 | kmip (default disk)
+        /// disk | pkcs11 | kmip | tpm (default disk)
         #[arg(long)]
         engine: Option<String>,
-        /// HSM server id (required for pkcs11 / kmip)
+        /// HSM/TPM server id (required for pkcs11 / kmip / tpm)
         #[arg(long)]
         hsm_server: Option<String>,
         /// RSA modulus bits

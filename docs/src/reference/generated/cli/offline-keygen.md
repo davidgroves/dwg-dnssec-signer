@@ -9,7 +9,7 @@
 | `--bits` | `<BITS>` | `2048` | — | RSA modulus bits (alg 8 only; default 2048) |
 | `--out-dir`, `--key-dir` | `<OUT_DIR>` | `.` | — | Directory for the new key pair (created if missing) |
 | `--key-format` | `bind` \| `pkcs8` | `bind` | — | Private key on-disk format (`bind` = classic `.private` fields; `pkcs8` = Engine pointer + PEM sidecar) |
-| `--engine` | `<ENGINE>` | — | — | HSM engine: `pkcs11` or `kmip` (requires `--features hsm` and `--hsm-server`) |
+| `--engine` | `<ENGINE>` | — | — | HSM/TPM engine: `pkcs11`, `kmip`, or `tpm` (requires matching Cargo features and `--hsm-server`) |
 | `--hsm-server` | `<HSM_SERVER>` | — | — | Named HSM server id from `--hsm-config` / `[hsm]` |
 | `--hsm-config` | `<HSM_CONFIG>` | — | — | HSM TOML when using `--engine` offline |
 | `--spare` | flag | `off` | — | Write `Spare: yes` (for-later pool); key is not published until a rollover claims it |

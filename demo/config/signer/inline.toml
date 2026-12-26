@@ -104,9 +104,10 @@ data_root = "/data"
 keys_root = "/keys"
 zones_root = "/zones"
 
-# HSM backends: PKCS#11 (SoftHSM) + KMIP (Cosmian). Zone names encode the protocol.
+# HSM backends: PKCS#11 (SoftHSM) + KMIP (Cosmian) + TPM (swtpm). Zone names encode the backend.
 # SoftHSM: demo/scripts/11-hsm-pkcs11.sh → pkcs11
 # Cosmian: demo/scripts/12-hsm-kmip.sh → kmip (compose service `kms`)
+# TPM: demo/scripts/13-tpm.sh → tpm (compose service `swtpm`; Linux only)
 [hsm]
 [[hsm.pkcs11]]
 id = "softhsm"
@@ -121,6 +122,10 @@ tls_ca = "/hsm/kmip/ca.crt"
 tls_client_cert = "/hsm/kmip/client.crt"
 tls_client_key = "/hsm/kmip/client.key"
 tls_server_name = "kms"
+
+[[hsm.tpm]]
+id = "swtpm"
+tcti = "swtpm:host=swtpm,port=2321"
 
 [[tsig.keys]]
 name = "xfer.lab."
@@ -1249,6 +1254,40 @@ require_dnskey_evidence = true
 # Cosmian KMIP CSK (alg 13). Keys: 12-hsm-kmip.sh → /keys/kmip
 [[zones]]
 name = "kmip."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+# swtpm TPM CSK (alg 13). Keys: 13-tpm.sh → /keys/tpm. Linux only; unsupported on macOS.
+[[zones]]
+name = "tpm."
 [zones.denial]
 mode = "nsec3optout"
 [zones.signing]

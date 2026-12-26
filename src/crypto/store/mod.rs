@@ -98,7 +98,7 @@ pub fn set_owner_only(path: &Path) -> Result<()> {
 /// True when a restored/exported key filename holds private material.
 pub fn is_secret_key_filename(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.ends_with(".private") || lower.ends_with(".pem")
+    lower.ends_with(".private") || lower.ends_with(".pem") || lower.ends_with(".tpm")
 }
 
 /// Convenience: stage key/private/pem bytes under `dir` as a BIND pair and return base path.

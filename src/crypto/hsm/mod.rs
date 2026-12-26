@@ -1,14 +1,17 @@
-//! HSM backends: PKCS#11 (`cryptoki`) and KMIP (`kmip-protocol`).
+//! HSM backends: PKCS#11 (`cryptoki`), KMIP (`kmip-protocol`), and TPM 2.0 (`tss-esapi`).
 //!
-//! Enabled via Cargo features `hsm-pkcs11`, `hsm-kmip`, or umbrella `hsm`.
-//! File-backed BIND keys remain the default; HSM keys are selected by an
+//! Enabled via Cargo features `hsm-pkcs11`, `hsm-kmip`, umbrella `hsm`, or `tpm`.
+//! File-backed BIND keys remain the default; HSM/TPM keys are selected by an
 //! `Engine:` field in the BIND `.private` file.
+
+#[cfg(all(feature = "tpm", not(target_os = "linux")))]
+compile_error!("Cargo feature `tpm` is Linux-only. TPM DNSSEC signing is unsupported on macOS.");
 
 #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
 use anyhow::ensure;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
+#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -18,9 +21,13 @@ pub mod kmip;
 #[cfg(feature = "hsm-pkcs11")]
 pub mod pkcs11;
 pub mod provision;
+#[cfg(feature = "tpm")]
+pub mod tpm;
 
 #[cfg(all(test, feature = "hsm-pkcs11"))]
 mod softhsm_tests;
+#[cfg(all(test, feature = "tpm"))]
+mod swtpm_tests;
 
 #[cfg(feature = "hsm-kmip")]
 pub use kmip::{KmipPool, KmipSigner};
@@ -29,6 +36,8 @@ pub use pkcs11::{Pkcs11Pool, Pkcs11Signer};
 pub use provision::{
     successor_label, write_engine_key_pair, write_engine_key_pair_spare, EngineFields,
 };
+#[cfg(feature = "tpm")]
+pub use tpm::{TpmPool, TpmSigner};
 
 /// Process-wide HSM connection registry (set from inline config / offline CLI).
 static GLOBAL: RwLock<Option<Arc<HsmRegistry>>> = RwLock::new(None);
@@ -41,7 +50,7 @@ pub fn global_hsm() -> Option<Arc<HsmRegistry>> {
     GLOBAL.read().expect("hsm registry lock").clone()
 }
 
-#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
+#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
 fn retry_hsm_keytag(
     zone: &str,
     out_dir: &Path,
@@ -70,6 +79,8 @@ pub struct HsmRegistry {
     pub pkcs11: HashMap<String, Arc<Pkcs11Pool>>,
     #[cfg(feature = "hsm-kmip")]
     pub kmip: HashMap<String, Arc<KmipPool>>,
+    #[cfg(feature = "tpm")]
+    pub tpm: HashMap<String, Arc<TpmPool>>,
 }
 
 impl Default for HsmRegistry {
@@ -80,21 +91,25 @@ impl Default for HsmRegistry {
             pkcs11: HashMap::new(),
             #[cfg(feature = "hsm-kmip")]
             kmip: HashMap::new(),
+            #[cfg(feature = "tpm")]
+            tpm: HashMap::new(),
         }
     }
 }
 
 impl HsmRegistry {
     pub fn from_config(cfg: &HsmConfigFile) -> Result<Self> {
-        #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
+        #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
         let mut reg = Self {
             destroy_on_remove: cfg.destroy_on_remove,
             #[cfg(feature = "hsm-pkcs11")]
             pkcs11: HashMap::new(),
             #[cfg(feature = "hsm-kmip")]
             kmip: HashMap::new(),
+            #[cfg(feature = "tpm")]
+            tpm: HashMap::new(),
         };
-        #[cfg(not(any(feature = "hsm-pkcs11", feature = "hsm-kmip")))]
+        #[cfg(not(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm")))]
         let reg = Self {
             destroy_on_remove: cfg.destroy_on_remove,
         };
@@ -116,6 +131,15 @@ impl HsmRegistry {
         if !cfg.kmip.is_empty() {
             bail!("[[hsm.kmip]] present but crate built without feature hsm-kmip");
         }
+        #[cfg(feature = "tpm")]
+        for s in &cfg.tpm {
+            let pool = TpmPool::open(s).with_context(|| format!("tpm id={}", s.id))?;
+            ensure_unique(&mut reg.tpm, &s.id, Arc::new(pool))?;
+        }
+        #[cfg(not(feature = "tpm"))]
+        if !cfg.tpm.is_empty() {
+            bail!("[[hsm.tpm]] present but crate built without feature tpm");
+        }
         Ok(reg)
     }
 
@@ -128,11 +152,18 @@ impl HsmRegistry {
         if !self.kmip.is_empty() {
             return false;
         }
-        true
+        #[cfg(feature = "tpm")]
+        {
+            self.tpm.is_empty()
+        }
+        #[cfg(not(feature = "tpm"))]
+        {
+            true
+        }
     }
 }
 
-#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
+#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
 fn ensure_unique<T>(map: &mut HashMap<String, T>, id: &str, val: T) -> Result<()> {
     if map.insert(id.to_owned(), val).is_some() {
         bail!("duplicate HSM id {id}");
@@ -144,7 +175,7 @@ fn default_destroy_on_remove() -> bool {
     true
 }
 
-/// Standalone / inline HSM TOML (`[[hsm.pkcs11]]` / `[[hsm.kmip]]`).
+/// Standalone / inline HSM TOML (`[[hsm.pkcs11]]` / `[[hsm.kmip]]` / `[[hsm.tpm]]`).
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct HsmConfigFile {
     #[serde(default = "default_destroy_on_remove")]
@@ -153,6 +184,8 @@ pub struct HsmConfigFile {
     pub pkcs11: Vec<Pkcs11ServerConfig>,
     #[serde(default)]
     pub kmip: Vec<KmipServerConfig>,
+    #[serde(default)]
+    pub tpm: Vec<TpmServerConfig>,
 }
 
 impl Default for HsmConfigFile {
@@ -161,6 +194,7 @@ impl Default for HsmConfigFile {
             destroy_on_remove: true,
             pkcs11: Vec::new(),
             kmip: Vec::new(),
+            tpm: Vec::new(),
         }
     }
 }
@@ -206,6 +240,23 @@ pub struct KmipServerConfig {
     pub tls_server_name: Option<String>,
 }
 
+/// Native TPM 2.0 backend (`[[hsm.tpm]]`). Linux only.
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct TpmServerConfig {
+    pub id: String,
+    /// Device path (default `/dev/tpmrm0`). Ignored when `tcti` is set.
+    #[serde(default)]
+    pub device: Option<String>,
+    /// Full TCTI string, e.g. `swtpm:host=127.0.0.1,port=2321`.
+    #[serde(default)]
+    pub tcti: Option<String>,
+    /// Optional object auth. Empty auth is allowed for unattended signing.
+    #[serde(default)]
+    pub pin: Option<String>,
+    #[serde(default)]
+    pub pin_file: Option<PathBuf>,
+}
+
 /// Wrapper used when HSM tables live under `[hsm]` in inline config.
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct HsmSection {
@@ -215,6 +266,8 @@ pub struct HsmSection {
     pub pkcs11: Vec<Pkcs11ServerConfig>,
     #[serde(default)]
     pub kmip: Vec<KmipServerConfig>,
+    #[serde(default)]
+    pub tpm: Vec<TpmServerConfig>,
 }
 
 impl Default for HsmSection {
@@ -223,6 +276,7 @@ impl Default for HsmSection {
             destroy_on_remove: true,
             pkcs11: Vec::new(),
             kmip: Vec::new(),
+            tpm: Vec::new(),
         }
     }
 }
@@ -233,6 +287,7 @@ impl From<HsmSection> for HsmConfigFile {
             destroy_on_remove: s.destroy_on_remove,
             pkcs11: s.pkcs11,
             kmip: s.kmip,
+            tpm: s.tpm,
         }
     }
 }
@@ -240,9 +295,11 @@ impl From<HsmSection> for HsmConfigFile {
 pub fn load_hsm_config_file(path: &Path) -> Result<HsmConfigFile> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading HSM config {}", path.display()))?;
-    // Accept either top-level [[pkcs11]]/[[kmip]] or nested under [hsm].
+    // Accept either top-level [[pkcs11]]/[[kmip]]/[[tpm]] or nested under [hsm].
     if let Ok(nested) = toml::from_str::<HsmFileRoot>(&text) {
-        if nested.hsm.is_some() || nested.pkcs11.is_empty() && nested.kmip.is_empty() {
+        if nested.hsm.is_some()
+            || nested.pkcs11.is_empty() && nested.kmip.is_empty() && nested.tpm.is_empty()
+        {
             if let Some(h) = nested.hsm {
                 return Ok(h.into());
             }
@@ -255,6 +312,7 @@ pub fn load_hsm_config_file(path: &Path) -> Result<HsmConfigFile> {
                 .unwrap_or(true),
             pkcs11: nested.pkcs11,
             kmip: nested.kmip,
+            tpm: nested.tpm,
         });
     }
     toml::from_str(&text).with_context(|| format!("parsing HSM config {}", path.display()))
@@ -268,9 +326,11 @@ struct HsmFileRoot {
     pkcs11: Vec<Pkcs11ServerConfig>,
     #[serde(default)]
     kmip: Vec<KmipServerConfig>,
+    #[serde(default)]
+    tpm: Vec<TpmServerConfig>,
 }
 
-#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
+#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
 pub(crate) fn read_secret(inline: Option<&str>, file: Option<&Path>) -> Result<Option<String>> {
     if let Some(p) = file {
         let s = std::fs::read_to_string(p)
@@ -361,7 +421,7 @@ pub fn generate_hsm_successor(
 ) -> Result<PathBuf> {
     let old = EngineFields::read_from_base(old_base)?
         .context("old key is not HSM-backed (missing Engine:)")?;
-    #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
+    #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
     let flags: u16 = {
         let adt = crate::crypto::keyfile::load_key_pair(old_base)
             .map(|k| k.flags & crate::rr::deleg::DNSKEY_FLAG_ADT != 0)
@@ -399,6 +459,7 @@ pub fn generate_hsm_successor(
                         module: None,
                         token_label: None,
                         slot: None,
+                        path: None,
                     };
                     // Preserve module/token hints from the old key for operators.
                     fields.module = old.module.clone();
@@ -441,6 +502,7 @@ pub fn generate_hsm_successor(
                         module: None,
                         token_label: None,
                         slot: None,
+                        path: None,
                     };
                     write_engine_key_pair(out_dir, zone, alg, flags, &gen.public_key, &fields)
                 })
@@ -449,6 +511,29 @@ pub fn generate_hsm_successor(
             {
                 let _ = (zone, alg, sep, bits, out_dir);
                 bail!("Engine: kmip requires --features hsm-kmip");
+            }
+        }
+        "tpm" => {
+            #[cfg(feature = "tpm")]
+            {
+                let server = old
+                    .server
+                    .as_deref()
+                    .context("TPM successor needs Server= on old TPM key")?;
+                let reg = global_hsm().context("HSM registry not configured")?;
+                let pool = reg
+                    .tpm
+                    .get(server)
+                    .with_context(|| format!("unknown TPM server {server}"))?
+                    .clone();
+                retry_hsm_keytag(zone, out_dir, || {
+                    mint_tpm_key(zone, alg, flags, bits, out_dir, server, &pool, false)
+                })
+            }
+            #[cfg(not(feature = "tpm"))]
+            {
+                let _ = (zone, alg, sep, bits, out_dir);
+                bail!("Engine: tpm requires --features tpm");
             }
         }
         other => bail!("unsupported Engine {other} for HSM successor"),
@@ -515,6 +600,10 @@ pub fn destroy_engine_key(base: &Path) -> Result<()> {
                 bail!("Engine: kmip requires --features hsm-kmip");
             }
         }
+        "tpm" => {
+            // Wrapped blobs live in the `.tpm` sidecar; purge_key_files removes Path:.
+            let _ = fields;
+        }
         _ => {}
     }
     Ok(())
@@ -559,9 +648,9 @@ pub fn generate_hsm_key_spare_adt(
     spare: bool,
     adt: bool,
 ) -> Result<PathBuf> {
-    #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip"))]
+    #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
     let flags: u16 = crate::crypto::keygen::dnskey_flags(sep, adt);
-    #[cfg(not(any(feature = "hsm-pkcs11", feature = "hsm-kmip")))]
+    #[cfg(not(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm")))]
     let _ = adt;
     let engine = engine.to_ascii_lowercase();
     match engine.as_str() {
@@ -591,6 +680,7 @@ pub fn generate_hsm_key_spare_adt(
                         module: None,
                         token_label: None,
                         slot: None,
+                        path: None,
                     };
                     write_engine_key_pair_spare(
                         out_dir,
@@ -633,6 +723,7 @@ pub fn generate_hsm_key_spare_adt(
                         module: None,
                         token_label: None,
                         slot: None,
+                        path: None,
                     };
                     write_engine_key_pair_spare(
                         out_dir,
@@ -651,8 +742,67 @@ pub fn generate_hsm_key_spare_adt(
                 bail!("Engine: kmip requires --features hsm-kmip");
             }
         }
-        other => bail!("unsupported --engine {other} (pkcs11|kmip)"),
+        "tpm" => {
+            #[cfg(feature = "tpm")]
+            {
+                let reg = global_hsm().context("HSM registry not configured")?;
+                let pool = reg
+                    .tpm
+                    .get(server)
+                    .with_context(|| format!("unknown TPM server {server}"))?
+                    .clone();
+                retry_hsm_keytag(zone, out_dir, || {
+                    mint_tpm_key(zone, alg, flags, bits, out_dir, server, &pool, spare)
+                })
+            }
+            #[cfg(not(feature = "tpm"))]
+            {
+                let _ = (zone, alg, sep, bits, out_dir, server, spare);
+                bail!("Engine: tpm requires --features tpm");
+            }
+        }
+        other => bail!("unsupported --engine {other} (pkcs11|kmip|tpm)"),
     }
+}
+
+#[cfg(feature = "tpm")]
+fn mint_tpm_key(
+    zone: &str,
+    alg: crate::crypto::algorithm::Algorithm,
+    flags: u16,
+    bits: u32,
+    out_dir: &Path,
+    server: &str,
+    pool: &TpmPool,
+    spare: bool,
+) -> Result<PathBuf> {
+    let label = successor_label(zone, alg, flags & 0x0001 != 0);
+    let gen = pool.generate_dnssec_keypair(alg, bits)?;
+    let fields = EngineFields {
+        engine: "tpm".into(),
+        server: Some(server.to_owned()),
+        label: Some(label),
+        id_hex: None,
+        private_id: None,
+        public_id: None,
+        module: None,
+        token_label: None,
+        slot: None,
+        path: None,
+    };
+    // Path is filled after we know the BIND base name.
+    let base =
+        write_engine_key_pair_spare(out_dir, zone, alg, flags, &gen.public_key, &fields, spare)?;
+    let sidecar_name = format!(
+        "{}.tpm",
+        base.file_name()
+            .and_then(|s| s.to_str())
+            .context("TPM key base file name")?
+    );
+    let sidecar = tpm::sidecar_path_for_base(&base);
+    tpm::write_sidecar(&sidecar, &gen.sidecar_bytes)?;
+    provision::set_private_path(&base, &sidecar_name)?;
+    Ok(base)
 }
 
 #[cfg(all(test, any(feature = "hsm-pkcs11", feature = "hsm-kmip")))]

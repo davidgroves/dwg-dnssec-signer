@@ -297,6 +297,7 @@ fn key_storage(private_path: &std::path::Path) -> (String, Option<String>) {
     {
         Some("pkcs11") => ("pkcs11".into(), fields.get("Server").cloned()),
         Some("kmip") => ("kmip".into(), fields.get("Server").cloned()),
+        Some("tpm") => ("tpm".into(), fields.get("Server").cloned()),
         Some("pkcs8") => ("pkcs8".into(), None),
         Some(_) => ("unknown".into(), fields.get("Server").cloned()),
         None => ("disk".into(), None),
@@ -1771,8 +1772,8 @@ pub fn keys_mint_zone(
         .map(|e| e.trim().to_ascii_lowercase())
         .filter(|e| !e.is_empty());
     if let Some(e) = engine.as_deref() {
-        if !matches!(e, "disk" | "pkcs11" | "kmip") {
-            bail!("engine must be disk, pkcs11, or kmip");
+        if !matches!(e, "disk" | "pkcs11" | "kmip" | "tpm") {
+            bail!("engine must be disk, pkcs11, kmip, or tpm");
         }
     }
     let hsm_server = body

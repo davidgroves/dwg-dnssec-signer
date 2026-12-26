@@ -85,6 +85,9 @@ brew install davidgroves/tap/dwg-dnssec-signer
 Apple Silicon only (`depends_on arch: :arm64`). Intel Macs: use
 [crates.io](#cratesio) or a Release tarball / container.
 
+TPM DNSSEC signing is **Linux only** and **unsupported on macOS**. The
+Homebrew formula and the macOS tarball do not include `--features tpm`.
+
 ## crates.io
 
 Requires Rust **1.100+**, a C toolchain, and Make:
@@ -95,9 +98,12 @@ cargo install dwg-dnssec-signer --locked
 
 Optional HSM backends need feature flags at build time (`--features hsm`,
 `hsm-pkcs11`, or `hsm-kmip`). See [HSM keys](../guides/hsm.md).
+TPM keys need `--features tpm` and `libtss2-esys` (**Linux only;
+unsupported on macOS**, including this Homebrew formula and the macOS
+tarball). See [TPM keys](../guides/tpm.md).
 GSS-TSIG needs `--features gssapi` and a system GSSAPI library. Release
-tarballs, distro packages, and the GHCR image are built **without** `hsm`
-and **without** `gssapi`; those paths need a source build.
+tarballs, distro packages, and the GHCR image are built **without** `hsm`,
+**without** `tpm`, and **without** `gssapi`; those paths need a source build.
 
 ## Release tarballs
 

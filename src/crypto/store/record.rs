@@ -49,6 +49,7 @@ pub enum EngineKind {
     Pkcs8,
     Pkcs11,
     Kmip,
+    Tpm,
     Offline,
 }
 
@@ -59,6 +60,7 @@ impl EngineKind {
             Self::Pkcs8 => "pkcs8",
             Self::Pkcs11 => "pkcs11",
             Self::Kmip => "kmip",
+            Self::Tpm => "tpm",
             Self::Offline => "offline",
         }
     }
@@ -74,6 +76,9 @@ pub struct KeyMaterial {
     /// Optional PKCS#8 PEM/DER sidecar bytes (base64 in JSON).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pkcs8_pem: Option<String>,
+    /// Optional TPM wrapped-key sidecar bytes (base64 in JSON).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpm_blob: Option<String>,
 }
 
 /// Full inventory row (public metadata always present; software secrets optional).
@@ -125,6 +130,7 @@ impl KeyRecord {
                 let kind = match engine.as_str() {
                     "pkcs11" => EngineKind::Pkcs11,
                     "kmip" => EngineKind::Kmip,
+                    "tpm" => EngineKind::Tpm,
                     other => bail!("unknown HSM engine {other}"),
                 };
                 (kind, false)
@@ -141,7 +147,7 @@ impl KeyRecord {
         };
         let has_software_secret = match engine {
             EngineKind::Disk | EngineKind::Pkcs8 => has_software_secret,
-            EngineKind::Pkcs11 | EngineKind::Kmip | EngineKind::Offline => false,
+            EngineKind::Pkcs11 | EngineKind::Kmip | EngineKind::Tpm | EngineKind::Offline => false,
         };
 
         let mut pkcs8_pem = None;
@@ -162,6 +168,31 @@ impl KeyRecord {
                 if pem_path.exists() {
                     let bytes = std::fs::read(&pem_path)?;
                     pkcs8_pem = Some(base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        &bytes,
+                    ));
+                }
+            }
+        }
+
+        let mut tpm_blob = None;
+        if matches!(engine, EngineKind::Tpm) {
+            if let Some(path_field) = fields.get("Path") {
+                let blob_path =
+                    crate::crypto::pkcs8::resolve_pkcs8_path(&key.private_file, path_field)?;
+                if blob_path.exists() {
+                    let bytes = std::fs::read(&blob_path)
+                        .with_context(|| format!("reading {}", blob_path.display()))?;
+                    tpm_blob = Some(base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        &bytes,
+                    ));
+                }
+            } else {
+                let blob_path = crate::crypto::keyfile::with_suffix_pub(&key.base_path(), ".tpm");
+                if blob_path.exists() {
+                    let bytes = std::fs::read(&blob_path)?;
+                    tpm_blob = Some(base64::Engine::encode(
                         &base64::engine::general_purpose::STANDARD,
                         &bytes,
                     ));
@@ -208,6 +239,7 @@ impl KeyRecord {
                 key_text,
                 private_text,
                 pkcs8_pem,
+                tpm_blob,
             },
             source_base: key.base_path().display().to_string(),
         })
@@ -217,7 +249,8 @@ impl KeyRecord {
     pub fn for_bundle_transport(&self) -> Self {
         let mut out = self.clone();
         if !out.has_software_secret {
-            // Keep stub private_text as-is (Engine pointers).
+            // Keep stub private_text as-is (Engine pointers). TPM wrapped
+            // sidecars travel with the bundle; they are unusable off this TPM.
             out.material.pkcs8_pem = None;
         }
         out
@@ -239,19 +272,37 @@ impl KeyRecord {
                     .context("decode pkcs8 pem b64")
             })
             .transpose()?;
-        // Rewrite Path: to local basename when we drop a .pem sidecar.
+        let tpm = self
+            .material
+            .tpm_blob
+            .as_ref()
+            .map(|b64| {
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+                    .context("decode tpm blob b64")
+            })
+            .transpose()?;
+        // Rewrite Path: to local basename when we drop a sidecar.
         let mut private_text = self.material.private_text.clone();
         if pem.is_some() && matches!(self.engine, EngineKind::Pkcs8) {
             let pem_name = format!("{}.pem", self.id.bind_base_name());
             private_text = rewrite_path_field(&private_text, &pem_name);
         }
-        super::write_pair_bytes(
+        if tpm.is_some() && matches!(self.engine, EngineKind::Tpm) {
+            let tpm_name = format!("{}.tpm", self.id.bind_base_name());
+            private_text = rewrite_path_field(&private_text, &tpm_name);
+        }
+        let base = super::write_pair_bytes(
             dir,
             &self.id.bind_base_name(),
             self.material.key_text.as_bytes(),
             private_text.as_bytes(),
             pem.as_deref(),
-        )
+        )?;
+        if let Some(blob) = tpm {
+            let tpm_path = crate::crypto::keyfile::with_suffix_pub(&base, ".tpm");
+            super::write_key_file(&tpm_path, &blob, true)?;
+        }
+        Ok(base)
     }
 
     pub fn algorithm(&self) -> Result<Algorithm> {
@@ -280,7 +331,8 @@ fn rewrite_path_field(private_text: &str, pem_name: &str) -> String {
             out.push('\n');
         }
     }
-    if !saw_path && private_text.to_ascii_lowercase().contains("engine: pkcs8") {
+    let lower = private_text.to_ascii_lowercase();
+    if !saw_path && (lower.contains("engine: pkcs8") || lower.contains("engine: tpm")) {
         out.push_str("Path: ");
         out.push_str(pem_name);
         out.push('\n');

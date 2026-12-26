@@ -70,3 +70,4 @@ dwg-dnssec-signer-inline ctl keys-mint example. \
 
 Spare / Luna backup cadence: [HSM keys](../guides/hsm.md). Lab scripts:
 `demo/scripts/11-hsm-softhsm.sh`, `11-hsm-pkcs11.sh`, `12-hsm-kmip.sh`.
+TPM lab zone `tpm.` is `13-tpm.sh` (**Linux only; unsupported on macOS**).

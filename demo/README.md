@@ -24,11 +24,12 @@ has no catch-up path. The lab still exercises both legs on isolated
 - Rust toolchain (bootstrap builds `dwg-dnssec-signer` if no binary is on `PATH`)
 - SoftHSM2 on the host (`softhsm2-util` + `libsofthsm2.so`) for `pkcs11`
 - Docker image pull for Cosmian KMS (`kmip`; bootstrap runs `12-hsm-kmip.sh`)
+- Linux only: Docker `swtpm` for zone `tpm.` (`13-tpm.sh`), plus host `libtss2-dev` / `libtss2-tcti-swtpm0` so bootstrap can `keygen --engine tpm`. TPM signing is **unsupported on macOS**.
 
 Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
 lab-only — never reuse outside this compose stack**). Bootstrap generates
-file CSKs plus SoftHSM PKCS#11 (`pkcs11`) and Cosmian KMIP
-(`kmip`) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
+file CSKs plus SoftHSM PKCS#11 (`pkcs11`), Cosmian KMIP
+(`kmip`), and swtpm TPM (`tpm`, Linux only) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
 key includes from `xfer.b64`, and keeps the shared lab CA under
 `demo/tls/` (`ca.crt` / `ca.key`, signer `server.crt` / `server.key` /
 `fullchain.pem`). The same CA signs KMIP PEMs under `demo/hsm/kmip/`.
@@ -165,6 +166,7 @@ cd demo && docker compose down -v
 | `algcycle-driver` | Lab fiction: cycle DNSSEC algs on `child.algcycle.` via ctl | — |
 | `tools`     | Operator shell: BIND 9.21 CLI, `drill`, `rndc`, project CLIs, `lab_help` | —                   |
 | `kms`       | Cosmian/Eviden KMS (KMIP for `kmip`) | 19998 → 9998, 15696 → 5696 |
+| `swtpm`     | Lab TPM emulator for `tpm.` (Linux only) | 2321 / 2322 |
 | `samba-ad`  | Samba AD DC for GSS-TSIG (`GSS-TSIG-SAMBA.LAB`) | 15380 → 53 |
 
 Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **inside** the compose network (`@signer`, `@primary`, …) so host BIND tools are not required.
@@ -205,7 +207,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `19-alg18-live.sh` | Phase 5: live ML-DSA-44 (alg 18) zone in a throwaway daemon: UPDATE burst, AXFR, in-tree verify + BIND ≥ 9.21.28 `dnssec-verify`/`delv`; soft-skip when BIND is too old |
 | `20-alg19-mtl-live.sh` | Phase 5: MTL-ML-DSA-44 (alg 19) keygen + live batched signing (UPDATE burst) + in-tree verify; `pqc_ldns` verify when the image exists |
 | `37-mtl-sigtag.sh` | Standing `mtl.` / `sigtag.mtl.`: signer full RRSIGs → NSD → Unbound AD; SigTag condensed answers still validate (`--profile mtl`) |
-| `22-hsm-roll.sh` | Phase 5: full `ctl rollover-start` CSK roll on `pkcs11.` / `kmip.` with the script acking DS, then DNSKEY/`dnssec-verify`/`delv` on distribution; SoftHSM key count back to baseline (`destroy_on_remove`). ~2–3 min per zone; soft-skip if not provisioned |
+| `22-hsm-roll.sh` | Phase 5: full `ctl rollover-start` CSK roll on `pkcs11.` / `kmip.` / `tpm.` with the script acking DS, then DNSKEY/`dnssec-verify`/`delv` on distribution; SoftHSM key count back to baseline (`destroy_on_remove`). ~2–3 min per zone; soft-skip if not provisioned. `tpm.` is Linux only |
 | `24-review-gate.sh` | Phase 5: `[zones.review] mode=hold` (reject / approve via control API) and roll candidate `rollover-propose` → AXFR on `review_listen` → discard / invalidate / commit |
 | `25-catalog-groups-nsec.sh` | Phase 5: catalog `group … TXT "nsec-group"` → NSEC template on `newmember.`; full NSEC3 vs opt-out and a deep ENT chain (`NSEC_SKIP_CATALOG=1` / `NSEC_SKIP_NSEC3=1`) |
 | `35-catalog-unsign.sh` | Catalog `group … TXT "unsign-group"` → `unsigned-secondary` (`ingress.dnssec=unsign`); no DNSKEY/RRSIG on AXFR; removal restores signed default |
@@ -223,6 +225,7 @@ parent DS churn. Pause with `docker compose stop algcycle-driver`. Re-bootstrap
 after pulling so keys/DS for `algcycle.` exist.
 | `11-hsm-pkcs11.sh` | SoftHSM **PKCS#11** CSK for `pkcs11` (bootstrap); `ctl rollover-start pkcs11. --method csk` |
 | `12-hsm-kmip.sh` | Cosmian **KMIP** CSK for `kmip` (certs + `kms` + keygen); `ctl rollover-start kmip. --method csk` |
+| `13-tpm.sh` | swtpm **TPM** CSK for `tpm` (Linux only; unsupported on macOS); `ctl rollover-start tpm. --method csk` |
 | `bench-00-genzone.sh` | Generate ~100k-owner `bench` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
 | `bench-04-alg-notify-rate.sh` | Per-alg paced UPDATE rate (X deltas/s × Y RR; live-lib; Track B `--run-perf-matrix`) |
@@ -268,23 +271,23 @@ lab-dig distribution www.demo A +dnssec
 
 | Path | Purpose |
 |------|---------|
-| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM `[hsm]` and isolated `ddnslab.` DDNS-out |
+| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM / KMIP / TPM `[hsm]` and isolated `ddnslab.` DDNS-out |
 | `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG |
 | `config/ddns-sink/knot.conf` | Knot primary for `ddnslab.` (accepts signer DDNS out; **UNRECOMMENDED** topology) |
 | `config/fake-root/named.conf` | BIND-signed root `.` only (alg 8; writable TLD DS) |
 | `zones/fake-root/root.zone` | Root zone: TLD NS/glue/DS (rewritten by bootstrap) |
-| `config/distribution/named.conf` | Slave of signed `demo` + `pkcs11` + `kmip` |
+| `config/distribution/named.conf` | Slave of signed `demo` + `pkcs11` + `kmip` + `tpm` |
 | `config/distribution-{slow,lossy,highlatency,jittery}/named.conf` | One-zone BIND slaves for the impaired AXFR demos |
 | `Dockerfile.impair` | `iproute2` + BIND tools for the per-hop impair sidecars and xfr loops |
 | `config/validator/named.conf` | Recursor + `static-stub` + trust-anchors include |
 | `config/dnsviz/root.dnskey` | Lab root KSK for DNSViz (`-t`); rewritten by bootstrap |
 | DNSViz zone dropdown | Built live from `zones/seeds/*.zone` + `config/primary/named.conf` |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
-| `config/hsm/` | SoftHSM / Cosmian lab notes |
-| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR) |
+| `config/hsm/` | SoftHSM / Cosmian / swtpm lab notes |
+| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `tpm` = TPM, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR) |
 | `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
-| `hsm/` | SoftHSM token (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |
+| `hsm/` | SoftHSM token and swtpm state (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |
 | `tls/` | Shared lab CA + signer leaf/fullchain (committed lab fixtures) |
 | `secrets/xfer.b64` | Lab TSIG secret (committed, lab-only) |
 

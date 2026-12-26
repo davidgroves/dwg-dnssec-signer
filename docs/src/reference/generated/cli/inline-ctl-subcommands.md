@@ -168,8 +168,8 @@ _No options or arguments._
 | `<APEX>` | `<APEX>` | — | yes |  |
 | `--algorithm` | `<ALGORITHM>` | — | yes | Algorithm number or mnemonic (e.g. 13) |
 | `--role` | `<ROLE>` | — | yes | zsk \| ksk \| csk |
-| `--engine` | `<ENGINE>` | — | — | disk \| pkcs11 \| kmip (default disk) |
-| `--hsm-server` | `<HSM_SERVER>` | — | — | HSM server id (required for pkcs11 / kmip) |
+| `--engine` | `<ENGINE>` | — | — | disk \| pkcs11 \| kmip \| tpm (default disk) |
+| `--hsm-server` | `<HSM_SERVER>` | — | — | HSM/TPM server id (required for pkcs11 / kmip / tpm) |
 | `--size` | `<SIZE>` | — | — | RSA modulus bits |
 | `--spare` | flag | `off` | — | Write Spare: yes (for-later pool; not published until claimed) |
 

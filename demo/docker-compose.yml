@@ -139,6 +139,8 @@ services:
         condition: service_started
       kms:
         condition: service_started
+      swtpm:
+        condition: service_started
     healthcheck:
       test:
         [
@@ -1231,6 +1233,23 @@ services:
       - signer
       - dual-signer0
       - dual-signer1
+    restart: unless-stopped
+
+  # Lab TPM emulator for tpm. (Linux only; unsupported on macOS hosts).
+  swtpm:
+    image: dwg-inline-lab-swtpm
+    build:
+      context: .
+      dockerfile: Dockerfile.swtpm
+    hostname: swtpm
+    networks:
+      lab:
+        ipv4_address: 10.66.0.82
+    volumes:
+      - ./hsm/tpm:/tpm
+    ports:
+      - "${SWTPM_PORT:-2321}:2321"
+      - "${SWTPM_CTRL_PORT:-2322}:2322"
     restart: unless-stopped
 
   # Cosmian/Eviden KMS — KMIP face for kmip (mTLS certs from 12-hsm-kmip.sh).
