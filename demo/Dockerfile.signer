@@ -6,7 +6,7 @@ FROM rust:1.100-bookworm AS builder
 
 WORKDIR /src
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential pkg-config \
+    && apt-get install -y --no-install-recommends build-essential pkg-config libtss2-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY Cargo.toml Cargo.lock build.rs ./
@@ -17,8 +17,8 @@ COPY ui/dist ./ui/dist
 
 ARG DWG_DNSSEC_SIGNER_VERSION=0.0.0+demo
 ENV DWG_DNSSEC_SIGNER_VERSION=${DWG_DNSSEC_SIGNER_VERSION}
-# Lab builds enable PKCS#11 + KMIP (`hsm`). Override with FEATURES= for slim images.
-ARG FEATURES=hsm
+# Lab builds enable PKCS#11 + KMIP (`hsm`) and TPM (`tpm`, Linux only).
+ARG FEATURES=hsm,tpm
 
 # Single cargo invocation builds all bins (avoids a second full LTO of the lib).
 RUN cargo build --release --locked --features "${FEATURES}" \
@@ -35,6 +35,9 @@ RUN apt-get update \
         libssl3 \
         python3 \
         softhsm2 \
+        libtss2-esys-3.0.2-0 \
+        libtss2-tcti-swtpm0 \
+        libtss2-tcti-device0 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /src/target/release/dwg-dnssec-signer /usr/local/bin/

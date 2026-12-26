@@ -108,6 +108,36 @@ jobs:
       - name: Check HSM feature compile
         run: cargo check --all-targets --locked --features hsm
 
+  check-tpm:
+    name: cargo check (tpm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install Linux build tools and TSS headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libtss2-dev swtpm libtss2-tcti-swtpm0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check TPM feature compile
+        run: cargo check --all-targets --locked --features tpm
+
+      - name: Clippy (tpm)
+        run: cargo clippy --all-targets --locked --features tpm -- -D warnings
+
+      - name: TPM swtpm tests
+        env:
+          DWG_REQUIRE_SWTPM: "1"
+        run: cargo test --locked --features tpm --lib crypto::hsm::swtpm
+
   check-gssapi:
     name: cargo check (gssapi)
     runs-on: ubuntu-latest
@@ -222,6 +252,7 @@ jobs:
       - clippy
       - check
       - check-hsm
+      - check-tpm
       - check-gssapi
       - test-scalar
       - test

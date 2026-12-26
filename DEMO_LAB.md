@@ -144,6 +144,7 @@ flowchart TB
 | `auth-gateway` / `entra` / `oauth2-proxy` | Optional Entra emulator + oauth2-proxy (`docker-compose.auth.yml`) |
 | `tools` | Operator shell (`lab_help`, dig, nsupdate, drill, rndc, ctl) |
 | `kms` | Cosmian KMIP for `kmip` zone keys (mTLS) |
+| `swtpm` | Lab TPM emulator for `tpm` zone keys (Linux only; unsupported on macOS) |
 | `samba-ad` | Samba AD DC (`GSS-TSIG-SAMBA.LAB`) for GSS-TSIG; DNS `:15380` |
 | SoftHSM | Host-side PKCS#11 token for `pkcs11` zone |
 | `demo/tls/` | Shared lab CA + signer leaf/fullchain for Knot `ca-file` / cert-hostname; KMIP leaves under `demo/hsm/kmip/` use the same CA |

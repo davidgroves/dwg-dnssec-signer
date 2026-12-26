@@ -569,7 +569,7 @@ pub struct SignArgs {
     #[arg(long = "key")]
     pub keys: Vec<PathBuf>,
 
-    /// Optional HSM TOML (`[[pkcs11]]` / `[[kmip]]` or `[hsm]`) for `Engine: pkcs11|kmip` keys
+    /// Optional HSM TOML (`[[pkcs11]]` / `[[kmip]]` / `[[tpm]]` or `[hsm]`) for `Engine: pkcs11|kmip|tpm` keys
     #[arg(long = "hsm-config")]
     pub hsm_config: Option<PathBuf>,
 
@@ -867,7 +867,7 @@ pub struct KeygenArgs {
     #[arg(long = "key-format", value_enum, default_value_t = KeyFileFormat::Bind)]
     pub key_format: KeyFileFormat,
 
-    /// HSM engine: `pkcs11` or `kmip` (requires `--features hsm` and `--hsm-server`)
+    /// HSM/TPM engine: `pkcs11`, `kmip`, or `tpm` (requires matching Cargo features and `--hsm-server`)
     #[arg(long)]
     pub engine: Option<String>,
 

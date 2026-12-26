@@ -15,7 +15,8 @@ HSM engine stubs). On success, prints the key base path on stdout.
 
 `--key-format pkcs8` is incompatible with `--engine`. `--hsm-server` /
 `--hsm-config` without `--engine` is an error. HSM engines need a build with
-`--features hsm-pkcs11` or `--features hsm-kmip`.
+`--features hsm-pkcs11` or `--features hsm-kmip`. TPM needs `--features tpm`
+(**Linux only; unsupported on macOS**).
 
 `--adt` sets DNSKEY flag bit 14 (Authoritative Delegation Types). Zones that
 publish DELEG need at least one ADT DNSKEY. Set the flag when generating a

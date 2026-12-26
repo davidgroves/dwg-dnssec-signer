@@ -95,7 +95,7 @@ services:
 |--|------------------------|-------------------------------------|
 | Base | distroless Debian 13 | `debian:bookworm-slim` + tools |
 | Default entrypoint | offline signer | `inline serve …` |
-| HSM features | not enabled in release CI image | built with `--features hsm` |
+| HSM features | not enabled in release CI image | built with `--features hsm,tpm` (TPM Linux only) |
 | Purpose | shipping artifact | interactive compose lab |
 
 Do not treat `demo/docker-compose.yml` as a production architecture. For the

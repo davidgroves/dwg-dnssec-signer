@@ -17,6 +17,7 @@ is dual-licensed MIT OR Apache-2.0.
 | [cshake](https://crates.io/crates/cshake) | cSHAKE128 leaf and internal hashing for MTL-ML-DSA-44 (alg 19). |
 | [cryptoki](https://crates.io/crates/cryptoki) | Optional PKCS#11 HSM backend (`hsm-pkcs11` / `hsm`). |
 | [kmip-protocol](https://crates.io/crates/kmip-protocol) | Optional KMIP HSM backend (`hsm-kmip` / `hsm`), TLS via rustls and aws-lc-rs. |
+| [tss-esapi](https://crates.io/crates/tss-esapi) | Optional native TPM 2.0 backend (`tpm`, Linux only) against the system TSS (`libtss2-esys`). |
 
 ## DNS, parse, sort, and signing pipeline
 
@@ -105,6 +106,7 @@ control-plane island.
 | [Graphviz](https://graphviz.org/) | Graph layout inside the DNSViz lab image. |
 | [Verisign MTL / pqc_ldns / mtl-mode images](https://github.com/verisign/MTL) | Independent alg 19 verify (`pqc_ldns`) and optional demo NSD/Unbound profile. See `scripts/interop/verisign/`. |
 | [SoftHSM](https://www.opendnssec.org/softhsm/) | PKCS#11 token for demo and system-test HSM smoke. |
+| [swtpm](https://github.com/stefanberger/swtpm) | Lab TPM emulator for zone `tpm.` and swtpm integration tests (Linux only). |
 | [Cosmian KMS](https://github.com/Cosmian/kms) (`ghcr.io/cosmian/kms`) | Demo KMIP server. |
 | [Grafana otel-lgtm](https://github.com/grafana/docker-otel-lgtm) | Demo metrics / logs / OTLP stack. |
 | [Caddy](https://caddyserver.com/) | Demo `ui-proxy` in front of the control UI. |

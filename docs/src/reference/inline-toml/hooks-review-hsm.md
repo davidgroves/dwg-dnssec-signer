@@ -100,15 +100,17 @@ mode = "hold"
 
 ## `[hsm]`
 
-PKCS#11 / KMIP backends. Key files select a backend with `Engine: pkcs11` or
-`Engine: kmip` plus `Server=` in the BIND `.private`. Requires Cargo features
-`hsm-pkcs11` / `hsm-kmip` (or umbrella `hsm`).
+PKCS#11 / KMIP / TPM backends. Key files select a backend with `Engine: pkcs11`,
+`Engine: kmip`, or `Engine: tpm` plus `Server=` in the BIND `.private`.
+Requires Cargo features `hsm-pkcs11` / `hsm-kmip` (or umbrella `hsm`) or
+`tpm` (**Linux only; unsupported on macOS**).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `destroy_on_remove` | bool | `true` | Destroy HSM objects on RemoveOld |
 | `[[hsm.pkcs11]]` | array | `[]` | PKCS#11 backends |
 | `[[hsm.kmip]]` | array | `[]` | KMIP backends |
+| `[[hsm.tpm]]` | array | `[]` | TPM 2.0 backends (Linux only) |
 
 ### `[[hsm.pkcs11]]`
 
@@ -134,6 +136,18 @@ PKCS#11 / KMIP backends. Key files select a backend with `Engine: pkcs11` or
 | `insecure` | `false` | Lab only |
 | `tls_server_name` | — | SNI / cert name |
 
+### `[[hsm.tpm]]`
+
+**Linux only; unsupported on macOS.** Requires `--features tpm`.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `id` | required | Unique server id |
+| `device` | `/dev/tpmrm0` | TPM device path (ignored when `tcti` is set) |
+| `tcti` | — | Full TCTI string, e.g. `swtpm:host=127.0.0.1,port=2321` |
+| `pin` | empty | Optional object auth (empty auth allowed) |
+| `pin_file` | — | Path to object auth file |
+
 ```toml
 [hsm]
 destroy_on_remove = true
@@ -142,4 +156,10 @@ destroy_on_remove = true
 id = "softhsm"
 module = "/usr/lib/softhsm/libsofthsm2.so"
 pin_file = "secrets/softhsm.pin"
+
+[[hsm.tpm]]
+id = "local"
+device = "/dev/tpmrm0"
 ```
+
+See [TPM keys](../../guides/tpm.md).

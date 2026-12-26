@@ -90,6 +90,7 @@
 - [Parent DS and parent-agent](guides/parent-ds.md)
 - [Hostname DNS targets](guides/hostname-targets.md)
 - [HSM keys](guides/hsm.md)
+- [TPM keys](guides/tpm.md)
 - [Key store and sealed transport](guides/key-store.md)
 
 # Appendix

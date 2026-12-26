@@ -11,7 +11,7 @@
 | `--output` | `<OUTPUT>` | — | yes | Output signed zone file |
 | `--key-dir` | `<KEY_DIR>` | — | — | Directory containing BIND K*.key / K*.private pairs |
 | `--key` | `<KEYS>` | — | — | Explicit key base path (may be repeated; without .key/.private suffix) |
-| `--hsm-config` | `<HSM_CONFIG>` | — | — | Optional HSM TOML (`[[pkcs11]]` / `[[kmip]]` or `[hsm]`) for `Engine: pkcs11\|kmip` keys |
+| `--hsm-config` | `<HSM_CONFIG>` | — | — | Optional HSM TOML (`[[pkcs11]]` / `[[kmip]]` / `[[tpm]]` or `[hsm]`) for `Engine: pkcs11\|kmip\|tpm` keys |
 | `--denial` | `nsec` \| `nsec3` \| `nsec3optout` | `nsec3` | — | Denial of existence: nsec, nsec3, or nsec3optout |
 | `--nsec3-salt` | `<NSEC3_SALT>` | `""` | — | NSEC3 salt as hex (empty for no salt) |
 | `--nsec3-iterations` | `<NSEC3_ITERATIONS>` | `0` | — | NSEC3 extra iterations (0 is RFC 9276 best practice) |

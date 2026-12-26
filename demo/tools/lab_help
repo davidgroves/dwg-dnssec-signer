@@ -26,7 +26,7 @@ More of the lab:
   lab_help catalog     add/remove a catalog member
   lab_help parent      parent DS on fake-root and TLD parents
   lab_help dual        Model 2 dual. peers
-  lab_help hsm         pkcs11. and kmip. zones
+  lab_help hsm         pkcs11., kmip., and tpm. zones
   lab_help rndc        BIND rndc from this shell
   lab_help offline     dwg-dnssec-signer verify / keygen in this container
   lab_help ui          Web UI, Grafana, DNSViz (open these on the host)
@@ -470,10 +470,12 @@ HSM zones
 
   pkcs11.   SoftHSM PKCS#11 CSK
   kmip.     Cosmian KMIP CSK (compose service kms)
+  tpm.      swtpm TPM CSK (compose service swtpm; Linux only)
 
   lab-dig distribution pkcs11 SOA
   lab-dig distribution www.pkcs11 A +dnssec
   lab-dig distribution kmip DNSKEY +dnssec
+  lab-dig distribution tpm SOA
   ctl rollover-status pkcs11.
   ctl keys-reload pkcs11.
 
@@ -481,9 +483,9 @@ Start a CSK roll the same way as lab_help roll:
 
   ctl rollover-start pkcs11. --method csk
 
-Keys are under /keys/pkcs11 and /keys/kmip (read-only here).
-Provisioning is host bootstrap: demo/scripts/11-hsm-pkcs11.sh and
-12-hsm-kmip.sh.
+Keys are under /keys/pkcs11, /keys/kmip, and /keys/tpm (read-only here).
+Provisioning is host bootstrap: demo/scripts/11-hsm-pkcs11.sh,
+12-hsm-kmip.sh, and 13-tpm.sh. TPM is Linux only; unsupported on macOS.
 EOF
 }
 

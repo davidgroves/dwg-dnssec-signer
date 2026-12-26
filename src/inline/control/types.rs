@@ -601,10 +601,10 @@ pub struct KeysMintBody {
     pub algorithm: String,
     /// `zsk` | `ksk` | `csk`
     pub role: String,
-    /// `disk` (default) | `pkcs11` | `kmip`
+    /// `disk` (default) | `pkcs11` | `kmip` | `tpm`
     #[serde(default)]
     pub engine: Option<String>,
-    /// HSM server id; required for `pkcs11` / `kmip`.
+    /// HSM/TPM server id; required for `pkcs11` / `kmip` / `tpm`.
     #[serde(default)]
     pub hsm_server: Option<String>,
     /// Key size in bits (RSA only; ignored otherwise).

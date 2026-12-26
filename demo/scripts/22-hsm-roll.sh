@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # HSM-backed CSK rollover through the control API: SoftHSM PKCS#11 (`pkcs11.`) and/or
-# Cosmian KMIP (`kmip.`). Beyond provision-only 11-hsm-pkcs11.sh / 12-hsm-kmip.sh.
+# Cosmian KMIP (`kmip.`) and/or swtpm TPM (`tpm.`, Linux only).
+# Beyond provision-only 11-hsm-pkcs11.sh / 12-hsm-kmip.sh / 13-tpm.sh.
 #
 # Per zone (self-checking, exit 1 on a failed assertion):
 #   1. baseline: DNSKEY count, SoftHSM key-object count (pkcs11 only)
@@ -32,7 +33,7 @@ source "$(dirname "$0")/live-lib.sh"
 
 need_secret
 TOKEN="$(tr -d '\n' <"$DEMO_ROOT/secrets/control.token")"
-ZONES="${HSM_ROLL_ZONES:-pkcs11. kmip.}"
+ZONES="${HSM_ROLL_ZONES:-pkcs11. kmip. tpm.}"
 ROLL_TIMEOUT="${HSM_ROLL_TIMEOUT:-420}"
 
 TIMING=(
@@ -119,11 +120,15 @@ preflight_zone() {
   local zone="$1" want="${1%.}" eng
   eng="$(engine_of "$zone")"
   if [[ "$eng" != "$want" ]]; then
-    echo "SKIP $zone: keys not HSM-provisioned (Engine='${eng:-none}', want $want) — run 11-hsm-pkcs11.sh / 12-hsm-kmip.sh"
+    echo "SKIP $zone: keys not HSM-provisioned (Engine='${eng:-none}', want $want) — run 11-hsm-pkcs11.sh / 12-hsm-kmip.sh / 13-tpm.sh"
     return 1
   fi
   if [[ "$zone" == "kmip." ]] && ! compose ps --status running --services 2>/dev/null | grep -qx kms; then
     echo "SKIP $zone: compose service kms is not running"
+    return 1
+  fi
+  if [[ "$zone" == "tpm." ]] && ! compose ps --status running --services 2>/dev/null | grep -qx swtpm; then
+    echo "SKIP $zone: compose service swtpm is not running (Linux only)"
     return 1
   fi
   if ! zone_loaded "$zone"; then

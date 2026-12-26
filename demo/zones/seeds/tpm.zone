@@ -1,0 +1,11 @@
+$TTL 3600
+@	IN SOA	ns.tpm. admin.tpm. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.tpm.
+ns.tpm.		A	10.66.0.30
+www.tpm.	A	192.0.2.83

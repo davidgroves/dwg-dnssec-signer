@@ -224,6 +224,7 @@ mod tests {
                 key_text: existing.material.key_text.clone(),
                 private_text: existing.material.private_text.clone(),
                 pkcs8_pem: None,
+                tpm_blob: None,
             },
             source_base: String::new(),
         };
@@ -258,6 +259,7 @@ mod tests {
                 key_text: "example.com. IN DNSKEY 256 3 13 AA==\n".into(),
                 private_text: "Algorithm: 13\nEngine: offline\n".into(),
                 pkcs8_pem: None,
+                tpm_blob: None,
             },
             source_base: String::new(),
         };

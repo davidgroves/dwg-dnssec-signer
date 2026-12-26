@@ -139,16 +139,18 @@ impl DbKeyStore {
         // Public inventory: store record with secrets stripped from material for the
         // keys table? Keep full record in keys but encrypt private_text+pem in secrets.
         let mut public_rec = record.clone();
-        let secret_payload = if record.has_software_secret {
+        let secret_payload = if record.has_software_secret || record.material.tpm_blob.is_some() {
             let secret = SecretBlob {
                 private_text: record.material.private_text.clone(),
                 pkcs8_pem: record.material.pkcs8_pem.clone(),
+                tpm_blob: record.material.tpm_blob.clone(),
             };
             let json = serde_json::to_vec(&secret)?;
             let sealed = aead_seal(&self.dek, AAD_SECRET, &json)?;
             // Redact from public row.
             public_rec.material.private_text = redact_private_stub(&record.material.private_text);
             public_rec.material.pkcs8_pem = None;
+            public_rec.material.tpm_blob = None;
             Some(sealed)
         } else {
             None
@@ -189,7 +191,14 @@ impl DbKeyStore {
             let secret: SecretBlob = serde_json::from_slice(&plain).context("decode secret")?;
             record.material.private_text = secret.private_text;
             record.material.pkcs8_pem = secret.pkcs8_pem;
-            record.has_software_secret = true;
+            record.material.tpm_blob = secret.tpm_blob;
+            if matches!(
+                record.engine,
+                crate::crypto::store::record::EngineKind::Disk
+                    | crate::crypto::store::record::EngineKind::Pkcs8
+            ) {
+                record.has_software_secret = true;
+            }
         }
         Ok(Some(record))
     }
@@ -205,6 +214,8 @@ impl DbKeyStore {
 struct SecretBlob {
     private_text: String,
     pkcs8_pem: Option<String>,
+    #[serde(default)]
+    tpm_blob: Option<String>,
 }
 
 fn redact_private_stub(private_text: &str) -> String {
