@@ -139,6 +139,8 @@ Requires Cargo features `hsm-pkcs11` / `hsm-kmip` (or umbrella `hsm`) or
 ### `[[hsm.tpm]]`
 
 **Linux only; unsupported on macOS.** Requires `--features tpm`.
+TPM signing is very slow; see [TPM keys](../../guides/tpm.md) for the
+measured rate and when a TPM key is practical.
 
 | Key | Default | Description |
 |-----|---------|-------------|

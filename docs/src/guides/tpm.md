@@ -41,6 +41,31 @@ The process needs access to the TPM device (`tss` group for `/dev/tpmrm0`).
 Clearing or replacing the TPM destroys the keys. PCR-bound signing is not
 supported: a kernel or firmware change would otherwise stop signing.
 
+The signer loads each wrapped key once and keeps that TPM handle for later
+signatures.
+
+## Performance
+
+TPM signing is **very slow** compared with software keys. The TPM serializes
+every `TPM2_Sign`, and firmware TPMs typically produce only tens of ECDSA
+P-256 signatures per second even after the key stays loaded.
+
+On a Framework Laptop 13 (AMD Ryzen AI 7 350, Microsoft Pluton TPM), offline
+algorithm 13 signing of 1,000 RRsets took 62.6 s in the NSEC sign phase
+(**about 16 signatures/s**). The same host signed 100,000 software algorithm
+13 RRsets in about 0.25 s. A 100,000-RRset TPM resign on that chip would
+still take on the order of **two hours**. Other TPMs will differ, but a
+large zone signed entirely from a TPM will not be performant enough.
+
+Use a TPM key where the signature count stays small:
+
+- a **KSK**, which signs the DNSKEY RRset (and CDS/CDNSKEY when published)
+- a **very small** zone that changes infrequently
+
+Do not put a large zone's ZSK or CSK on a TPM if signing latency matters.
+Keep the bulk signer on software, PKCS#11, or KMIP, and use the TPM for the
+few KSK signatures.
+
 ## Keygen / rollover
 
 ```bash

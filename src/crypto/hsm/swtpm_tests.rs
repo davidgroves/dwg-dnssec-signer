@@ -257,6 +257,16 @@ fn swtpm_alg13_keygen_load_sign() {
     let sig = key.signer.sign(msg).expect("tpm sign");
     assert_eq!(sig.len(), 64);
     verify_sig(Algorithm::Ecdsap256sha256, &key.public_key, msg, &sig);
+    let sig2 = key
+        .signer
+        .sign(b"tpm-alg13-dnssec-again")
+        .expect("tpm sign with cached handle");
+    verify_sig(
+        Algorithm::Ecdsap256sha256,
+        &key.public_key,
+        b"tpm-alg13-dnssec-again",
+        &sig2,
+    );
 }
 
 #[test]
@@ -282,6 +292,16 @@ fn swtpm_alg8_keygen_load_sign() {
     let sig = key.signer.sign(msg).expect("tpm rsa sign");
     assert_eq!(sig.len(), 256);
     verify_sig(Algorithm::Rsasha256, &key.public_key, msg, &sig);
+    let sig2 = key
+        .signer
+        .sign(b"tpm-alg8-dnssec-again")
+        .expect("tpm rsa sign with cached handle");
+    verify_sig(
+        Algorithm::Rsasha256,
+        &key.public_key,
+        b"tpm-alg8-dnssec-again",
+        &sig2,
+    );
 }
 
 #[test]

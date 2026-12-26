@@ -15,6 +15,9 @@
   See [Hostname DNS targets](../guides/hostname-targets.md). DNSSEC
   `require` for those lookups is optional and off by default.
 - RSA below 2048 bits rejected
+- TPM signing (Linux only, algorithms 8 and 13) is serialized and very slow;
+  use it for a KSK or a very small, infrequently changing zone. A large zone
+  signed from a TPM will not be performant enough. See [TPM keys](../guides/tpm.md).
 - No 32-bit ARM
 - `keygen` creates owner-only private files on Unix and will not overwrite a
   key pair
