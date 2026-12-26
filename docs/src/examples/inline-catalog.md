@@ -50,6 +50,9 @@ refresh_secs = 60
 notify = ["192.0.2.54:53"]
 notify_tsig = "xfer.example."
 
+[templates.acl]
+allow_transfer = ["192.0.2.0/24"]
+
 [[catalogs]]
 name = "catalog.example."
 template = "signed-secondary"
@@ -60,6 +63,8 @@ template = "signed-secondary"
 # [catalogs.xfr_properties]
 # enabled = true
 # allow_override = true
+[catalogs.acl]
+allow_transfer = ["192.0.2.0/24"]
 ```
 
 ## Member keys

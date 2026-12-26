@@ -396,6 +396,8 @@ journal = {journal}
 upstream = "{upstream}"
 refresh_secs = {refresh}
 {ingress_tsig}{listen_tsig}{notify_lines}{egress_tsig}
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 zone = zone,
                 key_rel = key_rel,

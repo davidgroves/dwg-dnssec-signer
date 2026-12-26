@@ -85,6 +85,8 @@ bootstrap = "b.example.zone"
 mode = "nsec"
 [zones.signing]
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#
     } else {
         ""
@@ -112,6 +114,8 @@ bootstrap = "a.example.zone"
 mode = "nsec"
 [zones.signing]
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 {second}
 "#
         ),
@@ -289,6 +293,8 @@ bootstrap = "a.example.zone"
 mode = "nsec"
 [zones.signing]
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     let d = start_cfg(dir, cfg_path.clone());
@@ -313,6 +319,8 @@ bootstrap = "a.example.zone"
 mode = "nsec"
 [zones.signing]
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     )
     .unwrap();

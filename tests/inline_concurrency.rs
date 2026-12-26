@@ -159,6 +159,8 @@ journal = 16
 publish_mode = "periodic"
 publish_interval = "1h"
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     let d = start_cfg(dir, cfg);
@@ -229,6 +231,8 @@ resign_enabled = false
 [zones.ingress]
 upstream = "{}"
 refresh_secs = 3600
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
             primary.addr
         ),
@@ -296,6 +300,8 @@ resign_enabled = true
 mode = "script"
 argv = ["sleep", "4"]
 timeout_ms = 10000
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[zones]]
 name = "b.example."
 key_dir = "keys/b.example"
@@ -304,6 +310,8 @@ bootstrap = "b.example.zone"
 mode = "nsec"
 [zones.signing]
 resign_enabled = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     let d = start_cfg(dir, cfg);
@@ -372,6 +380,8 @@ key_dir = "keys/a.example"
 bootstrap = "a.example.zone"
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     )
     .unwrap();
@@ -396,6 +406,8 @@ key_dir = "keys/a.example"
 bootstrap = "a.example.zone"
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[zones]]
 name = "b.example."
 key_dir = "keys/b.example"
@@ -404,6 +416,8 @@ mode = "nsec"
 [zones.ingress]
 upstream = "{bh_addr}"
 refresh_secs = 3600
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#
         ),
     )
@@ -447,6 +461,8 @@ key_dir = "keys"
 bootstrap = "example.com.zone"
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     let d = DaemonBuilder::new().config(cfg).work_dir(dir).start();
@@ -537,6 +553,8 @@ mode = "nsec"
 [zones.signing]
 journal = 4
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     DaemonBuilder::new().config(cfg).work_dir(dir).udp().start()
@@ -581,6 +599,8 @@ mode = "nsec"
 [zones.signing]
 journal = 4
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     let d = DaemonBuilder::new().config(cfg).work_dir(dir).start();
@@ -655,6 +675,7 @@ resign_enabled = false
 upstream = "{}"
 refresh_secs = 3600
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["127.0.0.1"]
 "#,
             primary.addr
@@ -799,6 +820,8 @@ key_dir = "keys"
 bootstrap = "example.com.zone"
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     let mut d = start_cfg(dir, cfg);

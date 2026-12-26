@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rust_embed::Embed;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Embed)]
 #[folder = "ui/dist/"]
@@ -16,14 +16,14 @@ pub fn try_serve(uri: &Uri, ui_dir: Option<&PathBuf>) -> Option<Response> {
     let path = if path.is_empty() { "index.html" } else { path };
 
     if let Some(dir) = ui_dir {
-        let file = dir.join(path);
-        if file.is_file() {
+        if let Some(file) = jailed_file(dir, path) {
             return Some(file_response(&file, path));
         }
         // SPA fallback
-        let index = dir.join("index.html");
-        if index.is_file() && !path.contains('.') {
-            return Some(file_response(&index, "index.html"));
+        if !path.contains('.') {
+            if let Some(index) = jailed_file(dir, "index.html") {
+                return Some(file_response(&index, "index.html"));
+            }
         }
         return None;
     }
@@ -38,6 +38,31 @@ pub fn try_serve(uri: &Uri, ui_dir: Option<&PathBuf>) -> Option<Response> {
         }
     }
     None
+}
+
+/// Resolve `rel` under `dir`, rejecting `..`, absolute paths, and symlink escapes.
+fn jailed_file(dir: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() || rel.contains('\0') {
+        return None;
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute() {
+        return None;
+    }
+    for component in rel_path.components() {
+        match component {
+            Component::Normal(_) | Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    let joined = dir.join(rel_path);
+    let root = dir.canonicalize().ok()?;
+    let canon = joined.canonicalize().ok()?;
+    if canon.starts_with(&root) && canon.is_file() {
+        Some(canon)
+    } else {
+        None
+    }
 }
 
 pub fn missing_ui() -> Response {
@@ -88,5 +113,34 @@ fn content_type(path: &str) -> Option<&'static str> {
         Some("font/woff2")
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn ui_dir_serves_file_inside_root() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("index.html"), b"ok").unwrap();
+        let uri: Uri = "/index.html".parse().unwrap();
+        let res = try_serve(&uri, Some(&dir.path().to_path_buf())).expect("served");
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn ui_dir_rejects_parent_escape() {
+        let dir = TempDir::new().unwrap();
+        let ui = dir.path().join("ui");
+        fs::create_dir(&ui).unwrap();
+        fs::write(ui.join("index.html"), b"ok").unwrap();
+        fs::write(dir.path().join("secret.txt"), b"nope").unwrap();
+        let uri: Uri = "/../secret.txt".parse().unwrap();
+        assert!(try_serve(&uri, Some(&ui)).is_none());
+        let encoded: Uri = "/%2e%2e/secret.txt".parse().unwrap();
+        assert!(try_serve(&encoded, Some(&ui)).is_none());
     }
 }

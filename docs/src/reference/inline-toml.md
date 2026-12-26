@@ -44,4 +44,7 @@ zones_root = "zones"
 [[zones]]
 name = "example."
 # key_dir / data_dir / bootstrap derived from [paths] when omitted
+
+[zones.acl]
+allow_transfer = ["127.0.0.0/8", "::1/128"]
 ```

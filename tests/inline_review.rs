@@ -73,6 +73,8 @@ publish_mode = "periodic"
 publish_interval = "1h"
 [zones.review]
 mode = "{mode}"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#
         ),
     )

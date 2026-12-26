@@ -1858,18 +1858,24 @@ data_root = "data"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "{first}"
 template = "sec"
 bootstrap = "zones/{first}zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "{second}"
 template = "sec"
 bootstrap = "zones/{second}zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 first = first,
                 second = second,
@@ -2069,17 +2075,23 @@ data_root = "data"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[zones]]
 name = "member.example."
 bootstrap = "zones/member.example.zone"
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "cat-a.example."
 template = "sec"
 bootstrap = "zones/cat-a.example.zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -2127,6 +2139,8 @@ journal = 16
 publish_mode = "periodic"
 publish_interval = "1h"
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();

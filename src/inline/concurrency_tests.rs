@@ -155,6 +155,8 @@ mode = "nsec"
 journal = 16
 publish_mode = "stream"
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     load_state(&cfg)
@@ -191,6 +193,8 @@ journal = 16
 publish_mode = "periodic"
 publish_interval = "1h"
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     load_state(&cfg)
@@ -223,6 +227,8 @@ mode = "nsec"
 journal = 16
 publish_mode = "stream"
 resign_enabled = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     load_state(&cfg)
@@ -495,12 +501,16 @@ name = "a.example."
 mode = "nsec"
 [zones.signing]
 resign_enabled = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[zones]]
 name = "b.example."
 [zones.denial]
 mode = "nsec"
 [zones.signing]
 resign_enabled = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     );
     let state = load_state(&cfg);

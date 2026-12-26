@@ -222,7 +222,12 @@ pub fn restore_dump(
             let bytes = base64_decode(b64)
                 .with_context(|| format!("decode key file {name} for {}", note.apex))?;
             let path = key_dir.join(name);
-            std::fs::write(&path, bytes).with_context(|| format!("write {}", path.display()))?;
+            crate::crypto::store::write_key_file(
+                &path,
+                &bytes,
+                crate::crypto::store::is_secret_key_filename(name),
+            )
+            .with_context(|| format!("write {}", path.display()))?;
             keys_written += 1;
         }
         // Refresh in-RAM gates from restored live state.

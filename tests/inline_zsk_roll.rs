@@ -128,6 +128,8 @@ resign_examine_budget = 500
 resign_limit = 200
 [zones.dnskey_evidence]
 require_dnskey_evidence = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#
         ),
     )

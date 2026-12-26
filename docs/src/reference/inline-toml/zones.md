@@ -27,6 +27,9 @@ offline KSK: [Rollover and key linkage](rollover-and-keys.md). Hooks / review:
 [[zones]]
 name = "demo.example."
 bootstrap = "zones/demo.example.zone"
+
+[zones.acl]
+allow_transfer = ["127.0.0.0/8", "::1/128"]
 ```
 
 ---
@@ -182,7 +185,7 @@ IP/CIDR-only (inbound peers).
 | `allow_update_sig0` | `[]` | SIG(0) signer names allowed to UPDATE; empty = SIG(0) is not an UPDATE credential |
 | `allow_gss_principals` | `[]` | GSS principals allowed to UPDATE, transfer, and NOTIFY when non-empty |
 | `allow_notify` | `any` | Inbound NOTIFY peers |
-| `allow_transfer` | unrestricted | Inbound AXFR/IXFR |
+| `allow_transfer` | **required** | Inbound AXFR/IXFR. Use `["none"]` to deny, or `["0.0.0.0/0", "::/0"]` (or `["any"]`) to allow any peer |
 
 ```toml
 [zones.acl]
@@ -190,6 +193,10 @@ allow_update = ["127.0.0.1", "::1"]
 allow_notify = ["192.0.2.0/24"]
 allow_transfer = ["10.0.0.0/8"]
 ```
+
+Omitting `allow_transfer` is a config error on zones, templates, and
+catalogs. Catalog members with `xfr_properties` still deny transfer until
+the catalog publishes `allow-transfer`.
 
 **UNRECOMMENDED:** inbound DNS UPDATE (`allow_update`) is a supported ingest
 path, but AXFR/IXFR from an unsigned (or strip-and-resign) primary is the

@@ -546,10 +546,14 @@ zones_root = "zones"
 name = "a.example."
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[zones]]
 name = "b.example."
 [zones.denial]
 mode = "nsec3optout"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     )
     .unwrap();
@@ -621,6 +625,8 @@ budget = 500
 resign_limit = 50
 [zones.egress]
 notify = ["{notify}"]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
             notify = sink.addr
         ),
@@ -678,6 +684,8 @@ refresh = "1h"
 resign = false
 [zones.egress]
 notify = ["{notify}"]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
             notify = sink.addr
         ),
@@ -734,12 +742,16 @@ zones_root = "zones"
 name = "sec"
 [templates.denial]
 mode = "nsec3optout"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "catalog.example."
 template = "sec"
 bootstrap = "zones/catalog.example.zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     )
     .unwrap();
@@ -801,10 +813,14 @@ zones_root = "zones"
 name = "nsec3-sec"
 [templates.denial]
 mode = "nsec3optout"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[templates]]
 name = "nsec-sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "catalog.example."
 template = "nsec3-sec"
@@ -816,6 +832,8 @@ mode = "nsec"
 [catalogs.ingress]
 upstream = "{upstream}"
 refresh_secs = 3600
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
             upstream = mock.addr
         ),
@@ -904,6 +922,8 @@ zones_root = "zones"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "catalog.example."
 template = "sec"
@@ -912,6 +932,8 @@ bootstrap = "zones/catalog.example.zone"
 enabled = true
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     )
     .unwrap();
@@ -961,6 +983,8 @@ zones_root = "zones"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "catalog.example."
 template = "sec"
@@ -969,6 +993,8 @@ bootstrap = "zones/catalog.example.zone"
 enabled = true
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     )
     .unwrap();
@@ -1153,18 +1179,24 @@ data_root = "data"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "{first}"
 template = "sec"
 bootstrap = "zones/{first}zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "{second}"
 template = "sec"
 bootstrap = "zones/{second}zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
             first = first,
             second = second,
@@ -1219,12 +1251,16 @@ data_root = "data"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "cat-a.example."
 template = "sec"
 bootstrap = "zones/cat-a.example.zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "cat-b.example."
 template = "sec"
@@ -1234,6 +1270,8 @@ mode = "nsec"
 [catalogs.ingress]
 upstream = "{upstream}"
 refresh_secs = 3600
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
             upstream = mock.addr
         ),
@@ -1305,6 +1343,8 @@ data_root = "data"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "cat-a.example."
 template = "sec"
@@ -1314,12 +1354,16 @@ mode = "nsec"
 [catalogs.ingress]
 upstream = "{upstream}"
 refresh_secs = 3600
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "cat-b.example."
 template = "sec"
 bootstrap = "zones/cat-b.example.zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
             upstream = mock.addr
         ),

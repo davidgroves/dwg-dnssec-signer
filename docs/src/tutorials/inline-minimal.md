@@ -42,6 +42,9 @@ input = "zones/example.com.zone"
 mode = "nsec3optout"
 [zones.signing]
 publish_mode = "stream"
+
+[zones.acl]
+allow_transfer = ["127.0.0.0/8", "::1/128"]
 ```
 
 ```bash
