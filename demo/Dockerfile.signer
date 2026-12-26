@@ -36,6 +36,7 @@ RUN apt-get update \
         python3 \
         softhsm2 \
         libtss2-esys-3.0.2-0 \
+        libtss2-tctildr0 \
         libtss2-tcti-swtpm0 \
         libtss2-tcti-device0 \
     && rm -rf /var/lib/apt/lists/*

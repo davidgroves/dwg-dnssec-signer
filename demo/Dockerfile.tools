@@ -24,6 +24,12 @@ COPY --from=signerbin /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib64/ld-linux
 COPY --from=signerbin /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libc.so.6
 COPY --from=signerbin /lib/x86_64-linux-gnu/libm.so.6 /lib/x86_64-linux-gnu/libm.so.6
 COPY --from=signerbin /lib/x86_64-linux-gnu/libgcc_s.so.1 /lib/x86_64-linux-gnu/libgcc_s.so.1
+COPY --from=signerbin /lib/x86_64-linux-gnu/libtss2-esys.so.0 /lib/x86_64-linux-gnu/libtss2-esys.so.0
+COPY --from=signerbin /lib/x86_64-linux-gnu/libtss2-tctildr.so.0 /lib/x86_64-linux-gnu/libtss2-tctildr.so.0
+COPY --from=signerbin /lib/x86_64-linux-gnu/libtss2-mu.so.0 /lib/x86_64-linux-gnu/libtss2-mu.so.0
+COPY --from=signerbin /lib/x86_64-linux-gnu/libtss2-sys.so.1 /lib/x86_64-linux-gnu/libtss2-sys.so.1
+COPY --from=signerbin /lib/x86_64-linux-gnu/libtss2-tcti-swtpm.so.0 /lib/x86_64-linux-gnu/libtss2-tcti-swtpm.so.0
+COPY --from=signerbin /lib/x86_64-linux-gnu/libtss2-tcti-device.so.0 /lib/x86_64-linux-gnu/libtss2-tcti-device.so.0
 COPY --from=signerbin /usr/local/bin/dwg-dnssec-signer /usr/local/bin/
 COPY --from=signerbin /usr/local/bin/dwg-dnssec-signer-inline /usr/local/bin/
 
