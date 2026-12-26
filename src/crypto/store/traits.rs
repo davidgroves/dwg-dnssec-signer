@@ -37,6 +37,10 @@ pub struct OpenStoreOpts {
     pub store_path: Option<PathBuf>,
     pub kek_file: Option<PathBuf>,
     pub kek_passphrase: Option<String>,
+    /// TPM-sealed KEK blob for `backend=database`.
+    pub kek_tpm: Option<PathBuf>,
+    /// `[[hsm.tpm]]` id used to seal/unseal `kek_tpm`.
+    pub kek_tpm_server: Option<String>,
 }
 
 /// Pluggable DNSSEC key inventory.

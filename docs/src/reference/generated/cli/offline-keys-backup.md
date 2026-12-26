@@ -11,6 +11,8 @@
 | `--keys-db` | `<KEYS_DB>` | — | — |  |
 | `--kek-file` | `<KEK_FILE>` | — | — |  |
 | `--kek-passphrase` | `<KEK_PASSPHRASE>` | — | — |  |
+| `--kek-tpm` | `<KEK_TPM>` | — | — |  |
+| `--kek-tpm-server` | `<KEK_TPM_SERVER>` | — | — |  |
 | `--operator-a-pub` | `<OPERATOR_A_PUB>` | — | — |  |
 | `--operator-b-pub` | `<OPERATOR_B_PUB>` | — | — |  |
 | `--dest-pub` | `<DEST_PUB>` | — | — |  |

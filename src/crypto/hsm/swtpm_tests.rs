@@ -10,6 +10,7 @@ use super::{
 };
 use crate::crypto::algorithm::Algorithm;
 use crate::crypto::keyfile::load_key_pair;
+use crate::crypto::store::KeyStore;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -343,6 +344,75 @@ fn swtpm_successor_same_server() {
         b"successor",
         &sig,
     );
+}
+
+#[test]
+fn swtpm_seal_unseal_and_keys_db_kek() {
+    let _g = SWTPM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = shared_fixture() else {
+        return;
+    };
+    install_registry(fx);
+    let pool = crate::crypto::hsm::global_hsm()
+        .expect("hsm registry")
+        .tpm
+        .get("swtpm")
+        .cloned()
+        .expect("swtpm pool");
+    let payload = b"0123456789abcdef0123456789abcdef";
+    let sealed_payload = pool.seal_bytes(payload).expect("seal");
+    assert_eq!(pool.unseal_bytes(&sealed_payload).expect("unseal"), payload);
+    let dir = tempfile::tempdir().unwrap();
+    let blob = dir.path().join("keys.kek.tpm");
+    let db_path = dir.path().join("keys.redb");
+    let store = crate::crypto::store::DbKeyStore::open(
+        &db_path,
+        crate::crypto::store::DbKeyStoreOpts {
+            kek: crate::crypto::store::KekSource::Tpm {
+                blob: blob.clone(),
+                server: Some("swtpm".into()),
+            },
+            create: true,
+        },
+    )
+    .expect("open keys.redb with TPM-sealed KEK");
+    assert!(blob.exists(), "TPM-sealed KEK blob should be created");
+    let sealed = std::fs::read(&blob).unwrap();
+    assert!(
+        String::from_utf8_lossy(&sealed).starts_with("dwg-tpm-seal-v1"),
+        "sealed KEK blob magic"
+    );
+    drop(store);
+    let store = crate::crypto::store::DbKeyStore::open(
+        &db_path,
+        crate::crypto::store::DbKeyStoreOpts {
+            kek: crate::crypto::store::KekSource::Tpm {
+                blob,
+                server: Some("swtpm".into()),
+            },
+            create: false,
+        },
+    )
+    .expect("reopen keys.redb by unsealing KEK");
+    assert!(store.list("example.com.").unwrap().is_empty());
+    drop(store);
+    std::fs::remove_file(dir.path().join("keys.kek.tpm")).unwrap();
+    match crate::crypto::store::DbKeyStore::open(
+        &db_path,
+        crate::crypto::store::DbKeyStoreOpts {
+            kek: crate::crypto::store::KekSource::Tpm {
+                blob: dir.path().join("keys.kek.tpm"),
+                server: Some("swtpm".into()),
+            },
+            create: false,
+        },
+    ) {
+        Ok(_) => panic!("missing TPM blob must not mint a new KEK for an existing DB"),
+        Err(err) => {
+            let msg = format!("{err:#}");
+            assert!(msg.contains("missing"), "{msg}");
+        }
+    }
 }
 
 #[test]

@@ -72,6 +72,7 @@ const INCLUDE_MAP: &[(&str, &str)] = &[
     ("offline-ksk-sign", "docs/src/reference/offline/ksk.md"),
     ("offline-ksk-import", "docs/src/reference/offline/ksk.md"),
     ("offline-ksk-show", "docs/src/reference/offline/ksk.md"),
+    ("offline-keys", "docs/src/reference/offline/keys.md"),
     ("offline-keys-list", "docs/src/reference/offline/keys.md"),
     ("offline-keys-import", "docs/src/reference/offline/keys.md"),
     ("offline-keys-export", "docs/src/reference/offline/keys.md"),

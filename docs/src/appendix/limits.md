@@ -18,6 +18,9 @@
 - TPM signing (Linux only, algorithms 8 and 13) is serialized and very slow;
   use it for a KSK or a very small, infrequently changing zone. A large zone
   signed from a TPM will not be performant enough. See [TPM keys](../guides/tpm.md).
+- TPM-sealed `keys.redb` KEK (`kek_tpm`) stops a stolen disk or backup from
+  unlocking software keys. It does not keep those keys out of process memory
+  after unlock. Linux only.
 - No 32-bit ARM
 - `keygen` creates owner-only private files on Unix and will not overwrite a
   key pair

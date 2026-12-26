@@ -15,18 +15,21 @@ use std::convert::TryFrom;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
-use tss_esapi::attributes::SessionAttributesBuilder;
+use tss_esapi::attributes::{ObjectAttributesBuilder, SessionAttributesBuilder};
 use tss_esapi::constants::tss::{TPM2_RH_NULL, TPM2_ST_HASHCHECK};
 use tss_esapi::constants::SessionType;
 use tss_esapi::handles::{KeyHandle, SessionHandle};
-use tss_esapi::interface_types::algorithm::{HashingAlgorithm, RsaSchemeAlgorithm};
+use tss_esapi::interface_types::algorithm::{
+    HashingAlgorithm, PublicAlgorithm, RsaSchemeAlgorithm,
+};
 use tss_esapi::interface_types::ecc::EccCurve;
 use tss_esapi::interface_types::key_bits::RsaKeyBits;
 use tss_esapi::interface_types::resource_handles::Hierarchy;
 use tss_esapi::interface_types::session_handles::AuthSession;
 use tss_esapi::structures::{
-    Auth, Digest, EccScheme, HashScheme, HashcheckTicket, Private, Public, RsaExponent, RsaScheme,
-    Signature, SignatureScheme, SymmetricDefinition, SymmetricDefinitionObject,
+    Auth, Digest, EccScheme, HashScheme, HashcheckTicket, KeyedHashScheme, Private, Public,
+    PublicBuilder, PublicKeyedHashParameters, RsaExponent, RsaScheme, SensitiveData, Signature,
+    SignatureScheme, SymmetricDefinition, SymmetricDefinitionObject,
 };
 use tss_esapi::traits::{Marshall, UnMarshall};
 use tss_esapi::tss2_esys::TPMT_TK_HASHCHECK;
@@ -37,6 +40,7 @@ use tss_esapi::utils::{
 use tss_esapi::{Context, TctiNameConf};
 
 const SIDECAR_MAGIC: &str = "dwg-tpm-v1";
+const SEAL_MAGIC: &str = "dwg-tpm-seal-v1";
 
 /// Shared TPM connection + owner SRK.
 pub struct TpmPool {
@@ -132,6 +136,48 @@ impl TpmPool {
             public_key,
             sidecar_bytes,
         })
+    }
+
+    /// Seal bytes under the owner SRK. The blob is unusable without this TPM.
+    pub fn seal_bytes(&self, data: &[u8]) -> Result<Vec<u8>> {
+        ensure!(!data.is_empty(), "TPM seal payload is empty");
+        let template = sealed_object_template()?;
+        let sensitive = SensitiveData::try_from(data.to_vec())
+            .map_err(|e| anyhow::anyhow!("TPM seal payload: {e}"))?;
+        let mut inner = self.inner.lock().expect("tpm lock");
+        let session = ensure_session(&mut inner)?;
+        let srk = inner.srk;
+        let auth = self.auth.clone();
+        let created = inner
+            .ctx
+            .execute_with_session(Some(session), |ctx| {
+                ctx.create(srk, template, Some(auth), Some(sensitive), None, None)
+            })
+            .map_err(|e| anyhow::anyhow!("TPM2_Create sealed object: {e}"))?;
+        encode_seal_sidecar(&created.out_public, &created.out_private)
+    }
+
+    /// Unseal a blob produced by [`Self::seal_bytes`].
+    pub fn unseal_bytes(&self, blob: &[u8]) -> Result<Vec<u8>> {
+        let (public, private) = decode_seal_sidecar(blob)?;
+        let mut inner = self.inner.lock().expect("tpm lock");
+        let session = ensure_session(&mut inner)?;
+        let srk = inner.srk;
+        let auth = self.auth.clone();
+        let loaded = inner
+            .ctx
+            .execute_with_session(Some(session), |ctx| ctx.load(srk, private, public))
+            .map_err(|e| anyhow::anyhow!("TPM2_Load sealed object: {e}"))?;
+        inner
+            .ctx
+            .tr_set_auth(loaded.into(), auth)
+            .map_err(|e| anyhow::anyhow!("TPM auth: {e}"))?;
+        let unsealed = inner
+            .ctx
+            .execute_with_session(Some(session), |ctx| ctx.unseal(loaded.into()))
+            .map_err(|e| anyhow::anyhow!("TPM2_Unseal: {e}"));
+        let _ = inner.ctx.flush_context(loaded.into());
+        Ok(unsealed?.value().to_vec())
     }
 
     fn sign_digest(&self, sidecar: &Path, alg: Algorithm, digest: &[u8]) -> Result<Vec<u8>> {
@@ -345,6 +391,77 @@ fn create_srk(ctx: &mut Context) -> Result<KeyHandle> {
     Ok(created.key_handle)
 }
 
+fn sealed_object_template() -> Result<Public> {
+    let object_attributes = ObjectAttributesBuilder::new()
+        .with_fixed_tpm(true)
+        .with_fixed_parent(true)
+        .with_no_da(true)
+        .with_user_with_auth(true)
+        .build()
+        .map_err(|e| anyhow::anyhow!("TPM sealed-object attributes: {e}"))?;
+    PublicBuilder::new()
+        .with_public_algorithm(PublicAlgorithm::KeyedHash)
+        .with_name_hashing_algorithm(HashingAlgorithm::Sha256)
+        .with_object_attributes(object_attributes)
+        .with_keyed_hash_parameters(PublicKeyedHashParameters::new(KeyedHashScheme::Null))
+        .with_keyed_hash_unique_identifier(Digest::default())
+        .build()
+        .map_err(|e| anyhow::anyhow!("TPM sealed-object template: {e}"))
+}
+
+fn encode_seal_sidecar(public: &Public, private: &Private) -> Result<Vec<u8>> {
+    let pub_b64 = base64::engine::general_purpose::STANDARD.encode(
+        public
+            .marshall()
+            .map_err(|e| anyhow::anyhow!("marshall TPM sealed public: {e}"))?,
+    );
+    let priv_b64 = base64::engine::general_purpose::STANDARD.encode(private.value());
+    Ok(format!("{SEAL_MAGIC}\npublic: {pub_b64}\nprivate: {priv_b64}\n").into_bytes())
+}
+
+fn decode_seal_sidecar(bytes: &[u8]) -> Result<(Public, Private)> {
+    let text = std::str::from_utf8(bytes).context("TPM sealed blob is not UTF-8")?;
+    let mut lines = text.lines();
+    let magic = lines.next().unwrap_or("").trim();
+    ensure!(magic == SEAL_MAGIC, "TPM sealed blob magic mismatch");
+    let mut public = None;
+    let mut private = None;
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        match k.trim() {
+            "public" => {
+                let raw = base64::engine::general_purpose::STANDARD
+                    .decode(v.trim())
+                    .context("TPM sealed public")?;
+                public = Some(
+                    Public::unmarshall(&raw)
+                        .map_err(|e| anyhow::anyhow!("unmarshall TPM sealed public: {e}"))?,
+                );
+            }
+            "private" => {
+                let raw = base64::engine::general_purpose::STANDARD
+                    .decode(v.trim())
+                    .context("TPM sealed private")?;
+                private = Some(
+                    Private::try_from(raw)
+                        .map_err(|e| anyhow::anyhow!("TPM sealed private blob: {e}"))?,
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok((
+        public.context("TPM sealed blob missing public")?,
+        private.context("TPM sealed blob missing private")?,
+    ))
+}
+
 fn signing_template(alg: Algorithm) -> Result<Public> {
     match alg {
         Algorithm::Rsasha256 => {
@@ -537,5 +654,13 @@ mod tests {
         let text = format!("{SIDECAR_MAGIC}\nalgorithm: 13\npublic: AQID\nprivate: BAUG\n");
         assert!(text.starts_with(SIDECAR_MAGIC));
         assert!(decode_sidecar(text.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn seal_sidecar_rejects_wrong_magic() {
+        let text = format!("{SIDECAR_MAGIC}\npublic: AQID\nprivate: BAUG\n");
+        let err = decode_seal_sidecar(text.as_bytes()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("magic"), "{msg}");
     }
 }

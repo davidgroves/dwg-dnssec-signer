@@ -90,13 +90,14 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`offline-ds`](offline-ds.md) | `dwg-dnssec-signer ds` | 4 |
 | [`offline-genzone`](offline-genzone.md) | `dwg-dnssec-signer genzone` | 7 |
 | [`offline-keygen`](offline-keygen.md) | `dwg-dnssec-signer keygen` | 11 |
-| [`offline-keys-backup`](offline-keys-backup.md) | `dwg-dnssec-signer keys backup` | 12 |
-| [`offline-keys-export`](offline-keys-export.md) | `dwg-dnssec-signer keys export` | 7 |
+| [`offline-keys`](offline-keys.md) | `dwg-dnssec-signer keys` | 1 |
+| [`offline-keys-backup`](offline-keys-backup.md) | `dwg-dnssec-signer keys backup` | 14 |
+| [`offline-keys-export`](offline-keys-export.md) | `dwg-dnssec-signer keys export` | 9 |
 | [`offline-keys-gen-transport-key`](offline-keys-gen-transport-key.md) | `dwg-dnssec-signer keys gen-transport-key` | 2 |
-| [`offline-keys-import`](offline-keys-import.md) | `dwg-dnssec-signer keys import` | 11 |
-| [`offline-keys-list`](offline-keys-list.md) | `dwg-dnssec-signer keys list` | 6 |
-| [`offline-keys-migrate`](offline-keys-migrate.md) | `dwg-dnssec-signer keys migrate` | 10 |
-| [`offline-keys-restore`](offline-keys-restore.md) | `dwg-dnssec-signer keys restore` | 14 |
+| [`offline-keys-import`](offline-keys-import.md) | `dwg-dnssec-signer keys import` | 13 |
+| [`offline-keys-list`](offline-keys-list.md) | `dwg-dnssec-signer keys list` | 8 |
+| [`offline-keys-migrate`](offline-keys-migrate.md) | `dwg-dnssec-signer keys migrate` | 12 |
+| [`offline-keys-restore`](offline-keys-restore.md) | `dwg-dnssec-signer keys restore` | 16 |
 | [`offline-ksk-export-public`](offline-ksk-export-public.md) | `dwg-dnssec-signer ksk export-public` | 2 |
 | [`offline-ksk-import`](offline-ksk-import.md) | `dwg-dnssec-signer ksk import` | 3 |
 | [`offline-ksk-request`](offline-ksk-request.md) | `dwg-dnssec-signer ksk request` | 10 |

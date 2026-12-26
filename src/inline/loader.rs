@@ -911,9 +911,16 @@ fn load_zone_dns_keys(z: &ResolvedZone) -> Result<Vec<crate::crypto::keyfile::Dn
             .keys_db
             .as_ref()
             .context("keys.backend=database requires keys_db path")?;
-        let kek = match &z.keys_kek_file {
-            Some(p) => crate::crypto::store::KekSource::File(p.clone()),
-            None => crate::crypto::store::KekSource::EphemeralGenerate,
+        let kek = if let Some(blob) = &z.keys_kek_tpm {
+            crate::crypto::store::KekSource::Tpm {
+                blob: blob.clone(),
+                server: z.keys_kek_tpm_server.clone(),
+            }
+        } else {
+            match &z.keys_kek_file {
+                Some(p) => crate::crypto::store::KekSource::File(p.clone()),
+                None => crate::crypto::store::KekSource::EphemeralGenerate,
+            }
         };
         let store = crate::crypto::store::DbKeyStore::open(
             path,

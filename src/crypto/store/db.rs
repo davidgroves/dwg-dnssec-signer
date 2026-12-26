@@ -30,6 +30,11 @@ pub enum KekSource {
     Passphrase(String),
     /// Generate a new DEK and write KEK file beside the DB on first open.
     EphemeralGenerate,
+    /// Seal the KEK to a TPM. The blob is unusable without that chip.
+    Tpm {
+        blob: PathBuf,
+        server: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -59,7 +64,8 @@ impl DbKeyStore {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create {}", parent.display()))?;
         }
-        let db = if path.exists() {
+        let db_existed = path.exists();
+        let db = if db_existed {
             Database::open(&path).with_context(|| format!("open {}", path.display()))?
         } else if opts.create {
             Database::create(&path).with_context(|| format!("create {}", path.display()))?
@@ -67,7 +73,7 @@ impl DbKeyStore {
             bail!("keys database {} does not exist", path.display());
         };
 
-        let kek = load_or_create_kek(&path, &opts.kek)?;
+        let kek = load_or_create_kek(&path, &opts.kek, db_existed)?;
         let dek = {
             let txn = db.begin_write().context("keys.redb init txn")?;
             let existing: Option<Vec<u8>> = {
@@ -247,7 +253,7 @@ fn redact_private_stub(private_text: &str) -> String {
     out
 }
 
-fn load_or_create_kek(db_path: &Path, src: &KekSource) -> Result<[u8; DEK_LEN]> {
+fn load_or_create_kek(db_path: &Path, src: &KekSource, db_existed: bool) -> Result<[u8; DEK_LEN]> {
     match src {
         KekSource::File(p) => read_kek_file(p),
         KekSource::Passphrase(pass) => {
@@ -270,7 +276,84 @@ fn load_or_create_kek(db_path: &Path, src: &KekSource) -> Result<[u8; DEK_LEN]> 
             }
             Ok(kek)
         }
+        KekSource::Tpm { blob, server } => {
+            load_or_create_tpm_kek(db_path, blob, server.as_deref(), db_existed)
+        }
     }
+}
+
+fn load_or_create_tpm_kek(
+    db_path: &Path,
+    blob: &Path,
+    server: Option<&str>,
+    db_existed: bool,
+) -> Result<[u8; DEK_LEN]> {
+    #[cfg(not(feature = "tpm"))]
+    {
+        let _ = (db_path, blob, server, db_existed);
+        bail!("TPM-sealed KEK requires building with --features tpm (Linux only)");
+    }
+    #[cfg(feature = "tpm")]
+    {
+        let pool = tpm_pool_for_kek(server)?;
+        if blob.exists() {
+            let sealed = std::fs::read(blob)
+                .with_context(|| format!("reading TPM-sealed KEK {}", blob.display()))?;
+            let opened = pool.unseal_bytes(&sealed).with_context(|| {
+                format!(
+                    "unsealing KEK {} on TPM {} (wrong chip or blob?)",
+                    blob.display(),
+                    pool.id
+                )
+            })?;
+            if opened.len() != DEK_LEN {
+                bail!("TPM-unsealed KEK must be {DEK_LEN} bytes");
+            }
+            let mut out = [0u8; DEK_LEN];
+            out.copy_from_slice(&opened);
+            return Ok(out);
+        }
+        if db_existed {
+            bail!(
+                "TPM-sealed KEK blob {} is missing for existing database {}",
+                blob.display(),
+                db_path.display()
+            );
+        }
+        if let Some(parent) = blob.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create {}", parent.display()))?;
+        }
+        let kek = random_dek()?;
+        let sealed = pool
+            .seal_bytes(&kek)
+            .with_context(|| format!("sealing KEK to TPM {}", pool.id))?;
+        std::fs::write(blob, sealed)
+            .with_context(|| format!("writing TPM-sealed KEK {}", blob.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(blob, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(kek)
+    }
+}
+
+#[cfg(feature = "tpm")]
+fn tpm_pool_for_kek(server: Option<&str>) -> Result<std::sync::Arc<crate::crypto::hsm::TpmPool>> {
+    let reg = crate::crypto::hsm::global_hsm()
+        .context("TPM-sealed KEK requires [[hsm.tpm]] / --hsm-config")?;
+    if let Some(id) = server.map(str::trim).filter(|s| !s.is_empty()) {
+        return reg
+            .tpm
+            .get(id)
+            .cloned()
+            .with_context(|| format!("unknown TPM server id {id}"));
+    }
+    if reg.tpm.len() == 1 {
+        return Ok(reg.tpm.values().next().expect("one TPM").clone());
+    }
+    bail!("TPM-sealed KEK needs --kek-tpm-server / kek_tpm_server when more than one [[hsm.tpm]] is configured");
 }
 
 fn read_kek_file(path: &Path) -> Result<[u8; DEK_LEN]> {
