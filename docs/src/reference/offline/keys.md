@@ -10,7 +10,9 @@ dwg-dnssec-signer keys <COMMAND>
 ```
 
 See the [key store guide](../../guides/key-store.md) for backends (`files` vs
-`database`), KEK files, and Mode A1/B1 transport.
+`database`), KEK files, TPM-sealed KEKs, and Mode A1/B1 transport.
+
+{{#include ../generated/cli/offline-keys.md}}
 
 ## Subcommands
 

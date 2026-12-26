@@ -107,6 +107,9 @@ pub enum Commands {
 pub struct KeysArgs {
     #[command(subcommand)]
     pub cmd: KeysCmd,
+    /// HSM/TPM TOML when `--kek-tpm` seals the database KEK
+    #[arg(long = "hsm-config", global = true)]
+    pub hsm_config: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -125,6 +128,12 @@ pub enum KeysCmd {
         kek_file: Option<PathBuf>,
         #[arg(long)]
         kek_passphrase: Option<String>,
+        /// TPM-sealed KEK blob (`--features tpm`, Linux only)
+        #[arg(long)]
+        kek_tpm: Option<PathBuf>,
+        /// `[[hsm.tpm]]` id for `--kek-tpm`
+        #[arg(long)]
+        kek_tpm_server: Option<String>,
     },
     /// Import BIND key pairs (or a SignerDump keys map) into a store
     Import {
@@ -146,6 +155,10 @@ pub enum KeysCmd {
         kek_file: Option<PathBuf>,
         #[arg(long)]
         kek_passphrase: Option<String>,
+        #[arg(long)]
+        kek_tpm: Option<PathBuf>,
+        #[arg(long)]
+        kek_tpm_server: Option<String>,
         #[arg(long, default_value_t = false)]
         replace: bool,
         #[arg(long, default_value_t = false)]
@@ -167,6 +180,10 @@ pub enum KeysCmd {
         kek_file: Option<PathBuf>,
         #[arg(long)]
         kek_passphrase: Option<String>,
+        #[arg(long)]
+        kek_tpm: Option<PathBuf>,
+        #[arg(long)]
+        kek_tpm_server: Option<String>,
     },
     /// Copy keys from one store backend to another
     Migrate {
@@ -188,6 +205,10 @@ pub enum KeysCmd {
         kek_file: Option<PathBuf>,
         #[arg(long)]
         kek_passphrase: Option<String>,
+        #[arg(long)]
+        kek_tpm: Option<PathBuf>,
+        #[arg(long)]
+        kek_tpm_server: Option<String>,
         #[arg(long, default_value_t = false)]
         replace: bool,
     },
@@ -210,6 +231,10 @@ pub enum KeysCmd {
         kek_file: Option<PathBuf>,
         #[arg(long)]
         kek_passphrase: Option<String>,
+        #[arg(long)]
+        kek_tpm: Option<PathBuf>,
+        #[arg(long)]
+        kek_tpm_server: Option<String>,
         #[arg(long)]
         operator_a_pub: Option<PathBuf>,
         #[arg(long)]
@@ -237,6 +262,10 @@ pub enum KeysCmd {
         kek_file: Option<PathBuf>,
         #[arg(long)]
         kek_passphrase: Option<String>,
+        #[arg(long)]
+        kek_tpm: Option<PathBuf>,
+        #[arg(long)]
+        kek_tpm_server: Option<String>,
         #[arg(long)]
         operator_a_priv: Option<PathBuf>,
         #[arg(long)]

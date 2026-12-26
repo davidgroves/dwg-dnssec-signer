@@ -140,7 +140,8 @@ Requires Cargo features `hsm-pkcs11` / `hsm-kmip` (or umbrella `hsm`) or
 
 **Linux only; unsupported on macOS.** Requires `--features tpm`.
 TPM signing is very slow; see [TPM keys](../../guides/tpm.md) for the
-measured rate and when a TPM key is practical.
+measured rate and when a TPM key is practical. The same `[[hsm.tpm]]`
+entry can unseal a `keys.redb` KEK (`[zones.keys] kek_tpm`).
 
 | Key | Default | Description |
 |-----|---------|-------------|

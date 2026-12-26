@@ -48,12 +48,30 @@ pub fn open_store(opts: &OpenStoreOpts) -> Result<Arc<dyn KeyStore>> {
                 .store_path
                 .as_ref()
                 .context("store_path / --keys-db required for database backend")?;
-            let kek = match &opts.kek_file {
-                Some(p) => KekSource::File(p.clone()),
-                None => match &opts.kek_passphrase {
-                    Some(p) => KekSource::Passphrase(p.clone()),
-                    None => KekSource::EphemeralGenerate,
-                },
+            let sources = [
+                opts.kek_file.is_some(),
+                opts.kek_passphrase.is_some(),
+                opts.kek_tpm.is_some(),
+            ]
+            .into_iter()
+            .filter(|v| *v)
+            .count();
+            if sources > 1 {
+                anyhow::bail!("use only one of --kek-file, --kek-passphrase, or --kek-tpm");
+            }
+            let kek = if let Some(blob) = &opts.kek_tpm {
+                KekSource::Tpm {
+                    blob: blob.clone(),
+                    server: opts.kek_tpm_server.clone(),
+                }
+            } else {
+                match &opts.kek_file {
+                    Some(p) => KekSource::File(p.clone()),
+                    None => match &opts.kek_passphrase {
+                        Some(p) => KekSource::Passphrase(p.clone()),
+                        None => KekSource::EphemeralGenerate,
+                    },
+                }
             };
             Ok(Arc::new(DbKeyStore::open(
                 path,

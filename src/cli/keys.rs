@@ -29,6 +29,8 @@ fn open_from_args(
     keys_db: Option<PathBuf>,
     kek_file: Option<PathBuf>,
     kek_passphrase: Option<String>,
+    kek_tpm: Option<PathBuf>,
+    kek_tpm_server: Option<String>,
 ) -> Result<std::sync::Arc<dyn crate::crypto::store::KeyStore>> {
     let backend =
         KeyBackend::parse(backend).with_context(|| format!("unknown backend {backend}"))?;
@@ -38,10 +40,24 @@ fn open_from_args(
         store_path: keys_db,
         kek_file,
         kek_passphrase,
+        kek_tpm,
+        kek_tpm_server,
     })
 }
 
+fn install_hsm_config(path: Option<&PathBuf>) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let cfg = crate::crypto::hsm::load_hsm_config_file(path)
+        .with_context(|| format!("loading --hsm-config {}", path.display()))?;
+    let reg = crate::crypto::hsm::HsmRegistry::from_config(&cfg)?;
+    crate::crypto::hsm::set_global_hsm(Some(std::sync::Arc::new(reg)));
+    Ok(())
+}
+
 pub fn run(args: KeysArgs) -> Result<()> {
+    install_hsm_config(args.hsm_config.as_ref())?;
     match args.cmd {
         KeysCmd::List {
             zone,
@@ -50,8 +66,18 @@ pub fn run(args: KeysArgs) -> Result<()> {
             keys_db,
             kek_file,
             kek_passphrase,
+            kek_tpm,
+            kek_tpm_server,
         } => {
-            let store = open_from_args(&backend, key_dir, keys_db, kek_file, kek_passphrase)?;
+            let store = open_from_args(
+                &backend,
+                key_dir,
+                keys_db,
+                kek_file,
+                kek_passphrase,
+                kek_tpm,
+                kek_tpm_server,
+            )?;
             let keys = store.list(&zone)?;
             for k in keys {
                 println!(
@@ -76,11 +102,21 @@ pub fn run(args: KeysArgs) -> Result<()> {
             keys_db,
             kek_file,
             kek_passphrase,
+            kek_tpm,
+            kek_tpm_server,
             replace,
             skip,
         } => {
             let policy = conflict_policy(replace, skip)?;
-            let store = open_from_args(&backend, key_dir, keys_db, kek_file, kek_passphrase)?;
+            let store = open_from_args(
+                &backend,
+                key_dir,
+                keys_db,
+                kek_file,
+                kek_passphrase,
+                kek_tpm,
+                kek_tpm_server,
+            )?;
             let report = if let Some(dir) = from_dir {
                 import_keys_from_dir(store.as_ref(), &dir, &zone, policy)?
             } else if let Some(base) = from_key {
@@ -116,8 +152,18 @@ pub fn run(args: KeysArgs) -> Result<()> {
             keys_db,
             kek_file,
             kek_passphrase,
+            kek_tpm,
+            kek_tpm_server,
         } => {
-            let store = open_from_args(&backend, key_dir, keys_db, kek_file, kek_passphrase)?;
+            let store = open_from_args(
+                &backend,
+                key_dir,
+                keys_db,
+                kek_file,
+                kek_passphrase,
+                kek_tpm,
+                kek_tpm_server,
+            )?;
             let n = export_keys_to_dir(store.as_ref(), &zone, &out_dir)?;
             println!("exported={n} -> {}", out_dir.display());
             Ok(())
@@ -132,6 +178,8 @@ pub fn run(args: KeysArgs) -> Result<()> {
             to_keys_db,
             kek_file,
             kek_passphrase,
+            kek_tpm,
+            kek_tpm_server,
             replace,
         } => {
             let from = open_from_args(
@@ -140,6 +188,8 @@ pub fn run(args: KeysArgs) -> Result<()> {
                 from_keys_db,
                 kek_file.clone(),
                 kek_passphrase.clone(),
+                kek_tpm.clone(),
+                kek_tpm_server.clone(),
             )?;
             let to = open_from_args(
                 &to_backend,
@@ -147,6 +197,8 @@ pub fn run(args: KeysArgs) -> Result<()> {
                 to_keys_db,
                 kek_file,
                 kek_passphrase,
+                kek_tpm,
+                kek_tpm_server,
             )?;
             let policy = if replace {
                 ConflictPolicy::Replace
@@ -169,12 +221,22 @@ pub fn run(args: KeysArgs) -> Result<()> {
             keys_db,
             kek_file,
             kek_passphrase,
+            kek_tpm,
+            kek_tpm_server,
             operator_a_pub,
             operator_b_pub,
             dest_pub,
             passphrase,
         } => {
-            let store = open_from_args(&backend, key_dir, keys_db, kek_file, kek_passphrase)?;
+            let store = open_from_args(
+                &backend,
+                key_dir,
+                keys_db,
+                kek_file,
+                kek_passphrase,
+                kek_tpm,
+                kek_tpm_server,
+            )?;
             let creds = match mode.as_str() {
                 "a1" | "split" | "split-a1" => {
                     let a = read_pubkey(&operator_a_pub.context("--operator-a-pub required")?)?;
@@ -215,6 +277,8 @@ pub fn run(args: KeysArgs) -> Result<()> {
             keys_db,
             kek_file,
             kek_passphrase,
+            kek_tpm,
+            kek_tpm_server,
             operator_a_priv,
             operator_b_priv,
             dest_priv,
@@ -223,7 +287,15 @@ pub fn run(args: KeysArgs) -> Result<()> {
             skip,
         } => {
             let policy = conflict_policy(replace, skip)?;
-            let store = open_from_args(&backend, key_dir, keys_db, kek_file, kek_passphrase)?;
+            let store = open_from_args(
+                &backend,
+                key_dir,
+                keys_db,
+                kek_file,
+                kek_passphrase,
+                kek_tpm,
+                kek_tpm_server,
+            )?;
             let txt = std::fs::read_to_string(&bundle)
                 .with_context(|| format!("reading {}", bundle.display()))?;
             let bundle: crate::crypto::store::KeyBundle =

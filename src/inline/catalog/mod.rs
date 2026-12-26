@@ -244,6 +244,8 @@ pub fn member_to_resolved_zone_with_props(
         key_backend: "files".into(),
         keys_db: None,
         keys_kek_file: None,
+        keys_kek_tpm: None,
+        keys_kek_tpm_server: None,
         bootstrap,
         rebootstrap: false,
         denial: tpl.denial,

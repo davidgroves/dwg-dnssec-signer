@@ -394,6 +394,9 @@
     "spare",
     "adt"
   ],
+  "offline-keys": [
+    "hsm-config"
+  ],
   "offline-keys-backup": [
     "zone",
     "output",
@@ -403,6 +406,8 @@
     "keys-db",
     "kek-file",
     "kek-passphrase",
+    "kek-tpm",
+    "kek-tpm-server",
     "operator-a-pub",
     "operator-b-pub",
     "dest-pub",
@@ -415,7 +420,9 @@
     "key-dir",
     "keys-db",
     "kek-file",
-    "kek-passphrase"
+    "kek-passphrase",
+    "kek-tpm",
+    "kek-tpm-server"
   ],
   "offline-keys-gen-transport-key": [
     "out-priv",
@@ -431,6 +438,8 @@
     "keys-db",
     "kek-file",
     "kek-passphrase",
+    "kek-tpm",
+    "kek-tpm-server",
     "replace",
     "skip"
   ],
@@ -440,7 +449,9 @@
     "key-dir",
     "keys-db",
     "kek-file",
-    "kek-passphrase"
+    "kek-passphrase",
+    "kek-tpm",
+    "kek-tpm-server"
   ],
   "offline-keys-migrate": [
     "zone",
@@ -452,6 +463,8 @@
     "to-keys-db",
     "kek-file",
     "kek-passphrase",
+    "kek-tpm",
+    "kek-tpm-server",
     "replace"
   ],
   "offline-keys-restore": [
@@ -463,6 +476,8 @@
     "keys-db",
     "kek-file",
     "kek-passphrase",
+    "kek-tpm",
+    "kek-tpm-server",
     "operator-a-priv",
     "operator-b-priv",
     "dest-priv",

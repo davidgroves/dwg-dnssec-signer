@@ -80,6 +80,15 @@ A rollover successor is minted on the same `Engine: tpm` / `Server=`.
 `RemoveOld` deletes the wrapped sidecar when `[hsm].destroy_on_remove` is
 true (default). Spare matching keys off `Engine` + `Server=`.
 
+## Sealed key-store KEK
+
+The TPM can also unlock software DNSSEC keys without signing every RRset.
+Seal the `keys.redb` KEK (`[zones.keys] kek_tpm` or `--kek-tpm`). Signing
+then uses the software algorithms and speed of the unlocked keys. A stolen
+disk or backup cannot unseal that KEK. The running process still holds the
+unlocked private keys in memory. PCR binding is not used, for the same
+reason as TPM DNSSEC keys. Details: [Key store](key-store.md).
+
 ## Backup
 
 `keys.redb` and sealed `KeyBundle` export carry the wrapped `.tpm` sidecar.

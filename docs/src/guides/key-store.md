@@ -29,10 +29,20 @@ allow_transfer = ["127.0.0.0/8", "::1/128"]
 [zones.keys]
 backend = "database"
 kek_file = "/var/lib/signer/keys.kek"
+# Or seal the KEK to a TPM so a stolen disk or backup cannot unlock keys.redb:
+# kek_tpm = "/var/lib/signer/keys.kek.tpm"
+# kek_tpm_server = "local"
 ```
 
 With `backend = "database"`, the daemon loads from `keys.redb` and **mirrors**
 into `key_dir` so rollover / settime file APIs keep working.
+
+`kek_file` stores the KEK on disk. `kek_tpm` seals that KEK to a TPM
+(`--features tpm`, **Linux only**). First open creates the sealed blob;
+later opens unseal it. A copied `keys.redb` plus blob is useless without
+the originating TPM. After unlock, software DNSSEC keys are in process
+memory, so this does not stop a dump of the running signer. Use KeyBundle
+to move software keys to another host. See [TPM keys](tpm.md).
 
 HSM (`Engine: pkcs11|kmip`), TPM (`Engine: tpm`, Linux only), and `Engine: offline` stubs are inventory rows /
 refs only — private material stays in the token or on the air gap.
@@ -57,6 +67,12 @@ dwg-dnssec-signer keys export --zone example.com. --out-dir ./export \
 dwg-dnssec-signer keys migrate --zone example.com. \
   --from-backend files --from-key-dir ./keys \
   --to-backend database --to-keys-db /var/lib/signer/keys.redb --kek-file keys.kek
+
+# TPM-sealed KEK (Linux, --features tpm)
+dwg-dnssec-signer keys import --zone example.com. --from-dir ./keys \
+  --backend database --keys-db /var/lib/signer/keys.redb \
+  --kek-tpm /var/lib/signer/keys.kek.tpm --kek-tpm-server local \
+  --hsm-config tpm.toml
 ```
 
 Inline: `ctl keys-import` / `keys-export` (and REST

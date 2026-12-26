@@ -50,6 +50,20 @@ history_max = 10
 
 ---
 
+## `[zones.keys]`
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `backend` | `files` \| `database` | `files` | BIND `key_dir`, or multi-zone `keys.redb` |
+| `store_path` | path | `{paths.keys_db}` | Database path when `backend = "database"` |
+| `kek_file` | path | generated `keys.kek` | Disk KEK for database envelope encryption |
+| `kek_tpm` | path | — | TPM-sealed KEK blob. Linux only; needs `--features tpm` and `[[hsm.tpm]]` |
+| `kek_tpm_server` | string | sole TPM id | `[[hsm.tpm]]` id for `kek_tpm` |
+
+`kek_file` and `kek_tpm` are mutually exclusive. A TPM-sealed KEK makes a
+copied database useless without the originating chip; unlocked software keys
+still live in process memory. See [Key store](../../guides/key-store.md).
+
 ## `[zones.offline_ksk]`
 
 Strict opt-in. A path alone does not enable SKR-based DNSKEY signatures.

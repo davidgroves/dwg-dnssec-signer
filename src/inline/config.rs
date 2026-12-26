@@ -675,6 +675,10 @@ pub struct ZoneKeysSection {
     pub store_path: Option<PathBuf>,
     /// 32-byte (or base64) KEK file for database envelope encryption.
     pub kek_file: Option<PathBuf>,
+    /// TPM-sealed KEK blob. Unusable without the originating TPM.
+    pub kek_tpm: Option<PathBuf>,
+    /// `[[hsm.tpm]]` id used to seal/unseal `kek_tpm`.
+    pub kek_tpm_server: Option<String>,
 }
 
 impl Default for ZoneKeysSection {
@@ -683,6 +687,8 @@ impl Default for ZoneKeysSection {
             backend: default_keys_backend(),
             store_path: None,
             kek_file: None,
+            kek_tpm: None,
+            kek_tpm_server: None,
         }
     }
 }
@@ -1304,6 +1310,10 @@ pub struct ResolvedZone {
     pub keys_db: Option<PathBuf>,
     /// KEK file for database private-blob encryption.
     pub keys_kek_file: Option<PathBuf>,
+    /// TPM-sealed KEK blob for database private-blob encryption.
+    pub keys_kek_tpm: Option<PathBuf>,
+    /// TPM server id for `keys_kek_tpm`.
+    pub keys_kek_tpm_server: Option<String>,
     pub bootstrap: Option<PathBuf>,
     pub rebootstrap: bool,
     pub denial: DenialMode,
@@ -1685,6 +1695,11 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
             raw.hooks.as_ref(),
             raw.review.as_ref(),
         )?);
+    }
+    for z in &zones {
+        if z.keys_kek_tpm.is_some() && raw.hsm.tpm.is_empty() {
+            bail!("zone {}: keys.kek_tpm requires [[hsm.tpm]]", z.name);
+        }
     }
 
     let mut catalogs = Vec::new();
@@ -2430,6 +2445,14 @@ fn resolve_zone(
         z.keys.store_path.clone().map(|p| abs(base, p))
     };
     let keys_kek_file = z.keys.kek_file.clone().map(|p| abs(base, p));
+    let keys_kek_tpm = z.keys.kek_tpm.clone().map(|p| abs(base, p));
+    let keys_kek_tpm_server = z.keys.kek_tpm_server.clone();
+    if keys_kek_file.is_some() && keys_kek_tpm.is_some() {
+        bail!("zone {name}: use only one of keys.kek_file or keys.kek_tpm");
+    }
+    if keys_kek_tpm.is_some() && key_backend != "database" {
+        bail!("zone {name}: keys.kek_tpm requires keys.backend=database");
+    }
 
     let resolved = ResolvedZone {
         name: name.to_string(),
@@ -2438,6 +2461,8 @@ fn resolve_zone(
         key_backend,
         keys_db,
         keys_kek_file,
+        keys_kek_tpm,
+        keys_kek_tpm_server,
         bootstrap,
         rebootstrap: z.rebootstrap,
         denial,
@@ -3607,6 +3632,93 @@ allow_transfer = ["0.0.0.0/0", "::/0"]
             crate::serial::SerialPolicy::Increment
         );
         assert_eq!(r.transfer_sample_cap, 3600);
+    }
+
+    fn write_zone_cfg(dir: &TempDir, extra: &str) -> std::path::PathBuf {
+        let secret = dir.path().join("secret");
+        fs::write(&secret, "dGVzdHNlY3JldHRlc3RzZWNyZXQ=").unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"
+version = 1
+[daemon]
+listen = "127.0.0.1:5353"
+[[tsig.keys]]
+name = "xfer.example.com."
+secret_file = "secret"
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.ingress]
+upstream = "192.0.2.53:53"
+upstream_tsig = "xfer.example.com."
+[zones.egress]
+notify = ["192.0.2.54:53"]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+{extra}
+"#
+            ),
+        )
+        .unwrap();
+        cfg_path
+    }
+
+    #[test]
+    fn kek_tpm_requires_database_backend() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = write_zone_cfg(
+            &dir,
+            r#"
+[zones.keys]
+kek_tpm = "keys.kek.tpm"
+"#,
+        );
+        let err = load_file(&cfg_path).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("keys.backend=database"), "{msg}");
+    }
+
+    #[test]
+    fn kek_tpm_and_kek_file_are_exclusive() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = write_zone_cfg(
+            &dir,
+            r#"
+[paths]
+data_root = "data"
+[zones.keys]
+backend = "database"
+kek_file = "keys.kek"
+kek_tpm = "keys.kek.tpm"
+"#,
+        );
+        let err = load_file(&cfg_path).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("kek_file or keys.kek_tpm"), "{msg}");
+    }
+
+    #[test]
+    fn kek_tpm_requires_hsm_tpm() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = write_zone_cfg(
+            &dir,
+            r#"
+[paths]
+data_root = "data"
+[zones.keys]
+backend = "database"
+kek_tpm = "keys.kek.tpm"
+"#,
+        );
+        let err = load_file(&cfg_path).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("[[hsm.tpm]]"), "{msg}");
     }
 
     #[test]
