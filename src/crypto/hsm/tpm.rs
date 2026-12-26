@@ -92,9 +92,8 @@ impl TpmPool {
         let tcti = tcti_string(cfg)?;
         let pin = read_secret(cfg.pin.as_deref(), cfg.pin_file.as_deref())?;
         let auth = match pin {
-            Some(p) if !p.is_empty() => {
-                Auth::try_from(p.into_bytes()).map_err(|e| anyhow::anyhow!("TPM auth: {e}"))?
-            }
+            Some(p) if !p.is_empty() => Auth::try_from(p.as_bytes().to_vec())
+                .map_err(|e| anyhow::anyhow!("TPM auth: {e}"))?,
             _ => Auth::default(),
         };
         let mut ctx = open_context(&tcti)?;

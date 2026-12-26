@@ -1264,6 +1264,7 @@ dependencies = [
  "utoipa-swagger-ui",
  "webpki-roots",
  "x509-parser",
+ "zeroize",
  "zstd",
 ]
 

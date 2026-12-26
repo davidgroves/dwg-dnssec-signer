@@ -9,12 +9,13 @@ use aws_lc_rs::pbkdf2;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use std::path::Path;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const PBKDF2_ITERS: u32 = 210_000;
 const INFO_SEAL: &[u8] = b"dwg-dnssec-signer/keybundle/x25519-seal/v1";
 const INFO_PASS: &[u8] = b"dwg-dnssec-signer/keybundle/passphrase/v1";
 
-#[derive(Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct X25519Private {
     bytes: [u8; 32],
 }
@@ -136,10 +137,13 @@ pub fn seal_to_x25519(recipient: &X25519Public, plaintext: &[u8]) -> Result<Wrap
     let eph_sk = agreement::PrivateKey::from_private_key(&agreement::X25519, &eph.private.bytes)
         .map_err(|_| anyhow::anyhow!("ephemeral X25519 key"))?;
     let peer = UnparsedPublicKey::new(&agreement::X25519, recipient_raw);
-    let wrap_key = agreement::agree(&eph_sk, peer, anyhow::anyhow!("ECDH failed"), |shared| {
-        hkdf_expand(shared, INFO_SEAL)
-    })?;
-    let sealed = aead_seal(&wrap_key, INFO_SEAL, plaintext)?;
+    let wrap_key = Zeroizing::new(agreement::agree(
+        &eph_sk,
+        peer,
+        anyhow::anyhow!("ECDH failed"),
+        |shared| hkdf_expand(shared, INFO_SEAL),
+    )?);
+    let sealed = aead_seal(wrap_key.as_slice(), INFO_SEAL, plaintext)?;
     Ok(WrapRecord::X25519 {
         recipient_public_b64: recipient.public_b64.clone(),
         eph_public_b64: eph.public.public_b64,
@@ -147,7 +151,7 @@ pub fn seal_to_x25519(recipient: &X25519Public, plaintext: &[u8]) -> Result<Wrap
     })
 }
 
-pub fn open_x25519(recipient_sk: &X25519Private, wrap: &WrapRecord) -> Result<Vec<u8>> {
+pub fn open_x25519(recipient_sk: &X25519Private, wrap: &WrapRecord) -> Result<Zeroizing<Vec<u8>>> {
     let WrapRecord::X25519 {
         eph_public_b64,
         sealed_b64,
@@ -168,24 +172,27 @@ pub fn open_x25519(recipient_sk: &X25519Private, wrap: &WrapRecord) -> Result<Ve
     let sk = agreement::PrivateKey::from_private_key(&agreement::X25519, &recipient_sk.bytes)
         .map_err(|_| anyhow::anyhow!("recipient X25519 key"))?;
     let peer = UnparsedPublicKey::new(&agreement::X25519, eph_raw);
-    let wrap_key = agreement::agree(&sk, peer, anyhow::anyhow!("ECDH failed"), |shared| {
-        hkdf_expand(shared, INFO_SEAL)
-    })?;
+    let wrap_key = Zeroizing::new(agreement::agree(
+        &sk,
+        peer,
+        anyhow::anyhow!("ECDH failed"),
+        |shared| hkdf_expand(shared, INFO_SEAL),
+    )?);
     let sealed = b64decode(sealed_b64)?;
-    aead_open(&wrap_key, INFO_SEAL, &sealed)
+    aead_open(wrap_key.as_slice(), INFO_SEAL, &sealed)
 }
 
 pub fn seal_with_passphrase(passphrase: &str, plaintext: &[u8]) -> Result<WrapRecord> {
     let salt = random_bytes(16)?;
-    let key = derive_passphrase_key(passphrase, &salt)?;
-    let sealed = aead_seal(&key, INFO_PASS, plaintext)?;
+    let key = Zeroizing::new(derive_passphrase_key(passphrase, &salt)?);
+    let sealed = aead_seal(key.as_slice(), INFO_PASS, plaintext)?;
     Ok(WrapRecord::Passphrase {
         salt_b64: b64encode(&salt),
         sealed_b64: b64encode(&sealed),
     })
 }
 
-pub fn open_passphrase(passphrase: &str, wrap: &WrapRecord) -> Result<Vec<u8>> {
+pub fn open_passphrase(passphrase: &str, wrap: &WrapRecord) -> Result<Zeroizing<Vec<u8>>> {
     let WrapRecord::Passphrase {
         salt_b64,
         sealed_b64,
@@ -194,9 +201,9 @@ pub fn open_passphrase(passphrase: &str, wrap: &WrapRecord) -> Result<Vec<u8>> {
         bail!("expected passphrase wrap record");
     };
     let salt = b64decode(salt_b64)?;
-    let key = derive_passphrase_key(passphrase, &salt)?;
+    let key = Zeroizing::new(derive_passphrase_key(passphrase, &salt)?);
     let sealed = b64decode(sealed_b64)?;
-    aead_open(&key, INFO_PASS, &sealed)
+    aead_open(key.as_slice(), INFO_PASS, &sealed)
 }
 
 fn derive_passphrase_key(passphrase: &str, salt: &[u8]) -> Result<[u8; DEK_LEN]> {
@@ -269,14 +276,14 @@ mod tests {
         let msg = b"hello-share";
         let wrap = seal_to_x25519(&kp.public, msg).unwrap();
         let open = open_x25519(&kp.private, &wrap).unwrap();
-        assert_eq!(open, msg);
+        assert_eq!(&*open, msg);
     }
 
     #[test]
     fn passphrase_roundtrip() {
         let wrap = seal_with_passphrase("test-pass", b"secret").unwrap();
         let open = open_passphrase("test-pass", &wrap).unwrap();
-        assert_eq!(open, b"secret");
+        assert_eq!(&*open, b"secret");
         assert!(open_passphrase("wrong", &wrap).is_err());
     }
 

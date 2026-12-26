@@ -13,8 +13,11 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+#[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
+use zeroize::Zeroizing;
 
 #[cfg(feature = "hsm-kmip")]
 pub mod kmip;
@@ -199,7 +202,7 @@ impl Default for HsmConfigFile {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct Pkcs11ServerConfig {
     pub id: String,
     pub module: PathBuf,
@@ -213,7 +216,20 @@ pub struct Pkcs11ServerConfig {
     pub pin_file: Option<PathBuf>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+impl fmt::Debug for Pkcs11ServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pkcs11ServerConfig")
+            .field("id", &self.id)
+            .field("module", &self.module)
+            .field("slot", &self.slot)
+            .field("token_label", &self.token_label)
+            .field("pin", &self.pin.as_ref().map(|_| "<redacted>"))
+            .field("pin_file", &self.pin_file)
+            .finish()
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone)]
 pub struct KmipServerConfig {
     pub id: String,
     /// `host:port` (default port 5696).
@@ -240,8 +256,25 @@ pub struct KmipServerConfig {
     pub tls_server_name: Option<String>,
 }
 
+impl fmt::Debug for KmipServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KmipServerConfig")
+            .field("id", &self.id)
+            .field("endpoint", &self.endpoint)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("password_file", &self.password_file)
+            .field("tls_ca", &self.tls_ca)
+            .field("tls_client_cert", &self.tls_client_cert)
+            .field("tls_client_key", &self.tls_client_key)
+            .field("insecure", &self.insecure)
+            .field("tls_server_name", &self.tls_server_name)
+            .finish()
+    }
+}
+
 /// Native TPM 2.0 backend (`[[hsm.tpm]]`). Linux only.
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct TpmServerConfig {
     pub id: String,
     /// Device path (default `/dev/tpmrm0`). Ignored when `tcti` is set.
@@ -255,6 +288,18 @@ pub struct TpmServerConfig {
     pub pin: Option<String>,
     #[serde(default)]
     pub pin_file: Option<PathBuf>,
+}
+
+impl fmt::Debug for TpmServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TpmServerConfig")
+            .field("id", &self.id)
+            .field("device", &self.device)
+            .field("tcti", &self.tcti)
+            .field("pin", &self.pin.as_ref().map(|_| "<redacted>"))
+            .field("pin_file", &self.pin_file)
+            .finish()
+    }
 }
 
 /// Wrapper used when HSM tables live under `[hsm]` in inline config.
@@ -331,13 +376,18 @@ struct HsmFileRoot {
 }
 
 #[cfg(any(feature = "hsm-pkcs11", feature = "hsm-kmip", feature = "tpm"))]
-pub(crate) fn read_secret(inline: Option<&str>, file: Option<&Path>) -> Result<Option<String>> {
+pub(crate) fn read_secret(
+    inline: Option<&str>,
+    file: Option<&Path>,
+) -> Result<Option<Zeroizing<String>>> {
     if let Some(p) = file {
-        let s = std::fs::read_to_string(p)
-            .with_context(|| format!("reading secret file {}", p.display()))?;
-        return Ok(Some(s.trim().to_owned()));
+        let s = Zeroizing::new(
+            std::fs::read_to_string(p)
+                .with_context(|| format!("reading secret file {}", p.display()))?,
+        );
+        return Ok(Some(Zeroizing::new(s.trim().to_owned())));
     }
-    Ok(inline.map(|s| s.to_owned()))
+    Ok(inline.map(|s| Zeroizing::new(s.to_owned())))
 }
 
 /// Convert X9.62 DER ECDSA signature to raw `r||s` (DNSSEC wire form).

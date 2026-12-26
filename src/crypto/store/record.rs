@@ -5,7 +5,9 @@ use crate::crypto::keyfile::{load_key_pair, parse_private_file, DnssecKey, Stora
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Stable identity inside a multi-zone database.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -67,7 +69,7 @@ impl EngineKind {
 }
 
 /// Private material carried in store / bundle (software only).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct KeyMaterial {
     /// Full `.key` file text.
     pub key_text: String,
@@ -79,6 +81,17 @@ pub struct KeyMaterial {
     /// Optional TPM wrapped-key sidecar bytes (base64 in JSON).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tpm_blob: Option<String>,
+}
+
+impl fmt::Debug for KeyMaterial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyMaterial")
+            .field("key_text", &self.key_text)
+            .field("private_text", &"<redacted>")
+            .field("pkcs8_pem", &self.pkcs8_pem.as_ref().map(|_| "<redacted>"))
+            .field("tpm_blob", &self.tpm_blob.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Full inventory row (public metadata always present; software secrets optional).
@@ -338,4 +351,25 @@ fn rewrite_path_field(private_text: &str, pem_name: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_material_debug_redacts_secrets() {
+        let material = KeyMaterial {
+            key_text: "public".into(),
+            private_text: "PrivateKey: SUPERSECRET\n".into(),
+            pkcs8_pem: Some("c2VjcmV0".into()),
+            tpm_blob: Some("dHBtYmxvYg==".into()),
+        };
+        let dbg = format!("{material:?}");
+        assert!(dbg.contains("public"), "{dbg}");
+        assert!(dbg.contains("<redacted>"), "{dbg}");
+        assert!(!dbg.contains("SUPERSECRET"), "{dbg}");
+        assert!(!dbg.contains("c2VjcmV0"), "{dbg}");
+        assert!(!dbg.contains("dHBtYmxvYg=="), "{dbg}");
+    }
 }
