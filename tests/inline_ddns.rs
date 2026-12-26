@@ -277,6 +277,7 @@ bootstrap = "{}"
 [zones.denial]
 mode = "nsec"
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["192.0.2.1"]
 "#,
             keys.display(),
@@ -370,6 +371,7 @@ bootstrap = "{}"
 [zones.denial]
 mode = "nsec"
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["127.0.0.1", "::1"]
 allow_update_sig0 = ["update.example."]
 "#,

@@ -38,6 +38,9 @@ dnssec = "unsign"
 [zones.signing]
 resign = false
 # zonemd is refused with unsign
+
+[zones.acl]
+allow_transfer = ["192.0.2.0/24"]
 ```
 
 Incompatible with `multi_signer`, `offline_ksk`, and `signing.zonemd`.
@@ -66,12 +69,17 @@ dnssec = "unsign"
 [templates.signing]
 resign = false
 
+[templates.acl]
+allow_transfer = ["192.0.2.0/24"]
+
 [[catalogs]]
 name = "catalog.example."
 template = "signed-secondary"
 
 [catalogs.groups]
 "unsign" = "unsigned-secondary"
+[catalogs.acl]
+allow_transfer = ["192.0.2.0/24"]
 ```
 
 On the catalog primary:

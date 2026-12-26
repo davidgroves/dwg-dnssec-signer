@@ -13,17 +13,20 @@ out in
 [`docs/src/appendix/maturity.md`](docs/src/appendix/maturity.md).
 
 Treat keys, zone data, the control API, and any network listeners as lab or
-evaluation surfaces. Do not assume production hardening, SLAs, or private
-coordinated disclosure.
+evaluation surfaces. Do not assume production hardening or SLAs.
 
 ## Reporting a vulnerability
 
-Open a **GitHub issue** on
-[davidgroves/dwg-dnssec-signer](https://github.com/davidgroves/dwg-dnssec-signer/issues).
-Public tracking is intentional at this maturity stage.
+Prefer **GitHub private vulnerability reporting** on
+[davidgroves/dwg-dnssec-signer](https://github.com/davidgroves/dwg-dnssec-signer/security/advisories/new).
+That keeps the report off the public issue tracker until a fix is ready.
+
+Public **GitHub issues** remain available on
+[davidgroves/dwg-dnssec-signer](https://github.com/davidgroves/dwg-dnssec-signer/issues)
+if you prefer open tracking. Prefer issue titles prefixed with `security:`.
 
 When feasible, open a **pull request that fixes** the issue and link the issue
-and PR. Prefer issue titles prefixed with `security:`.
+and PR.
 
 There is no bug bounty and no guaranteed response time. Maintainers triage
 public issues as capacity allows.

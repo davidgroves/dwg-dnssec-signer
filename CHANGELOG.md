@@ -16,6 +16,23 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Changed
+
+- Inline `[zones.acl] allow_transfer` / `[templates.acl] allow_transfer` /
+  `[catalogs.acl] allow_transfer` is required. Use `["none"]` to deny
+  AXFR/IXFR, or `["0.0.0.0/0", "::/0"]` (or `["any"]`) to allow any peer.
+
+### Fixed
+
+- Key export, database key-dir mirrors, and restore write `.private` / `.pem`
+  files as `0600`.
+- Control `--ui-dir` serves files only from inside the configured directory.
+
+### Security
+
+- Track A CI runs `cargo audit` on `Cargo.lock`.
+- Vulnerability reports can use GitHub private vulnerability reporting.
+
 ### Added
 
 - RFC 2931 SIG(0) accepts the same DNSSEC algorithms as zone signing:

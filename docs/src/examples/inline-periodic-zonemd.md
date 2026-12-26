@@ -22,6 +22,9 @@ inception = "now-1h"
 expiration = "now+14d"
 refresh = "7d"
 serial_policy = "unixtime"     # keep | increment | unixtime | yyyymmdd
+
+[zones.acl]
+allow_transfer = ["127.0.0.0/8", "::1/128"]
 ```
 
 Force a publish tick:

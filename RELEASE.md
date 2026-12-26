@@ -94,6 +94,7 @@ cargo check --all-targets --locked --features hsm
 cargo test --lib --features force-scalar --locked
 cargo test --locked
 cargo build --locked --bin dwg-dnssec-signer-inline
+cargo audit
 ```
 
 Environment: `DWG_SKIP_BIND_CONTAINER=1`. Soft-skipped steps that need Docker

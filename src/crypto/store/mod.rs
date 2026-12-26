@@ -74,6 +74,33 @@ pub fn migrate_zone(
     import_key_records(to, &records, policy)
 }
 
+/// Write `bytes` to `path`. Secret files are owner-only (`0600`) on Unix.
+pub fn write_key_file(path: &Path, bytes: &[u8], secret: bool) -> Result<()> {
+    std::fs::write(path, bytes).with_context(|| format!("write {}", path.display()))?;
+    if secret {
+        set_owner_only(path)?;
+    }
+    Ok(())
+}
+
+/// Restrict a path to the owner on Unix (`0600` for files).
+pub fn set_owner_only(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("chmod 0600 {}", path.display()))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
+/// True when a restored/exported key filename holds private material.
+pub fn is_secret_key_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".private") || lower.ends_with(".pem")
+}
+
 /// Convenience: stage key/private/pem bytes under `dir` as a BIND pair and return base path.
 pub fn write_pair_bytes(
     dir: &Path,
@@ -86,13 +113,38 @@ pub fn write_pair_bytes(
     let base = dir.join(base_name);
     let key_path = crate::crypto::keyfile::with_suffix_pub(&base, ".key");
     let priv_path = crate::crypto::keyfile::with_suffix_pub(&base, ".private");
-    std::fs::write(&key_path, key_bytes)
-        .with_context(|| format!("write {}", key_path.display()))?;
-    std::fs::write(&priv_path, private_bytes)
-        .with_context(|| format!("write {}", priv_path.display()))?;
+    write_key_file(&key_path, key_bytes, false)?;
+    write_key_file(&priv_path, private_bytes, true)?;
     if let Some(pem) = pem_bytes {
         let pem_path = crate::crypto::keyfile::with_suffix_pub(&base, ".pem");
-        std::fs::write(&pem_path, pem).with_context(|| format!("write {}", pem_path.display()))?;
+        write_key_file(&pem_path, pem, true)?;
     }
     Ok(base)
+}
+
+#[cfg(test)]
+mod write_pair_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[cfg(unix)]
+    #[test]
+    fn exported_private_and_pem_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let base = write_pair_bytes(
+            dir.path(),
+            "Kexample.+015+00001",
+            b"public",
+            b"secret",
+            Some(b"pem"),
+        )
+        .unwrap();
+        let mode = |suffix: &str| {
+            let path = crate::crypto::keyfile::with_suffix_pub(&base, suffix);
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!(mode(".private"), 0o600);
+        assert_eq!(mode(".pem"), 0o600);
+    }
 }

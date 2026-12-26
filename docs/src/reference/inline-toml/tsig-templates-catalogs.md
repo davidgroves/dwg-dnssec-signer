@@ -98,6 +98,9 @@ tsig = ["xfer.example."]
 upstream = "192.0.2.53:53"          # preferred; names are accepted with a warning
 upstream_tsig = "xfer.example."
 refresh_secs = 60
+
+[templates.acl]
+allow_transfer = ["192.0.2.0/24"]
 ```
 
 Zone field details: [zones](zones.md). Rollover: [Rollover and key linkage](rollover-and-keys.md).
@@ -154,4 +157,6 @@ allow_override = true
 
 [catalogs.groups]
 "unsigned" = "unsigned-secondary"
+[catalogs.acl]
+allow_transfer = ["192.0.2.0/24"]
 ```

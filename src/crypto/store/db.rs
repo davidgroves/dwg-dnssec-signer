@@ -115,6 +115,12 @@ impl DbKeyStore {
         let scratch = path.with_extension("scratch");
         std::fs::create_dir_all(&scratch)
             .with_context(|| format!("create scratch {}", scratch.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("chmod 0700 {}", scratch.display()))?;
+        }
 
         Ok(Self {
             path,

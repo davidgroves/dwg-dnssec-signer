@@ -196,6 +196,23 @@ jobs:
       - name: Build inline daemon
         run: cargo build --locked --bin dwg-dnssec-signer-inline
 
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit locked dependencies
+        run: cargo audit
+
   # Branch protection requires this check name. Keep it even if inner jobs rename.
   track-a:
     name: cargo test
@@ -209,6 +226,7 @@ jobs:
       - test-scalar
       - test
       - build-inline
+      - audit
     runs-on: ubuntu-latest
     steps:
       - name: Require every Track A job

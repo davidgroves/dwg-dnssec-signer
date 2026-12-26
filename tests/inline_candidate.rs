@@ -107,6 +107,8 @@ serial_policy = "increment"
 resign_enabled = false
 [zones.dnskey_evidence]
 require_dnskey_evidence = false
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#
         ),
     )

@@ -885,8 +885,9 @@ pub struct ZoneAclSection {
     /// CIDRs / `any` / `none`. Default when omitted: `any` (NOTIFY from any peer).
     #[serde(default)]
     pub allow_notify: Option<Vec<String>>,
-    /// CIDRs / `any` / `none` for inbound AXFR/IXFR. Default when omitted: unrestricted
-    /// (catalog overlays may still set a policy).
+    /// CIDRs / `any` / `none` for inbound AXFR/IXFR. Required on every zone,
+    /// template, and catalog. Use `["0.0.0.0/0", "::/0"]` (or `["any"]`) to
+    /// allow any peer.
     #[serde(default)]
     pub allow_transfer: Option<Vec<String>>,
     /// SIG(0) signer names allowed to UPDATE this zone. Empty = no SIG(0) UPDATE ACL.
@@ -1459,7 +1460,7 @@ pub struct ResolvedTemplate {
     pub tsig_required: bool,
     pub transfer_auth: TransferAuth,
     pub transfer_tls_names: Vec<String>,
-    /// Static allow_transfer CIDRs from template ACL (Unrestricted when empty/any).
+    /// Static allow_transfer CIDRs from template ACL (`any` or default-route CIDRs).
     pub allow_transfer: TransferAcl,
     pub upstreams: Vec<UpstreamEndpoint>,
     pub refresh_secs: u64,
@@ -2070,7 +2071,9 @@ fn resolve_zone_acls(acl: &ZoneAclSection, ctx: &str) -> Result<(PeerAcl, PeerAc
         }
     };
     let allow_transfer = match &acl.allow_transfer {
-        None => TransferAcl::Unrestricted,
+        None => bail!(
+            "{ctx}.acl.allow_transfer is required (use [\"none\"] to deny, or [\"0.0.0.0/0\", \"::/0\"] to allow any peer)"
+        ),
         Some(list) => transfer_acl_from_peer_list(list, ctx)?,
     };
     Ok((allow_update, allow_notify, allow_transfer))
@@ -2082,6 +2085,7 @@ fn transfer_acl_from_peer_list(list: &[String], ctx: &str) -> Result<TransferAcl
     match peer {
         PeerAcl::Any => Ok(TransferAcl::Unrestricted),
         PeerAcl::None => Ok(TransferAcl::DenyAll),
+        PeerAcl::Cidrs(cidrs) if cidrs_allow_any_host(&cidrs) => Ok(TransferAcl::Unrestricted),
         PeerAcl::Cidrs(cidrs) => {
             use crate::inline::acl::AclEntry;
             use crate::rr::apl::AplItem;
@@ -2108,6 +2112,17 @@ fn transfer_acl_from_peer_list(list: &[String], ctx: &str) -> Result<TransferAcl
             }))
         }
     }
+}
+
+/// `0.0.0.0/0` plus `::/0` is the explicit allow-any form for dual-stack peers.
+fn cidrs_allow_any_host(cidrs: &[crate::inline::acl::Cidr]) -> bool {
+    let v4_any = cidrs
+        .iter()
+        .any(|c| matches!(c.addr, std::net::IpAddr::V4(_)) && c.prefix == 0);
+    let v6_any = cidrs
+        .iter()
+        .any(|c| matches!(c.addr, std::net::IpAddr::V6(_)) && c.prefix == 0);
+    v4_any && v6_any
 }
 
 fn enrich_transfer_acl(
@@ -3520,6 +3535,8 @@ upstream = "primary.example.net:53"
 upstream_tsig = "xfer.example.com."
 [zones.egress]
 notify = ["notify.example.net:53"]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3567,6 +3584,8 @@ upstream = "192.0.2.53:53"
 upstream_tsig = "xfer.example.com."
 [zones.egress]
 notify = ["192.0.2.54:53"]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3604,6 +3623,8 @@ key_dir = "keys"
 bootstrap = "example.com.zone"
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3635,6 +3656,8 @@ key_dir = "keys"
 bootstrap = "example.com.zone"
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3670,6 +3693,8 @@ serial_policy = "unixtime"
 [zones.ingress]
 upstream = "192.0.2.53:53"
 upstream_tsig = "xfer.example.com."
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3707,6 +3732,8 @@ template = "#Unsigned_Serial: {serial}"
 ttl = 3600
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "##,
         )
         .unwrap();
@@ -3776,6 +3803,8 @@ bootstrap = "example.com.zone"
 [zones.signing]
 publish_mode = "periodic"
 publish_interval = "30s"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3797,6 +3826,8 @@ name = "example.com."
 key_dir = "keys"
 [zones.signing]
 publish_mode = "periodic"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3818,6 +3849,8 @@ bootstrap = "example.com.zone"
 [zones.signing]
 publish_mode = "stream"
 zonemd = "sha384"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3844,6 +3877,8 @@ bootstrap = "example.com.zone"
 notify = ["192.0.2.54:53"]
 notify_transport = "udp"
 notify_tls = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3869,6 +3904,8 @@ review_tls = true
 name = "example.com."
 key_dir = "keys"
 bootstrap = "example.com.zone"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3895,6 +3932,8 @@ bootstrap = "example.com.zone"
 publish_mode = "stream"
 zonemd = "sha384"
 zonemd_scheme = "merkle3"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3921,6 +3960,8 @@ publish_mode = "stream"
 [zones.review]
 mode = "script"
 argv = ["/bin/true"]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3950,6 +3991,8 @@ publish_interval = "5m"
 mode = "script"
 argv = ["/usr/local/bin/review-signed.sh"]
 timeout_ms = 12000
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3977,6 +4020,8 @@ publish_mode = "periodic"
 publish_interval = "5m"
 zonemd = "sha384"
 zonemd_ttl = "3600"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -3999,6 +4044,8 @@ memory_limit = "512M"
 name = "example.com."
 key_dir = "keys"
 bootstrap = "example.com.zone"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4021,6 +4068,8 @@ keys_root = "keys"
 [[zones]]
 name = "example.com."
 bootstrap = "example.com.zone"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4040,6 +4089,8 @@ version = 1
 name = "example.com."
 key_dir = "keys"
 bootstrap = "example.com.zone"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4056,6 +4107,8 @@ key_dir = "keys"
 bootstrap = "example.com.zone"
 [zones.signing]
 mtl_batch = 64
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4077,6 +4130,8 @@ key_dir = "keys"
 bootstrap = "example.com.zone"
 [zones.signing]
 mtl_batch = 0
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4098,6 +4153,8 @@ transfer_sample_cap = 120
 name = "example.com."
 key_dir = "keys"
 bootstrap = "example.com.zone"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4119,6 +4176,8 @@ transfer_sample_cap = 0
 name = "example.com."
 key_dir = "keys"
 bootstrap = "example.com.zone"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4144,11 +4203,15 @@ zones_root = "zones"
 name = "a.example."
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[zones]]
 name = "b.example."
 enabled = true
 [zones.denial]
 mode = "nsec3"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4188,12 +4251,16 @@ tsig = ["xfer.example."]
 upstream = "192.0.2.53:53"
 upstream_tsig = "xfer.example."
 refresh_secs = 60
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[templates]]
 name = "unsigned-sec"
 [templates.denial]
 mode = "nsec"
 [templates.ingress]
 upstream = "192.0.2.53:53"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "cat-a.example."
 template = "signed-sec"
@@ -4203,11 +4270,15 @@ bootstrap = "cat-a.zone"
 "unsigned" = "unsigned-sec"
 [catalogs.ingress]
 upstream = "192.0.2.1:53"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "cat-b.example."
 template = "unsigned-sec"
 key_dir = "keys/cat-b"
 bootstrap = "cat-b.zone"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4248,6 +4319,8 @@ secret_file = "{}"
 name = "sec"
 [templates.ingress]
 upstream = "192.0.2.53:53"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "catalog.example."
 template = "sec"
@@ -4256,6 +4329,8 @@ enabled = true
 allow_override = false
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 secret.display()
             ),
@@ -4291,6 +4366,8 @@ bootstrap = "example.com.zone"
 mode = "nsec"
 [zones.parent_ds]
 require_parent_evidence = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 dir.path().display()
             ),
@@ -4328,6 +4405,8 @@ bootstrap = "example.com.zone"
 mode = "nsec"
 [zones.parent_ds]
 {section}
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                     dir.path().display()
                 ),
@@ -4374,6 +4453,8 @@ mode = "nsec"
 [zones.parent_ds]
 servers = ["192.0.2.53:53"]
 validation = "not_bogus"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 dir.path().display()
             ),
@@ -4415,6 +4496,8 @@ require_parent_evidence = true
 require_aa = false
 validation = "not_bogus"
 resolvers = ["192.0.2.53:53"]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 dir.path().display()
             ),
@@ -4458,6 +4541,8 @@ parent_zone = "com."
 resolvers = ["192.0.2.53:53"]
 endpoints = ["203.0.113.9:5359"]
 delay_ms = 100
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 dir.path().display()
             ),
@@ -4497,6 +4582,8 @@ bootstrap = "example.com.zone"
 mode = "nsec"
 [zones.dsync]
 notify = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 dir.path().display()
             ),
@@ -4532,6 +4619,8 @@ key_dir = "keys"
 bootstrap = "{}"
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 zone.display()
             ),
@@ -4573,6 +4662,8 @@ bootstrap = ["192.0.2.1:53"]
 require_dnskey_evidence = true
 require_aa = true
 timeout_ms = 2500
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
                 zone.display()
             ),
@@ -4608,6 +4699,8 @@ resign = false
 [zones.ingress]
 upstream = "192.0.2.53:53"
 dnssec = "unsign"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
         )
         .unwrap();
@@ -4620,5 +4713,52 @@ dnssec = "unsign"
             "unsign must not invent key_dir from keys_root: {:?}",
             r.zones[0].key_dir
         );
+    }
+
+    #[test]
+    fn allow_transfer_is_required() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+"#,
+        )
+        .unwrap();
+        let err = format!("{:#}", load_file(&cfg_path).unwrap_err());
+        assert!(
+            err.contains("allow_transfer is required"),
+            "expected required allow_transfer, got: {err}"
+        );
+    }
+
+    #[test]
+    fn allow_transfer_default_route_cidrs_are_unrestricted() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.denial]
+mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+"#,
+        )
+        .unwrap();
+        let cfg = load_file(&cfg_path).unwrap();
+        assert_eq!(cfg.zones[0].allow_transfer, TransferAcl::Unrestricted);
     }
 }

@@ -21,6 +21,9 @@ input = "zones/example.zone"
 publish_mode = "periodic"
 publish_interval = "30s"
 zonemd = "sha384"
+
+[zones.acl]
+allow_transfer = ["127.0.0.0/8", "::1/128"]
 ```
 
 ```bash

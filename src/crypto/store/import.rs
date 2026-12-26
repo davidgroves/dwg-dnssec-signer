@@ -152,7 +152,12 @@ pub fn import_signer_dump_keys(
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(b64)
                 .with_context(|| format!("decode dump key file {name}"))?;
-            std::fs::write(zone_dir.join(name), bytes)?;
+            let path = zone_dir.join(name);
+            crate::crypto::store::write_key_file(
+                &path,
+                &bytes,
+                crate::crypto::store::is_secret_key_filename(name),
+            )?;
         }
         let sub = import_keys_from_dir(store, &zone_dir, apex, policy)?;
         report.imported += sub.imported;

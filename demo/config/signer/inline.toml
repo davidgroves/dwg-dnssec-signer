@@ -164,6 +164,7 @@ tsig = ["xfer.lab."]
 tsig_required = true
 # Compose lab: allow UPDATE/NOTIFY from the docker network (default UPDATE is loopback-only).
 [templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [templates.ingress]
@@ -187,6 +188,7 @@ journal = 32
 [templates.listen]
 tsig = ["xfer.lab."]
 [templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 tsig_required = true
@@ -214,6 +216,7 @@ resign = false
 tsig = ["xfer.lab."]
 tsig_required = true
 [templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [templates.ingress]
@@ -251,6 +254,8 @@ refresh_secs = 15
 [catalogs.egress]
 notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 
 # Tenant catalogs for the multi-tenant control-plane demo (script 38).
 # No distribution notify: these zones are for API/UI isolation, not the
@@ -268,6 +273,7 @@ refresh = "7d"
 tsig = ["xfer.lab."]
 tsig_required = true
 [templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [templates.ingress]
@@ -287,6 +293,8 @@ tsig_required = true
 upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 15
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 
 [[catalogs]]
 name = "beta.catalog."
@@ -300,6 +308,8 @@ tsig_required = true
 upstream = "primary:53"
 upstream_tsig = "xfer.lab."
 refresh_secs = 15
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 
 [[zones]]
 name = "legacy.alpha."
@@ -314,6 +324,7 @@ refresh = "7d"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -345,6 +356,7 @@ zonemd = "sha384"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -372,6 +384,7 @@ publish_mode = "stream"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.signals]
@@ -390,6 +403,7 @@ publish_mode = "stream"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 
@@ -422,6 +436,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -454,6 +469,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -486,6 +502,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -518,6 +535,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -552,6 +570,7 @@ publish_mode = "stream"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.egress]
@@ -575,6 +594,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -606,6 +626,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -642,6 +663,7 @@ publish_interval = "5s"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -694,6 +716,7 @@ publish_interval = "5s"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -744,6 +767,7 @@ publish_interval = "5s"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -797,6 +821,7 @@ publish_interval = "10s"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -874,6 +899,7 @@ publish_interval = "5s"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -948,6 +974,7 @@ publish_interval = "5s"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -1022,6 +1049,7 @@ publish_interval = "10s"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -1067,6 +1095,7 @@ publish_interval = "10s"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -1134,6 +1163,7 @@ publish_interval = "10s"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -1198,6 +1228,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -1231,6 +1262,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -1264,6 +1296,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -1295,6 +1328,7 @@ resign_limit = 50
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]
@@ -1326,6 +1360,7 @@ resign = false
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.ingress]

@@ -125,6 +125,7 @@ bootstrap = "/work/zone.zone"
 tsig = ["xfer.lab."]
 tsig_required = true
 [zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
 allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 ${extra}

@@ -1862,18 +1862,24 @@ data_root = "data"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "{first}"
 template = "sec"
 bootstrap = "zones/{first}zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "{second}"
 template = "sec"
 bootstrap = "zones/{second}zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#
                 ),
             )

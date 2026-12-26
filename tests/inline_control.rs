@@ -926,6 +926,8 @@ secret_base64 = "dGVzdHNlY3JldHRlc3RzZWNyZXQ="
 name = "example.com."
 [zones.denial]
 mode = "nsec"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 "#,
     )
     .unwrap();
@@ -1054,18 +1056,24 @@ zones_root = "zones"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "alpha.catalog."
 template = "sec"
 bootstrap = "zones/alpha.catalog.zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "beta.catalog."
 template = "sec"
 bootstrap = "zones/beta.catalog.zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[authz.groups]]
 name = "alpha"
 idp_groups = ["alpha-staff"]
@@ -1605,18 +1613,24 @@ zones_root = "zones"
 name = "sec"
 [templates.denial]
 mode = "nsec"
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "alpha.catalog."
 template = "sec"
 bootstrap = "zones/alpha.catalog.zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[catalogs]]
 name = "beta.catalog."
 template = "sec"
 bootstrap = "zones/beta.catalog.zone"
 [catalogs.denial]
 mode = "nsec"
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
 [[authz.groups]]
 name = "alpha"
 idp_groups = ["alpha-staff"]

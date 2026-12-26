@@ -23,6 +23,9 @@ keys_db = "/var/lib/signer/keys.redb"
 name = "example.com."
 key_dir = "/var/lib/signer/keys/example.com"
 
+[zones.acl]
+allow_transfer = ["127.0.0.0/8", "::1/128"]
+
 [zones.keys]
 backend = "database"
 kek_file = "/var/lib/signer/keys.kek"
