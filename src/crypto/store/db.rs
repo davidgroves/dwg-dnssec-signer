@@ -9,8 +9,10 @@ use crate::crypto::settime::{apply_timing_to_key, KeyTimingUpdate};
 use anyhow::{bail, Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const T_META: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("meta");
 const T_KEYS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("keys");
@@ -22,7 +24,7 @@ const SCHEMA_VERSION: u32 = 1;
 const AAD_SECRET: &[u8] = b"dwg-keys-redb/secret/v1";
 const AAD_DEK: &[u8] = b"dwg-keys-redb/dek/v1";
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum KekSource {
     /// Raw 32-byte KEK file (or base64 text).
     File(PathBuf),
@@ -35,6 +37,21 @@ pub enum KekSource {
         blob: PathBuf,
         server: Option<String>,
     },
+}
+
+impl fmt::Debug for KekSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(path) => f.debug_tuple("File").field(path).finish(),
+            Self::Passphrase(_) => f.write_str("Passphrase(<redacted>)"),
+            Self::EphemeralGenerate => f.write_str("EphemeralGenerate"),
+            Self::Tpm { blob, server } => f
+                .debug_struct("Tpm")
+                .field("blob", blob)
+                .field("server", server)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -53,7 +70,7 @@ struct StoredKeyMeta {
 pub struct DbKeyStore {
     path: PathBuf,
     db: Mutex<Database>,
-    dek: [u8; DEK_LEN],
+    dek: Zeroizing<[u8; DEK_LEN]>,
     scratch: PathBuf,
 }
 
@@ -88,17 +105,17 @@ impl DbKeyStore {
                 copied
             };
             let dek = if let Some(sealed) = existing {
-                let opened = aead_open(&kek, AAD_DEK, &sealed)
+                let opened = aead_open(kek.as_slice(), AAD_DEK, &sealed)
                     .context("unwrap database DEK (wrong KEK?)")?;
                 if opened.len() != DEK_LEN {
                     bail!("invalid unwrapped DEK length");
                 }
                 let mut d = [0u8; DEK_LEN];
                 d.copy_from_slice(&opened);
-                d
+                Zeroizing::new(d)
             } else {
-                let d = random_dek()?;
-                let sealed = aead_seal(&kek, AAD_DEK, &d)?;
+                let d = Zeroizing::new(random_dek()?);
+                let sealed = aead_seal(kek.as_slice(), AAD_DEK, d.as_slice())?;
                 {
                     let mut meta = txn.open_table(T_META)?;
                     let ver = SCHEMA_VERSION.to_le_bytes();
@@ -146,13 +163,13 @@ impl DbKeyStore {
         // keys table? Keep full record in keys but encrypt private_text+pem in secrets.
         let mut public_rec = record.clone();
         let secret_payload = if record.has_software_secret || record.material.tpm_blob.is_some() {
-            let secret = SecretBlob {
-                private_text: record.material.private_text.clone(),
-                pkcs8_pem: record.material.pkcs8_pem.clone(),
-                tpm_blob: record.material.tpm_blob.clone(),
+            let secret = SecretBlobRef {
+                private_text: &record.material.private_text,
+                pkcs8_pem: record.material.pkcs8_pem.as_deref(),
+                tpm_blob: record.material.tpm_blob.as_deref(),
             };
-            let json = serde_json::to_vec(&secret)?;
-            let sealed = aead_seal(&self.dek, AAD_SECRET, &json)?;
+            let json = Zeroizing::new(serde_json::to_vec(&secret)?);
+            let sealed = aead_seal(self.dek.as_slice(), AAD_SECRET, json.as_slice())?;
             // Redact from public row.
             public_rec.material.private_text = redact_private_stub(&record.material.private_text);
             public_rec.material.pkcs8_pem = None;
@@ -193,11 +210,11 @@ impl DbKeyStore {
         let mut record = meta.record;
         let secrets = txn.open_table(T_SECRET)?;
         if let Some(sv) = secrets.get(key.as_str())? {
-            let plain = aead_open(&self.dek, AAD_SECRET, sv.value())?;
-            let secret: SecretBlob = serde_json::from_slice(&plain).context("decode secret")?;
-            record.material.private_text = secret.private_text;
-            record.material.pkcs8_pem = secret.pkcs8_pem;
-            record.material.tpm_blob = secret.tpm_blob;
+            let plain = aead_open(self.dek.as_slice(), AAD_SECRET, sv.value())?;
+            let mut secret: SecretBlob = serde_json::from_slice(&plain).context("decode secret")?;
+            record.material.private_text = std::mem::take(&mut secret.private_text);
+            record.material.pkcs8_pem = secret.pkcs8_pem.take();
+            record.material.tpm_blob = secret.tpm_blob.take();
             if matches!(
                 record.engine,
                 crate::crypto::store::record::EngineKind::Disk
@@ -216,7 +233,14 @@ impl DbKeyStore {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
+struct SecretBlobRef<'a> {
+    private_text: &'a str,
+    pkcs8_pem: Option<&'a str>,
+    tpm_blob: Option<&'a str>,
+}
+
+#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
 struct SecretBlob {
     private_text: String,
     pkcs8_pem: Option<String>,
@@ -253,7 +277,11 @@ fn redact_private_stub(private_text: &str) -> String {
     out
 }
 
-fn load_or_create_kek(db_path: &Path, src: &KekSource, db_existed: bool) -> Result<[u8; DEK_LEN]> {
+fn load_or_create_kek(
+    db_path: &Path,
+    src: &KekSource,
+    db_existed: bool,
+) -> Result<Zeroizing<[u8; DEK_LEN]>> {
     match src {
         KekSource::File(p) => read_kek_file(p),
         KekSource::Passphrase(pass) => {
@@ -266,8 +294,8 @@ fn load_or_create_kek(db_path: &Path, src: &KekSource, db_existed: bool) -> Resu
             if kek_path.exists() {
                 return read_kek_file(&kek_path);
             }
-            let kek = random_dek()?;
-            std::fs::write(&kek_path, b64encode(&kek))
+            let kek = Zeroizing::new(random_dek()?);
+            std::fs::write(&kek_path, b64encode(kek.as_slice()))
                 .with_context(|| format!("writing {}", kek_path.display()))?;
             #[cfg(unix)]
             {
@@ -287,7 +315,7 @@ fn load_or_create_tpm_kek(
     blob: &Path,
     server: Option<&str>,
     db_existed: bool,
-) -> Result<[u8; DEK_LEN]> {
+) -> Result<Zeroizing<[u8; DEK_LEN]>> {
     #[cfg(not(feature = "tpm"))]
     {
         let _ = (db_path, blob, server, db_existed);
@@ -299,19 +327,19 @@ fn load_or_create_tpm_kek(
         if blob.exists() {
             let sealed = std::fs::read(blob)
                 .with_context(|| format!("reading TPM-sealed KEK {}", blob.display()))?;
-            let opened = pool.unseal_bytes(&sealed).with_context(|| {
+            let opened = Zeroizing::new(pool.unseal_bytes(&sealed).with_context(|| {
                 format!(
                     "unsealing KEK {} on TPM {} (wrong chip or blob?)",
                     blob.display(),
                     pool.id
                 )
-            })?;
+            })?);
             if opened.len() != DEK_LEN {
                 bail!("TPM-unsealed KEK must be {DEK_LEN} bytes");
             }
             let mut out = [0u8; DEK_LEN];
             out.copy_from_slice(&opened);
-            return Ok(out);
+            return Ok(Zeroizing::new(out));
         }
         if db_existed {
             bail!(
@@ -324,9 +352,9 @@ fn load_or_create_tpm_kek(
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create {}", parent.display()))?;
         }
-        let kek = random_dek()?;
+        let kek = Zeroizing::new(random_dek()?);
         let sealed = pool
-            .seal_bytes(&kek)
+            .seal_bytes(kek.as_slice())
             .with_context(|| format!("sealing KEK to TPM {}", pool.id))?;
         std::fs::write(blob, sealed)
             .with_context(|| format!("writing TPM-sealed KEK {}", blob.display()))?;
@@ -356,22 +384,24 @@ fn tpm_pool_for_kek(server: Option<&str>) -> Result<std::sync::Arc<crate::crypto
     bail!("TPM-sealed KEK needs --kek-tpm-server / kek_tpm_server when more than one [[hsm.tpm]] is configured");
 }
 
-fn read_kek_file(path: &Path) -> Result<[u8; DEK_LEN]> {
-    let raw = std::fs::read(path).with_context(|| format!("reading KEK {}", path.display()))?;
+fn read_kek_file(path: &Path) -> Result<Zeroizing<[u8; DEK_LEN]>> {
+    let raw = Zeroizing::new(
+        std::fs::read(path).with_context(|| format!("reading KEK {}", path.display()))?,
+    );
     let bytes = if raw.len() == DEK_LEN {
         raw
     } else {
-        b64decode(&String::from_utf8_lossy(&raw))?
+        Zeroizing::new(b64decode(&String::from_utf8_lossy(&raw))?)
     };
     if bytes.len() != DEK_LEN {
         bail!("KEK must be {DEK_LEN} bytes");
     }
     let mut out = [0u8; DEK_LEN];
     out.copy_from_slice(&bytes);
-    Ok(out)
+    Ok(Zeroizing::new(out))
 }
 
-fn derive_kek_from_passphrase(pass: &str, salt: &[u8]) -> Result<[u8; DEK_LEN]> {
+fn derive_kek_from_passphrase(pass: &str, salt: &[u8]) -> Result<Zeroizing<[u8; DEK_LEN]>> {
     use aws_lc_rs::pbkdf2;
     use std::num::NonZeroU32;
     let iters = NonZeroU32::new(210_000).unwrap();
@@ -383,7 +413,7 @@ fn derive_kek_from_passphrase(pass: &str, salt: &[u8]) -> Result<[u8; DEK_LEN]> 
         pass.as_bytes(),
         &mut out,
     );
-    Ok(out)
+    Ok(Zeroizing::new(out))
 }
 
 impl KeyStore for DbKeyStore {

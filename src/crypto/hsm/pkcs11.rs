@@ -97,7 +97,7 @@ impl Pkcs11Pool {
         };
 
         let session = ctx.open_rw_session(slot).context("open PKCS#11 session")?;
-        match session.login(UserType::User, Some(&AuthPin::new(pin.into()))) {
+        match session.login(UserType::User, Some(&AuthPin::new(pin.as_str().into()))) {
             Ok(()) => {}
             Err(e) => {
                 let msg = e.to_string();

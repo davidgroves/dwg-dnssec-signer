@@ -10,6 +10,7 @@ use super::wrap::{
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 pub const BUNDLE_VERSION: u32 = 1;
 const AAD_BUNDLE: &[u8] = b"dwg-dnssec-signer/keybundle/payload/v1";
@@ -112,9 +113,9 @@ pub fn backup_keys(
     }
 
     let payload = BundlePayload { records };
-    let plain = serde_json::to_vec(&payload).context("serialize bundle payload")?;
-    let dek = random_dek()?;
-    let sealed = aead_seal(&dek, AAD_BUNDLE, &plain)?;
+    let plain = Zeroizing::new(serde_json::to_vec(&payload).context("serialize bundle payload")?);
+    let dek = Zeroizing::new(random_dek()?);
+    let sealed = aead_seal(dek.as_slice(), AAD_BUNDLE, plain.as_slice())?;
 
     let wraps = match creds {
         SealCredentials::SplitA1 {
@@ -122,9 +123,11 @@ pub fn backup_keys(
             operator_b,
         } => {
             let (share_a, share_b) = split_dek_xor(&dek)?;
+            let share_a = Zeroizing::new(share_a);
+            let share_b = Zeroizing::new(share_b);
             vec![
-                seal_to_x25519(operator_a, &share_a)?,
-                seal_to_x25519(operator_b, &share_b)?,
+                seal_to_x25519(operator_a, share_a.as_slice())?,
+                seal_to_x25519(operator_b, share_b.as_slice())?,
             ]
         }
         SealCredentials::DestB1 {
@@ -132,8 +135,8 @@ pub fn backup_keys(
             passphrase,
         } => {
             vec![
-                seal_to_x25519(destination, &dek)?,
-                seal_with_passphrase(passphrase, &dek)?,
+                seal_to_x25519(destination, dek.as_slice())?,
+                seal_with_passphrase(passphrase, dek.as_slice())?,
             ]
         }
     };
@@ -159,7 +162,7 @@ pub fn open_bundle(bundle: &KeyBundle, creds: &OpenCredentials) -> Result<Vec<Ke
     }
     let dek = recover_dek(bundle, creds)?;
     let sealed = b64decode(&bundle.ciphertext_b64)?;
-    let plain = aead_open(&dek, AAD_BUNDLE, &sealed)?;
+    let plain = aead_open(dek.as_slice(), AAD_BUNDLE, &sealed)?;
     let payload: BundlePayload = serde_json::from_slice(&plain).context("parse bundle payload")?;
     Ok(payload.records)
 }
@@ -174,7 +177,7 @@ pub fn restore_keys(
     import_key_records(store, &records, policy)
 }
 
-fn recover_dek(bundle: &KeyBundle, creds: &OpenCredentials) -> Result<[u8; DEK_LEN]> {
+fn recover_dek(bundle: &KeyBundle, creds: &OpenCredentials) -> Result<Zeroizing<[u8; DEK_LEN]>> {
     match (bundle.mode, creds) {
         (
             BundleMode::SplitA1,
@@ -195,8 +198,8 @@ fn recover_dek(bundle: &KeyBundle, creds: &OpenCredentials) -> Result<[u8; DEK_L
             if share_a.len() != DEK_LEN || share_b.len() != DEK_LEN {
                 bail!("invalid DEK share length");
             }
-            let mut a = [0u8; DEK_LEN];
-            let mut b = [0u8; DEK_LEN];
+            let mut a = Zeroizing::new([0u8; DEK_LEN]);
+            let mut b = Zeroizing::new([0u8; DEK_LEN]);
             a.copy_from_slice(&share_a);
             b.copy_from_slice(&share_b);
             // If both operators opened the same wrap, combine would be wrong —
@@ -204,7 +207,7 @@ fn recover_dek(bundle: &KeyBundle, creds: &OpenCredentials) -> Result<[u8; DEK_L
             if a == b {
                 bail!("both operators recovered the same share; need both wrap records");
             }
-            Ok(combine_dek_xor(&a, &b))
+            Ok(Zeroizing::new(combine_dek_xor(&a, &b)))
         }
         (
             BundleMode::DestB1,
@@ -216,13 +219,13 @@ fn recover_dek(bundle: &KeyBundle, creds: &OpenCredentials) -> Result<[u8; DEK_L
             if bundle.wraps.len() != 2 {
                 bail!("Mode B1 requires destination + passphrase wraps");
             }
-            let mut from_dest: Option<[u8; DEK_LEN]> = None;
-            let mut from_pass: Option<[u8; DEK_LEN]> = None;
+            let mut from_dest: Option<Zeroizing<[u8; DEK_LEN]>> = None;
+            let mut from_pass: Option<Zeroizing<[u8; DEK_LEN]>> = None;
             for w in &bundle.wraps {
                 if from_dest.is_none() {
                     if let Ok(v) = open_x25519(destination, w) {
                         if v.len() == DEK_LEN {
-                            let mut d = [0u8; DEK_LEN];
+                            let mut d = Zeroizing::new([0u8; DEK_LEN]);
                             d.copy_from_slice(&v);
                             from_dest = Some(d);
                             continue;
@@ -232,7 +235,7 @@ fn recover_dek(bundle: &KeyBundle, creds: &OpenCredentials) -> Result<[u8; DEK_L
                 if from_pass.is_none() {
                     if let Ok(v) = open_passphrase(passphrase, w) {
                         if v.len() == DEK_LEN {
-                            let mut d = [0u8; DEK_LEN];
+                            let mut d = Zeroizing::new([0u8; DEK_LEN]);
                             d.copy_from_slice(&v);
                             from_pass = Some(d);
                         }

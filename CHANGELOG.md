@@ -27,6 +27,8 @@ The project remains **Experimental** and not for production use; see
 - Key export, database key-dir mirrors, and restore write `.private` / `.pem`
   files as `0600`.
 - Control `--ui-dir` serves files only from inside the configured directory.
+- Database DEK/KEK, AEAD plaintext, and HSM PIN/password buffers are wiped on
+  drop. `Debug` for key material and HSM credentials redacts secrets.
 
 ### Security
 

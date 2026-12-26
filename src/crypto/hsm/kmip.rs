@@ -67,7 +67,7 @@ impl KmipPool {
             host,
             port,
             username: cfg.username.clone(),
-            password,
+            password: password.map(|p| p.to_string()),
             tls_client_auth,
             tls_server_auth,
             tls_server_name: cfg.tls_server_name.clone(),
