@@ -15,6 +15,12 @@ signer strips existing RRSIG / NSEC / NSEC3 / NSEC3PARAM and re-signs. Output is
 written beside the destination and renamed into place on success. The
 destination must be a writable regular file or absent (not a symlink).
 
+`sign` refuses illegal zone shape: a CNAME at the apex, more than one CNAME,
+a CNAME beside other data, a second DNAME, or any owner below a DNAME.
+NS-cut glue stays unsigned and published. Mixed TTLs in one RRset also fail
+(RFC 2181). HTTPS, SVCB, and NAPTR may use native presentation; names in
+those records are lowercased.
+
 Unsigned input is either `--input` (zone file) or `--axfr-from` (TCP AXFR of
 `--zone`). Those two sources are mutually exclusive. AXFR streams into a scratch
 master under `--tmpdir` and then follows the same parse/sign path as a file.

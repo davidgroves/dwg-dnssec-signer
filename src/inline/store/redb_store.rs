@@ -18,6 +18,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_SAVE_JOURNAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const T_DATA: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("data");
 const T_NSECS: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("nsecs");
 const T_NSEC3S: TableDefinition<'_, &[u8], &[u8]> = TableDefinition::new("nsec3s");
@@ -593,6 +598,10 @@ impl RedbStore {
 
     /// Replace on-disk journal with the in-memory window.
     pub fn save_journal(&self, journal: &DiffJournal) -> Result<()> {
+        #[cfg(test)]
+        if FAIL_SAVE_JOURNAL.with(|f| f.replace(false)) {
+            bail!("injected journal save failure");
+        }
         let txn = self.db.begin_write()?;
         {
             let mut table = txn.open_table(T_JOURNAL)?;

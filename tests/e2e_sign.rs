@@ -910,3 +910,72 @@ fn review_signed_approve_publishes() {
     let signed = fs::read_to_string(&out).unwrap();
     assert!(signed.contains("RRSIG"));
 }
+
+#[test]
+fn sign_and_verify_svcb_https_naptr() {
+    let dir = tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    let zone = dir.path().join("example.com.zone");
+    fs::write(
+        &zone,
+        "\
+example.com. 3600 IN SOA ns.example.com. admin.example.com. 1 7200 3600 1209600 3600
+example.com. 3600 IN NS ns.example.com.
+ns.example.com. 3600 IN A 192.0.2.1
+svc.example.com. 3600 IN SVCB 1 Svc.Example.COM. alpn=h2 port=443
+www.example.com. 3600 IN HTTPS 1 .
+naptr.example.com. 3600 IN NAPTR 100 10 \"u\" \"E2U+sip\" \"!^.*$!sip:info@example.com!\" .
+",
+    )
+    .unwrap();
+    let out = dir.path().join("example.com.signed");
+
+    Command::cargo_bin("dwg-dnssec-signer")
+        .unwrap()
+        .args([
+            "keygen",
+            "--zone",
+            "example.com.",
+            "--algorithm",
+            "ecdsap256sha256",
+            "--role",
+            "csk",
+            "--out-dir",
+        ])
+        .arg(&keys)
+        .assert()
+        .success();
+
+    Command::cargo_bin("dwg-dnssec-signer")
+        .unwrap()
+        .args([
+            "sign",
+            "--zone",
+            "example.com.",
+            "--denial",
+            "nsec",
+            "--memory-limit",
+            "64M",
+            "--verify-after",
+        ])
+        .arg("--input")
+        .arg(&zone)
+        .arg("--output")
+        .arg(&out)
+        .arg("--key-dir")
+        .arg(&keys)
+        .arg("--tmpdir")
+        .arg(dir.path().join("tmp"))
+        .assert()
+        .success();
+
+    let signed = fs::read_to_string(&out).unwrap();
+    assert!(signed.contains("SVCB"), "{signed}");
+    assert!(signed.contains("HTTPS"), "{signed}");
+    assert!(signed.contains("NAPTR"), "{signed}");
+    assert!(
+        signed.to_ascii_lowercase().contains("svc.example.com."),
+        "{signed}"
+    );
+}

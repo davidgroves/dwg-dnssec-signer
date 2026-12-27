@@ -871,7 +871,7 @@ pub fn keys_reload(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<KeysRel
     }
     let (status, diff) = rt.reload_keys_for_roll(now)?;
     let egress = match diff {
-        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
         None => crate::inline::serve::EgressPlan::none(),
     };
     let phase = status.roll.as_ref().map(|r| r.phase.clone());
@@ -1191,7 +1191,7 @@ pub fn rollover_start_zone(
     let roll = rt.with_live(|| rollover_start(&apex, &key_dir, now, opts, hooks.as_ref()))?;
     let (_, diff) = rt.reload_keys_for_roll(now)?;
     let egress = match diff {
-        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
         None => crate::inline::serve::EgressPlan::none(),
     };
     drop(rt);
@@ -1282,13 +1282,13 @@ pub fn rollover_advance_zone(
     }
     let stripped = crate::inline::go_insecure::maybe_apply_go_insecure_strip(&mut rt, &roll)?;
     let egress = if stripped {
-        rt.after_mutation(crate::inline::publish::MutationKind::IngressReplace)
+        rt.after_mutation(crate::inline::publish::MutationKind::IngressReplace)?
     } else if rt.is_unsign() {
         crate::inline::serve::EgressPlan::none()
     } else {
         let (_, diff) = rt.reload_keys_for_roll(now)?;
         match diff {
-            Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+            Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
             None => crate::inline::serve::EgressPlan::none(),
         }
     };
@@ -1844,7 +1844,7 @@ pub fn keys_mint_zone(
         crate::inline::serve::EgressPlan::none()
     } else {
         match diff {
-            Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+            Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
             None => crate::inline::serve::EgressPlan::none(),
         }
     };
@@ -2376,7 +2376,7 @@ pub fn peer_dnskey_add(
     let (_, diff) = rt.reload_keys_for_roll(now)?;
     let apex_changed = diff.is_some();
     let egress = match diff {
-        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
         None => crate::inline::serve::EgressPlan::none(),
     };
     let resp = PeerDnskeyMutateResponse {
@@ -2463,7 +2463,7 @@ pub fn csync_set(
     let serial = rt.zone.soa_serial();
     let presentation = desire.to_presentation(serial).ok();
     let egress = match diff {
-        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
         None => crate::inline::serve::EgressPlan::none(),
     };
     let resp = CsyncMutateResponse {
@@ -2547,7 +2547,7 @@ pub fn csync_clear(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<CsyncMu
     };
     let apex_changed = !diff.is_empty();
     let egress = if apex_changed {
-        rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff))
+        rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff))?
     } else {
         crate::inline::serve::EgressPlan::none()
     };
@@ -2589,7 +2589,7 @@ pub fn peer_dnskey_remove(
     let (_, diff) = rt.reload_keys_for_roll(now)?;
     let apex_changed = diff.is_some();
     let egress = match diff {
-        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
         None => crate::inline::serve::EgressPlan::none(),
     };
     let resp = PeerDnskeyMutateResponse {
@@ -2704,7 +2704,7 @@ pub fn skr_import(
     let (_, diff) = rt.reload_keys_for_roll(now)?;
     let apex_changed = diff.is_some();
     let egress = match diff {
-        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
         None => crate::inline::serve::EgressPlan::none(),
     };
     let resp = SkrImportResponse {
@@ -2784,7 +2784,7 @@ fn apply_ns_and_reload(
     let (_, diff) = rt.reload_keys_for_roll(now)?;
     let apex_changed = diff.is_some();
     let egress = match diff {
-        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
         None => crate::inline::serve::EgressPlan::none(),
     };
     Ok((apex_changed, egress))

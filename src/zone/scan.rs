@@ -65,6 +65,8 @@ impl ScanEvent {
 pub struct ZoneScan {
     cfg: ZoneScanConfig,
     current_cut: Option<SortKey>,
+    /// True when `current_cut` is an authoritative DNAME (not an NS/DELEG cut).
+    current_cut_dname: bool,
     first_included: Option<(String, SortKey, OwnerClass)>,
     prev_included: Option<(String, SortKey)>,
     held: Option<(OwnerBlock, OwnerClass)>,
@@ -115,6 +117,7 @@ impl ZoneScan {
         Self {
             cfg,
             current_cut: None,
+            current_cut_dname: false,
             first_included: None,
             prev_included: None,
             held: None,
@@ -133,7 +136,18 @@ impl ZoneScan {
 
     /// Seed a fresh segment with the outermost cut active at its start.
     pub fn set_inherited_cut(&mut self, cut: Option<SortKey>) {
+        self.set_inherited_cut_kind(cut, false);
+    }
+
+    /// Like [`Self::set_inherited_cut`], recording whether the cut is a DNAME.
+    pub fn set_inherited_cut_kind(&mut self, cut: Option<SortKey>, dname: bool) {
+        self.current_cut_dname = cut.is_some() && dname;
         self.current_cut = cut;
+    }
+
+    /// Whether the active cut is an authoritative DNAME.
+    pub fn inherited_cut_is_dname(&self) -> bool {
+        self.current_cut_dname
     }
 
     pub fn push(&mut self, mut block: OwnerBlock) -> Result<Vec<ScanEvent>> {
@@ -145,14 +159,24 @@ impl ZoneScan {
         }
 
         self.validate_deleg(&block)?;
+        let types_at_owner: Vec<_> = block.records.iter().map(|r| r.rtype).collect();
+        crate::zone::shape::check_owner_shape(&block.owner, &self.cfg.apex, &types_at_owner)?;
+        let ttl_pairs: Vec<_> = block.records.iter().map(|r| (r.rtype, r.ttl)).collect();
+        crate::zone::shape::check_rrset_ttls(&block.owner, &ttl_pairs)?;
         let class = self.classify(&block);
         match class {
             OwnerClass::Occluded => {
+                if self.current_cut_dname {
+                    anyhow::bail!("{}: data below a DNAME is occluded (RFC 6672)", block.owner);
+                }
                 // Nested delegation below a cut: not part of the zone's
                 // authoritative view; dropped.
                 return Ok(events);
             }
             OwnerClass::Glue => {
+                if self.current_cut_dname {
+                    anyhow::bail!("{}: data below a DNAME is occluded (RFC 6672)", block.owner);
+                }
                 if self.held.is_some() {
                     self.pending_glue.push(block)?;
                 } else {
@@ -165,12 +189,22 @@ impl ZoneScan {
 
         // All descendants of the previous cut returned above. A nested NS
         // must never replace the outer cut, even at a segment boundary.
-        self.current_cut = (class != OwnerClass::Apex
+        let starts_cut = class != OwnerClass::Apex
             && block
                 .records
                 .iter()
-                .any(|r| types::creates_zone_cut(r.rtype)))
-        .then(|| block.key.clone());
+                .any(|r| types::creates_zone_cut(r.rtype));
+        if starts_cut {
+            self.current_cut = Some(block.key.clone());
+            self.current_cut_dname = crate::zone::shape::is_dname_cut(&types_at_owner);
+        } else if self
+            .current_cut
+            .as_ref()
+            .is_some_and(|cut| !cut.is_ancestor_of(&block.key))
+        {
+            self.current_cut = None;
+            self.current_cut_dname = false;
+        }
 
         let opted_out = self.cfg.denial_nsec3
             && self.cfg.nsec3_opt_out
@@ -808,6 +842,46 @@ mod tests {
         assert_eq!(bm, TypeBitmap::from_types(&[types::T_NS]));
         assert!(!bm.contains(types::T_RRSIG));
         assert!(!bm.contains(types::T_A));
+    }
+
+    #[test]
+    fn dname_descendants_are_refused() {
+        let mut scan = ZoneScan::new(config(false, false));
+        scan.push(block("dn.com.", &[types::T_DNAME, types::T_TXT]))
+            .unwrap();
+        let err = match scan.push(block("below.dn.com.", &[types::T_A])) {
+            Err(e) => e,
+            Ok(_) => panic!("DNAME descendant should be refused"),
+        };
+        assert!(
+            err.to_string().contains("occluded"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn cname_with_other_data_is_refused() {
+        let mut scan = ZoneScan::new(config(false, false));
+        let err = match scan.push(block("www.com.", &[types::T_CNAME, types::T_A])) {
+            Err(e) => e,
+            Ok(_) => panic!("CNAME with other data should be refused"),
+        };
+        assert!(
+            err.to_string().contains("CNAME"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn mixed_rrset_ttl_is_refused() {
+        let mut scan = ZoneScan::new(config(false, false));
+        let mut b = block("a.com.", &[types::T_A]);
+        b.push(types::T_A, 60, vec![1]);
+        let err = match scan.push(b) {
+            Err(e) => e,
+            Ok(_) => panic!("mixed RRset TTL should be refused"),
+        };
+        assert!(err.to_string().contains("TTL"), "unexpected error: {err:#}");
     }
 
     #[test]

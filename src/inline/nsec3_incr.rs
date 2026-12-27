@@ -495,6 +495,7 @@ pub fn nsec3_rebuild_all(zone: &mut InlineZone) -> Result<SignedDiff> {
         to_serial: serial,
         changes: Vec::new(),
     };
+    crate::inline::apply::drop_dname_occluded(zone)?;
     zone.store.clear_nsec3s()?;
     zone.store
         .retain_rrsigs(&mut |(_, t)| *t != types::T_NSEC3)?;

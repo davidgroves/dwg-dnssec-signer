@@ -127,6 +127,8 @@ fn rdata_to_text(rtype: RrType, rdata: &[u8]) -> Result<String> {
             Ok(format!("{} {} {iter} {salt}", rdata[0], rdata[1]))
         }
         types::T_DELEG | types::T_DELEGPARAM => crate::rr::deleg::to_presentation(rdata),
+        types::T_NAPTR => crate::rr::naptr::to_presentation(rdata),
+        types::T_SVCB | types::T_HTTPS => crate::rr::svcb::to_presentation(rdata),
         types::T_ZONEMD => {
             if rdata.len() < 6 {
                 anyhow::bail!("bad ZONEMD");

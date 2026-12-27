@@ -13,6 +13,11 @@ pub use codec::{decode_signed_diff, encode_signed_diff};
 pub use memory::MemoryStore;
 pub use redb_store::{RedbSnap, RedbStore, SharedRedb};
 
+#[cfg(test)]
+pub(crate) fn fail_next_journal_save() {
+    redb_store::FAIL_SAVE_JOURNAL.with(|f| f.set(true));
+}
+
 use crate::inline::journal::DiffJournal;
 use crate::inline::state::{Nsec3Node, NsecNode, OwnerData, StoredRrsig};
 use crate::name::SortKey;

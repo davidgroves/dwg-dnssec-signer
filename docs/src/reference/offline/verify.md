@@ -16,6 +16,10 @@ consistency only** — no recursive trust path to a root TA unless you supply
 
 Input must be expanded text: one RR per line, absolute owners, numeric TTLs.
 
+`verify` reports the same CNAME/DNAME shape errors and mixed RRset TTL errors
+as `sign`, including data that remains below a DNAME. HTTPS, SVCB, and NAPTR
+presentation is accepted.
+
 `--publication` and `--multi-alg-rules` conflict. When neither is set, coverage
 checks follow the zone’s published algorithms in a permissive local mode;
 prefer an explicit policy for automation.

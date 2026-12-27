@@ -70,7 +70,7 @@ control-plane island.
 | [clap](https://github.com/clap-rs/clap), [clap_complete](https://github.com/clap-rs/clap) | CLI for the offline signer, inline daemon, parent-agent, and shell completions. |
 | [clap_mangen](https://github.com/clap-rs/clap) | Man-page generation for release packages (`examples/generate_pkg_assets.rs`). |
 | [rust-embed](https://github.com/pyrossh/rust-embed) | Embeds `ui/dist/` in the inline binary. |
-| [Alpine.js](https://alpinejs.dev/) | Embedded control Web UI (`ui/dist/index.html`, currently loaded from jsDelivr). |
+| [Alpine.js](https://alpinejs.dev/) | Embedded control Web UI. Alpine 3.14.8 is vendored at `ui/dist/assets/alpine.min.js` (MIT; see `ui/dist/assets/alpine.LICENSE.md`). |
 | [anyhow](https://github.com/dtolnay/anyhow) | Application-level error context across binaries and libraries. |
 | [tempfile](https://github.com/Stebalien/tempfile) | Temporary key and test directories. |
 | [rustix](https://github.com/bytecodealliance/rustix) | Direct I/O flags, `pread`/`pwrite`, and related Unix file/process calls. |

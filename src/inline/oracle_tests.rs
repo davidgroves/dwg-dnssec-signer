@@ -6,7 +6,7 @@ use crate::inline::apply::{apply_rr_delta, UnsignedDelta};
 use crate::inline::bootstrap::bootstrap_from_zonefile;
 use crate::inline::state::{DenialMode, InlineConfig, InlineZone};
 use crate::inline::verify_chain::{assert_matches_rebuild, verify_denial_chain};
-use crate::rr::types::{T_A, T_DELEG, T_DS, T_NS};
+use crate::rr::types::{T_A, T_CNAME, T_DELEG, T_DNAME, T_DS, T_NS};
 use std::fs;
 use tempfile::TempDir;
 
@@ -352,4 +352,103 @@ fn oracle_nsec_batch_delete_two_adjacent_later_first() {
             UnsignedDelta::delete_rr("mail.example.com.", T_A, vec![192, 0, 2, 3]),
         ],
     );
+}
+
+#[test]
+fn apply_refuses_cname_with_other_data() {
+    let (_dir, mut zone) = make_zone(DenialMode::Nsec);
+    let err = apply_rr_delta(
+        &mut zone,
+        &[UnsignedDelta::add(
+            "www.example.com.",
+            T_CNAME,
+            300,
+            crate::name::to_wire_name("mail.example.com.").unwrap(),
+        )],
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("CNAME"),
+        "unexpected error: {err:#}"
+    );
+}
+
+#[test]
+fn apply_refuses_data_below_dname() {
+    let (_dir, mut zone) = make_zone(DenialMode::Nsec);
+    apply_rr_delta(
+        &mut zone,
+        &[UnsignedDelta::add(
+            "dn.example.com.",
+            T_DNAME,
+            300,
+            crate::name::to_wire_name("target.example.net.").unwrap(),
+        )],
+    )
+    .unwrap();
+    let err = apply_rr_delta(
+        &mut zone,
+        &[UnsignedDelta::add(
+            "below.dn.example.com.",
+            T_A,
+            300,
+            vec![192, 0, 2, 70],
+        )],
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("occluded"),
+        "unexpected error: {err:#}"
+    );
+}
+
+#[test]
+fn bootstrap_accepts_svcb_https_naptr_presentation() {
+    let dir = TempDir::new().unwrap();
+    let keys = dir.path().join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    generate_key("example.com.", Algorithm::Ed25519, true, 0, &keys).unwrap();
+    let keys_loaded = crate::crypto::keyfile::load_keys_from_dir(&keys, "example.com.").unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let cfg = InlineConfig {
+        apex: "example.com.".into(),
+        denial: DenialMode::Nsec,
+        nsec3: None,
+        nsec_ttl: 3600,
+        inception: (now - 3600) as u32,
+        expiration: (now + 86400) as u32,
+        sign_alg: Default::default(),
+    };
+    let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
+    let zpath = dir.path().join("zone");
+    fs::write(
+        &zpath,
+        "\
+example.com. 3600 IN SOA ns.example.com. admin.example.com. 1 7200 3600 1209600 3600
+example.com. 3600 IN NS ns.example.com.
+ns.example.com. 3600 IN A 192.0.2.1
+svc.example.com. 3600 IN SVCB 1 svc.example.com. alpn=h2
+www.example.com. 3600 IN HTTPS 1 .
+naptr.example.com. 3600 IN NAPTR 100 10 \"u\" \"E2U+sip\" \"!^.*$!sip:info@example.com!\" .
+",
+    )
+    .unwrap();
+    bootstrap_from_zonefile(&mut zone, &zpath, now, 3600).unwrap();
+    verify_denial_chain(&zone).unwrap();
+}
+
+#[test]
+fn apply_refuses_mixed_rrset_ttl() {
+    let (_dir, mut zone) = make_zone(DenialMode::Nsec);
+    let err = apply_rr_delta(
+        &mut zone,
+        &[UnsignedDelta::add(
+            "www.example.com.",
+            T_A,
+            60,
+            vec![192, 0, 2, 99],
+        )],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("TTL"), "unexpected error: {err:#}");
 }

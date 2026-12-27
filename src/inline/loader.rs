@@ -1141,7 +1141,7 @@ pub fn load_zone_runtime(
     let journal = if denial_rebuilt {
         // Outbound IXFR history may reference the previous denial mode.
         let empty = crate::inline::DiffJournal::new(z.journal);
-        let _ = zone.store.save_journal(&empty);
+        crate::inline::serve::persist_journal(zone.store.as_ref(), &empty, &z.name, "load")?;
         empty
     } else {
         zone.store
@@ -2172,7 +2172,8 @@ allow_transfer = ["0.0.0.0/0", "::/0"]
                 },
             )
             .unwrap();
-            rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff));
+            rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff))
+                .unwrap();
             assert!(rt.pending.dirty);
             assert!(rt.zone.store.load_publish_dirty().unwrap());
         }
@@ -2201,7 +2202,8 @@ allow_transfer = ["0.0.0.0/0", "::/0"]
                 },
             )
             .unwrap();
-            rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff));
+            rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff))
+                .unwrap();
             assert!(rt.pending.journal_reset);
             rt.publish_now_manual().unwrap();
             assert!(!rt.zone.store.load_publish_dirty().unwrap());
