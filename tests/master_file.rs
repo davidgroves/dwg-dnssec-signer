@@ -123,6 +123,33 @@ fn master_file_semantics_do_not_depend_on_read_boundaries() -> Result<()> {
 }
 
 #[test]
+fn presentation_svcb_https_naptr_parse() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("zone");
+    fs::write(
+        &path,
+        "\
+$ORIGIN example.
+$TTL 3600
+@ IN SOA ns admin 1 7200 3600 1209600 3600
+@ IN NS ns
+svc IN SVCB 1 Svc.EXAMPLE.COM. alpn=h2 port=443
+www IN HTTPS 1 .
+naptr IN NAPTR 100 10 \"u\" \"E2U+sip\" \"!^.*$!sip:info@example.com!\" .
+",
+    )?;
+    let recs = reader(32).parse_file(&path)?;
+    let types: Vec<_> = recs.iter().map(|r| (r.owner.as_str(), r.rtype)).collect();
+    assert!(types.contains(&("svc.example.", T_SVCB)));
+    assert!(types.contains(&("www.example.", T_HTTPS)));
+    assert!(types.contains(&("naptr.example.", T_NAPTR)));
+    let svcb = recs.iter().find(|r| r.rtype == T_SVCB).unwrap();
+    let text = dwg_dnssec_signer::rr::svcb::to_presentation(&svcb.rdata)?;
+    assert!(text.contains("svc.example.com."), "{text}");
+    Ok(())
+}
+
+#[test]
 fn signed_fixture_preserves_every_original_record() -> Result<()> {
     use dwg_dnssec_signer::crypto::{keygen::generate_key, Algorithm};
     let dir = tempdir()?;

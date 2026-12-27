@@ -1,5 +1,6 @@
 //! Apply unsigned RR deltas and produce a signed diff.
 
+use crate::inline::classify::under_dname_occlusion;
 use crate::inline::diff::SignedDiff;
 use crate::inline::nsec3_incr;
 use crate::inline::nsec_incr;
@@ -234,6 +235,8 @@ fn apply_rr_delta_inner(
         }
     }
 
+    check_applied_shape(zone, &touched)?;
+
     if opts.bump_serial {
         bump_soa_serial(zone, &mut diff, to)?;
     }
@@ -310,6 +313,41 @@ fn apply_rr_delta_inner(
 fn owner_has_descendants(zone: &InlineZone, owner: &str) -> Result<bool> {
     let key = zone.owner_key(owner)?;
     zone.store.has_descendants(&key)
+}
+
+fn check_applied_shape(zone: &InlineZone, touched: &[String]) -> Result<()> {
+    for owner in touched {
+        if under_dname_occlusion(zone, owner) {
+            bail!("{owner}: data below a DNAME is occluded (RFC 6672)");
+        }
+        let key = zone.owner_key(owner)?;
+        let Some(data) = zone.store.get_data(&key)? else {
+            continue;
+        };
+        let types_at: Vec<_> = data.records.iter().map(|r| r.rtype).collect();
+        crate::zone::shape::check_owner_shape(owner, &zone.cfg.apex, &types_at)?;
+        let ttls: Vec<_> = data.records.iter().map(|r| (r.rtype, r.ttl)).collect();
+        crate::zone::shape::check_rrset_ttls(owner, &ttls)?;
+        if crate::zone::shape::is_dname_cut(&types_at) && zone.store.has_descendants(&key)? {
+            bail!("{owner}: DNAME occludes existing descendants (RFC 6672)");
+        }
+    }
+    Ok(())
+}
+
+/// Drop leftover names below an authoritative DNAME (old stores / rebuild).
+pub(crate) fn drop_dname_occluded(zone: &mut InlineZone) -> Result<()> {
+    let mut drop_keys = Vec::new();
+    zone.store.for_each_data(&mut |_k, data| {
+        if under_dname_occlusion(zone, &data.owner) {
+            drop_keys.push(zone.owner_key(&data.owner)?);
+        }
+        Ok(true)
+    })?;
+    for key in drop_keys {
+        zone.store.remove_data(&key)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn bump_soa_serial(

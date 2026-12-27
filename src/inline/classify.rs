@@ -48,7 +48,11 @@ pub fn classify_owner(zone: &InlineZone, data: &OwnerData) -> OwnerClass {
     if key == zone.apex_key().unwrap_or_else(|_| SortKey(Vec::new())) {
         return OwnerClass::Apex;
     }
-    if enclosing_cut(zone, &data.owner, &key).is_some() {
+    if let Some(cut) = enclosing_cut(zone, &data.owner, &key) {
+        let cut_types: Vec<_> = cut.records.iter().map(|r| r.rtype).collect();
+        if crate::zone::shape::is_dname_cut(&cut_types) {
+            return OwnerClass::Occluded;
+        }
         if data.has_type(types::T_NS) || data.has_type(types::T_DELEG) {
             return OwnerClass::Occluded;
         }
@@ -75,6 +79,17 @@ pub fn owner_data_as_block(zone: &InlineZone, data: &OwnerData) -> Option<OwnerB
         block.push(r.rtype, r.ttl, r.rdata.clone());
     }
     Some(block)
+}
+
+/// True when `owner` sits under an authoritative DNAME (RFC 6672 occlusion).
+pub fn under_dname_occlusion(zone: &InlineZone, owner: &str) -> bool {
+    let Ok(key) = zone.owner_key(owner) else {
+        return false;
+    };
+    enclosing_cut(zone, owner, &key).is_some_and(|cut| {
+        let types: Vec<_> = cut.records.iter().map(|r| r.rtype).collect();
+        crate::zone::shape::is_dname_cut(&types)
+    })
 }
 
 /// Names that participate in the NSEC chain (not glue/occluded).

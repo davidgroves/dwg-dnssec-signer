@@ -4,7 +4,7 @@
 | Option | Value | Default | Required | Description |
 |--------|-------|---------|----------|-------------|
 | `--zone` | `<ZONE>` | — | yes | Zone apex |
-| `--algorithm` | `<NAME|NUM>` | — | yes | Algorithm name or number (8, 13, 14, 15, 16, 18) |
+| `--algorithm` | `<NAME|NUM>` | — | yes | Algorithm name or number (8, 13, 14, 15, 16, 18, 19) |
 | `--role` | `zsk` \| `ksk` \| `csk` | `zsk` | — | Key role |
 | `--bits` | `<BITS>` | `2048` | — | RSA modulus bits (alg 8 only; default 2048) |
 | `--out-dir`, `--key-dir` | `<OUT_DIR>` | `.` | — | Directory for the new key pair (created if missing) |

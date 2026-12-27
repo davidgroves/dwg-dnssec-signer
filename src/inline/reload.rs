@@ -932,7 +932,7 @@ fn reapply_apex_txt_after_reload(
     }
     diff.from_serial = from;
     diff.to_serial = to;
-    rt.after_mutation(MutationKind::Diff(diff));
+    rt.after_mutation(MutationKind::Diff(diff))?;
     Ok(())
 }
 
@@ -991,7 +991,7 @@ fn reapply_backend_version_after_reload(rt: &mut ZoneRuntime, was_enabled: bool)
     }
     diff.from_serial = from;
     diff.to_serial = to;
-    rt.after_mutation(MutationKind::Diff(diff));
+    rt.after_mutation(MutationKind::Diff(diff))?;
     Ok(())
 }
 

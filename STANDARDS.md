@@ -137,8 +137,19 @@ Not BIND/`dnssec-ksr` interop. See [docs/src/guides/offline-ksk.md](docs/src/gui
 | [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) | TTL rules (RRset consistency; 2³¹−1 ceiling) |
 | [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) | Serial number arithmetic (SOA serial; RRSIG time windows) |
 | [RFC 3123](https://datatracker.ietf.org/doc/html/rfc3123) | APL presentation / wire |
+| [RFC 3403](https://datatracker.ietf.org/doc/html/rfc3403) | NAPTR presentation / wire |
+| [RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460) | SVCB / HTTPS presentation / wire |
+| [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) | DNAME; data below a DNAME is refused |
 
-Common RR types are parsed and signed.
+Presentation parse accepts A, AAAA, NS, CNAME, DNAME, PTR, MX, SRV, SOA, TXT,
+APL, DS, CDS, DNSKEY, CDNSKEY, CAA, TLSA, SSHFP, ZONEMD, DELEG, DELEGPARAM,
+DSYNC, NAPTR, SVCB, and HTTPS. Other types use RFC 3597 `TYPE####` / `\#`.
+Signed output uses native presentation for A, AAAA, NS, CNAME, DNAME, PTR, MX,
+SRV, SOA, TXT, DS, CDS, DNSKEY, CDNSKEY, NSEC, NSEC3, NSEC3PARAM, RRSIG,
+ZONEMD, DELEG, DELEGPARAM, NAPTR, SVCB, and HTTPS; remaining types emit `\#`.
+
+`sign` and `verify` refuse illegal CNAME/DNAME shape (including data below a
+DNAME) and mixed RRset TTLs (RFC 2181).
 
 DNSSEC meta-types (RRSIG / NSEC / NSEC3 / NSEC3PARAM) are stripped and regenerated on sign.
 

@@ -30,6 +30,8 @@ with `--tui` is embedded below.
 
 `sign` writes beside the destination and renames into place on success.
 Destination must be a writable regular file or absent (not a symlink).
+Illegal CNAME/DNAME shape, data below a DNAME, and mixed RRset TTLs fail
+the sign. HTTPS, SVCB, and NAPTR may use native presentation.
 
 Unsigned input is `--input` (zone file) or `--axfr-from ADDRESS:PORT` (TCP
 AXFR of `--zone`). Those two sources are mutually exclusive. Authenticate

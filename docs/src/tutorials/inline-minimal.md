@@ -77,6 +77,10 @@ refresh_secs = 60
 
 Empty redb stores bootstrap from zonefile and/or upstream AXFR.
 
+Unsigned zonefile bootstrap, AXFR/IXFR ingest, and inbound UPDATE refuse
+illegal CNAME/DNAME shape, data below a DNAME, and mixed RRset TTLs.
+HTTPS, SVCB, and NAPTR presentation is accepted on zonefile bootstrap.
+
 Prefer AXFR/IXFR ingest and NOTIFY + XFR to secondaries. Inbound UPDATE and
 outbound `[zones.egress].ddns` are **UNRECOMMENDED**: XFR has a full-zone
 recovery path that DDNS does not.

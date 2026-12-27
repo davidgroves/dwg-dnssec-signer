@@ -1572,7 +1572,9 @@ impl SignPipeline {
             let mut seg_bytes = 0usize;
             let mut seg_child: Option<String> = None;
             let mut current_cut: Option<crate::name::SortKey> = None;
+            let mut current_cut_dname = false;
             let mut segment_cut = None;
+            let mut segment_cut_dname = false;
             let mut apex_injected = false;
             let mut in_flight_bytes = 0usize;
             // Each handle owns exactly one ordered result. Never wait for
@@ -1644,12 +1646,13 @@ impl SignPipeline {
                     in_flight_bytes += bytes;
                     let cfgc = scan_cfg.clone();
                     let cut = segment_cut.take();
+                    let cut_dname = segment_cut_dname;
                     let pipeline = self;
                     let worker = std::thread::Builder::new().spawn_scoped(
                         s,
                         move || -> Result<SegmentResult> {
                             let mut lscan = ZoneScan::new(cfgc);
-                            lscan.set_inherited_cut(cut);
+                            lscan.set_inherited_cut_kind(cut, cut_dname);
                             let mut names: Vec<(String, TypeBitmap)> = Vec::new();
                             let mut owners = 0u64;
                             let mut jobs: Vec<SignJob> = Vec::new();
@@ -1758,9 +1761,11 @@ impl SignPipeline {
                         .is_some_and(|cut| !cut.is_ancestor_of(&bv.key))
                     {
                         current_cut = None;
+                        current_cut_dname = false;
                     }
                     if segment.is_empty() {
                         segment_cut = current_cut.clone();
+                        segment_cut_dname = current_cut_dname;
                     }
                     if child_changed {
                         seg_child = Some(child.to_string());
@@ -1798,9 +1803,11 @@ impl SignPipeline {
                     .is_some_and(|cut| !cut.is_ancestor_of(&block.key))
                 {
                     current_cut = None;
+                    current_cut_dname = false;
                 }
                 if segment.is_empty() {
                     segment_cut = current_cut.clone();
+                    segment_cut_dname = current_cut_dname;
                 }
                 if current_cut.is_none()
                     && block.key != *apex_key
@@ -1810,6 +1817,8 @@ impl SignPipeline {
                         .any(|r| matches!(r.rtype, types::T_NS | types::T_DNAME))
                 {
                     current_cut = Some(block.key.clone());
+                    let types_at: Vec<_> = block.records.iter().map(|r| r.rtype).collect();
+                    current_cut_dname = crate::zone::shape::is_dname_cut(&types_at);
                 }
                 if child_changed {
                     seg_child = Some(child.to_string());
@@ -1856,6 +1865,7 @@ impl SignPipeline {
                 }
                 if segment.is_empty() {
                     segment_cut = current_cut.clone();
+                    segment_cut_dname = current_cut_dname;
                 }
                 seg_bytes += charge;
                 segment.push(bv);

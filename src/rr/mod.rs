@@ -3,7 +3,9 @@
 pub mod apl;
 mod bitmap;
 pub mod deleg;
+pub mod naptr;
 mod owner_block;
+pub mod svcb;
 mod ttl;
 pub mod types;
 
