@@ -295,7 +295,7 @@ pub fn build_ksr(
             zsks: zsks.to_vec(),
         });
         t = t.saturating_add(policy.slot_secs);
-        if t <= bundles.last().unwrap().inception {
+        if t <= bundles.last().expect("KSR bundle just pushed").inception {
             bail!("slot_secs overflow");
         }
     }

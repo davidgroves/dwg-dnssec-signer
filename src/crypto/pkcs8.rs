@@ -82,7 +82,7 @@ pub fn encode_pem(der: &[u8]) -> String {
     let mut out = String::from("-----BEGIN PRIVATE KEY-----\n");
     for chunk in b64.as_bytes().chunks(64) {
         // SAFETY: base64 alphabet is ASCII.
-        out.push_str(std::str::from_utf8(chunk).unwrap());
+        out.push_str(std::str::from_utf8(chunk).expect("PKCS#8 base64 chunk is UTF-8"));
         out.push('\n');
     }
     out.push_str("-----END PRIVATE KEY-----\n");

@@ -26,7 +26,11 @@ impl Nsec3Tuple {
     pub fn from_bytes(b: &[u8; 24]) -> Self {
         let mut hash = [0u8; 20];
         hash.copy_from_slice(&b[..20]);
-        let bitmap_id = u32::from_le_bytes(b[20..].try_into().unwrap());
+        let bitmap_id = u32::from_le_bytes(
+            b[20..]
+                .try_into()
+                .expect("NSEC3 tuple bitmap id is 4 bytes"),
+        );
         Self { hash, bitmap_id }
     }
 }

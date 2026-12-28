@@ -207,7 +207,11 @@ impl RunReader {
             "bad spill magic in {}",
             path.display()
         );
-        let declared = u64::from_le_bytes(header[8..].try_into().unwrap());
+        let declared = u64::from_le_bytes(
+            header[8..]
+                .try_into()
+                .expect("spill header count is 8 bytes"),
+        );
         Ok(Self {
             file,
             path: path.to_owned(),
@@ -226,8 +230,10 @@ impl RunReader {
         self.file
             .read_exact(&mut header)
             .context("missing or short spill frame header")?;
-        let clen = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
-        let len = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        let clen = u32::from_le_bytes(header[..4].try_into().expect("spill frame clen is 4 bytes"))
+            as usize;
+        let len = u32::from_le_bytes(header[4..].try_into().expect("spill frame len is 4 bytes"))
+            as usize;
         ensure!(
             (5..=COMPRESSED + 4).contains(&clen),
             "invalid compressed spill length {clen}"

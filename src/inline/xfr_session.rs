@@ -316,13 +316,16 @@ pub struct TransferFilter {
 pub enum PathProbe {
     Tcp(TcpStream),
     Quic(quinn::Connection),
+    /// Clone or sample is unavailable; path stats are skipped.
+    Unavailable,
 }
 
 impl Clone for PathProbe {
     fn clone(&self) -> Self {
         match self {
-            Self::Tcp(s) => Self::Tcp(s.try_clone().expect("clone TCP socket for path stats")),
+            Self::Tcp(s) => s.try_clone().map(Self::Tcp).unwrap_or(Self::Unavailable),
             Self::Quic(c) => Self::Quic(c.clone()),
+            Self::Unavailable => Self::Unavailable,
         }
     }
 }
@@ -332,6 +335,7 @@ impl std::fmt::Debug for PathProbe {
         match self {
             Self::Tcp(_) => f.write_str("PathProbe::Tcp"),
             Self::Quic(_) => f.write_str("PathProbe::Quic"),
+            Self::Unavailable => f.write_str("PathProbe::Unavailable"),
         }
     }
 }
@@ -345,6 +349,7 @@ impl PathProbe {
         match self {
             Self::Tcp(s) => sample_tcp(s),
             Self::Quic(c) => Some(sample_quic(c)),
+            Self::Unavailable => None,
         }
     }
 
@@ -357,6 +362,7 @@ impl PathProbe {
             Self::Quic(c) => {
                 c.close(0u32.into(), b"cancelled");
             }
+            Self::Unavailable => {}
         }
     }
 }

@@ -215,16 +215,21 @@ impl ParentAgent {
 
     /// Point ACK / CDS-poll traffic at a newly discovered control URL.
     pub fn set_signer_url(&self, url: &str) {
-        let mut signer = self.signer.lock().expect("poison");
+        let mut signer = self.signer.lock().unwrap_or_else(|p| p.into_inner());
         signer.base_url = url.trim_end_matches('/').to_string();
     }
 
     pub fn has_signer(&self) -> bool {
-        !self.signer.lock().expect("poison").base_url.is_empty()
+        !self
+            .signer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .base_url
+            .is_empty()
     }
 
     pub(crate) fn with_signer<R>(&self, f: impl FnOnce(&SignerClient) -> Result<R>) -> Result<R> {
-        let signer = self.signer.lock().expect("poison");
+        let signer = self.signer.lock().unwrap_or_else(|p| p.into_inner());
         if signer.base_url.is_empty() {
             bail!("no signer control API configured");
         }
@@ -232,14 +237,17 @@ impl ParentAgent {
     }
 
     pub fn outcomes(&self) -> Vec<TaskOutcome> {
-        self.outcomes.lock().expect("poison").clone()
+        self.outcomes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Per-child results from the parental scheduler.
     pub fn child_status(&self) -> Vec<ChildStatus> {
         self.status
             .lock()
-            .expect("poison")
+            .unwrap_or_else(|p| p.into_inner())
             .values()
             .cloned()
             .collect()
@@ -266,7 +274,12 @@ impl ParentAgent {
     /// UPDATE target: `--parent-primary`, else the parent SOA MNAME, else
     /// `--parent` (logged). Cached after the first success.
     pub fn update_primary(&self) -> Result<Vec<SocketAddr>> {
-        if let Some(p) = self.primary.lock().expect("poison").clone() {
+        if let Some(p) = self
+            .primary
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
             return Ok(p);
         }
         let port = crate::inline::dns_target::resolve_target(
@@ -305,7 +318,7 @@ impl ParentAgent {
         if addrs.is_empty() {
             bail!("no address for the parent primary");
         }
-        *self.primary.lock().expect("poison") = Some(addrs.clone());
+        *self.primary.lock().unwrap_or_else(|p| p.into_inner()) = Some(addrs.clone());
         Ok(addrs)
     }
 
@@ -374,7 +387,7 @@ impl ParentAgent {
             crate::inline::dns_target::DEFAULT_DNS_PORT,
         )
         .ok()?;
-        let mut cur = self.primary.lock().expect("poison");
+        let mut cur = self.primary.lock().unwrap_or_else(|p| p.into_inner());
         if cur.as_deref() == Some(parent.as_slice()) {
             return None;
         }
@@ -473,7 +486,10 @@ impl ParentAgent {
     }
 
     fn confirm_cfg(&self) -> ParentDsConfig {
-        let mut cached = self.confirm_targets.lock().expect("poison");
+        let mut cached = self
+            .confirm_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let servers = cached
             .get_or_insert_with(|| {
                 if !self.cfg.confirm_servers.is_empty() {
@@ -555,7 +571,7 @@ impl ParentAgent {
             bail!("zone {} not managed by this agent", task.zone);
         }
         {
-            let mut g = self.inflight.lock().expect("poison");
+            let mut g = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
             if !g.insert(task.idempotency_key.clone()) {
                 return Ok(HookDisposition::AlreadyRunning);
             }
@@ -586,16 +602,19 @@ impl ParentAgent {
                     task.action.as_str(),
                     acked,
                 );
-                me.outcomes.lock().expect("poison").push(TaskOutcome {
-                    zone: task.zone.clone(),
-                    action: task.action,
-                    idempotency_key: task.idempotency_key.clone(),
-                    acked,
-                    error,
-                });
+                me.outcomes
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(TaskOutcome {
+                        zone: task.zone.clone(),
+                        action: task.action,
+                        idempotency_key: task.idempotency_key.clone(),
+                        acked,
+                        error,
+                    });
                 me.inflight
                     .lock()
-                    .expect("poison")
+                    .unwrap_or_else(|p| p.into_inner())
                     .remove(&task.idempotency_key);
             })
             .context("spawn parent-agent task")?;

@@ -85,7 +85,10 @@ impl ReloadContext {
     }
 
     pub fn loaded_snapshot(&self) -> FileConfig {
-        self.loaded.lock().expect("loaded config poison").clone()
+        self.loaded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 }
 
@@ -196,12 +199,12 @@ pub fn reload_from_context(
     ctx: &ReloadContext,
     serve: &Arc<Mutex<ServeState>>,
 ) -> Result<ReloadReport> {
-    let _guard = ctx.lock.lock().expect("reload lock poison");
+    let _guard = ctx.lock.lock().unwrap_or_else(|p| p.into_inner());
     let (raw, mut cfg) = load_file_with_raw(&ctx.config_path)
         .with_context(|| format!("reload_invalid: reading {}", ctx.config_path.display()))?;
     apply_cli_overrides(&mut cfg, &ctx.overrides).context("reload_invalid")?;
     let report = apply_resolved(cfg, &ctx.boot, serve)?;
-    *ctx.loaded.lock().expect("loaded config poison") = raw;
+    *ctx.loaded.lock().unwrap_or_else(|p| p.into_inner()) = raw;
     Ok(report)
 }
 
@@ -218,7 +221,7 @@ fn apply_resolved(
         let mut st = lock_state(serve);
         st.xfr.set_sample_cap(cfg.transfer_sample_cap);
         st.ignore_bad_import_zonemd = cfg.ignore_bad_import_zonemd;
-        let mut live = st.live_auth.write().expect("live_auth");
+        let mut live = st.live_auth.write().unwrap_or_else(|p| p.into_inner());
         live.proxy = crate::inline::control::ProxyAuthConfig {
             enabled: cfg.proxy_auth.enabled,
             user_header: cfg.proxy_auth.user_header.clone(),

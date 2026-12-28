@@ -87,8 +87,8 @@ pub fn parse_csync_presentation(text: &str) -> Result<(u32, CsyncDesire)> {
 
 pub fn decode_csync_rdata(rdata: &[u8]) -> Result<(u32, u16, Vec<u16>)> {
     ensure!(rdata.len() >= 6, "CSYNC rdata too short");
-    let serial = u32::from_be_bytes(rdata[0..4].try_into().unwrap());
-    let flags = u16::from_be_bytes(rdata[4..6].try_into().unwrap());
+    let serial = u32::from_be_bytes(rdata[0..4].try_into().expect("CSYNC serial is 4 bytes"));
+    let flags = u16::from_be_bytes(rdata[4..6].try_into().expect("CSYNC flags is 2 bytes"));
     let bm = crate::rr::TypeBitmap(rdata[6..].to_vec());
     let types: Vec<u16> = bm
         .to_presentation_list()

@@ -217,7 +217,7 @@ impl Reporter {
     pub fn remember(&self, child: &str, ctx: ReportContext) {
         self.contexts
             .lock()
-            .expect("poison")
+            .unwrap_or_else(|p| p.into_inner())
             .insert(normalize(child), ctx);
     }
 
@@ -229,12 +229,12 @@ impl Reporter {
         let ctx = self
             .contexts
             .lock()
-            .expect("poison")
+            .unwrap_or_else(|p| p.into_inner())
             .get(&child)
             .cloned()
             .unwrap_or_default();
         let classified = classify_for(&child, st, &ctx);
-        let mut slots = self.slots.lock().expect("poison");
+        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         let slot = slots.entry(child.clone()).or_default();
         match classified {
             None if st.cds.as_deref() == Some("unchanged") => {
@@ -273,7 +273,7 @@ impl Reporter {
         st: &ChildStatus,
         ctx: &ReportContext,
     ) {
-        let mut slots = self.slots.lock().expect("poison");
+        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         let slot = slots.entry(child.to_string()).or_default();
         let now = Instant::now();
         if slot.sent >= 2 && slot.next_ok.is_some_and(|t| now < t) {
@@ -361,7 +361,12 @@ impl Reporter {
     }
 
     fn agent_for(&self, child: &str, ctx: &ReportContext) -> Option<String> {
-        let agent = self.channels.lock().expect("poison").get(child).cloned()?;
+        let agent = self
+            .channels
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(child)
+            .cloned()?;
         if agent_domain_allowed(&agent, &ctx.ns_names) {
             Some(agent)
         } else {
@@ -548,7 +553,7 @@ pub fn record_report_channel(channels: &ReportChannels, child: &str, agent: &str
     }
     channels
         .lock()
-        .expect("poison")
+        .unwrap_or_else(|p| p.into_inner())
         .insert(normalize(child), agent);
 }
 

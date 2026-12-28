@@ -404,7 +404,9 @@ impl Merkle3ColdBuilder {
             let w = crate::mem::SpillWriter::create(&self.path_l1(l1), self.direct)?;
             self.writers[idx] = Some(std::io::BufWriter::new(w));
         }
-        let w = self.writers[idx].as_mut().unwrap();
+        let w = self.writers[idx]
+            .as_mut()
+            .expect("Merkle3 writer just opened");
         w.write_all(&[l2])?;
         w.write_all(digest)?;
         self.counts[idx] += 1;

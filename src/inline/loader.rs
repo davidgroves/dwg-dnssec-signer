@@ -66,7 +66,7 @@ pub fn serve_state_from_config(cfg: &ResolvedConfig) -> Result<ServeState> {
         }
     }
     {
-        let mut live = state.live_auth.write().expect("live_auth");
+        let mut live = state.live_auth.write().unwrap_or_else(|p| p.into_inner());
         live.proxy = crate::inline::control::ProxyAuthConfig {
             enabled: cfg.proxy_auth.enabled,
             user_header: cfg.proxy_auth.user_header.clone(),

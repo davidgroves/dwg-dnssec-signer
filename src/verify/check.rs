@@ -363,7 +363,7 @@ impl<'a> Checker<'a> {
         workers: usize,
         policy: VerifyPolicy<'a>,
     ) -> Result<Self> {
-        let apex_key = encode_sort_key(zone, zone).expect("apex key");
+        let apex_key = encode_sort_key(zone, zone).context("invalid zone name")?;
         let mut report = Report::default();
         let mode = match (census.nsec > 0, census.nsec3 > 0) {
             (true, true) => {
@@ -507,7 +507,7 @@ impl<'a> Checker<'a> {
             (numbers.len() == 20).then_some(numbers)
         });
         if let Some(numbers) = soa_numbers {
-            let min = u32::from_be_bytes(numbers[16..].try_into().unwrap());
+            let min = u32::from_be_bytes(numbers[16..].try_into().expect("SOA minimum is 4 bytes"));
             let ttl = apex
                 .records
                 .iter()
@@ -561,7 +561,8 @@ impl<'a> Checker<'a> {
         }
 
         // ZONEMD (RFC 8976): digest over every RR except apex ZONEMD + its RRSIG.
-        let soa_serial = soa_numbers.map(|s| u32::from_be_bytes(s[..4].try_into().unwrap()));
+        let soa_serial = soa_numbers
+            .map(|s| u32::from_be_bytes(s[..4].try_into().expect("SOA serial is 4 bytes")));
         for rd in rdatas_of(apex, types::T_ZONEMD) {
             if rd.len() < 6 {
                 self.report.error("malformed ZONEMD");
