@@ -79,7 +79,7 @@ impl KmipPool {
         let pool = ConnPool::new(
             cfg.id.clone(),
             Arc::new(settings),
-            cfg.pool_size.max(1),
+            u32::try_from(cfg.pool_size.max(1)).unwrap_or(u32::MAX),
             None,
             None,
         )
