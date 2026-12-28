@@ -16,7 +16,7 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
-## [0.11.0] — 2026-12-28
+## [0.12.0] — 2026-12-28
 
 ### Changed
 
@@ -32,8 +32,8 @@ The project remains **Experimental** and not for production use; see
   timestamps. CSYNC, DSYNC, DELEG, and DELEGPARAM keep local formatters
   because `domain` 0.13.1 has no rdata for those types. Unknown types
   stay RFC 3597 `\#`.
-- Helm charts pin `appVersion` and packaging example image tags to `0.11.0`.
-  Inline chart version is `0.2.2`; parent-agent chart version is `0.1.2`.
+- Helm charts pin `appVersion` and packaging example image tags to `0.12.0`.
+  Inline chart version is `0.2.3`; parent-agent chart version is `0.1.3`.
 
 ### Added
 
@@ -73,7 +73,7 @@ The project remains **Experimental** and not for production use; see
 ### Notes
 
 - Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
-  and `.com` signed and verified under 8 GiB (peak 1.86 GiB, wall 4.71 min).
+  and `.com` signed and verified under 8 GiB (peak 1.97 GiB, wall 4.51 min).
 - IXFR E2E rapid/grow/mixed completed without BREAK.
 - The 0.9.0 and 0.10.0 changelog entries omitted Track B peak-RSS and wall
   figures.
@@ -512,8 +512,8 @@ Feedback / evaluation release. Entire project remains Experimental.
 - Operator docs and SECURITY point at the maturity contract for component
   stance.
 
-[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.11.0...HEAD
-[0.11.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.10.0...v0.11.0
+[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.10.0...v0.12.0
 [0.10.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.7.0...v0.8.0
