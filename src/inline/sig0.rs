@@ -168,7 +168,12 @@ fn parse_key_rdata(txt: &str) -> Result<(String, u16, u8, u8, Vec<u8>)> {
         if line.is_empty() || line.starts_with(';') {
             continue;
         }
-        let parts: Vec<&str> = line.split(';').next().unwrap().split_whitespace().collect();
+        let parts: Vec<&str> = line
+            .split(';')
+            .next()
+            .expect("split always yields at least one item")
+            .split_whitespace()
+            .collect();
         if parts.len() < 6 {
             continue;
         }
@@ -358,11 +363,10 @@ fn sig_rdata_prefix(
     Ok(rd)
 }
 
-fn time_ok(now: u32, inception: u32, expiration: u32, fudge: u32) -> bool {
-    now >= inception
-        && now <= expiration
-        && now.saturating_sub(inception) <= fudge
-        && expiration.saturating_sub(now) <= fudge
+/// RFC 2931: inception and expiration are the validity bracket.
+/// Fudge is applied when those timestamps are chosen at sign time.
+fn time_ok(now: u32, inception: u32, expiration: u32) -> bool {
+    now >= inception && now <= expiration
 }
 
 /// True when the last additional RR is a SIG(0).
@@ -432,7 +436,7 @@ pub fn verify_request_at(
     msg: &[u8],
     store: &Sig0KeyStore,
     now: u32,
-    fudge: u32,
+    _fudge: u32,
 ) -> Result<(Vec<u8>, String)> {
     let sig = find_sig0(msg)?.context("missing SIG(0)")?;
     if crate::inline::tsig::message_has_tsig(msg)? {
@@ -447,7 +451,7 @@ pub fn verify_request_at(
     if !names_eq(&key.name, &sig.signer_name) {
         bail!(Sig0Fail::BadName);
     }
-    if !time_ok(now, sig.inception, sig.expiration, fudge) {
+    if !time_ok(now, sig.inception, sig.expiration) {
         bail!(Sig0Fail::BadTime);
     }
     let stripped = strip_sig0(msg, &sig)?;
@@ -532,6 +536,65 @@ mod tests {
         let mut store = Sig0KeyStore::new();
         store.insert(key);
         let err = verify_request_at(&signed, &store, now + 1_000, DEFAULT_FUDGE_SECS).unwrap_err();
+        assert!(
+            err.to_string().contains("BADTIME") || format!("{err:#}").contains("BADTIME"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn verify_one_second_later_succeeds() {
+        let dir = TempDir::new().unwrap();
+        let key = load_generated(&dir, "sig0.example.");
+        let now = 1_700_000_000u32;
+        let signed = sign_request_at(sample_query(), &key, now, DEFAULT_FUDGE_SECS).unwrap();
+        let mut store = Sig0KeyStore::new();
+        store.insert(key);
+        let (stripped, name) =
+            verify_request_at(&signed, &store, now + 1, DEFAULT_FUDGE_SECS).unwrap();
+        assert_eq!(name, "sig0.example.");
+        assert_eq!(stripped, sample_query());
+    }
+
+    #[test]
+    fn live_clock_verify_one_second_later_succeeds() {
+        let dir = TempDir::new().unwrap();
+        let key = load_generated(&dir, "sig0.example.");
+        let signed = sign_request(sample_query(), &key).unwrap();
+        let mut store = Sig0KeyStore::new();
+        store.insert(key);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let (stripped, name) = verify_request(&signed, &store).unwrap();
+        assert_eq!(name, "sig0.example.");
+        assert_eq!(stripped, sample_query());
+    }
+
+    #[test]
+    fn outside_bracket_fails() {
+        let dir = TempDir::new().unwrap();
+        let key = load_generated(&dir, "sig0.example.");
+        let now = 1_700_000_000u32;
+        let signed = sign_request_at(sample_query(), &key, now, DEFAULT_FUDGE_SECS).unwrap();
+        let mut store = Sig0KeyStore::new();
+        store.insert(key);
+        let err = verify_request_at(
+            &signed,
+            &store,
+            now + DEFAULT_FUDGE_SECS + 1,
+            DEFAULT_FUDGE_SECS,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("BADTIME") || format!("{err:#}").contains("BADTIME"),
+            "{err:#}"
+        );
+        let err = verify_request_at(
+            &signed,
+            &store,
+            now - DEFAULT_FUDGE_SECS - 1,
+            DEFAULT_FUDGE_SECS,
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("BADTIME") || format!("{err:#}").contains("BADTIME"),
             "{err:#}"

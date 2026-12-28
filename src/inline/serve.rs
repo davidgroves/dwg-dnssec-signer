@@ -834,7 +834,7 @@ impl ZoneRuntime {
             // Full copy on journal_reset (ingress replace), empty recovery diffs,
             // or first publish (handled inside apply). Memory published still snapshots.
             let apex = self.apex().to_owned();
-            let published = self.published.as_mut().unwrap();
+            let published = self.published.as_mut().expect("published view");
             if let Err(e) = refresh_published_store_with_diff(
                 published,
                 self.zone.store.as_mut(),
@@ -850,7 +850,7 @@ impl ZoneRuntime {
             }
         }
         let apex = self.apex().to_owned();
-        let published = self.published.as_mut().unwrap();
+        let published = self.published.as_mut().expect("published view");
 
         let diff = if journal_reset {
             published.journal.clear();

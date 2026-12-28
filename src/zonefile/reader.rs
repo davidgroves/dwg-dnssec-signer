@@ -151,7 +151,7 @@ impl ZoneReader {
                             prev.owner
                         );
                         if prev.key != rec.key {
-                            send(pending.take().unwrap())?;
+                            send(pending.take().expect("pending owner block"))?;
                             bytes = 0;
                         }
                     }

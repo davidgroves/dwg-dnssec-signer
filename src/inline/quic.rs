@@ -116,7 +116,7 @@ fn make_endpoint(
     transport.max_idle_timeout(Some(
         crate::tune::quic_idle(idle)
             .try_into()
-            .unwrap_or_else(|_| Duration::from_secs(60).try_into().unwrap()),
+            .expect("DoQ idle timeout fits IdleTimeout"),
     ));
     Endpoint::server(server, addr).context("bind DoQ endpoint")
 }

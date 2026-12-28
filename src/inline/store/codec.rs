@@ -23,13 +23,13 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
 
 fn take_u16(buf: &[u8], i: &mut usize) -> Result<u16> {
     ensure!(*i + 2 <= buf.len(), "short u16");
-    let v = u16::from_be_bytes(buf[*i..*i + 2].try_into().unwrap());
+    let v = u16::from_be_bytes(buf[*i..*i + 2].try_into().expect("u16 field is 2 bytes"));
     *i += 2;
     Ok(v)
 }
 fn take_u32(buf: &[u8], i: &mut usize) -> Result<u32> {
     ensure!(*i + 4 <= buf.len(), "short u32");
-    let v = u32::from_be_bytes(buf[*i..*i + 4].try_into().unwrap());
+    let v = u32::from_be_bytes(buf[*i..*i + 4].try_into().expect("u32 field is 4 bytes"));
     *i += 4;
     Ok(v)
 }
@@ -59,7 +59,7 @@ pub fn encode_rrsig_key(key: &SortKey, rtype: RrType) -> Vec<u8> {
 pub fn decode_rrsig_key(bytes: &[u8]) -> Result<(SortKey, RrType)> {
     ensure!(bytes.len() >= 2, "short rrsig key");
     let (key_bytes, ty) = bytes.split_at(bytes.len() - 2);
-    let rtype = u16::from_be_bytes(ty.try_into().unwrap());
+    let rtype = u16::from_be_bytes(ty.try_into().expect("RR type is 2 bytes"));
     Ok((SortKey(key_bytes.to_vec()), rtype))
 }
 

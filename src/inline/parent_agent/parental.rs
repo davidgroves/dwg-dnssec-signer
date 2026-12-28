@@ -136,11 +136,11 @@ impl Parental {
             .agent
             .status
             .lock()
-            .expect("poison")
+            .unwrap_or_else(|p| p.into_inner())
             .get(&child)
             .cloned();
         st.last_change_unix = prev.as_ref().and_then(|p| p.last_change_unix);
-        let mut tracks = self.tracks.lock().expect("poison");
+        let mut tracks = self.tracks.lock().unwrap_or_else(|p| p.into_inner());
         let track = tracks.entry(child.clone()).or_default();
         if let Err(e) = self.poll_inner(&child, track, &mut st) {
             if e.downcast_ref::<super::child::Unreachable>().is_some() {
@@ -166,7 +166,7 @@ impl Parental {
         self.agent
             .status
             .lock()
-            .expect("poison")
+            .unwrap_or_else(|p| p.into_inner())
             .insert(child.clone(), st.clone());
         if let Some(reporter) = &self.reporter {
             reporter.observe(&child, &st);

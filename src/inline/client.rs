@@ -905,7 +905,9 @@ pub fn soa_serial_from_rdata(rdata: &[u8]) -> Result<u32> {
         }
     }
     ensure!(i + 4 <= rdata.len(), "short SOA");
-    Ok(u32::from_be_bytes(rdata[i..i + 4].try_into().unwrap()))
+    Ok(u32::from_be_bytes(
+        rdata[i..i + 4].try_into().expect("SOA serial is 4 bytes"),
+    ))
 }
 
 pub fn patch_soa_serial(rdata: &[u8], serial: u32) -> Result<Vec<u8>> {

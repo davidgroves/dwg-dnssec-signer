@@ -2,7 +2,7 @@
 
 use crate::inline::classify::{classify_owner, in_nsec3_chain, in_nsec_chain};
 use crate::inline::state::{DenialMode, InlineZone};
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 
 /// Verify NSEC/NSEC3 circularity and that every chain-eligible owner is present.
 pub fn verify_denial_chain(zone: &InlineZone) -> Result<()> {
@@ -29,8 +29,15 @@ fn verify_nsec(zone: &InlineZone) -> Result<()> {
         "NSEC size {nsec_len} != eligible owners {expected}"
     );
 
-    let start_key = zone.store.nsec_first_key()?.unwrap();
-    let start_owner = zone.store.get_data(&start_key)?.unwrap().owner;
+    let start_key = zone
+        .store
+        .nsec_first_key()?
+        .context("NSEC chain empty after non-empty check")?;
+    let start_owner = zone
+        .store
+        .get_data(&start_key)?
+        .with_context(|| format!("NSEC without owner data {start_key:?}"))?
+        .owner;
     let mut prev_next: Option<String> = None;
     let mut seen = 0usize;
     let mut last_next = String::new();
@@ -73,7 +80,7 @@ fn verify_nsec3(zone: &InlineZone) -> Result<()> {
     zone.store.for_each_data(&mut |_k, data| {
         let class = classify_owner(zone, data);
         if in_nsec3_chain(class, opt_out) {
-            let p = zone.cfg.nsec3.as_ref().unwrap();
+            let p = zone.cfg.nsec3.as_ref().context("NSEC3 params missing")?;
             let h =
                 crate::denial::nsec3::hash::nsec3_hash_owner(&data.owner, &p.salt, p.iterations)?;
             ensure!(

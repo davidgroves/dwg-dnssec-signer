@@ -182,7 +182,7 @@ impl DbKeyStore {
         let meta = StoredKeyMeta { record: public_rec };
         let meta_bytes = serde_json::to_vec(&meta)?;
 
-        let db = self.db.lock().unwrap();
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_write().context("keys put txn")?;
         {
             let mut keys = txn.open_table(T_KEYS)?;
@@ -200,7 +200,7 @@ impl DbKeyStore {
 
     fn load_record(&self, id: &KeyStoreId) -> Result<Option<KeyRecord>> {
         let key = id.encode_key();
-        let db = self.db.lock().unwrap();
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_read().context("keys get txn")?;
         let keys = txn.open_table(T_KEYS)?;
         let Some(v) = keys.get(key.as_str())? else {
@@ -404,7 +404,7 @@ fn read_kek_file(path: &Path) -> Result<Zeroizing<[u8; DEK_LEN]>> {
 fn derive_kek_from_passphrase(pass: &str, salt: &[u8]) -> Result<Zeroizing<[u8; DEK_LEN]>> {
     use aws_lc_rs::pbkdf2;
     use std::num::NonZeroU32;
-    let iters = NonZeroU32::new(210_000).unwrap();
+    let iters = NonZeroU32::new(210_000).expect("PBKDF2 iteration count is non-zero");
     let mut out = [0u8; DEK_LEN];
     pbkdf2::derive(
         pbkdf2::PBKDF2_HMAC_SHA256,
@@ -431,7 +431,7 @@ impl KeyStore for DbKeyStore {
             zone.push('.');
         }
         let records = {
-            let db = self.db.lock().unwrap();
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
             let txn = db.begin_read()?;
             let keys = txn.open_table(T_KEYS)?;
             let mut ids = Vec::new();
@@ -485,7 +485,7 @@ impl KeyStore for DbKeyStore {
 
     fn delete(&self, id: &KeyStoreId) -> Result<()> {
         let key = id.encode_key();
-        let db = self.db.lock().unwrap();
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_write()?;
         {
             let mut keys = txn.open_table(T_KEYS)?;
@@ -531,7 +531,7 @@ impl KeyStore for DbKeyStore {
             zone.push('.');
         }
         let ids: Vec<String> = {
-            let db = self.db.lock().unwrap();
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
             let txn = db.begin_read()?;
             let keys = txn.open_table(T_KEYS)?;
             let mut ids = Vec::new();

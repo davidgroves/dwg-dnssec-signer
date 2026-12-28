@@ -560,7 +560,10 @@ fn sign_apex_rrset(
         let signed = sign_rrsets_with_key(key, &[req])?;
         out.push(SkrRrsig {
             ttl,
-            rdata: signed.into_iter().next().unwrap(),
+            rdata: signed
+                .into_iter()
+                .next()
+                .expect("sign_rrsets_with_key returned one RRSIG"),
         });
     }
     Ok(out)
@@ -597,7 +600,11 @@ pub fn verify_skr_against_keys(skr: &Skr, pinned: &[DnssecKey]) -> Result<()> {
                 "bundle {}: RRSIG covers empty set",
                 i + 1
             );
-            let ottl = u32::from_be_bytes(sig.rdata[4..8].try_into().unwrap());
+            let ottl = u32::from_be_bytes(
+                sig.rdata[4..8]
+                    .try_into()
+                    .expect("RRSIG original TTL is 4 bytes"),
+            );
             let meta = RrsigMeta {
                 type_covered: covered,
                 algorithm: rrsig_algorithm(&sig.rdata)?,

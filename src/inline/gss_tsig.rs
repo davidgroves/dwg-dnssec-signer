@@ -40,14 +40,14 @@ static DAEMON_GSS: Mutex<Option<GssState>> = Mutex::new(None);
 
 /// Remember the process-wide GSS credentials used for outbound XFR / NOTIFY.
 pub fn set_daemon_state(state: GssState) {
-    *DAEMON_GSS.lock().expect("gss daemon lock") = Some(state);
+    *DAEMON_GSS.lock().unwrap_or_else(|p| p.into_inner()) = Some(state);
 }
 
 /// Process-wide GSS credentials (empty when GSS-TSIG is not configured).
 pub fn daemon_state() -> GssState {
     DAEMON_GSS
         .lock()
-        .expect("gss daemon lock")
+        .unwrap_or_else(|p| p.into_inner())
         .clone()
         .unwrap_or_default()
 }
@@ -98,7 +98,7 @@ impl GssState {
         principal: Option<String>,
         service: Option<String>,
     ) -> Result<()> {
-        let mut g = self.inner.lock().expect("gss lock");
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.keytab = keytab;
         g.principal = principal;
         g.service = service;
@@ -121,11 +121,15 @@ impl GssState {
     }
 
     pub fn enabled(&self) -> bool {
-        self.inner.lock().expect("gss lock").keytab.is_some()
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .keytab
+            .is_some()
     }
 
     pub fn service_name(&self) -> String {
-        let g = self.inner.lock().expect("gss lock");
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.service
             .clone()
             .or_else(|| g.principal.clone())
@@ -402,7 +406,7 @@ fn accept_tkey(state: &GssState, id: u16, qname: &str, req: TkeyRr) -> Result<Ve
     use libgssapi::name::Name;
     use libgssapi::oid::GSS_NT_KRB5_PRINCIPAL;
 
-    let mut g = state.inner.lock().expect("gss lock");
+    let mut g = state.inner.lock().unwrap_or_else(|p| p.into_inner());
     ensure!(g.keytab.is_some(), "GSS-TSIG acceptor is not configured");
     if let Some(kt) = &g.keytab {
         std::env::set_var("KRB5_KTNAME", kt);
@@ -494,7 +498,7 @@ fn verify_inbound_gss(
     stripped[10..12].copy_from_slice(&(ar - 1).to_be_bytes());
     stripped[0..2].copy_from_slice(&original_id.to_be_bytes());
     let input = mac_input(&stripped, &key_name, time_signed, fudge, None, false, true)?;
-    let mut g = state.inner.lock().expect("gss lock");
+    let mut g = state.inner.lock().unwrap_or_else(|p| p.into_inner());
     let Some(sess) = g.contexts.get_mut(&key_name) else {
         return Ok((msg.to_vec(), VerifyOutcome::Failed(TsigFail::BadKey), None));
     };
@@ -547,7 +551,7 @@ fn verify_response_gss(
     stripped[10..12].copy_from_slice(&(ar - 1).to_be_bytes());
     stripped[0..2].copy_from_slice(&original_id.to_be_bytes());
 
-    let mut g = state.inner.lock().expect("gss lock");
+    let mut g = state.inner.lock().unwrap_or_else(|p| p.into_inner());
     let Some(sess) = g.contexts.get_mut(&key_name) else {
         bail!("no GSS-TSIG context {key_name}");
     };
@@ -598,7 +602,7 @@ fn sign_gss(
         continued,
         true,
     )?;
-    let mut g = state.inner.lock().expect("gss lock");
+    let mut g = state.inner.lock().unwrap_or_else(|p| p.into_inner());
     let sess = g
         .contexts
         .get_mut(key_name)
@@ -710,7 +714,7 @@ fn negotiate_client_gss(state: &GssState, server: &str, timeout: Duration) -> Re
         .and_then(|n| n.display_name().ok())
         .and_then(|b| String::from_utf8(b.to_vec()).ok())
         .unwrap_or_default();
-    let mut g = state.inner.lock().expect("gss lock");
+    let mut g = state.inner.lock().unwrap_or_else(|p| p.into_inner());
     g.contexts.insert(
         key_name.clone(),
         GssSession {

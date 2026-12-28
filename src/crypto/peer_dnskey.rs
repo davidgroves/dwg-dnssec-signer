@@ -147,7 +147,12 @@ fn parse_dnskey_rr(txt: &str) -> Result<(u16, u8, u8, Vec<u8>)> {
         if line.is_empty() || line.starts_with(';') {
             continue;
         }
-        let parts: Vec<&str> = line.split(';').next().unwrap().split_whitespace().collect();
+        let parts: Vec<&str> = line
+            .split(';')
+            .next()
+            .expect("split always yields at least one item")
+            .split_whitespace()
+            .collect();
         if parts.len() < 6 {
             continue;
         }

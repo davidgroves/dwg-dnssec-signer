@@ -344,7 +344,8 @@ impl ZoneScan {
             if i + 4 > r.rdata.len() {
                 continue;
             }
-            let old = u32::from_be_bytes(r.rdata[i..i + 4].try_into().unwrap());
+            let old =
+                u32::from_be_bytes(r.rdata[i..i + 4].try_into().expect("SOA serial is 4 bytes"));
             let new = crate::serial::next_serial(self.cfg.serial_policy, old, self.cfg.now_unix);
             r.rdata[i..i + 4].copy_from_slice(&new.to_be_bytes());
             self.soa_serial = Some(new);

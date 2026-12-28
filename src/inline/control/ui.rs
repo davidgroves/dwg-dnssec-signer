@@ -79,7 +79,7 @@ fn file_response(path: &std::path::Path, logical: &str) -> Response {
             let mut res = Response::new(Body::from(bytes));
             if let Some(ct) = content_type(logical) {
                 res.headers_mut()
-                    .insert(header::CONTENT_TYPE, ct.parse().unwrap());
+                    .insert(header::CONTENT_TYPE, ct.parse().expect("static MIME type"));
             }
             res
         }
@@ -91,7 +91,7 @@ fn embedded_response(path: &str, data: &[u8]) -> Response {
     let mut res = Response::new(Body::from(data.to_vec()));
     if let Some(ct) = content_type(path) {
         res.headers_mut()
-            .insert(header::CONTENT_TYPE, ct.parse().unwrap());
+            .insert(header::CONTENT_TYPE, ct.parse().expect("static MIME type"));
     }
     res
 }

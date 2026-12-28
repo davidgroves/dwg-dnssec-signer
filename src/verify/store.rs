@@ -122,9 +122,10 @@ impl Reader {
         }
         self.remaining -= 1;
         Ok(Some(Rec {
-            hash: buf[..20].try_into().unwrap(),
+            hash: buf[..20].try_into().expect("NSEC3 hash is 20 bytes"),
             kind,
-            link: (buf[21] == 1).then(|| buf[22..42].try_into().unwrap()),
+            link: (buf[21] == 1)
+                .then(|| buf[22..42].try_into().expect("NSEC3 next hash is 20 bytes")),
             bitmap,
         }))
     }

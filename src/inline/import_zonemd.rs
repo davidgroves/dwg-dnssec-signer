@@ -75,7 +75,8 @@ fn verify_present(apex: &str, rrs: &[WireRr]) -> Result<()> {
         if z.rdata.len() < 6 {
             bail!("malformed inbound ZONEMD");
         }
-        let serial = u32::from_be_bytes(z.rdata[0..4].try_into().unwrap());
+        let serial =
+            u32::from_be_bytes(z.rdata[0..4].try_into().expect("ZONEMD serial is 4 bytes"));
         let scheme = z.rdata[4];
         let alg = z.rdata[5];
         let digest = z.rdata[6..].to_vec();

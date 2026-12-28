@@ -109,7 +109,7 @@ impl SortArena {
                 let additional = rec.rdata.capacity() + growth;
                 if self.bytes + additional + transient <= self.spill_at {
                     self.charge(additional, transient)?;
-                    let last = self.blocks.last_mut().unwrap();
+                    let last = self.blocks.last_mut().expect("non-empty owner blocks");
                     grow(&mut last.records, growth)?;
                     last.push(rec.rtype, rec.ttl, rec.rdata);
                     self.bytes += additional;

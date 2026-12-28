@@ -124,7 +124,11 @@ pub fn read_soa_serial(data: &OwnerData) -> Result<u32> {
     if i + 4 > soa.rdata.len() {
         bail!("truncated SOA");
     }
-    Ok(u32::from_be_bytes(soa.rdata[i..i + 4].try_into().unwrap()))
+    Ok(u32::from_be_bytes(
+        soa.rdata[i..i + 4]
+            .try_into()
+            .expect("SOA serial is 4 bytes"),
+    ))
 }
 
 /// Seed unsigned data from an already-built owner map (tests / adapters).

@@ -351,7 +351,7 @@ fn unescape_name(name: &str) -> Result<String> {
             bail!("dangling backslash in DELEG name");
         };
         if n.is_ascii_digit() {
-            let mut v = n.to_digit(10).unwrap();
+            let mut v = n.to_digit(10).expect("ascii digit");
             for _ in 0..2 {
                 let d = chars
                     .next()
@@ -381,7 +381,7 @@ fn unescape_value(v: &str) -> Result<Vec<u8>> {
             bail!("dangling backslash in DELEG value");
         };
         if n.is_ascii_digit() {
-            let mut v = n.to_digit(10).unwrap();
+            let mut v = n.to_digit(10).expect("ascii digit");
             for _ in 0..2 {
                 let d = chars
                     .next()

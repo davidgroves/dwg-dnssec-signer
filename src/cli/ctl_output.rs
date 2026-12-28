@@ -122,7 +122,9 @@ fn write_object(out: &mut String, map: &serde_json::Map<String, Value>, indent: 
     if is_zone_list(map) {
         write_curated_table(
             out,
-            map.get("zones").and_then(Value::as_array).unwrap(),
+            map.get("zones")
+                .and_then(Value::as_array)
+                .expect("zone list has zones array"),
             ZONE_LIST_COLUMNS,
             indent,
         );
