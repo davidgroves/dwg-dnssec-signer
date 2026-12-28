@@ -35,6 +35,25 @@ The project remains **Experimental** and not for production use; see
 - Helm charts pin `appVersion` and packaging example image tags to `0.11.0`.
   Inline chart version is `0.2.2`; parent-agent chart version is `0.1.2`.
 
+### Added
+
+- Previously hardcoded operator timeouts, sizes, and caps are tunable.
+  Defaults stay at the historical values. Inline `[daemon]` covers XFR,
+  NOTIFY, DDNS, GSS, hostname, and RFC 9615 timeouts; TSIG / SIG(0) /
+  GSS fudge; GSS context TTL; EDNS UDP payload `1232`; UDP receive
+  buffer `4096`; AXFR TCP message size `12000`; XFR RAM and spool record
+  caps; transfer history `512` / `8` per zone with a stall mark at `10s`;
+  review idle; DoQ idle; shutdown drain; bulk sign batch and segment
+  sizes; parent-evidence probe floor; master-file record and `$INCLUDE`
+  limits; and the multi-signer peer poll cap. Zone signing adds
+  `jitter`, `dnskey_ttl`, and `cds_ttl`. KMIP adds connect / read / write
+  timeouts and `pool_size`. Offline `sign` exposes `--max-zonefile-text`
+  and `--max-include-depth`; `verify` exposes `--max-errors` and
+  `--max-line`. ACME renew window and poll, OTLP timeouts, and
+  parent-agent connect / recheck / retry / hook-skew / DSYNC / report
+  backoff are also configurable. Soft reload applies the live knobs;
+  `udp_recv_bytes` and `quic_idle_secs` need a restart.
+
 ### Fixed
 
 - Presentation HTTPS, SVCB, and NAPTR parse and emit, with RFC 4034 name
@@ -42,6 +61,14 @@ The project remains **Experimental** and not for production use; see
 - Inline redb `save_journal` failures are logged as `zone.journal_save`
   and returned from stream mutation, periodic publish, and denial-rebuild
   load. Shutdown still logs and continues.
+- SIG(0) verification honours the signed inception/expiration window
+  (RFC 2931), so a request still validates after the signing second
+  instead of failing with `SIG(0) BADTIME`.
+- Runtime unwraps that could abort zone-load chain checks, XFR path
+  sampling, control status/metrics, or library verify now return errors.
+  Daemon, store, GSS-TSIG, parent-agent, and offline-sign locks recover
+  from mutex poison. Remaining invariant panics name the broken
+  assumption.
 
 ### Notes
 
