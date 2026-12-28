@@ -16,6 +16,8 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-28
+
 ### Changed
 
 - `sign`, `verify`, and inline ingest/UPDATE refuse illegal CNAME/DNAME
@@ -25,6 +27,32 @@ The project remains **Experimental** and not for production use; see
   instead of loading the whole file.
 - The control Web UI vendors Alpine.js 3.14.8 under `ui/dist/assets/`
   instead of loading jsDelivr.
+- Signed and exported zone presentation uses the `domain` crate for RR
+  types that crate implements. RRSIG still uses `YYYYMMDDHHmmss`
+  timestamps. CSYNC, DSYNC, DELEG, and DELEGPARAM keep local formatters
+  because `domain` 0.13.1 has no rdata for those types. Unknown types
+  stay RFC 3597 `\#`.
+- Helm charts pin `appVersion` and packaging example image tags to `0.11.0`.
+  Inline chart version is `0.2.2`; parent-agent chart version is `0.1.2`.
+
+### Added
+
+- Previously hardcoded operator timeouts, sizes, and caps are tunable.
+  Defaults stay at the historical values. Inline `[daemon]` covers XFR,
+  NOTIFY, DDNS, GSS, hostname, and RFC 9615 timeouts; TSIG / SIG(0) /
+  GSS fudge; GSS context TTL; EDNS UDP payload `1232`; UDP receive
+  buffer `4096`; AXFR TCP message size `12000`; XFR RAM and spool record
+  caps; transfer history `512` / `8` per zone with a stall mark at `10s`;
+  review idle; DoQ idle; shutdown drain; bulk sign batch and segment
+  sizes; parent-evidence probe floor; master-file record and `$INCLUDE`
+  limits; and the multi-signer peer poll cap. Zone signing adds
+  `jitter`, `dnskey_ttl`, and `cds_ttl`. KMIP adds connect / read / write
+  timeouts and `pool_size`. Offline `sign` exposes `--max-zonefile-text`
+  and `--max-include-depth`; `verify` exposes `--max-errors` and
+  `--max-line`. ACME renew window and poll, OTLP timeouts, and
+  parent-agent connect / recheck / retry / hook-skew / DSYNC / report
+  backoff are also configurable. Soft reload applies the live knobs;
+  `udp_recv_bytes` and `quic_idle_secs` need a restart.
 
 ### Fixed
 
@@ -33,12 +61,22 @@ The project remains **Experimental** and not for production use; see
 - Inline redb `save_journal` failures are logged as `zone.journal_save`
   and returned from stream mutation, periodic publish, and denial-rebuild
   load. Shutdown still logs and continues.
+- SIG(0) verification honours the signed inception/expiration window
+  (RFC 2931), so a request still validates after the signing second
+  instead of failing with `SIG(0) BADTIME`.
+- Runtime unwraps that could abort zone-load chain checks, XFR path
+  sampling, control status/metrics, or library verify now return errors.
+  Daemon, store, GSS-TSIG, parent-agent, and offline-sign locks recover
+  from mutex poison. Remaining invariant panics name the broken
+  assumption.
 
 ### Notes
 
+- Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
+  and `.com` signed and verified under 8 GiB (peak 1.86 GiB, wall 4.71 min).
+- IXFR E2E rapid/grow/mixed completed without BREAK.
 - The 0.9.0 and 0.10.0 changelog entries omitted Track B peak-RSS and wall
-  figures. The next tag should copy those numbers from that tag’s baseline
-  after a real Track B run.
+  figures.
 
 ## [0.10.0] — 2026-12-26
 
@@ -474,7 +512,8 @@ Feedback / evaluation release. Entire project remains Experimental.
 - Operator docs and SECURITY point at the maturity contract for component
   stance.
 
-[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.7.0...v0.8.0
