@@ -25,6 +25,13 @@ The project remains **Experimental** and not for production use; see
   instead of loading the whole file.
 - The control Web UI vendors Alpine.js 3.14.8 under `ui/dist/assets/`
   instead of loading jsDelivr.
+- Signed and exported zone presentation uses the `domain` crate for RR
+  types that crate implements. RRSIG still uses `YYYYMMDDHHmmss`
+  timestamps. CSYNC, DSYNC, DELEG, and DELEGPARAM keep local formatters
+  because `domain` 0.13.1 has no rdata for those types. Unknown types
+  stay RFC 3597 `\#`.
+- Helm charts pin `appVersion` and packaging example image tags to `0.11.0`.
+  Inline chart version is `0.2.2`; parent-agent chart version is `0.1.2`.
 
 ### Fixed
 
@@ -36,9 +43,11 @@ The project remains **Experimental** and not for production use; see
 
 ### Notes
 
+- Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
+  and `.com` signed and verified under 8 GiB (peak 1.86 GiB, wall 4.71 min).
+- IXFR E2E rapid/grow/mixed completed without BREAK.
 - The 0.9.0 and 0.10.0 changelog entries omitted Track B peak-RSS and wall
-  figures. The next tag should copy those numbers from that tag’s baseline
-  after a real Track B run.
+  figures.
 
 ## [0.10.0] — 2026-12-26
 
