@@ -459,7 +459,7 @@ impl ZoneRuntime {
 
     /// Route a working-zone mutation through stream or periodic publish.
     /// Returns egress to run **after** dropping the zone mutex.
-    pub fn after_mutation(&mut self, kind: MutationKind) -> EgressPlan {
+    pub fn after_mutation(&mut self, kind: MutationKind) -> Result<EgressPlan> {
         self.working_gen = self.working_gen.wrapping_add(1);
         self.invalidate_candidate("working_mutated");
         if !self.publish.is_periodic() {
@@ -506,7 +506,7 @@ impl ZoneRuntime {
                             if let Some(m) = observe_metrics() {
                                 m.set_soa_serial(self.apex(), self.zone.soa_serial());
                             }
-                            return EgressPlan::none();
+                            return Ok(EgressPlan::none());
                         }
                         if let Some(st) = self.merkle3.as_ref() {
                             let _ = self.zone.store.save_merkle3_blob(&st.encode());
@@ -525,12 +525,22 @@ impl ZoneRuntime {
                     if let Some(m) = observe_metrics() {
                         m.set_journal_depth(self.apex(), self.journal.len());
                     }
-                    let _ = self.zone.store.save_journal(&self.journal);
-                    egress
+                    persist_journal(
+                        self.zone.store.as_ref(),
+                        &self.journal,
+                        self.apex(),
+                        "stream",
+                    )?;
+                    Ok(egress)
                 }
                 MutationKind::IngressReplace => {
                     self.journal.clear();
-                    let _ = self.zone.store.save_journal(&self.journal);
+                    persist_journal(
+                        self.zone.store.as_ref(),
+                        &self.journal,
+                        self.apex(),
+                        "stream",
+                    )?;
                     // Full replace invalidates the MERKLE3 leaf index.
                     if let Some(st) = self.merkle3.as_mut() {
                         st.valid = false;
@@ -539,7 +549,7 @@ impl ZoneRuntime {
                         m.set_soa_serial(self.apex(), self.zone.soa_serial());
                         m.set_journal_depth(self.apex(), 0);
                     }
-                    self.plan_stream_egress(None, EgressPolicy::auto())
+                    Ok(self.plan_stream_egress(None, EgressPolicy::auto()))
                 }
             },
             PublishMode::Periodic => {
@@ -553,7 +563,7 @@ impl ZoneRuntime {
                     m.set_publish_dirty(self.apex(), self.pending.dirty);
                     m.set_soa_serial(self.apex(), self.published_serial());
                 }
-                EgressPlan::none()
+                Ok(EgressPlan::none())
             }
         }
     }
@@ -839,6 +849,7 @@ impl ZoneRuntime {
                 return Err(e);
             }
         }
+        let apex = self.apex().to_owned();
         let published = self.published.as_mut().unwrap();
 
         let diff = if journal_reset {
@@ -855,7 +866,12 @@ impl ZoneRuntime {
             Some(d)
         };
         let journal_depth = published.journal.len();
-        let _ = self.zone.store.save_journal(&published.journal);
+        persist_journal(
+            self.zone.store.as_ref(),
+            &published.journal,
+            &apex,
+            "publish",
+        )?;
         let _ = self.zone.store.save_publish_dirty(false);
         if let Ok(n) = signed_rr_count(self) {
             if let Some(r) = crate::inline::xfr_session::global() {
@@ -1484,6 +1500,23 @@ impl Default for ServeOptions {
             quic: None,
         }
     }
+}
+
+/// Persist the IXFR journal. Memory stores succeed as a no-op.
+pub(crate) fn persist_journal(
+    store: &dyn crate::inline::store::ZoneStore,
+    journal: &DiffJournal,
+    zone: &str,
+    phase: &str,
+) -> Result<()> {
+    if let Err(e) = store.save_journal(journal) {
+        let mut ev = WideEvent::new("zone.journal_save");
+        ev.set_str("zone", zone);
+        ev.set_str("phase", phase);
+        ev.warn(format!("{e:#}"));
+        return Err(e).with_context(|| format!("saving IXFR journal for {zone}"));
+    }
+    Ok(())
 }
 
 /// Sample current RSS against `memory_limit`. Over-limit warns and keeps serving.
@@ -2202,7 +2235,7 @@ fn do_signals_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
         if diff.is_empty() {
             EgressPlan::none()
         } else {
-            rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff))
+            rt.after_mutation(crate::inline::publish::MutationKind::Diff(diff))?
         }
     };
     egress.execute();
@@ -2321,7 +2354,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
             if let Some(wake) = crate::inline::keys::next_key_wake(&rt.zone.keys, now) {
                 if wake <= now {
                     if let Ok((_, Some(diff))) = rt.reload_keys_for_roll(now) {
-                        egress = rt.after_mutation(MutationKind::Diff(diff));
+                        egress = rt.after_mutation(MutationKind::Diff(diff))?;
                     }
                 }
             }
@@ -2358,7 +2391,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                 );
             }
             if let Some(diff) = diff {
-                egress = rt_mut.after_mutation(MutationKind::Diff(diff));
+                egress = rt_mut.after_mutation(MutationKind::Diff(diff))?;
             }
         }
 
@@ -2432,7 +2465,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
             });
             if auto_acked {
                 if let Ok((_, Some(diff))) = rt_mut.reload_keys_for_roll(now) {
-                    let more = rt_mut.after_mutation(MutationKind::Diff(diff));
+                    let more = rt_mut.after_mutation(MutationKind::Diff(diff))?;
                     if egress.is_empty() {
                         egress = more;
                     } else {
@@ -2447,7 +2480,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                 })
             {
                 if crate::inline::go_insecure::maybe_apply_go_insecure_strip(rt_mut, &roll)? {
-                    let more = rt_mut.after_mutation(MutationKind::IngressReplace);
+                    let more = rt_mut.after_mutation(MutationKind::IngressReplace)?;
                     if egress.is_empty() {
                         egress = more;
                     } else {
@@ -2462,7 +2495,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                         ev.set_u64("keyset_resigned", ks_stats.resigned as u64);
                         ev.set_u64("keyset_mismatched", ks_stats.mismatched as u64);
                         if let Some(diff) = ks_diff {
-                            let more = rt_mut.after_mutation(MutationKind::Diff(diff));
+                            let more = rt_mut.after_mutation(MutationKind::Diff(diff))?;
                             if egress.is_empty() {
                                 egress = more;
                             } else {
@@ -2471,7 +2504,7 @@ fn do_resign_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
                         }
                     }
                     if let Some(diff) = tick_diff {
-                        let more = rt_mut.after_mutation(MutationKind::Diff(diff));
+                        let more = rt_mut.after_mutation(MutationKind::Diff(diff))?;
                         if egress.is_empty() {
                             egress = more;
                         } else {
@@ -2752,14 +2785,14 @@ fn do_refresh_zone(state: &Arc<Mutex<ServeState>>, apex: &str, req: RefreshReque
                     m.record_xfr_in(apex, "ixfr", "ok");
                 }
                 inbound.finish("ok", None);
-                egress = rt.after_mutation(MutationKind::Diff(diff));
+                egress = rt.after_mutation(MutationKind::Diff(diff))?;
             }
             ingress::RefreshOutcome::Replaced => {
                 if let Some(m) = observe_metrics() {
                     m.record_xfr_in(apex, "axfr", "ok");
                 }
                 inbound.finish("ok", None);
-                egress = rt.after_mutation(MutationKind::IngressReplace);
+                egress = rt.after_mutation(MutationKind::IngressReplace)?;
             }
         }
         changed
@@ -4773,19 +4806,29 @@ fn handle_update(
                 m.record_update_rr_changes(rt.apex(), diff.changes.len() as f64);
             }
             let want_serial = diff.to_serial;
-            let egress = rt.after_mutation(MutationKind::Diff(diff));
-            let got_serial = rt.zone.soa_serial();
-            ev.set_u64("serial_to", u64::from(rt.published_serial()));
-            if rt.zonemd.is_some() && got_serial != want_serial {
-                (
-                    build_error(parsed.id, OPCODE_UPDATE, RCODE_SERVFAIL, Some(q))?,
-                    EgressPlan::none(),
-                )
-            } else {
-                (
-                    build_response(parsed.id, OPCODE_UPDATE, RCODE_NOERROR, Some(q), &[])?,
-                    egress,
-                )
+            match rt.after_mutation(MutationKind::Diff(diff)) {
+                Ok(egress) => {
+                    let got_serial = rt.zone.soa_serial();
+                    ev.set_u64("serial_to", u64::from(rt.published_serial()));
+                    if rt.zonemd.is_some() && got_serial != want_serial {
+                        (
+                            build_error(parsed.id, OPCODE_UPDATE, RCODE_SERVFAIL, Some(q))?,
+                            EgressPlan::none(),
+                        )
+                    } else {
+                        (
+                            build_response(parsed.id, OPCODE_UPDATE, RCODE_NOERROR, Some(q), &[])?,
+                            egress,
+                        )
+                    }
+                }
+                Err(e) => {
+                    ev.error(format!("{e:#}"));
+                    (
+                        build_error(parsed.id, OPCODE_UPDATE, RCODE_SERVFAIL, Some(q))?,
+                        EgressPlan::none(),
+                    )
+                }
             }
         }
         Err(e) => {
@@ -5840,7 +5883,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d));
+        rt.after_mutation(MutationKind::Diff(d)).unwrap();
         assert!(rt.pending.dirty);
 
         let (published, _) = rt.publish_now().unwrap();
@@ -5880,7 +5923,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d));
+        rt.after_mutation(MutationKind::Diff(d)).unwrap();
 
         let (published, _) = rt.publish_now().unwrap();
         assert!(!published);
@@ -5942,7 +5985,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d));
+        rt.after_mutation(MutationKind::Diff(d)).unwrap();
         assert!(rt.publish_now().unwrap().0);
         assert_eq!(rt.published_serial(), published0.wrapping_add(1));
     }
@@ -5976,7 +6019,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 },
             )
             .unwrap();
-            let egress = rt.after_mutation(MutationKind::Diff(d));
+            let egress = rt.after_mutation(MutationKind::Diff(d)).unwrap();
             assert!(egress.is_empty());
             assert!(rt.notify_plan().is_empty());
             assert!(rt.notify_plan_manual().is_empty()); // block suppresses manual too
@@ -6021,7 +6064,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d1));
+        rt.after_mutation(MutationKind::Diff(d1)).unwrap();
         let d2 = apply_rr_delta_with(
             &mut rt.zone,
             &[UnsignedDelta::add(
@@ -6037,7 +6080,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d2));
+        rt.after_mutation(MutationKind::Diff(d2)).unwrap();
 
         assert!(rt.pending.dirty);
         assert_eq!(rt.published_serial(), published0);
@@ -6089,11 +6132,11 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d));
+        rt.after_mutation(MutationKind::Diff(d)).unwrap();
         assert!(rt.publish_now().unwrap().0);
         assert_eq!(rt.serve_journal().len(), 1);
 
-        rt.after_mutation(MutationKind::IngressReplace);
+        rt.after_mutation(MutationKind::IngressReplace).unwrap();
         assert!(rt.pending.dirty);
         assert_eq!(rt.published_serial(), published0.wrapping_add(1));
         assert!(rt.publish_now().unwrap().0);
@@ -6124,12 +6167,12 @@ ns.example.com. 3600 IN A 192.0.2.1
         .unwrap();
         assert_eq!(diff.from_serial, from);
         assert_eq!(diff.to_serial, from.wrapping_add(3));
-        rt.after_mutation(MutationKind::Diff(diff));
+        rt.after_mutation(MutationKind::Diff(diff)).unwrap();
         assert_eq!(rt.serve_journal().len(), 1);
         assert!(rt.serve_journal().ixfr_from(from).is_some());
 
         // Full replace still clears.
-        rt.after_mutation(MutationKind::IngressReplace);
+        rt.after_mutation(MutationKind::IngressReplace).unwrap();
         assert_eq!(rt.serve_journal().len(), 0);
     }
 
@@ -6221,7 +6264,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d));
+        rt.after_mutation(MutationKind::Diff(d)).unwrap();
         assert!(rt.publish_now().unwrap().0);
         assert!(rt.merkle3.as_ref().is_some_and(|s| s.valid));
         verify_published_zonemd(&rt);
@@ -6242,7 +6285,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d2));
+        rt.after_mutation(MutationKind::Diff(d2)).unwrap();
         assert!(rt.publish_now().unwrap().0);
         verify_published_zonemd(&rt);
     }
@@ -6271,7 +6314,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d));
+        rt.after_mutation(MutationKind::Diff(d)).unwrap();
         assert!(rt.publish_now().unwrap().0);
         verify_published_zonemd(&rt);
 
@@ -6312,7 +6355,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d2));
+        rt.after_mutation(MutationKind::Diff(d2)).unwrap();
         assert!(rt.publish_now().unwrap().0);
         verify_published_zonemd(&rt);
 
@@ -6392,7 +6435,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d));
+        rt.after_mutation(MutationKind::Diff(d)).unwrap();
         assert!(rt.publish_now().unwrap().0);
         verify_published_zonemd(&rt);
     }
@@ -6502,7 +6545,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             },
         )
         .unwrap();
-        rt.after_mutation(MutationKind::Diff(d));
+        rt.after_mutation(MutationKind::Diff(d)).unwrap();
         assert!(rt.publish_now().unwrap().0);
         assert_store_zonemd_consistent(
             rt.zone.store.as_ref(),
@@ -6922,6 +6965,30 @@ ns.other.example. 3600 IN A 192.0.2.2
         assert!(
             !query_requests_tcp_keepalive(&p),
             "RFC 7828 keepalive must not appear on UDP replies"
+        );
+    }
+
+    #[test]
+    fn persist_journal_propagates_redb_save_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::inline::store::RedbStore::open(dir.path().join("zone.redb")).unwrap();
+        let mut journal = DiffJournal::new(4);
+        journal.push(SignedDiff {
+            from_serial: 1,
+            to_serial: 2,
+            changes: Vec::new(),
+        });
+        persist_journal(&store, &journal, "example.com.", "stream").unwrap();
+        let loaded = store.load_journal(4).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded.latest_serial(), Some(2));
+
+        crate::inline::store::fail_next_journal_save();
+        let err = persist_journal(&store, &journal, "example.com.", "publish").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("injected journal save failure") || msg.contains("saving IXFR journal"),
+            "{msg}"
         );
     }
 }

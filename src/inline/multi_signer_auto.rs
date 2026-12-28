@@ -417,7 +417,7 @@ fn maybe_import_peer_keys(
     rt.multi_signer.enabled = true;
     let (_, diff) = rt.reload_keys_for_roll(now)?;
     let egress = match diff {
-        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d)),
+        Some(d) => rt.after_mutation(crate::inline::publish::MutationKind::Diff(d))?,
         None => EgressPlan::none(),
     };
     drop(rt);

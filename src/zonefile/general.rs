@@ -443,7 +443,7 @@ fn parse_ttl_token(s: &str) -> Result<u32> {
     Ok(total)
 }
 
-fn absolute_name(name: &str, origin: &str) -> Result<String> {
+pub(crate) fn absolute_name(name: &str, origin: &str) -> Result<String> {
     ensure!(!name.is_empty() && name.len() <= 254, "invalid name length");
     let mut out = if name == "@" { origin } else { name }.to_ascii_lowercase();
     if !out.ends_with('.') {
@@ -576,6 +576,12 @@ pub(crate) fn parse_rdata_general(rtype: RrType, text: &str, origin: &str) -> Re
                 &absolute_name(target, origin)?,
             )?;
             return Ok(parsed.encode());
+        }
+        types::T_NAPTR => {
+            return crate::rr::naptr::parse_presentation(text, origin);
+        }
+        types::T_SVCB | types::T_HTTPS => {
+            return crate::rr::svcb::parse_presentation(text, origin);
         }
         _ => bail!(
             "unsupported RDATA for type {}",

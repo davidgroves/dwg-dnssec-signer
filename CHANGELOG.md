@@ -16,6 +16,30 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Changed
+
+- `sign`, `verify`, and inline ingest/UPDATE refuse illegal CNAME/DNAME
+  shape, including data below a DNAME, and refuse mixed RRset TTLs
+  (RFC 2181). NS-cut glue stays unsigned and published.
+- `--review-signed` reads the staged zone line by line for the SOA serial
+  instead of loading the whole file.
+- The control Web UI vendors Alpine.js 3.14.8 under `ui/dist/assets/`
+  instead of loading jsDelivr.
+
+### Fixed
+
+- Presentation HTTPS, SVCB, and NAPTR parse and emit, with RFC 4034 name
+  downcasing.
+- Inline redb `save_journal` failures are logged as `zone.journal_save`
+  and returned from stream mutation, periodic publish, and denial-rebuild
+  load. Shutdown still logs and continues.
+
+### Notes
+
+- The 0.9.0 and 0.10.0 changelog entries omitted Track B peak-RSS and wall
+  figures. The next tag should copy those numbers from that tag’s baseline
+  after a real Track B run.
+
 ## [0.10.0] — 2026-12-26
 
 ### Changed

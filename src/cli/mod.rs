@@ -892,7 +892,7 @@ pub struct KeygenArgs {
     #[arg(long)]
     pub zone: String,
 
-    /// Algorithm name or number (8, 13, 14, 15, 16, 18)
+    /// Algorithm name or number (8, 13, 14, 15, 16, 18, 19)
     #[arg(long, value_name = "NAME|NUM")]
     pub algorithm: Algorithm,
 

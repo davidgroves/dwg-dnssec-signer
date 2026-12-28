@@ -151,6 +151,8 @@ pub struct Checker<'a> {
     keys: Vec<DnskeyInfo>,
     n3: Option<Nsec3Ctx>,
     cut: Option<SortKey>,
+    /// True when `cut` is an authoritative DNAME rather than an NS/DELEG cut.
+    cut_dname: bool,
     prev_member: Option<SortKey>,
     /// NSEC mode: (owner, its NSEC `next`) awaiting the following member.
     nsec_pending: Option<(String, String)>,
@@ -396,6 +398,7 @@ impl<'a> Checker<'a> {
             keys: Vec::new(),
             n3: None,
             cut: None,
+            cut_dname: false,
             prev_member: None,
             nsec_pending: None,
             zonemd: Vec::new(),
@@ -618,6 +621,7 @@ impl<'a> Checker<'a> {
     fn classify(&mut self, b: &OwnerBlock, present: &[RrType]) -> Class {
         if b.key == self.apex_key {
             self.cut = None;
+            self.cut_dname = false;
             if present.contains(&types::T_DELEG) {
                 self.report.error("DELEG cannot appear at the zone apex");
             }
@@ -626,6 +630,7 @@ impl<'a> Checker<'a> {
         if let Some(c) = &self.cut {
             if !c.is_ancestor_of(&b.key) {
                 self.cut = None;
+                self.cut_dname = false;
             }
         }
         if self.cut.is_some() {
@@ -648,6 +653,7 @@ impl<'a> Checker<'a> {
         }
         if present.contains(&types::T_NS) || present.contains(&types::T_DELEG) {
             self.cut = Some(b.key.clone());
+            self.cut_dname = false;
             return if present.contains(&types::T_DS) || present.contains(&types::T_DELEG) {
                 Class::SecureDeleg
             } else {
@@ -656,6 +662,7 @@ impl<'a> Checker<'a> {
         }
         if present.contains(&types::T_DNAME) {
             self.cut = Some(b.key.clone());
+            self.cut_dname = true;
         }
         Class::Auth
     }
@@ -762,6 +769,10 @@ impl<'a> Checker<'a> {
         }
 
         let present = present_types(b);
+        let all_types: Vec<_> = b.records.iter().map(|r| r.rtype).collect();
+        if let Err(e) = crate::zone::shape::check_owner_shape(&b.owner, &self.zone, &all_types) {
+            self.report.error(format!("{e:#}"));
+        }
         if present.contains(&types::T_DELEG) {
             self.saw_deleg = true;
         }
@@ -810,6 +821,11 @@ impl<'a> Checker<'a> {
                 }
             }
             Class::Below => {
+                if self.cut_dname {
+                    self.report.error(format!(
+                        "{owner}: data below a DNAME is occluded (RFC 6672)"
+                    ));
+                }
                 for &t in &present {
                     if matches!(t, types::T_RRSIG | types::T_NSEC | types::T_NSEC3) {
                         self.report.error(format!(

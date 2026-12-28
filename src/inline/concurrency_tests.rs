@@ -1,7 +1,6 @@
 //! In-process concurrency repros: capture AXFR, mutate, emit.
 //!
-//! These tests assert a consistent generation and live sibling zones. They are
-//! expected to fail on current product code until the concurrency fixes land.
+//! These tests assert a consistent generation and live sibling zones.
 
 use super::apply::{apply_rr_delta, UnsignedDelta};
 use super::config::load_file;
@@ -77,7 +76,8 @@ fn add_a(rt: &mut super::serve::ZoneRuntime, owner: &str, ip: [u8; 4]) {
         &[UnsignedDelta::add(owner, T_A, 300, ip.to_vec())],
     )
     .unwrap();
-    rt.after_mutation(super::publish::MutationKind::Diff(diff));
+    rt.after_mutation(super::publish::MutationKind::Diff(diff))
+        .unwrap();
 }
 
 fn spawn_handle_loop(state: Arc<Mutex<ServeState>>, n: usize) -> String {
@@ -418,7 +418,8 @@ fn t3_stream_redb_axfr_snapshot_survives_inbound_replace() {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         crate::inline::ingress::load_axfr_into_zone(&mut rt.zone, &incoming, now, &[], true)
             .unwrap();
-        rt.after_mutation(super::publish::MutationKind::IngressReplace);
+        rt.after_mutation(super::publish::MutationKind::IngressReplace)
+            .unwrap();
     }
     let q = Question {
         name: "example.com.".into(),
@@ -462,7 +463,8 @@ fn t3_redb_axfr_emit_overlaps_inbound_replace() {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         crate::inline::ingress::load_axfr_into_zone(&mut rt.zone, &incoming, now, &[], true)
             .unwrap();
-        rt.after_mutation(super::publish::MutationKind::IngressReplace);
+        rt.after_mutation(super::publish::MutationKind::IngressReplace)
+            .unwrap();
     });
     assert!(
         axfr_has_rtype(&rrs, crate::rr::types::T_NSEC),

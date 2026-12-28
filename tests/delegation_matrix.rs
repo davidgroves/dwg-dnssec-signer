@@ -85,7 +85,6 @@ m.n.example.com. 172800 IN NS ns.elsewhere.net.
 k.n.example.com. 3600 IN A 192.0.2.64
 dn.example.com. 3600 IN DNAME target.example.net.
 dn.example.com. 3600 IN TXT \"dname owner has data\"
-below.dn.example.com. 3600 IN A 192.0.2.70
 x1.y1.z1.example.com. 172800 IN NS ns.elsewhere.net.
 "
     )
@@ -156,7 +155,7 @@ fn table() -> Vec<Entry> {
         e("y1.z1.example.com.", EntInsecureOnly, &[]),
         e("x1.y1.z1.example.com.", Insecure, &["NS"]),
         // NOT listed (must have no NSEC/NSEC3): ns.ins-glue-below, ns1/ns2.sec-multi,
-        // www.sec-plain, deep.sec-plain, x.a, below.dn.
+        // www.sec-plain, deep.sec-plain, x.a.
     ]
 }
 
@@ -556,7 +555,6 @@ fn check_kitchen(dir: &Path, cfg: &Cfg, extra: &[&str]) -> PathBuf {
                 "www.sec-plain.example.com.",
                 "deep.sec-plain.example.com.",
                 "x.a.example.com.",
-                "below.dn.example.com.",
             ] {
                 assert_ne!(
                     owner, unsigned,
@@ -587,7 +585,8 @@ fn check_kitchen(dir: &Path, cfg: &Cfg, extra: &[&str]) -> PathBuf {
         ("ns2.sec-multi.example.com.", "AAAA"),
         ("www.sec-plain.example.com.", "A"),
         ("x.a.example.com.", "A"),
-        ("below.dn.example.com.", "A"),
+        ("dn.example.com.", "DNAME"),
+        ("dn.example.com.", "TXT"),
         ("upper.example.com.", "A"),
     ] {
         assert!(
@@ -839,10 +838,11 @@ fn shapes() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            "dname-with-occluded-subtree",
+            "dname-with-owner-data",
             format!(
-                "{base}d.example.com. 3600 IN DNAME elsewhere.net.\nx.d.example.com. 3600 IN A 192.0.2.15\n\
-                 y.x.d.example.com. 172800 IN NS ns.elsewhere.net.\ne.example.com. 3600 IN A 192.0.2.16\n"
+                "{base}d.example.com. 3600 IN DNAME elsewhere.net.\n\
+                 d.example.com. 3600 IN TXT \"dname owner has data\"\n\
+                 e.example.com. 3600 IN A 192.0.2.16\n"
             ),
         ),
         (
@@ -1224,4 +1224,87 @@ fn verify_checks_zonemd_over_unsigned_glue() {
     let p = plain.path.with_file_name("glue-edit.signed");
     fs::write(&p, lines.join("\n") + "\n").unwrap();
     assert_verify_ok(&p, "glue edit without ZONEMD");
+}
+
+fn sign_expect_fail(zone_text: &str, needle: &str) {
+    let dir = tempdir().unwrap();
+    let keys = keygen(dir.path(), false);
+    let input = dir.path().join("in.zone");
+    fs::write(&input, zone_text).unwrap();
+    let out = dir.path().join("out.signed");
+    let tmp = dir.path().join("spill");
+    let output = Command::cargo_bin("dwg-dnssec-signer")
+        .unwrap()
+        .args([
+            "sign",
+            "--zone",
+            ZONE,
+            "--denial",
+            "nsec3optout",
+            "--memory-limit",
+            "64M",
+            "--quiet",
+        ])
+        .arg("--input")
+        .arg(&input)
+        .arg("--output")
+        .arg(&out)
+        .arg("--key-dir")
+        .arg(&keys)
+        .arg("--tmpdir")
+        .arg(&tmp)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "sign unexpectedly succeeded; stderr:\n{err}"
+    );
+    assert!(
+        err.contains(needle),
+        "sign error missing {needle:?}:\n{err}"
+    );
+}
+
+#[test]
+fn sign_refuses_dname_occluded_data() {
+    let zone = format!(
+        "{}dn.example.com. 3600 IN DNAME target.example.net.\n\
+         below.dn.example.com. 3600 IN A 192.0.2.70\n",
+        apex_only()
+    );
+    sign_expect_fail(&zone, "occluded");
+}
+
+#[test]
+fn sign_refuses_cname_with_other_data() {
+    let zone = format!(
+        "{}www.example.com. 3600 IN CNAME web.example.com.\n\
+         www.example.com. 3600 IN A 192.0.2.80\n\
+         web.example.com. 3600 IN A 192.0.2.81\n",
+        apex_only()
+    );
+    sign_expect_fail(&zone, "CNAME");
+}
+
+#[test]
+fn sign_refuses_mixed_rrset_ttl() {
+    let zone = format!(
+        "{}www.example.com. 300 IN A 192.0.2.80\n\
+         www.example.com. 600 IN A 192.0.2.81\n",
+        apex_only()
+    );
+    sign_expect_fail(&zone, "TTL");
+}
+
+#[test]
+fn verify_catches_dname_occluded_data() {
+    let g = good(Cfg::nsec());
+    let mut lines = g.lines.clone();
+    lines.push("below.dn.example.com. 3600 IN A 192.0.2.70".into());
+    let p = g.path.with_file_name("dname-occluded.signed");
+    fs::write(&p, lines.join("\n") + "\n").unwrap();
+    let (ok, err) = run_verify(&p);
+    assert!(!ok, "verify accepted DNAME-occluded data");
+    assert!(err.contains("occluded") || err.contains("DNAME"), "{err}");
 }

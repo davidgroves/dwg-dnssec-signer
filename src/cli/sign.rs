@@ -10,15 +10,16 @@ use crate::verify::{verify_with_policy, AlgorithmCoverage, VerifyPolicy};
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Best-effort SOA serial from a presentation zonefile (`owner … IN SOA mname rname serial …`).
 fn peek_soa_serial(path: &std::path::Path) -> Result<u32> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("reading {} for SOA serial", path.display()))?;
-    for line in text.lines() {
+    let file =
+        File::open(path).with_context(|| format!("reading {} for SOA serial", path.display()))?;
+    for line in BufReader::new(file).lines() {
+        let line = line.with_context(|| format!("reading {} for SOA serial", path.display()))?;
         let t = line.trim();
         if t.is_empty() || t.starts_with(';') {
             continue;
@@ -491,5 +492,17 @@ mod tests {
         assert!(require_axfr_address_port("127.0.0.1").is_err());
         assert!(require_axfr_address_port("[2001:db8::1]").is_err());
         assert!(require_axfr_address_port("2001:db8::1").is_err());
+    }
+
+    #[test]
+    fn peek_soa_serial_streams_past_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("signed.zone");
+        std::fs::write(
+            &path,
+            "; header\n\nexample.com. 3600 IN SOA ns.example.com. admin.example.com. 42 7200 3600 1209600 3600\nwww.example.com. 3600 IN A 192.0.2.1\n",
+        )
+        .unwrap();
+        assert_eq!(peek_soa_serial(&path).unwrap(), 42);
     }
 }

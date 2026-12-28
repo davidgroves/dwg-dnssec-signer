@@ -1,5 +1,4 @@
-//! Spawned-daemon concurrency repros. Assertions describe correct behaviour
-//! and are expected to fail on current product code.
+//! Spawned-daemon concurrency repros. Assertions describe correct behaviour.
 
 use dwg_dnssec_signer::inline::dnsmsg::{parse_message, QTYPE_AXFR, QTYPE_SOA, RCODE_NOERROR};
 use dwg_dnssec_signer::rr::types::{T_A, T_NSEC, T_SOA};

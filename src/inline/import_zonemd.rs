@@ -208,6 +208,7 @@ fn canonical_rdata(rtype: RrType, rdata: &[u8]) -> Result<Vec<u8>> {
     match rtype {
         types::T_RRSIG => downcase_rrsig_signer(rdata),
         types::T_NAPTR => downcase_naptr_replacement(rdata),
+        types::T_SVCB | types::T_HTTPS => crate::rr::svcb::downcase_target(rdata),
         _ => Ok(rdata.to_vec()),
     }
 }
