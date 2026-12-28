@@ -71,13 +71,19 @@ impl KmipPool {
             tls_client_auth,
             tls_server_auth,
             tls_server_name: cfg.tls_server_name.clone(),
-            connect_timeout: Some(Duration::from_secs(10)),
-            read_timeout: Some(Duration::from_secs(30)),
-            write_timeout: Some(Duration::from_secs(30)),
+            connect_timeout: Some(Duration::from_secs(cfg.connect_timeout_secs.max(1))),
+            read_timeout: Some(Duration::from_secs(cfg.read_timeout_secs.max(1))),
+            write_timeout: Some(Duration::from_secs(cfg.write_timeout_secs.max(1))),
             max_response_bytes: Some(1 << 20),
         };
-        let pool = ConnPool::new(cfg.id.clone(), Arc::new(settings), 8, None, None)
-            .map_err(|e| anyhow::anyhow!("KMIP ConnPool: {e}"))?;
+        let pool = ConnPool::new(
+            cfg.id.clone(),
+            Arc::new(settings),
+            u32::try_from(cfg.pool_size.max(1)).unwrap_or(u32::MAX),
+            None,
+            None,
+        )
+        .map_err(|e| anyhow::anyhow!("KMIP ConnPool: {e}"))?;
         Ok(Self {
             id: cfg.id.clone(),
             pool,

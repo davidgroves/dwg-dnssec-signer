@@ -667,6 +667,10 @@ fn build_hsm_signer(
                         tls_client_key: fields.get("TlsClientKey").map(PathBuf::from),
                         insecure,
                         tls_server_name: None,
+                        connect_timeout_secs: 10,
+                        read_timeout_secs: 30,
+                        write_timeout_secs: 30,
+                        pool_size: 8,
                     })?)
                 };
                 Ok(Arc::new(KmipSigner::new(

@@ -24,9 +24,21 @@ pub fn push_update(
     peer: SocketAddr,
     tsig: Option<&TsigKey>,
 ) -> Result<()> {
-    let mut stream = TcpStream::connect(peer).context("connect DDNS peer")?;
-    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
+    let mut stream = {
+        let connect_secs = crate::tune::ddns_connect_timeout_secs();
+        if connect_secs == 0 {
+            TcpStream::connect(peer).context("connect DDNS peer")?
+        } else {
+            TcpStream::connect_timeout(&peer, Duration::from_secs(connect_secs))
+                .context("connect DDNS peer")?
+        }
+    };
+    stream
+        .set_read_timeout(Some(crate::tune::ddns_io_timeout()))
+        .ok();
+    stream
+        .set_write_timeout(Some(crate::tune::ddns_io_timeout()))
+        .ok();
 
     let mut body = Vec::new();
     // Zone section (question)

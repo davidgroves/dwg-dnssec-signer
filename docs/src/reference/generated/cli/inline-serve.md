@@ -39,6 +39,25 @@
 | `--control-token` | `<CONTROL_TOKEN>` | — | — | Bearer token for the control API (or DWG_CONTROL_TOKEN / --control-token-file) |
 | `--control-token-file` | `<CONTROL_TOKEN_FILE>` | — | — | File containing the control Bearer token |
 | `--ui-dir` | `<UI_DIR>` | — | — | Serve control Web UI from this directory instead of the embedded build |
+| `--max-connections` | `<MAX_CONNECTIONS>` | `256` | — | Max concurrent TCP DNS connections (`0` = unlimited). CLI-only serve default 256 |
+| `--tcp-idle-secs` | `<TCP_IDLE_SECS>` | `60` | — | TCP idle timeout seconds. CLI-only serve default 60 |
+| `--tcp-keepalive-secs` | `<TCP_KEEPALIVE_SECS>` | `60` | — | RFC 7828 keepalive seconds (`0` disables). CLI-only serve default 60 |
+| `--xfr-pad-block` | `<XFR_PAD_BLOCK>` | `468` | — | RFC 7830 pad block for encrypted XFR (`0` disables). CLI-only serve default 468 |
+| `--nsec-ttl` | `<NSEC_TTL>` | `3600` | — | NSEC/NSEC3 TTL. CLI-only serve default 3600 |
+| `--inception-offset-secs` | `<INCEPTION_OFFSET_SECS>` | `-3600` | — | RRSIG inception offset seconds relative to now (negative = past). CLI-only default -3600 |
+| `--expiration-offset-secs` | `<EXPIRATION_OFFSET_SECS>` | `1209600` | — | RRSIG expiration offset seconds relative to now. CLI-only default 14 days |
+| `--jitter` | `<JITTER>` | `0` | — | Per-RRset expiration jitter seconds. CLI-only serve default 0 |
+| `--dnskey-ttl` | `<DNSKEY_TTL>` | `3600` | — | Apex DNSKEY TTL. CLI-only serve default 3600 |
+| `--edns-udp-size` | `<EDNS_UDP_SIZE>` | `1232` | — | EDNS UDP payload size (default 1232) |
+| `--udp-recv-bytes` | `<UDP_RECV_BYTES>` | `4096` | — | UDP receive buffer bytes (default 4096) |
+| `--axfr-msg-max` | `<AXFR_MSG_MAX>` | `12000` | — | Max AXFR/IXFR TCP message size bytes (default 12000) |
+| `--transfer-history-cap` | `<TRANSFER_HISTORY_CAP>` | `512` | — | Completed transfer history cap (default 512) |
+| `--transfer-history-per-zone` | `<TRANSFER_HISTORY_PER_ZONE>` | `8` | — | Completed transfer history per zone (default 8) |
+| `--transfer-stall-secs` | `<TRANSFER_STALL_SECS>` | `10` | — | Seconds without progress before a transfer is marked stalled (default 10) |
+| `--xfr-connect-timeout-secs` | `<XFR_CONNECT_TIMEOUT_SECS>` | `30` | — | Outbound XFR connect timeout seconds (default 30) |
+| `--xfr-io-timeout-secs` | `<XFR_IO_TIMEOUT_SECS>` | `30` | — | Outbound XFR I/O timeout seconds (default 30) |
+| `--notify-timeout-secs` | `<NOTIFY_TIMEOUT_SECS>` | `2` | — | Outbound NOTIFY timeout seconds (default 2) |
+| `--tsig-fudge-secs` | `<TSIG_FUDGE_SECS>` | `300` | — | TSIG fudge seconds (default 300) |
 
 <details>
 <summary>Extended: `--memory-limit`</summary>

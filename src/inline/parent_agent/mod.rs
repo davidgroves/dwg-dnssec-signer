@@ -199,7 +199,8 @@ pub fn normalize_name(n: &str) -> String {
 
 impl ParentAgent {
     pub fn new(cfg: AgentConfig) -> Arc<Self> {
-        let signer = SignerClient::new(&cfg.signer_url, &cfg.signer_token);
+        let mut signer = SignerClient::new(&cfg.signer_url, &cfg.signer_token);
+        signer.timeout = cfg.io_timeout;
         Arc::new(Self {
             cfg,
             signer: Mutex::new(signer),

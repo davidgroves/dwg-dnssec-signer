@@ -25,6 +25,8 @@
 | `--tmpdir`, `--tmp-dir` | `<DIR>` | — | — | Directory for spill files (must be empty unless --start-clean) |
 | `--start-clean` | flag | `off` | — | Empty --tmpdir before starting (required if it already has files) |
 | `--skip-clean` | flag | `off` | — | Keep spill files after exit (for debugging) |
+| `--max-zonefile-text` | `<MAX_ZONEFILE_TEXT>` | `524288` | — | Max master-file logical record bytes (default 524288) |
+| `--max-include-depth` | `<MAX_INCLUDE_DEPTH>` | `16` | — | Max `$INCLUDE` nesting depth (default 16) |
 | `--threads` | `<THREADS>` | — | — | Worker threads (default: available parallelism) |
 | `--sign-batch-owners` | `<SIGN_BATCH_OWNERS>` | `4096` | — | Max owner/NSEC fragments coalesced into one parallel sign job |
 | `--sign-batch-bytes` | `<SIGN_BATCH_BYTES>` | `8M` | — | Max estimated bytes coalesced into one parallel sign job (e.g. 8M) |

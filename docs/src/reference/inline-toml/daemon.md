@@ -35,6 +35,42 @@ Controls global listeners, observability, control plane, and resource caps.
 | `review_tls_names` | [string] | `[]` | mTLS SAN/CN allowlist for review listener |
 | `hostname_target_dnssec` | string | `off` | Hostname DNS-target lookups: `off` or `require` (DNSSEC Secure only). See [Hostname DNS targets](../../guides/hostname-targets.md) |
 | `ignore_bad_import_zonemd` | bool | `false` | Accept inbound XFR even when a present ZONEMD fails RFC 8976 verification. Default: reject the transfer. CLI `--ignore-bad-import-zonemd` |
+| `xfr_connect_timeout_secs` | u64 | `30` | Outbound AXFR/IXFR TCP connect timeout |
+| `xfr_io_timeout_secs` | u64 | `30` | Outbound AXFR/IXFR TCP read/write timeout |
+| `notify_timeout_secs` | u64 | `2` | Outbound NOTIFY timeout |
+| `ddns_connect_timeout_secs` | u64 | `0` | DDNS TCP connect timeout; `0` keeps the OS default |
+| `ddns_io_timeout_secs` | u64 | `10` | DDNS TCP read/write timeout |
+| `gss_connect_timeout_secs` | u64 | `0` | GSS-TSIG TCP connect timeout; `0` keeps the OS default |
+| `hostname_query_timeout_secs` | u64 | `2` | Hostname DNS lookup timeout |
+| `hostname_query_attempts` | u32 | `2` | Hostname DNS lookup attempts |
+| `hostname_min_refresh_secs` | u32 | `5` | Hostname cache refresh floor |
+| `hostname_failure_retry_secs` | u32 | `5` | Hostname lookup failure retry |
+| `signals_query_timeout_secs` | u64 | `5` | RFC 9615 child CDS/CDNSKEY fetch timeout |
+| `tsig_fudge_secs` | u16 | `300` | TSIG fudge |
+| `sig0_fudge_secs` | u32 | `300` | SIG(0) signing fudge |
+| `gss_fudge_secs` | u16 | `300` | GSS-TSIG fudge |
+| `gss_context_ttl_secs` | u32 | `3600` | GSS-TSIG context TTL |
+| `edns_udp_size` | u16 | `1232` | EDNS UDP payload advertised in responses (RFC 9715) |
+| `udp_recv_bytes` | usize | `4096` | UDP receive buffer. Queries larger than this are truncated at recv. Restart to change |
+| `axfr_msg_max` | usize | `12000` | Max AXFR/IXFR TCP DNS message size |
+| `xfr_ram_record_cap` | usize | `10000000` | Max AXFR/IXFR records collected into RAM |
+| `xfr_spool_record_cap` | usize | `250000000` | Max AXFR/IXFR records spilled to disk |
+| `transfer_history_cap` | usize | `512` | Completed transfer sessions kept in history |
+| `transfer_history_per_zone` | usize | `8` | Completed transfer sessions kept per zone |
+| `transfer_stall_secs` | u64 | `10` | Seconds without progress before a transfer is marked stalled |
+| `review_idle_secs` | u64 | `30` | Review-listener AXFR idle timeout |
+| `quic_idle_secs` | u64 | `0` | DoQ idle timeout; `0` follows `tcp_idle_secs`. Restart to change |
+| `shutdown_drain_secs` | u64 | `0` | SIGTERM drain budget; `0` means `max(2 × tcp_idle, 60)` |
+| `bulk_memory` | string | `1G` | Bulk resign RSS budget when `memory_limit` is unset |
+| `sign_batch_owners` | usize | `4096` | Inline bulk sign batch owners |
+| `sign_batch_bytes` | string | `8M` | Inline bulk sign batch bytes |
+| `sign_batch_tasks` | usize | `512` | Inline bulk sign batch tasks |
+| `segment_owners` | usize | `8192` | Inline bulk scan segment owners |
+| `segment_bytes` | string | `16M` | Inline bulk scan segment bytes |
+| `parent_evidence_probe_min_secs` | u64 | `5` | Min seconds between automatic parent-DS / DNSKEY evidence probes |
+| `max_zonefile_text` | usize | `524288` | Max master-file logical record bytes |
+| `max_include_depth` | usize | `16` | Max `$INCLUDE` nesting |
+| `multi_signer_peer_poll_cap_ms` | u64 | `1000` | Multi-signer peer poll timeout cap |
 
 Related CLI overrides: see [Inline daemon CLI](../inline-daemon-cli.md) (`serve`).
 
@@ -103,6 +139,8 @@ Tenant catalog/zone groups live in top-level `[[authz.groups]]`, not in
 | `endpoint` | env `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP logs URL |
 | `protocol` | `http` | Transport |
 | `service_name` | env `OTEL_SERVICE_NAME` | Service name (e.g. `dwg-dnssec-signer-inline`) |
+| `connect_timeout_secs` | `2` | OTLP connect timeout |
+| `timeout_secs` | `5` | OTLP request timeout |
 
 ```toml
 [daemon.otlp]
@@ -135,6 +173,8 @@ service_name = "dwg-dnssec-signer-inline"
 | `directory` | Let's Encrypt production URL | ACME directory |
 | `listen` | `0.0.0.0:80` | HTTP-01 listener |
 | `storage_dir` | `{data_root}/tls/acme` or `./tls/acme` | Persistence |
+| `renew_before_secs` | `2592000` (30 days) | Renew when this many seconds remain |
+| `renew_poll_secs` | `86400` | Seconds between renew checks |
 
 **`[daemon.quic]`**:
 

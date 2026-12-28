@@ -150,4 +150,25 @@ pub struct Cli {
     /// HTTP URL that receives a JSON POST for every reported state change
     #[arg(long)]
     pub report_webhook: Option<String>,
+    /// DNS / UPDATE I/O timeout seconds (default 30)
+    #[arg(long, default_value_t = 30)]
+    pub io_timeout_secs: u64,
+    /// TCP connect timeout cap seconds (default 10)
+    #[arg(long, default_value_t = 10)]
+    pub connect_cap_secs: u64,
+    /// Settled-view recheck interval seconds (default 3600)
+    #[arg(long, default_value_t = 3600)]
+    pub recheck_secs: u64,
+    /// Longest nameserver retry back-off seconds (default 21600)
+    #[arg(long, default_value_t = 21600)]
+    pub retry_max_secs: u64,
+    /// Hook HMAC timestamp skew seconds (default 300)
+    #[arg(long, default_value_t = 300)]
+    pub hook_skew_secs: u64,
+    /// DSYNC NOTIFY TCP timeout seconds (default 2)
+    #[arg(long, default_value_t = 2)]
+    pub dsync_timeout_secs: u64,
+    /// Report retry back-off cap seconds (default 86400)
+    #[arg(long, default_value_t = 86400)]
+    pub report_backoff_max_secs: u64,
 }

@@ -28,11 +28,13 @@ use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use std::path::Path;
 
-const MAX_SHOWN: u64 = 100;
+fn max_shown() -> u64 {
+    crate::tune::verify_max_errors()
+}
 const BATCH_BLOCKS: usize = 4096;
 const BATCH_BYTES: usize = 16 << 20;
 
-/// Error sink: prints the first [`MAX_SHOWN`] problems, counts the rest.
+/// Error sink: prints the first `verify_max_errors` problems, counts the rest.
 #[derive(Default)]
 pub struct Report {
     pub count: u64,
@@ -42,10 +44,10 @@ pub struct Report {
 impl Report {
     pub fn error(&mut self, msg: impl std::fmt::Display) {
         self.count += 1;
-        if self.shown < MAX_SHOWN {
+        if self.shown < max_shown() {
             eprintln!("verify: {msg}");
             self.shown += 1;
-        } else if self.shown == MAX_SHOWN {
+        } else if self.shown == max_shown() {
             eprintln!("verify: (further problems suppressed; see the count at the end)");
             self.shown += 1;
         }
@@ -246,7 +248,7 @@ fn sig_check(b: &OwnerBlock, keys: &[DnskeyInfo], zone: &str, now: u32) -> SigIn
     let mut info = SigInfo::default();
     let rrsets = b.rrsets();
     for record in b.records.iter().filter(|r| r.rtype == types::T_RRSIG) {
-        if info.errors.len() >= MAX_SHOWN as usize {
+        if info.errors.len() >= max_shown() as usize {
             break;
         }
         let sig = match parse_rrsig_rdata(&record.rdata) {

@@ -364,6 +364,18 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         )
         .context("--hostname-target-dnssec")?;
         dwg_dnssec_signer::inline::dns_target::configure_hostname_resolver(dnssec_mode);
+        let mut tune = dwg_dnssec_signer::tune::snapshot();
+        tune.edns_udp_size = args.edns_udp_size;
+        tune.udp_recv_bytes = args.udp_recv_bytes;
+        tune.axfr_msg_max = args.axfr_msg_max;
+        tune.transfer_history_cap = args.transfer_history_cap;
+        tune.transfer_history_per_zone = args.transfer_history_per_zone;
+        tune.transfer_stall_secs = args.transfer_stall_secs;
+        tune.xfr_connect_timeout_secs = args.xfr_connect_timeout_secs;
+        tune.xfr_io_timeout_secs = args.xfr_io_timeout_secs;
+        tune.notify_timeout_secs = args.notify_timeout_secs;
+        tune.tsig_fudge_secs = args.tsig_fudge_secs;
+        dwg_dnssec_signer::tune::configure(&tune);
         let zone_name = args
             .zone
             .as_deref()
@@ -386,7 +398,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
         let mut zone = make_zone_for_serve(&args, zone_name, keys, now)?;
         let empty = zone.store.backend_is_empty()?;
         if empty || args.rebootstrap {
-            bootstrap_from_zonefile(&mut zone, input, now, 3600)?;
+            bootstrap_from_zonefile(&mut zone, input, now, args.dnskey_ttl)?;
         }
         verify_denial_chain(&zone)?;
         let log_level = args
@@ -644,11 +656,11 @@ fn run_serve(args: ServeArgs) -> Result<()> {
                 .unwrap_or_else(|| "127.0.0.1:5353".into()),
             !args.no_udp,
             cli_memory_limit,
-            256usize,
-            60u64,
-            60u64,
+            args.max_connections,
+            args.tcp_idle_secs,
+            args.tcp_keepalive_secs,
             true,
-            468u16,
+            args.xfr_pad_block,
             false,
             control_listen,
             control_token,
@@ -692,9 +704,7 @@ fn run_serve(args: ServeArgs) -> Result<()> {
             tcp_keepalive_secs,
             xfr_pad_block,
             xfr_keepalive,
-            shutdown_drain: std::time::Duration::from_secs(
-                tcp_idle_secs.max(1).saturating_mul(2).max(60),
-            ),
+            shutdown_drain: dwg_dnssec_signer::tune::shutdown_drain(tcp_idle_secs),
             review_listen,
             review_allow_transfer,
             review_tls,
@@ -2090,7 +2100,15 @@ fn make_empty_zone(
     iterations: u16,
     salt_hex: &str,
 ) -> Result<InlineZone> {
-    let cfg = make_cfg(zone_name, denial, now, opt_out, iterations, salt_hex)?;
+    let cfg = make_cfg(
+        zone_name,
+        denial,
+        now,
+        opt_out,
+        iterations,
+        salt_hex,
+        ServeSignKnobs::default(),
+    )?;
     InlineZone::new(cfg, keys, now)
 }
 
@@ -2107,12 +2125,39 @@ fn make_zone_for_serve(
         args.nsec3_opt_out,
         args.nsec3_iterations,
         &args.nsec3_salt,
+        ServeSignKnobs {
+            nsec_ttl: args.nsec_ttl,
+            inception_offset_secs: args.inception_offset_secs,
+            expiration_offset_secs: args.expiration_offset_secs,
+            jitter: args.jitter,
+            dnskey_ttl: args.dnskey_ttl,
+        },
     )?;
     if let Some(dir) = &args.data_dir {
         let path = dir.join("zone.redb");
         InlineZone::open_redb(cfg, keys, now, path)
     } else {
         InlineZone::new(cfg, keys, now)
+    }
+}
+
+struct ServeSignKnobs {
+    nsec_ttl: u32,
+    inception_offset_secs: i64,
+    expiration_offset_secs: i64,
+    jitter: u32,
+    dnskey_ttl: u32,
+}
+
+impl Default for ServeSignKnobs {
+    fn default() -> Self {
+        Self {
+            nsec_ttl: 3600,
+            inception_offset_secs: -3600,
+            expiration_offset_secs: 86400 * 14,
+            jitter: 0,
+            dnskey_ttl: 3600,
+        }
     }
 }
 
@@ -2123,6 +2168,7 @@ fn make_cfg(
     opt_out: bool,
     iterations: u16,
     salt_hex: &str,
+    knobs: ServeSignKnobs,
 ) -> Result<InlineConfig> {
     let denial = match denial {
         DenialCli::Nsec => DenialMode::Nsec,
@@ -2157,9 +2203,12 @@ fn make_cfg(
         apex,
         denial,
         nsec3,
-        nsec_ttl: 3600,
-        inception: (now - 3600) as u32,
-        expiration: (now + 86400 * 14) as u32,
+        nsec_ttl: knobs.nsec_ttl,
+        inception: (now + knobs.inception_offset_secs) as u32,
+        expiration: (now + knobs.expiration_offset_secs) as u32,
         sign_alg: Default::default(),
+        jitter: knobs.jitter,
+        dnskey_ttl: knobs.dnskey_ttl,
+        cds_ttl: 0,
     })
 }

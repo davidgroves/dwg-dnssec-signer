@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const QUEUE_CAP: usize = 1024;
 
@@ -22,8 +22,8 @@ impl OtlpSink {
             .name("inline-otlp".into())
             .spawn(move || {
                 let agent: ureq::Agent = ureq::Agent::config_builder()
-                    .timeout_connect(Some(Duration::from_secs(2)))
-                    .timeout_global(Some(Duration::from_secs(5)))
+                    .timeout_connect(Some(crate::tune::otlp_connect_timeout()))
+                    .timeout_global(Some(crate::tune::otlp_timeout()))
                     .build()
                     .into();
                 while let Ok(ev) = rx.recv() {

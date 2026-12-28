@@ -1067,7 +1067,7 @@ pub fn load_zone_runtime(
                     &mut zone,
                     boot,
                     now,
-                    3600,
+                    z.dnskey_ttl,
                     &z.apex_txt,
                     z.backend_version_rr_enabled(),
                 )
@@ -1429,7 +1429,7 @@ fn load_zone_runtime_unsign(
                     &mut zone,
                     boot,
                     now,
-                    3600,
+                    z.dnskey_ttl,
                     &z.apex_txt,
                     z.backend_version_rr_enabled(),
                 )

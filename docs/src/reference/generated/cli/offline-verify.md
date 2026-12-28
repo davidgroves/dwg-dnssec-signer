@@ -17,3 +17,5 @@
 | `--skip-clean` | flag | `off` | — | Keep spill files after exit (for debugging) |
 | `--threads` | `<THREADS>` | — | — | Worker threads |
 | `--stats` | flag | `off` | — | Print stats |
+| `--max-errors` | `<MAX_ERRORS>` | `100` | — | Max verify errors printed before suppression (default 100) |
+| `--max-line` | `<MAX_LINE>` | `327680` | — | Max zonefile line bytes accepted by verify (default 327680) |

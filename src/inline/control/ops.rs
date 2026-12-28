@@ -895,8 +895,9 @@ pub fn keys_reload(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<KeysRel
 }
 
 /// Min seconds between automatic parent-DS / DNSKEY probes (SSE / status polls).
-const PARENT_EVIDENCE_PROBE_MIN_SECS: i64 = 5;
-const DNSKEY_EVIDENCE_PROBE_MIN_SECS: i64 = 5;
+fn evidence_probe_min_secs() -> i64 {
+    crate::tune::parent_evidence_probe_min_secs() as i64
+}
 
 struct CachedParentEvidence {
     probed_at: i64,
@@ -999,7 +1000,7 @@ pub fn rollover_get_opts(
                                 c.get(&apex).and_then(|e| {
                                     if e.ack_kind == ack_kind
                                         && now.saturating_sub(e.probed_at)
-                                            < PARENT_EVIDENCE_PROBE_MIN_SECS
+                                            < evidence_probe_min_secs()
                                     {
                                         Some(e.report.clone())
                                     } else {
@@ -1076,7 +1077,7 @@ pub fn rollover_get_opts(
                         c.get(&apex).and_then(|e| {
                             if e.phase == phase
                                 && e.tags == tags
-                                && now.saturating_sub(e.probed_at) < DNSKEY_EVIDENCE_PROBE_MIN_SECS
+                                && now.saturating_sub(e.probed_at) < evidence_probe_min_secs()
                             {
                                 Some(e.report.clone())
                             } else {
@@ -2503,6 +2504,7 @@ pub fn signals_set(
         children: body.children,
         sources: body.sources,
         interval_secs: 30,
+        ttl: 3600,
     }
     .normalize();
     let arc = zone_arc(state, apex).context("zone not found")?;
@@ -2772,7 +2774,11 @@ fn recipe_csync_desire(
     }
     names.sort();
     names.dedup();
-    Ok(crate::inline::csync::desire_for_ns(&apex, &names))
+    Ok(crate::inline::csync::desire_for_ns_ttl(
+        &apex,
+        &names,
+        rt.multi_signer.csync_ttl,
+    ))
 }
 
 fn apply_ns_and_reload(

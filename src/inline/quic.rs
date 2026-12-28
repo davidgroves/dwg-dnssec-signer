@@ -70,7 +70,7 @@ async fn serve_quic_loop(
     let addr: SocketAddr = listen
         .parse()
         .with_context(|| format!("parse daemon.quic.listen {listen}"))?;
-    let endpoint = make_endpoint(addr, &material, &opts)?;
+    let endpoint = make_endpoint(addr, &material, &opts, idle)?;
 
     while running.load(Ordering::Relaxed) {
         let incoming = tokio::select! {
@@ -106,6 +106,7 @@ fn make_endpoint(
     addr: SocketAddr,
     material: &TlsMaterial,
     opts: &ServerTlsOpts,
+    idle: Duration,
 ) -> Result<Endpoint> {
     let rustls_cfg = build_quic_server_config(material, opts)?;
     let quic_crypto = QuicServerConfig::try_from(rustls_cfg)
@@ -113,7 +114,7 @@ fn make_endpoint(
     let mut server = QuinnServerConfig::with_crypto(Arc::new(quic_crypto));
     let transport = Arc::get_mut(&mut server.transport).expect("unique transport");
     transport.max_idle_timeout(Some(
-        Duration::from_secs(60)
+        crate::tune::quic_idle(idle)
             .try_into()
             .expect("DoQ idle timeout fits IdleTimeout"),
     ));

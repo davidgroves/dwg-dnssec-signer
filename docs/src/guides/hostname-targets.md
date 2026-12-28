@@ -90,6 +90,11 @@ in a signed zone with a chain to the root.
 Soft reload applies a change of this knob live and clears the hostname
 address cache.
 
+Lookup timeout, attempts, refresh floor, and failure retry are
+`[daemon].hostname_query_timeout_secs` (default 2),
+`hostname_query_attempts` (default 2), `hostname_min_refresh_secs`
+(default 5), and `hostname_failure_retry_secs` (default 5).
+
 ## Resolution algorithm
 
 For each configured target:

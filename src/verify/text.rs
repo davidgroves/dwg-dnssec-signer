@@ -15,7 +15,9 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 // Room for a maximally escaped RDATA, plus the record header.
-const MAX_LINE: usize = 320 << 10;
+fn max_line() -> usize {
+    crate::tune::verify_max_line()
+}
 
 /// What the loader saw (drives mode detection before the check pass).
 #[derive(Default)]
@@ -41,8 +43,8 @@ pub fn load(
     // blank lines or a single unterminated line must have bounded cost.
     let target = (budget.remaining() / 128).clamp(8 << 10, 2 << 20);
     let max_lines = target / 128;
-    let _memory = budget.reserve(4 * (target + MAX_LINE) + 512 * max_lines)?;
-    let mut buf = Vec::with_capacity(target + MAX_LINE + 1);
+    let _memory = budget.reserve(4 * (target + max_line()) + 512 * max_lines)?;
+    let mut buf = Vec::with_capacity(target + max_line() + 1);
     let mut ends = Vec::with_capacity(max_lines + 1);
     let mut line_no = 1u64;
     loop {
@@ -51,15 +53,16 @@ pub fn load(
         ends.push(0);
         while buf.len() < target && ends.len() <= max_lines {
             let n = (&mut f)
-                .take(MAX_LINE as u64 + 1)
+                .take(max_line() as u64 + 1)
                 .read_until(b'\n', &mut buf)?;
             if n == 0 {
                 break;
             }
-            if n > MAX_LINE {
+            if n > max_line() {
                 bail!(
-                    "verify: line {} exceeds {MAX_LINE} bytes",
-                    line_no + ends.len() as u64 - 1
+                    "verify: line {} exceeds {} bytes",
+                    line_no + ends.len() as u64 - 1,
+                    max_line()
                 );
             }
             ends.push(buf.len());

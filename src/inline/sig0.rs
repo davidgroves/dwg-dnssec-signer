@@ -376,7 +376,7 @@ pub fn message_has_sig0(msg: &[u8]) -> Result<bool> {
 
 /// Sign a DNS request with SIG(0). The SIG RR is appended last.
 pub fn sign_request(msg: Vec<u8>, key: &Sig0Key) -> Result<Vec<u8>> {
-    sign_request_at(msg, key, now_unix(), DEFAULT_FUDGE_SECS)
+    sign_request_at(msg, key, now_unix(), crate::tune::sig0_fudge_secs())
 }
 
 pub fn sign_request_at(mut msg: Vec<u8>, key: &Sig0Key, now: u32, fudge: u32) -> Result<Vec<u8>> {
@@ -429,7 +429,7 @@ pub enum Sig0Fail {
 
 /// Verify a request SIG(0). Returns the message with the SIG RR removed.
 pub fn verify_request(msg: &[u8], store: &Sig0KeyStore) -> Result<(Vec<u8>, String)> {
-    verify_request_at(msg, store, now_unix(), DEFAULT_FUDGE_SECS)
+    verify_request_at(msg, store, now_unix(), crate::tune::sig0_fudge_secs())
 }
 
 pub fn verify_request_at(

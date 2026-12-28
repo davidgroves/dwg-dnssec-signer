@@ -161,6 +161,13 @@ pub fn desire_for_ns(apex: &str, ns_names: &[String]) -> CsyncDesire {
     }
 }
 
+/// Same as [`desire_for_ns`] with an explicit TTL.
+pub fn desire_for_ns_ttl(apex: &str, ns_names: &[String], ttl: u32) -> CsyncDesire {
+    let mut d = desire_for_ns(apex, ns_names);
+    d.ttl = if ttl == 0 { 3600 } else { ttl };
+    d
+}
+
 /// Parse type list from API (`NS`, `2`, …).
 pub fn parse_type_list(types: &[String]) -> Result<Vec<u16>> {
     if types.is_empty() {

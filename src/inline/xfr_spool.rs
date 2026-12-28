@@ -8,8 +8,12 @@ use std::path::Path;
 
 /// On-disk AXFR/IXFR record cap. The 25M-owner IXFR stress zone is ~50M
 /// unsigned records; 50M owners is ~100M. Keep this well above that and
-/// well below a runaway transfer.
+/// well below a runaway transfer. Override with `[daemon].xfr_spool_record_cap`.
 pub const MAX_SPOOL_XFR_RECORDS: usize = 250_000_000;
+
+pub fn spool_record_cap() -> usize {
+    crate::tune::xfr_spool_record_cap()
+}
 
 /// Finished AXFR spool. The file is removed when this value is dropped.
 #[derive(Debug)]
@@ -54,7 +58,7 @@ impl AxfrSpoolWriter {
     pub fn push(&mut self, rr: &WireRr) -> Result<()> {
         write_rr(&mut self.writer, rr)?;
         self.records = self.records.saturating_add(1);
-        if self.records > MAX_SPOOL_XFR_RECORDS {
+        if self.records > spool_record_cap() {
             bail!("AXFR too large");
         }
         Ok(())

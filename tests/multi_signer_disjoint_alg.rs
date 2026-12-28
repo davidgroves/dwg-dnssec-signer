@@ -85,6 +85,9 @@ fn inline_apex_publishes_disjoint_peer_zsk_under_multi_alg_rules() {
         inception: (now - 60) as u32,
         expiration: (now + 3600) as u32,
         sign_alg: SignAlgOpts::multi_alg_rules(),
+        jitter: 0,
+        dnskey_ttl: 3600,
+        cds_ttl: 0,
     };
     let mut zone = InlineZone::new(cfg, keys, now).unwrap();
     let apex_key = zone.apex_key().unwrap();
