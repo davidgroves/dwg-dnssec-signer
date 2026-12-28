@@ -34,6 +34,14 @@ fn check_target(spec: &str, flag: &str) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let mut tune = dwg_dnssec_signer::tune::snapshot();
+    tune.parent_agent_connect_cap_secs = cli.connect_cap_secs;
+    tune.parent_agent_recheck_secs = cli.recheck_secs;
+    tune.parent_agent_retry_max_secs = cli.retry_max_secs;
+    tune.parent_agent_hook_skew_secs = cli.hook_skew_secs;
+    tune.parent_agent_dsync_timeout_secs = cli.dsync_timeout_secs;
+    tune.parent_agent_report_backoff_max_secs = cli.report_backoff_max_secs;
+    dwg_dnssec_signer::tune::configure(&tune);
     let dnssec_mode = dns_target::parse_hostname_target_dnssec(&cli.hostname_target_dnssec)
         .context("--hostname-target-dnssec")?;
     dns_target::configure_hostname_resolver(dnssec_mode);
@@ -135,6 +143,7 @@ fn main() -> Result<()> {
     cfg.gss = gss.clone();
     cfg.tsig_ds_queries = cli.tsig_ds_queries;
     cfg.confirm_timeout = Duration::from_secs(cli.confirm_timeout_secs);
+    cfg.io_timeout = Duration::from_secs(cli.io_timeout_secs.max(1));
     cfg.ds_ttl = cli.ds_ttl;
     cfg.policy = AcceptancePolicy {
         digest_types: cli.digest_types.clone(),

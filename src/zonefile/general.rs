@@ -13,8 +13,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 // Allow a full 65535-octet RDATA in \DDD notation plus folding whitespace.
-const MAX_TEXT: usize = 512 * 1024;
-const MAX_INCLUDE_DEPTH: usize = 16;
+fn max_text() -> usize {
+    crate::tune::max_zonefile_text()
+}
+fn max_include_depth() -> usize {
+    crate::tune::max_include_depth()
+}
 pub(super) type Sink<'a> = dyn FnMut(ParsedRecord) -> Result<()> + 'a;
 
 #[derive(Debug, Clone)]
@@ -120,8 +124,9 @@ impl LogicalLine {
                 _ => b,
             };
             ensure!(
-                self.text.len() < MAX_TEXT,
-                "master-file record exceeds {MAX_TEXT} bytes"
+                self.text.len() < max_text(),
+                "master-file record exceeds {} bytes",
+                max_text()
             );
             self.text.push(b);
         }
@@ -179,7 +184,7 @@ pub(super) fn parse_stream(
         for end in memchr::memchr_iter(b'\n', data) {
             let part = &data[start..end];
             start = end + 1;
-            if line.text.is_empty() && !line.comment && part.len() <= MAX_TEXT {
+            if line.text.is_empty() && !line.comment && part.len() <= max_text() {
                 if let Some(record) = fastpath::try_parse_line(part, &state.apex) {
                     let r = record?;
                     state.last_owner = Some(r.owner.clone());
@@ -239,7 +244,7 @@ fn directive(
         "$ORIGIN" => state.origin = absolute_name(arg, &state.origin)?,
         "$TTL" => state.dollar_ttl = Some(parse_ttl_token(arg)?),
         "$INCLUDE" => {
-            ensure!(depth < MAX_INCLUDE_DEPTH, "$INCLUDE nesting too deep");
+            ensure!(depth < max_include_depth(), "$INCLUDE nesting too deep");
             let path = state.include_base.join(arg.trim_matches('"'));
             let mut child = state.clone();
             if !rest.trim().is_empty() {
@@ -306,7 +311,7 @@ fn generate(
 
 fn expand_template(mut text: &str, n: u32, out: &mut String) -> Result<()> {
     while let Some(i) = text.find('$') {
-        ensure!(out.len() + i <= MAX_TEXT, "$GENERATE expansion too long");
+        ensure!(out.len() + i <= max_text(), "$GENERATE expansion too long");
         out.push_str(&text[..i]);
         text = &text[i + 1..];
         if out.ends_with('\\') {
@@ -344,7 +349,7 @@ fn expand_template(mut text: &str, n: u32, out: &mut String) -> Result<()> {
         }
     }
     ensure!(
-        out.len() + text.len() <= MAX_TEXT,
+        out.len() + text.len() <= max_text(),
         "$GENERATE expansion too long"
     );
     out.push_str(text);

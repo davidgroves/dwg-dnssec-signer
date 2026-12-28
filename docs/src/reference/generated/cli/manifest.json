@@ -358,7 +358,26 @@
     "control-listen",
     "control-token",
     "control-token-file",
-    "ui-dir"
+    "ui-dir",
+    "max-connections",
+    "tcp-idle-secs",
+    "tcp-keepalive-secs",
+    "xfr-pad-block",
+    "nsec-ttl",
+    "inception-offset-secs",
+    "expiration-offset-secs",
+    "jitter",
+    "dnskey-ttl",
+    "edns-udp-size",
+    "udp-recv-bytes",
+    "axfr-msg-max",
+    "transfer-history-cap",
+    "transfer-history-per-zone",
+    "transfer-stall-secs",
+    "xfr-connect-timeout-secs",
+    "xfr-io-timeout-secs",
+    "notify-timeout-secs",
+    "tsig-fudge-secs"
   ],
   "inline-smoke": [
     "zone",
@@ -594,6 +613,8 @@
     "tmpdir",
     "start-clean",
     "skip-clean",
+    "max-zonefile-text",
+    "max-include-depth",
     "threads",
     "sign-batch-owners",
     "sign-batch-bytes",
@@ -644,7 +665,9 @@
     "start-clean",
     "skip-clean",
     "threads",
-    "stats"
+    "stats",
+    "max-errors",
+    "max-line"
   ],
   "parent-agent": [
     "mode",
@@ -687,6 +710,13 @@
     "hostname-target-dnssec",
     "report-smtp",
     "report-from",
-    "report-webhook"
+    "report-webhook",
+    "io-timeout-secs",
+    "connect-cap-secs",
+    "recheck-secs",
+    "retry-max-secs",
+    "hook-skew-secs",
+    "dsync-timeout-secs",
+    "report-backoff-max-secs"
   ]
 }

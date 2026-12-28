@@ -19,11 +19,8 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::time::Duration;
 
 pub const SIGNALS_SIDECAR: &str = ".dwg-signals.json";
-const SIGNAL_TTL: u32 = 3600;
-
 /// Children whose CDS / CDNSKEY this zone republishes as RFC 9615 signals.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignalsConfig {
@@ -34,6 +31,13 @@ pub struct SignalsConfig {
     pub sources: Vec<String>,
     #[serde(default = "default_interval")]
     pub interval_secs: u64,
+    /// TTL of published `_dsboot` signal RRsets (default 3600).
+    #[serde(default = "default_ttl")]
+    pub ttl: u32,
+}
+
+fn default_ttl() -> u32 {
+    3600
 }
 
 fn default_interval() -> u64 {
@@ -49,6 +53,9 @@ impl SignalsConfig {
         self.children.dedup();
         if self.interval_secs == 0 {
             self.interval_secs = default_interval();
+        }
+        if self.ttl == 0 {
+            self.ttl = default_ttl();
         }
         self
     }
@@ -88,6 +95,7 @@ pub fn load_signals_sidecar(key_dir: &Path) -> Result<Option<SignalsConfig>> {
             children: file.children,
             sources: file.sources,
             interval_secs: default_interval(),
+            ttl: default_ttl(),
         }
         .normalize(),
     ))
@@ -161,7 +169,7 @@ pub fn fetch_child(child: &str, sources: &[String]) -> Result<ChildSignal> {
     let opts = QueryOpts {
         dnssec_ok: true,
         recursion: false,
-        timeout: Duration::from_secs(5),
+        timeout: crate::tune::signals_query_timeout(),
         tsig: None,
     };
     let mut last = None;
@@ -260,7 +268,12 @@ pub fn collect_children(
 }
 
 /// Publish or withdraw signal RRsets. Caller holds a write batch.
-pub fn sync_signals(zone: &mut InlineZone, children: &[ChildSignal]) -> Result<SignedDiff> {
+pub fn sync_signals(
+    zone: &mut InlineZone,
+    children: &[ChildSignal],
+    ttl: u32,
+) -> Result<SignedDiff> {
+    let ttl = if ttl == 0 { 3600 } else { ttl };
     let apex = InlineZone::normalize_owner(&zone.cfg.apex);
     let ns = signaling_ns(zone)?;
     let want = desired_owners(&apex, &ns, children);
@@ -292,7 +305,7 @@ pub fn sync_signals(zone: &mut InlineZone, children: &[ChildSignal]) -> Result<S
 
     for (owner, child) in &want {
         next_owners.insert(owner.clone());
-        if replace_signal(zone, &mut diff, owner, child)? {
+        if replace_signal(zone, &mut diff, owner, child, ttl)? {
             touched.insert(owner.clone());
         }
     }
@@ -338,6 +351,7 @@ fn replace_signal(
     diff: &mut SignedDiff,
     owner: &str,
     child: &ChildSignal,
+    ttl: u32,
 ) -> Result<bool> {
     let key = zone.owner_key(owner)?;
     let mut entry = zone.store.get_data(&key)?.unwrap_or_else(|| OwnerData {
@@ -369,7 +383,7 @@ fn replace_signal(
     }
     for (t, rd) in &before {
         if !want.iter().any(|(wt, wr)| wt == t && wr == rd) {
-            diff.push_delete(owner.to_string(), *t, SIGNAL_TTL, rd.clone());
+            diff.push_delete(owner.to_string(), *t, ttl, rd.clone());
         }
     }
     entry
@@ -377,9 +391,9 @@ fn replace_signal(
         .retain(|r| r.rtype != T_CDS && r.rtype != T_CDNSKEY);
     for (t, rd) in &want {
         if !before.iter().any(|(bt, br)| bt == t && br == rd) {
-            diff.push_add(owner.to_string(), *t, SIGNAL_TTL, rd.clone());
+            diff.push_add(owner.to_string(), *t, ttl, rd.clone());
         }
-        entry.upsert_rr(*t, SIGNAL_TTL, rd.clone());
+        entry.upsert_rr(*t, ttl, rd.clone());
     }
     if entry.records.is_empty() {
         zone.store.remove_data(&key)?;
@@ -457,6 +471,9 @@ mod tests {
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let mut zone = InlineZone::new(cfg, keys, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -484,7 +501,7 @@ mod tests {
             cdnskey: vec![vec![1, 3, 13, 0xbb]],
         };
         zone.begin_write().unwrap();
-        let diff = sync_signals(&mut zone, std::slice::from_ref(&child)).unwrap();
+        let diff = sync_signals(&mut zone, std::slice::from_ref(&child), 3600).unwrap();
         zone.commit_write().unwrap();
         assert!(!diff.is_empty());
         let owner = signal_name("boot.lab.", "ns.signal.lab.");
@@ -499,7 +516,7 @@ mod tests {
             cds: Vec::new(),
             cdnskey: Vec::new(),
         };
-        let diff = sync_signals(&mut zone, &[gone]).unwrap();
+        let diff = sync_signals(&mut zone, &[gone], 3600).unwrap();
         zone.commit_write().unwrap();
         assert!(!diff.is_empty());
         assert!(zone.store.get_data(&key).unwrap().is_none());

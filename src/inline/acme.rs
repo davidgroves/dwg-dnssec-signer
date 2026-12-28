@@ -20,7 +20,9 @@ use std::thread;
 use std::time::Duration;
 
 const ACCOUNT_FILE: &str = "account.json";
-const RENEW_BEFORE_SECS: i64 = 30 * 24 * 3600;
+fn renew_before_secs() -> i64 {
+    crate::tune::acme_renew_before_secs() as i64
+}
 
 /// Runtime ACME settings (resolved from TOML).
 #[derive(Clone, Debug)]
@@ -139,7 +141,7 @@ async fn acme_main(cfg: AcmeConfig, tls: TlsServerState) -> Result<()> {
                 ev.error(format!("{e:#}"));
             }
         }
-        tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+        tokio::time::sleep(Duration::from_secs(crate::tune::acme_renew_poll_secs())).await;
     }
 }
 
@@ -171,7 +173,7 @@ fn needs_issue(cfg: &AcmeConfig) -> Result<bool> {
         Err(_) => return Ok(true),
     };
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    Ok(now + RENEW_BEFORE_SECS >= not_after)
+    Ok(now + renew_before_secs() >= not_after)
 }
 
 async fn issue_certificate(cfg: &AcmeConfig, challenges: &ChallengeStore) -> Result<()> {

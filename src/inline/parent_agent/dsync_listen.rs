@@ -95,7 +95,7 @@ fn udp_loop(
     reports: ReportChannels,
     stop: Arc<AtomicBool>,
 ) {
-    let mut buf = [0u8; 4096];
+    let mut buf = vec![0u8; crate::tune::udp_recv_bytes()];
     while !stop.load(Ordering::Relaxed) {
         match sock.recv_from(&mut buf) {
             Ok((n, peer)) => {
@@ -129,8 +129,12 @@ fn tcp_loop(
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((mut stream, peer)) => {
-                stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
-                stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+                stream
+                    .set_read_timeout(Some(crate::tune::parent_agent_dsync_timeout()))
+                    .ok();
+                stream
+                    .set_write_timeout(Some(crate::tune::parent_agent_dsync_timeout()))
+                    .ok();
                 let mut lenb = [0u8; 2];
                 if stream.read_exact(&mut lenb).is_err() {
                     continue;

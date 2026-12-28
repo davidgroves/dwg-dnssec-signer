@@ -310,6 +310,9 @@ pub fn member_to_resolved_zone_with_props(
         offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
         signals: crate::inline::signals::SignalsConfig::default(),
         sign_alg: tpl.sign_alg.clone(),
+        jitter: tpl.jitter,
+        dnskey_ttl: tpl.dnskey_ttl,
+        cds_ttl: tpl.cds_ttl,
     })
 }
 
@@ -386,6 +389,9 @@ mod tests {
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("cat.zone");

@@ -813,6 +813,19 @@ fn apply_soft_zone(
         rt.zone.mtl_batch = z.mtl_batch;
         changed = true;
     }
+    if rt.zone.cfg.jitter != z.jitter
+        || rt.zone.cfg.dnskey_ttl != z.dnskey_ttl
+        || rt.zone.cfg.cds_ttl != z.cds_ttl
+    {
+        rt.zone.cfg.jitter = z.jitter;
+        rt.zone.cfg.dnskey_ttl = z.dnskey_ttl;
+        rt.zone.cfg.cds_ttl = z.cds_ttl;
+        changed = true;
+    }
+    if rt.zone.signals.ttl != z.signals.ttl {
+        rt.zone.signals.ttl = z.signals.ttl;
+        changed = true;
+    }
 
     // Soft publish interval only when mode already matches (mode change is disruptive).
     if rt.serial_policy != z.serial_policy {
@@ -1374,6 +1387,9 @@ mod tests {
             inception: now as u32,
             expiration: (now + 3600) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let zone = InlineZone::new(cfg, keys, now).unwrap();
         let rt = ZoneRuntime {
@@ -1504,6 +1520,9 @@ mod tests {
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
             signals: crate::inline::signals::SignalsConfig::default(),
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let mut skipped = Vec::new();
         collect_zone_skips(&rt, &z, &mut skipped);
@@ -1584,6 +1603,9 @@ mod tests {
             inception: (now - 3600) as u32,
             expiration: (now + 14 * 86400) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let mut zone = InlineZone::new(cfg, keys, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();
@@ -1722,6 +1744,9 @@ mod tests {
             offline_ksk: crate::inline::config::ResolvedOfflineKsk::default(),
             signals: crate::inline::signals::SignalsConfig::default(),
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
 
         assert!(apply_soft_zone(

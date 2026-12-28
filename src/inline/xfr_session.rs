@@ -8,11 +8,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use utoipa::ToSchema;
 
-const COMPLETED_CAP: usize = 512;
-const PER_ZONE_CAP: usize = 8;
 /// Default 1 Hz samples kept per connection: about one hour.
 pub const DEFAULT_TRANSFER_SAMPLE_CAP: usize = 3600;
-const STALL_AFTER: Duration = Duration::from_secs(10);
+
+fn completed_cap() -> usize {
+    crate::tune::transfer_history_cap()
+}
+fn per_zone_cap() -> usize {
+    crate::tune::transfer_history_per_zone()
+}
+fn stall_after() -> Duration {
+    crate::tune::transfer_stall()
+}
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 
 /// Transfer direction.
@@ -848,7 +855,7 @@ impl XfrRegistry {
         {
             let done = g.per_zone_done.entry(zone).or_default();
             done.push_back(id);
-            while done.len() > PER_ZONE_CAP {
+            while done.len() > per_zone_cap() {
                 if let Some(old) = done.pop_front() {
                     evicted.push(old);
                 }
@@ -858,7 +865,7 @@ impl XfrRegistry {
             g.completed
                 .retain(|c| !evicted.iter().any(|old| c.summary.id == old.to_string()));
         }
-        while g.completed.len() > COMPLETED_CAP {
+        while g.completed.len() > completed_cap() {
             if let Some(old) = g.completed.pop_front() {
                 if let Ok(oid) = old.summary.id.parse::<u64>() {
                     for q in g.per_zone_done.values_mut() {
@@ -1059,7 +1066,7 @@ fn is_soa_probe(s: &LiveSession) -> bool {
 fn summarize_live(s: &LiveSession) -> TransferSummary {
     let now = Instant::now();
     let last_progress_ms = now.duration_since(s.last_progress).as_millis() as u64;
-    let stalled = s.phase.stallable() && now.duration_since(s.last_progress) >= STALL_AFTER;
+    let stalled = s.phase.stallable() && now.duration_since(s.last_progress) >= stall_after();
     TransferSummary {
         id: s.id.to_string(),
         direction: s.start.direction,
@@ -1483,7 +1490,7 @@ mod tests {
     #[test]
     fn completed_ring_is_bounded() {
         let reg = Arc::new(XfrRegistry::new());
-        for _ in 0..(PER_ZONE_CAP + 3) {
+        for _ in 0..(per_zone_cap() + 3) {
             start_out(&reg, XfrKind::Axfr).finish("ok", None);
         }
         let list = reg.list(&TransferFilter {
@@ -1491,7 +1498,7 @@ mod tests {
             zone: Some("example.com.".into()),
             ..TransferFilter::default()
         });
-        assert!(list.transfers.len() <= PER_ZONE_CAP);
+        assert!(list.transfers.len() <= per_zone_cap());
     }
 
     #[cfg(target_os = "linux")]

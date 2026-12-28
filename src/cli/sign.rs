@@ -196,6 +196,10 @@ fn dump_axfr_zone(
 }
 
 pub fn run(mut args: SignArgs) -> Result<()> {
+    let mut tune = crate::tune::snapshot();
+    tune.max_zonefile_text = args.max_zonefile_text;
+    tune.max_include_depth = args.max_include_depth;
+    crate::tune::configure(&tune);
     let started = Instant::now();
     let limit = resolve_memory_limit(&args.memory_limit)?;
     super::check_spill_mode(args.direct_io)?;

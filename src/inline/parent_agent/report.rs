@@ -287,7 +287,9 @@ impl Reporter {
                 slot.backoff
             };
             slot.next_ok = Some(now + wait);
-            slot.backoff = wait.saturating_mul(2).min(Duration::from_secs(24 * 3600));
+            slot.backoff = wait
+                .saturating_mul(2)
+                .min(crate::tune::parent_agent_report_backoff_max());
         }
         drop(slots);
         self.emit(child, cond, resolved, st, ctx);

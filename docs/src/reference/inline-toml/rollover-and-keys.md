@@ -97,6 +97,8 @@ override). See [Multi-signer guide](../../guides/multi-signer.md).
 | `peer_nameservers` | [`hostname`] | `[]` | Legacy shorthand; participates in merge **only** when `ns_merge` / structured NS is on |
 | `cds_poll_scope` | `owned` \| `off` | — | Parent CDS-poll scope |
 | `step_timeout` | u64 | `86400` | Seconds a parent/peer wait may last before the recipe stalls (`0` disables) |
+| `peer_poll_timeout_ms` | u64 | `0` | Peer poll timeout; `0` uses `[daemon].multi_signer_peer_poll_cap_ms` |
+| `csync_ttl` | u32 | `3600` | Apex CSYNC TTL |
 
 ### `[[zones.multi_signer.local_ns]]` / `[[zones.multi_signer.peer_ns]]`
 

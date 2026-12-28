@@ -103,10 +103,10 @@ fn handle_review_accept(
     state: &Arc<Mutex<ServeState>>,
 ) -> Result<()> {
     stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
+        .set_read_timeout(Some(crate::tune::review_idle()))
         .context("set read timeout")?;
     stream
-        .set_write_timeout(Some(Duration::from_secs(30)))
+        .set_write_timeout(Some(crate::tune::review_idle()))
         .context("set write timeout")?;
 
     if let Some(tls_state) = tls {

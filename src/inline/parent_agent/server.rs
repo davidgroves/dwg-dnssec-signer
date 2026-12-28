@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use tokio::sync::oneshot;
 
-const MAX_SKEW_SECS: i64 = 300;
+fn max_skew_secs() -> i64 {
+    crate::tune::parent_agent_hook_skew_secs()
+}
 
 async fn hook(State(agent): State<Arc<ParentAgent>>, headers: HeaderMap, body: Bytes) -> Response {
     if let Some(secret) = agent.cfg.hook_secret.as_deref() {
@@ -50,10 +52,12 @@ async fn hook(State(agent): State<Arc<ParentAgent>>, headers: HeaderMap, body: B
     };
 
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    if (p.ts - now).abs() > MAX_SKEW_SECS {
+    if (p.ts - now).abs() > max_skew_secs() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "hook ts outside ±300s skew window"})),
+            Json(serde_json::json!({
+                "error": format!("hook ts outside ±{}s skew window", max_skew_secs())
+            })),
         )
             .into_response();
     }
