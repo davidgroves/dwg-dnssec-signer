@@ -691,6 +691,9 @@ mod tests {
             inception: (now - 60) as u32,
             expiration: (now + 3600) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let mut zone = InlineZone::new(cfg, keys, now).unwrap();
         assert!(!update_targets_owned(&zone, "example.com.", types::T_NS));

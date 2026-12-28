@@ -28,7 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Settled views are re-evaluated at least this often (RRSIGs expire).
-const RECHECK: Duration = Duration::from_secs(3600);
+fn recheck() -> Duration {
+    crate::tune::parent_agent_recheck()
+}
 
 #[derive(Clone, Debug)]
 pub struct ParentalConfig {
@@ -45,7 +47,9 @@ pub struct ParentalConfig {
 }
 
 /// Longest back-off between retries of an unreachable nameserver.
-const RETRY_MAX: Duration = Duration::from_secs(6 * 3600);
+fn retry_max() -> Duration {
+    crate::tune::parent_agent_retry_max()
+}
 
 /// What the agent last did for one child (`GET /status`).
 #[derive(Clone, Debug, Default, Serialize)]
@@ -198,7 +202,7 @@ impl Parental {
             h.finish()
         };
         if let Some((seen, at)) = track.settled {
-            if seen == fp && at.elapsed() < RECHECK && track.candidate.is_none() {
+            if seen == fp && at.elapsed() < recheck() && track.candidate.is_none() {
                 st.cds = Some("unchanged".into());
                 return Ok(());
             }
@@ -479,7 +483,7 @@ pub fn run_parental(
                     .cfg
                     .retry_base
                     .saturating_mul(1u32 << (*n).min(16))
-                    .min(RETRY_MAX);
+                    .min(retry_max());
                 *n += 1;
                 d
             };

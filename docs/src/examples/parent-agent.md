@@ -47,6 +47,10 @@ dwg-dnssec-parent-agent \
 HTTP 200 from a hook is **not** an ack — the agent acks only after the
 UPDATE is visible on every parent nameserver.
 
+Timeouts default to `--io-timeout-secs 30`, `--connect-cap-secs 10`,
+`--recheck-secs 3600`, `--retry-max-secs 21600`, `--hook-skew-secs 300`,
+`--dsync-timeout-secs 2`, and `--report-backoff-max-secs 86400`.
+
 ## Parent operator: parental mode
 
 The agent polls each child over DNS, validates CDS/CDNSKEY/CSYNC, and

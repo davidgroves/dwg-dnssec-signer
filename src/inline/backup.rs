@@ -456,6 +456,9 @@ mod tests {
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let zone = InlineZone::new(cfg, keys, now).unwrap();
         ZoneRuntime {

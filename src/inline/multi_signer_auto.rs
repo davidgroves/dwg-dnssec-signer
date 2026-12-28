@@ -189,7 +189,12 @@ impl Snapshot {
         peer_targets.sort();
         peer_targets.dedup();
         // Keep peer polls short so an unreachable joining NS cannot stall resign.
-        let timeout = Duration::from_millis(timeout_ms.min(1_000));
+        let cap = if rt.multi_signer.peer_poll_timeout_ms == 0 {
+            crate::tune::multi_signer_peer_poll_cap_ms()
+        } else {
+            rt.multi_signer.peer_poll_timeout_ms
+        };
+        let timeout = Duration::from_millis(timeout_ms.min(cap));
         Ok(Self {
             apex: rt.apex().to_string(),
             recipe,

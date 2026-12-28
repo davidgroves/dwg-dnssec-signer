@@ -28,6 +28,8 @@ pub struct ApexDnssecPolicy {
     pub cds_mode: CdsMode,
     pub emit_cdnskey: bool,
     pub dnskey_ttl: u32,
+    /// CDS/CDNSKEY TTL; `0` matches `dnskey_ttl`.
+    pub cds_ttl: u32,
 }
 
 impl Default for ApexDnssecPolicy {
@@ -36,6 +38,7 @@ impl Default for ApexDnssecPolicy {
             cds_mode: CdsMode::None,
             emit_cdnskey: false,
             dnskey_ttl: 3600,
+            cds_ttl: 0,
         }
     }
 }
@@ -163,7 +166,11 @@ pub fn sync_apex_dnssec(
         policy.cds_mode.clone(),
         policy.emit_cdnskey,
         policy.dnskey_ttl,
-        policy.dnskey_ttl,
+        if policy.cds_ttl == 0 {
+            policy.dnskey_ttl
+        } else {
+            policy.cds_ttl
+        },
     )?;
     // RFC 8901 Model 2: ZSK peers → DNSKEY; SEP peers → CDS/CDNSKEY when emitting.
     for peer in &zone.peer_dnskeys {
@@ -184,7 +191,15 @@ pub fn sync_apex_dnssec(
                     .iter()
                     .any(|(t, _, r)| *t == types::T_CDNSKEY && r == &rd)
             {
-                extra.push((types::T_CDNSKEY, policy.dnskey_ttl, rd.clone()));
+                extra.push((
+                    types::T_CDNSKEY,
+                    if policy.cds_ttl == 0 {
+                        policy.dnskey_ttl
+                    } else {
+                        policy.cds_ttl
+                    },
+                    rd.clone(),
+                ));
             }
             let ds = crate::crypto::ds::cds_rdata_from_dnskey(
                 &zone.cfg.apex,
@@ -194,7 +209,15 @@ pub fn sync_apex_dnssec(
                 crate::crypto::ds::DigestType::Sha256,
             )?;
             if !extra.iter().any(|(t, _, r)| *t == types::T_CDS && r == &ds) {
-                extra.push((types::T_CDS, policy.dnskey_ttl, ds));
+                extra.push((
+                    types::T_CDS,
+                    if policy.cds_ttl == 0 {
+                        policy.dnskey_ttl
+                    } else {
+                        policy.cds_ttl
+                    },
+                    ds,
+                ));
             }
         }
     }

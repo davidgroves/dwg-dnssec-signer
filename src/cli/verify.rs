@@ -6,6 +6,10 @@ use anyhow::{Context, Result};
 use std::time::Instant;
 
 pub fn run(args: VerifyArgs) -> Result<()> {
+    let mut tune = crate::tune::snapshot();
+    tune.verify_max_errors = args.max_errors;
+    tune.verify_max_line = args.max_line;
+    crate::tune::configure(&tune);
     let started = Instant::now();
     let limit = resolve_memory_limit(&args.memory_limit)?;
     super::check_spill_mode(args.direct_io)?;

@@ -658,6 +658,14 @@ pub struct SignArgs {
     #[arg(long, default_value_t = false)]
     pub skip_clean: bool,
 
+    /// Max master-file logical record bytes (default 524288)
+    #[arg(long, default_value_t = 524288)]
+    pub max_zonefile_text: usize,
+
+    /// Max `$INCLUDE` nesting depth (default 16)
+    #[arg(long, default_value_t = 16)]
+    pub max_include_depth: usize,
+
     /// Worker threads (default: available parallelism)
     #[arg(long)]
     pub threads: Option<usize>,
@@ -868,6 +876,14 @@ pub struct VerifyArgs {
     /// Print stats
     #[arg(long, default_value_t = false)]
     pub stats: bool,
+
+    /// Max verify errors printed before suppression (default 100)
+    #[arg(long, default_value_t = 100)]
+    pub max_errors: u64,
+
+    /// Max zonefile line bytes accepted by verify (default 327680)
+    #[arg(long, default_value_t = 327680)]
+    pub max_line: usize,
 }
 
 #[derive(Debug, Clone, Parser)]

@@ -26,7 +26,7 @@ impl SignerClient {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             token: token.to_string(),
-            timeout: Duration::from_secs(30),
+            timeout: Duration::from_secs(30), // overridden by AgentConfig.io_timeout at start
         }
     }
 

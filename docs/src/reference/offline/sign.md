@@ -31,6 +31,9 @@ Require `inception <= now < expiration`. `--jitter` adds a deterministic
 nonnegative offset to expiration; the total interval including jitter must be
 under 2³¹ seconds.
 
+`--max-zonefile-text` (default 524288) caps a logical master-file record.
+`--max-include-depth` (default 16) caps `$INCLUDE` nesting.
+
 See also [Standards](../../appendix/standards.md) for multi-algorithm coverage
 rules.
 

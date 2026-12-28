@@ -1,6 +1,6 @@
 //! Minimal TCP DNS exchange for the parent agent.
 
-use crate::inline::dnsmsg::{parse_message, ParsedMessage, CLASS_IN, EDNS_UDP_PAYLOAD, TYPE_OPT};
+use crate::inline::dnsmsg::{parse_message, ParsedMessage, CLASS_IN, TYPE_OPT};
 use crate::inline::tsig::TsigKey;
 use crate::name::wire::to_wire_name;
 use anyhow::{ensure, Context, Result};
@@ -12,16 +12,20 @@ use std::time::Duration;
 /// One request / one response over TCP (RFC 1035 §4.2.2 length framing).
 pub fn tcp_exchange(addr: &str, req: &[u8], timeout: Duration) -> Result<Vec<u8>> {
     ensure!(req.len() <= u16::MAX as usize, "message too large");
-    let mut s = crate::inline::dns_target::connect_tcp(addr, timeout.min(Duration::from_secs(10)))
-        .with_context(|| format!("connect {addr}"))?;
+    let mut s = crate::inline::dns_target::connect_tcp(
+        addr,
+        timeout.min(crate::tune::parent_agent_connect_cap()),
+    )
+    .with_context(|| format!("connect {addr}"))?;
     tcp_exchange_stream(&mut s, req, timeout)
 }
 
 /// Exchange with an already-resolved address.
 pub fn tcp_exchange_addr(addr: SocketAddr, req: &[u8], timeout: Duration) -> Result<Vec<u8>> {
     ensure!(req.len() <= u16::MAX as usize, "message too large");
-    let mut s = TcpStream::connect_timeout(&addr, timeout.min(Duration::from_secs(10)))
-        .with_context(|| format!("connect {addr}"))?;
+    let mut s =
+        TcpStream::connect_timeout(&addr, timeout.min(crate::tune::parent_agent_connect_cap()))
+            .with_context(|| format!("connect {addr}"))?;
     tcp_exchange_stream(&mut s, req, timeout)
 }
 
@@ -79,7 +83,7 @@ pub fn build_query(id: u16, qname: &str, qtype: u16, dnssec_ok: bool, rd: bool) 
     if dnssec_ok {
         out.push(0);
         out.extend_from_slice(&TYPE_OPT.to_be_bytes());
-        out.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+        out.extend_from_slice(&crate::inline::dnsmsg::edns_udp_payload().to_be_bytes());
         out.push(0); // extended rcode
         out.push(0); // version
         out.extend_from_slice(&0x8000u16.to_be_bytes()); // DO

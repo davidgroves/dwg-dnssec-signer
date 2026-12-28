@@ -226,6 +226,82 @@ pub struct ServeArgs {
     /// Serve control Web UI from this directory instead of the embedded build
     #[arg(long, env = "DWG_UI_DIR")]
     pub ui_dir: Option<PathBuf>,
+
+    /// Max concurrent TCP DNS connections (`0` = unlimited). CLI-only serve default 256
+    #[arg(long, default_value_t = 256)]
+    pub max_connections: usize,
+
+    /// TCP idle timeout seconds. CLI-only serve default 60
+    #[arg(long, default_value_t = 60)]
+    pub tcp_idle_secs: u64,
+
+    /// RFC 7828 keepalive seconds (`0` disables). CLI-only serve default 60
+    #[arg(long, default_value_t = 60)]
+    pub tcp_keepalive_secs: u64,
+
+    /// RFC 7830 pad block for encrypted XFR (`0` disables). CLI-only serve default 468
+    #[arg(long, default_value_t = 468)]
+    pub xfr_pad_block: u16,
+
+    /// NSEC/NSEC3 TTL. CLI-only serve default 3600
+    #[arg(long, default_value_t = 3600)]
+    pub nsec_ttl: u32,
+
+    /// RRSIG inception offset seconds relative to now (negative = past). CLI-only default -3600
+    #[arg(long, default_value_t = -3600, allow_hyphen_values = true)]
+    pub inception_offset_secs: i64,
+
+    /// RRSIG expiration offset seconds relative to now. CLI-only default 14 days
+    #[arg(long, default_value_t = 1_209_600)]
+    pub expiration_offset_secs: i64,
+
+    /// Per-RRset expiration jitter seconds. CLI-only serve default 0
+    #[arg(long, default_value_t = 0)]
+    pub jitter: u32,
+
+    /// Apex DNSKEY TTL. CLI-only serve default 3600
+    #[arg(long, default_value_t = 3600)]
+    pub dnskey_ttl: u32,
+
+    /// EDNS UDP payload size (default 1232)
+    #[arg(long, default_value_t = 1232)]
+    pub edns_udp_size: u16,
+
+    /// UDP receive buffer bytes (default 4096)
+    #[arg(long, default_value_t = 4096)]
+    pub udp_recv_bytes: usize,
+
+    /// Max AXFR/IXFR TCP message size bytes (default 12000)
+    #[arg(long, default_value_t = 12000)]
+    pub axfr_msg_max: usize,
+
+    /// Completed transfer history cap (default 512)
+    #[arg(long, default_value_t = 512)]
+    pub transfer_history_cap: usize,
+
+    /// Completed transfer history per zone (default 8)
+    #[arg(long, default_value_t = 8)]
+    pub transfer_history_per_zone: usize,
+
+    /// Seconds without progress before a transfer is marked stalled (default 10)
+    #[arg(long, default_value_t = 10)]
+    pub transfer_stall_secs: u64,
+
+    /// Outbound XFR connect timeout seconds (default 30)
+    #[arg(long, default_value_t = 30)]
+    pub xfr_connect_timeout_secs: u64,
+
+    /// Outbound XFR I/O timeout seconds (default 30)
+    #[arg(long, default_value_t = 30)]
+    pub xfr_io_timeout_secs: u64,
+
+    /// Outbound NOTIFY timeout seconds (default 2)
+    #[arg(long, default_value_t = 2)]
+    pub notify_timeout_secs: u64,
+
+    /// TSIG fudge seconds (default 300)
+    #[arg(long, default_value_t = 300)]
+    pub tsig_fudge_secs: u16,
 }
 
 #[derive(Debug, Parser)]

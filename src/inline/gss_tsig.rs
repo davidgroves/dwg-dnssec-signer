@@ -20,7 +20,7 @@ use std::collections::HashMap;
 #[cfg(feature = "gssapi")]
 use std::io::{Read, Write};
 #[cfg(feature = "gssapi")]
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,8 +29,12 @@ pub const GSS_TSIG_ALG: &str = "gss-tsig.";
 /// Windows / AD spelling accepted on inbound messages.
 pub const GSS_TSIG_ALG_MS: &str = "gss.microsoft.com.";
 #[cfg(feature = "gssapi")]
-const DEFAULT_FUDGE: u16 = 300;
-const CONTEXT_TTL_SECS: u32 = 3600;
+fn default_fudge() -> u16 {
+    crate::tune::gss_fudge_secs()
+}
+fn context_ttl_secs() -> u32 {
+    crate::tune::gss_context_ttl_secs()
+}
 
 static DAEMON_GSS: Mutex<Option<GssState>> = Mutex::new(None);
 
@@ -169,7 +173,7 @@ pub fn handle_tkey(state: &GssState, msg: &[u8]) -> Result<Vec<u8>> {
             name: req.name,
             algorithm: GSS_TSIG_ALG.into(),
             inception: now_unix(),
-            expiration: now_unix().saturating_add(CONTEXT_TTL_SECS),
+            expiration: now_unix().saturating_add(context_ttl_secs()),
             mode: TKEY_MODE_GSSAPI,
             error: 20, // BADMODE-ish / notimp mapped by caller if needed
             key: Vec::new(),
@@ -343,7 +347,7 @@ fn append_gss_tsig(
     let time_lo = (time_signed & 0xffff_ffff) as u32;
     rdata.extend_from_slice(&time_hi.to_be_bytes());
     rdata.extend_from_slice(&time_lo.to_be_bytes());
-    rdata.extend_from_slice(&DEFAULT_FUDGE.to_be_bytes());
+    rdata.extend_from_slice(&default_fudge().to_be_bytes());
     rdata.extend_from_slice(&(mac.len() as u16).to_be_bytes());
     rdata.extend_from_slice(mac);
     rdata.extend_from_slice(&original_id.to_be_bytes());
@@ -450,7 +454,7 @@ fn accept_tkey(state: &GssState, id: u16, qname: &str, req: TkeyRr) -> Result<Ve
             req.name.clone(),
             GssSession {
                 principal: principal.clone(),
-                expires: now.saturating_add(CONTEXT_TTL_SECS),
+                expires: now.saturating_add(context_ttl_secs()),
                 ctx: GssCtx::Server(ctx),
             },
         );
@@ -459,7 +463,7 @@ fn accept_tkey(state: &GssState, id: u16, qname: &str, req: TkeyRr) -> Result<Ve
         name: req.name,
         algorithm: GSS_TSIG_ALG.into(),
         inception: now,
-        expiration: now.saturating_add(CONTEXT_TTL_SECS),
+        expiration: now.saturating_add(context_ttl_secs()),
         mode: TKEY_MODE_GSSAPI,
         error: 0,
         key: reply_tok,
@@ -585,7 +589,15 @@ fn sign_gss(
     use libgssapi::context::SecurityContext;
     let id = u16::from_be_bytes([msg[0], msg[1]]);
     let time = tsig::now_unix_pub();
-    let input = mac_input(&msg, key_name, time, DEFAULT_FUDGE, prior, continued, true)?;
+    let input = mac_input(
+        &msg,
+        key_name,
+        time,
+        default_fudge(),
+        prior,
+        continued,
+        true,
+    )?;
     let mut g = state.inner.lock().expect("gss lock");
     let sess = g
         .contexts
@@ -631,7 +643,22 @@ fn negotiate_client_gss(state: &GssState, server: &str, timeout: Duration) -> Re
             .map(|d| d.as_nanos() as u32)
             .unwrap_or(1)
     );
-    let mut stream = TcpStream::connect(server).with_context(|| format!("connect {server}"))?;
+    let mut stream = {
+        let connect_secs = crate::tune::gss_connect_timeout_secs();
+        if connect_secs == 0 {
+            TcpStream::connect(server).with_context(|| format!("connect {server}"))?
+        } else {
+            TcpStream::connect_timeout(
+                &server
+                    .to_socket_addrs()
+                    .with_context(|| format!("resolve {server}"))?
+                    .next()
+                    .with_context(|| format!("resolve {server}: no address"))?,
+                Duration::from_secs(connect_secs),
+            )
+            .with_context(|| format!("connect {server}"))?
+        }
+    };
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let mut in_tok: Option<Vec<u8>> = None;
@@ -648,7 +675,7 @@ fn negotiate_client_gss(state: &GssState, server: &str, timeout: Duration) -> Re
             name: key_name.clone(),
             algorithm: GSS_TSIG_ALG.into(),
             inception: now,
-            expiration: now.saturating_add(CONTEXT_TTL_SECS),
+            expiration: now.saturating_add(context_ttl_secs()),
             mode: TKEY_MODE_GSSAPI,
             error: 0,
             key: tok.to_vec(),
@@ -688,7 +715,7 @@ fn negotiate_client_gss(state: &GssState, server: &str, timeout: Duration) -> Re
         key_name.clone(),
         GssSession {
             principal,
-            expires: now_unix().saturating_add(CONTEXT_TTL_SECS),
+            expires: now_unix().saturating_add(context_ttl_secs()),
             ctx: GssCtx::Client(ctx),
         },
     );

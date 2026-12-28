@@ -463,6 +463,114 @@ pub struct DaemonSection {
     /// Accept inbound XFR even when a present ZONEMD fails RFC 8976 verification.
     #[serde(default)]
     pub ignore_bad_import_zonemd: bool,
+    /// Outbound AXFR/IXFR TCP connect timeout seconds (default 30).
+    #[serde(default = "default_xfr_timeout_secs")]
+    pub xfr_connect_timeout_secs: u64,
+    /// Outbound AXFR/IXFR TCP read/write timeout seconds (default 30).
+    #[serde(default = "default_xfr_timeout_secs")]
+    pub xfr_io_timeout_secs: u64,
+    /// Outbound NOTIFY timeout seconds (default 2).
+    #[serde(default = "default_notify_timeout_secs")]
+    pub notify_timeout_secs: u64,
+    /// DDNS TCP connect timeout seconds (`0` = OS default).
+    #[serde(default)]
+    pub ddns_connect_timeout_secs: u64,
+    /// DDNS TCP read/write timeout seconds (default 10).
+    #[serde(default = "default_ddns_io_timeout_secs")]
+    pub ddns_io_timeout_secs: u64,
+    /// GSS-TSIG TCP connect timeout seconds (`0` = OS default).
+    #[serde(default)]
+    pub gss_connect_timeout_secs: u64,
+    /// Hostname DNS lookup timeout seconds (default 2).
+    #[serde(default = "default_hostname_query_timeout_secs")]
+    pub hostname_query_timeout_secs: u64,
+    /// Hostname DNS lookup attempts (default 2).
+    #[serde(default = "default_hostname_query_attempts")]
+    pub hostname_query_attempts: u32,
+    /// Hostname cache refresh floor seconds (default 5).
+    #[serde(default = "default_hostname_retry_secs")]
+    pub hostname_min_refresh_secs: u32,
+    /// Hostname lookup failure retry seconds (default 5).
+    #[serde(default = "default_hostname_retry_secs")]
+    pub hostname_failure_retry_secs: u32,
+    /// RFC 9615 child CDS/CDNSKEY fetch timeout seconds (default 5).
+    #[serde(default = "default_signals_query_timeout_secs")]
+    pub signals_query_timeout_secs: u64,
+    /// TSIG fudge seconds (default 300).
+    #[serde(default = "default_fudge_u16")]
+    pub tsig_fudge_secs: u16,
+    /// SIG(0) signing fudge seconds (default 300).
+    #[serde(default = "default_fudge_u32")]
+    pub sig0_fudge_secs: u32,
+    /// GSS-TSIG fudge seconds (default 300).
+    #[serde(default = "default_fudge_u16")]
+    pub gss_fudge_secs: u16,
+    /// GSS-TSIG context TTL seconds (default 3600).
+    #[serde(default = "default_gss_context_ttl_secs")]
+    pub gss_context_ttl_secs: u32,
+    /// EDNS UDP payload advertised in responses (default 1232).
+    #[serde(default = "default_edns_udp_size")]
+    pub edns_udp_size: u16,
+    /// UDP receive buffer bytes (default 4096). Queries larger than this are truncated at recv.
+    #[serde(default = "default_udp_recv_bytes")]
+    pub udp_recv_bytes: usize,
+    /// Max AXFR/IXFR TCP DNS message size in bytes (default 12000).
+    #[serde(default = "default_axfr_msg_max")]
+    pub axfr_msg_max: usize,
+    /// Max AXFR/IXFR records collected into RAM (default 10_000_000).
+    #[serde(default = "default_xfr_ram_record_cap")]
+    pub xfr_ram_record_cap: usize,
+    /// Max AXFR/IXFR records spilled to disk (default 250_000_000).
+    #[serde(default = "default_xfr_spool_record_cap")]
+    pub xfr_spool_record_cap: usize,
+    /// Completed transfer sessions kept in history (default 512).
+    #[serde(default = "default_transfer_history_cap")]
+    pub transfer_history_cap: usize,
+    /// Completed transfer sessions kept per zone (default 8).
+    #[serde(default = "default_transfer_history_per_zone")]
+    pub transfer_history_per_zone: usize,
+    /// Seconds without progress before a transfer is marked stalled (default 10).
+    #[serde(default = "default_transfer_stall_secs")]
+    pub transfer_stall_secs: u64,
+    /// Review-listener AXFR idle timeout seconds (default 30).
+    #[serde(default = "default_review_idle_secs")]
+    pub review_idle_secs: u64,
+    /// DoQ idle timeout seconds (`0` = follow `tcp_idle_secs`). Restart to change.
+    #[serde(default)]
+    pub quic_idle_secs: u64,
+    /// SIGTERM drain budget seconds (`0` = max(2 × tcp_idle, 60)).
+    #[serde(default)]
+    pub shutdown_drain_secs: u64,
+    /// Bulk resign RSS budget when `memory_limit` is unset (default 1G).
+    #[serde(default = "default_bulk_memory")]
+    pub bulk_memory: String,
+    /// Inline bulk sign batch owner count (default 4096).
+    #[serde(default = "default_sign_batch_owners")]
+    pub sign_batch_owners: usize,
+    /// Inline bulk sign batch bytes (default 8M).
+    #[serde(default = "default_sign_batch_bytes")]
+    pub sign_batch_bytes: String,
+    /// Inline bulk sign batch tasks (default 512).
+    #[serde(default = "default_sign_batch_tasks")]
+    pub sign_batch_tasks: usize,
+    /// Inline bulk scan segment owners (default 8192).
+    #[serde(default = "default_segment_owners")]
+    pub segment_owners: usize,
+    /// Inline bulk scan segment bytes (default 16M).
+    #[serde(default = "default_segment_bytes")]
+    pub segment_bytes: String,
+    /// Min seconds between automatic parent-DS / DNSKEY evidence probes (default 5).
+    #[serde(default = "default_parent_evidence_probe_min_secs")]
+    pub parent_evidence_probe_min_secs: u64,
+    /// Max master-file logical record bytes (default 524288).
+    #[serde(default = "default_max_zonefile_text")]
+    pub max_zonefile_text: usize,
+    /// Max `$INCLUDE` nesting (default 16).
+    #[serde(default = "default_max_include_depth")]
+    pub max_include_depth: usize,
+    /// Multi-signer peer poll timeout cap milliseconds (default 1000).
+    #[serde(default = "default_peer_poll_cap_ms")]
+    pub multi_signer_peer_poll_cap_ms: u64,
 }
 
 /// `[daemon.quic]` — inbound DoQ listen (UDP). Certificate material comes from `[daemon.tls]`.
@@ -493,7 +601,7 @@ pub struct DaemonTlsSection {
 }
 
 /// Optional `[daemon.tls.acme]` Let's Encrypt HTTP-01.
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct DaemonTlsAcmeSection {
     #[serde(default)]
     pub enabled: bool,
@@ -508,6 +616,34 @@ pub struct DaemonTlsAcmeSection {
     /// Account key storage; empty → `{paths.data_root}/tls/acme` or `./tls/acme`.
     #[serde(default)]
     pub storage_dir: Option<PathBuf>,
+    /// Renew when this many seconds remain (default 30 days).
+    #[serde(default = "default_acme_renew_before_secs")]
+    pub renew_before_secs: u64,
+    /// Seconds between renew checks (default 24 hours).
+    #[serde(default = "default_acme_renew_poll_secs")]
+    pub renew_poll_secs: u64,
+}
+
+fn default_acme_renew_before_secs() -> u64 {
+    30 * 24 * 3600
+}
+fn default_acme_renew_poll_secs() -> u64 {
+    24 * 3600
+}
+
+impl Default for DaemonTlsAcmeSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            domain: None,
+            email: None,
+            directory: default_acme_directory(),
+            listen: default_acme_listen(),
+            storage_dir: None,
+            renew_before_secs: default_acme_renew_before_secs(),
+            renew_poll_secs: default_acme_renew_poll_secs(),
+        }
+    }
 }
 
 fn default_acme_directory() -> String {
@@ -569,8 +705,132 @@ impl Default for DaemonSection {
             quic: None,
             hostname_target_dnssec: default_hostname_target_dnssec(),
             ignore_bad_import_zonemd: false,
+            xfr_connect_timeout_secs: default_xfr_timeout_secs(),
+            xfr_io_timeout_secs: default_xfr_timeout_secs(),
+            notify_timeout_secs: default_notify_timeout_secs(),
+            ddns_connect_timeout_secs: 0,
+            ddns_io_timeout_secs: default_ddns_io_timeout_secs(),
+            gss_connect_timeout_secs: 0,
+            hostname_query_timeout_secs: default_hostname_query_timeout_secs(),
+            hostname_query_attempts: default_hostname_query_attempts(),
+            hostname_min_refresh_secs: default_hostname_retry_secs(),
+            hostname_failure_retry_secs: default_hostname_retry_secs(),
+            signals_query_timeout_secs: default_signals_query_timeout_secs(),
+            tsig_fudge_secs: default_fudge_u16(),
+            sig0_fudge_secs: default_fudge_u32(),
+            gss_fudge_secs: default_fudge_u16(),
+            gss_context_ttl_secs: default_gss_context_ttl_secs(),
+            edns_udp_size: default_edns_udp_size(),
+            udp_recv_bytes: default_udp_recv_bytes(),
+            axfr_msg_max: default_axfr_msg_max(),
+            xfr_ram_record_cap: default_xfr_ram_record_cap(),
+            xfr_spool_record_cap: default_xfr_spool_record_cap(),
+            transfer_history_cap: default_transfer_history_cap(),
+            transfer_history_per_zone: default_transfer_history_per_zone(),
+            transfer_stall_secs: default_transfer_stall_secs(),
+            review_idle_secs: default_review_idle_secs(),
+            quic_idle_secs: 0,
+            shutdown_drain_secs: 0,
+            bulk_memory: default_bulk_memory(),
+            sign_batch_owners: default_sign_batch_owners(),
+            sign_batch_bytes: default_sign_batch_bytes(),
+            sign_batch_tasks: default_sign_batch_tasks(),
+            segment_owners: default_segment_owners(),
+            segment_bytes: default_segment_bytes(),
+            parent_evidence_probe_min_secs: default_parent_evidence_probe_min_secs(),
+            max_zonefile_text: default_max_zonefile_text(),
+            max_include_depth: default_max_include_depth(),
+            multi_signer_peer_poll_cap_ms: default_peer_poll_cap_ms(),
         }
     }
+}
+
+fn default_xfr_timeout_secs() -> u64 {
+    30
+}
+fn default_notify_timeout_secs() -> u64 {
+    2
+}
+fn default_ddns_io_timeout_secs() -> u64 {
+    10
+}
+fn default_hostname_query_timeout_secs() -> u64 {
+    2
+}
+fn default_hostname_query_attempts() -> u32 {
+    2
+}
+fn default_hostname_retry_secs() -> u32 {
+    5
+}
+fn default_signals_query_timeout_secs() -> u64 {
+    5
+}
+fn default_fudge_u16() -> u16 {
+    300
+}
+fn default_fudge_u32() -> u32 {
+    300
+}
+fn default_gss_context_ttl_secs() -> u32 {
+    3600
+}
+fn default_edns_udp_size() -> u16 {
+    1232
+}
+fn default_udp_recv_bytes() -> usize {
+    4096
+}
+fn default_axfr_msg_max() -> usize {
+    12_000
+}
+fn default_xfr_ram_record_cap() -> usize {
+    10_000_000
+}
+fn default_xfr_spool_record_cap() -> usize {
+    250_000_000
+}
+fn default_transfer_history_cap() -> usize {
+    512
+}
+fn default_transfer_history_per_zone() -> usize {
+    8
+}
+fn default_transfer_stall_secs() -> u64 {
+    10
+}
+fn default_review_idle_secs() -> u64 {
+    30
+}
+fn default_bulk_memory() -> String {
+    "1G".into()
+}
+fn default_sign_batch_owners() -> usize {
+    4096
+}
+fn default_sign_batch_bytes() -> String {
+    "8M".into()
+}
+fn default_sign_batch_tasks() -> usize {
+    512
+}
+fn default_segment_owners() -> usize {
+    8192
+}
+fn default_segment_bytes() -> String {
+    "16M".into()
+}
+fn default_parent_evidence_probe_min_secs() -> u64 {
+    5
+}
+fn default_max_zonefile_text() -> usize {
+    512 * 1024
+}
+fn default_max_include_depth() -> usize {
+    16
+}
+fn default_peer_poll_cap_ms() -> u64 {
+    1000
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]
@@ -621,12 +881,37 @@ pub struct ControlStoreSection {
     pub data_dir: Option<PathBuf>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct OtlpSection {
     pub endpoint: Option<String>,
     #[serde(default = "default_otlp_protocol")]
     pub protocol: String,
     pub service_name: Option<String>,
+    /// Connect timeout seconds (default 2).
+    #[serde(default = "default_otlp_connect_timeout_secs")]
+    pub connect_timeout_secs: u64,
+    /// Request timeout seconds (default 5).
+    #[serde(default = "default_otlp_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+fn default_otlp_connect_timeout_secs() -> u64 {
+    2
+}
+fn default_otlp_timeout_secs() -> u64 {
+    5
+}
+
+impl Default for OtlpSection {
+    fn default() -> Self {
+        Self {
+            endpoint: None,
+            protocol: default_otlp_protocol(),
+            service_name: None,
+            connect_timeout_secs: default_otlp_connect_timeout_secs(),
+            timeout_secs: default_otlp_timeout_secs(),
+        }
+    }
 }
 
 fn default_otlp_protocol() -> String {
@@ -839,6 +1124,12 @@ pub struct MultiSignerSection {
     /// Default 86400. `0` disables the timeout.
     #[serde(default)]
     pub step_timeout: Option<u64>,
+    /// Peer poll timeout milliseconds; `0` uses `[daemon].multi_signer_peer_poll_cap_ms`.
+    #[serde(default)]
+    pub peer_poll_timeout_ms: u64,
+    /// Apex CSYNC TTL (default 3600).
+    #[serde(default = "default_dnskey_ttl")]
+    pub csync_ttl: u32,
 }
 
 /// One NS entry under `[zones.multi_signer.local_ns]` / `peer_ns`.
@@ -1006,6 +1297,19 @@ pub struct SigningSection {
     /// Optional DS/TA algorithm set for multi-alg-rules (default: published DNSKEYs).
     #[serde(default)]
     pub ds_algorithms: String,
+    /// Per-RRset expiration jitter in seconds (default 0).
+    #[serde(default)]
+    pub jitter: u32,
+    /// Apex DNSKEY TTL when rollover timing does not set `ttl_dnskey` (default 3600).
+    #[serde(default = "default_dnskey_ttl")]
+    pub dnskey_ttl: u32,
+    /// CDS/CDNSKEY TTL; `0` matches DNSKEY TTL.
+    #[serde(default)]
+    pub cds_ttl: u32,
+}
+
+fn default_dnskey_ttl() -> u32 {
+    3600
 }
 
 impl Default for SigningSection {
@@ -1029,6 +1333,9 @@ impl Default for SigningSection {
             multi_alg_policy: String::new(),
             rrsig_algorithms: String::new(),
             ds_algorithms: String::new(),
+            jitter: 0,
+            dnskey_ttl: default_dnskey_ttl(),
+            cds_ttl: 0,
         }
     }
 }
@@ -1397,6 +1704,12 @@ pub struct ResolvedZone {
     pub signals: crate::inline::signals::SignalsConfig,
     /// Which algorithms produce RRSIGs.
     pub sign_alg: crate::crypto::multi_alg::SignAlgOpts,
+    /// Per-RRset expiration jitter in seconds.
+    pub jitter: u32,
+    /// Apex DNSKEY TTL when rollover timing does not override it.
+    pub dnskey_ttl: u32,
+    /// CDS/CDNSKEY TTL; `0` matches DNSKEY TTL.
+    pub cds_ttl: u32,
 }
 
 /// Resolved offline-KSK settings.
@@ -1423,6 +1736,10 @@ pub struct ResolvedMultiSigner {
     pub toml_ns: Vec<crate::inline::peer_ns::PeerNs>,
     /// Parent-wait timeout in seconds (`0` = no timeout).
     pub step_timeout: u64,
+    /// Peer poll timeout milliseconds; `0` uses the daemon cap.
+    pub peer_poll_timeout_ms: u64,
+    /// Apex CSYNC TTL.
+    pub csync_ttl: u32,
 }
 
 impl ResolvedMultiSigner {
@@ -1496,6 +1813,12 @@ pub struct ResolvedTemplate {
     pub rollover_strategy: crate::crypto::rollover::RolloverStrategy,
     /// Which algorithms produce RRSIGs.
     pub sign_alg: crate::crypto::multi_alg::SignAlgOpts,
+    /// Per-RRset expiration jitter in seconds.
+    pub jitter: u32,
+    /// Apex DNSKEY TTL when rollover timing does not override it.
+    pub dnskey_ttl: u32,
+    /// CDS/CDNSKEY TTL; `0` matches DNSKEY TTL.
+    pub cds_ttl: u32,
 }
 
 impl ResolvedTemplate {
@@ -1627,6 +1950,7 @@ pub fn load_file_with_raw(path: &Path) -> Result<(FileConfig, ResolvedConfig)> {
     let raw: FileConfig =
         toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))?;
     let resolved = resolve(raw.clone(), path.parent().unwrap_or_else(|| Path::new(".")))?;
+    crate::tune::configure(&tune_from_raw(&raw));
     Ok((raw, resolved))
 }
 
@@ -1890,6 +2214,75 @@ fn resolve(raw: FileConfig, base: &Path) -> Result<ResolvedConfig> {
     };
     check_dns_targets(&resolved)?;
     Ok(resolved)
+}
+
+fn parse_size_or(s: &str, fallback: usize) -> usize {
+    crate::mem::parse_memory_limit(s).unwrap_or(fallback)
+}
+
+fn tune_from_raw(raw: &FileConfig) -> crate::tune::Tune {
+    let d = &raw.daemon;
+    let defaults = crate::tune::Tune::default();
+    let (acme_renew_before_secs, acme_renew_poll_secs) = raw
+        .daemon
+        .tls
+        .as_ref()
+        .and_then(|tls| tls.acme.as_ref())
+        .map(|acme| (acme.renew_before_secs, acme.renew_poll_secs))
+        .unwrap_or((
+            defaults.acme_renew_before_secs,
+            defaults.acme_renew_poll_secs,
+        ));
+    crate::tune::Tune {
+        xfr_connect_timeout_secs: d.xfr_connect_timeout_secs,
+        xfr_io_timeout_secs: d.xfr_io_timeout_secs,
+        notify_timeout_secs: d.notify_timeout_secs,
+        ddns_connect_timeout_secs: d.ddns_connect_timeout_secs,
+        ddns_io_timeout_secs: d.ddns_io_timeout_secs,
+        gss_connect_timeout_secs: d.gss_connect_timeout_secs,
+        hostname_query_timeout_secs: d.hostname_query_timeout_secs,
+        hostname_query_attempts: d.hostname_query_attempts,
+        hostname_min_refresh_secs: d.hostname_min_refresh_secs,
+        hostname_failure_retry_secs: d.hostname_failure_retry_secs,
+        signals_query_timeout_secs: d.signals_query_timeout_secs,
+        tsig_fudge_secs: d.tsig_fudge_secs,
+        sig0_fudge_secs: d.sig0_fudge_secs,
+        gss_fudge_secs: d.gss_fudge_secs,
+        gss_context_ttl_secs: d.gss_context_ttl_secs,
+        edns_udp_size: d.edns_udp_size,
+        udp_recv_bytes: d.udp_recv_bytes,
+        axfr_msg_max: d.axfr_msg_max,
+        xfr_ram_record_cap: d.xfr_ram_record_cap,
+        xfr_spool_record_cap: d.xfr_spool_record_cap,
+        transfer_history_cap: d.transfer_history_cap,
+        transfer_history_per_zone: d.transfer_history_per_zone,
+        transfer_stall_secs: d.transfer_stall_secs,
+        review_idle_secs: d.review_idle_secs,
+        quic_idle_secs: d.quic_idle_secs,
+        shutdown_drain_secs: d.shutdown_drain_secs,
+        bulk_memory: parse_size_or(&d.bulk_memory, 1 << 30),
+        sign_batch_owners: d.sign_batch_owners,
+        sign_batch_bytes: parse_size_or(&d.sign_batch_bytes, 8 << 20),
+        sign_batch_tasks: d.sign_batch_tasks,
+        segment_owners: d.segment_owners,
+        segment_bytes: parse_size_or(&d.segment_bytes, 16 << 20),
+        parent_evidence_probe_min_secs: d.parent_evidence_probe_min_secs,
+        max_zonefile_text: d.max_zonefile_text,
+        max_include_depth: d.max_include_depth,
+        verify_max_line: defaults.verify_max_line,
+        verify_max_errors: defaults.verify_max_errors,
+        acme_renew_before_secs,
+        acme_renew_poll_secs,
+        otlp_connect_timeout_secs: d.otlp.connect_timeout_secs,
+        otlp_timeout_secs: d.otlp.timeout_secs,
+        parent_agent_connect_cap_secs: defaults.parent_agent_connect_cap_secs,
+        parent_agent_recheck_secs: defaults.parent_agent_recheck_secs,
+        parent_agent_retry_max_secs: defaults.parent_agent_retry_max_secs,
+        parent_agent_hook_skew_secs: defaults.parent_agent_hook_skew_secs,
+        parent_agent_dsync_timeout_secs: defaults.parent_agent_dsync_timeout_secs,
+        parent_agent_report_backoff_max_secs: defaults.parent_agent_report_backoff_max_secs,
+        multi_signer_peer_poll_cap_ms: d.multi_signer_peer_poll_cap_ms,
+    }
 }
 
 /// Validate outbound DNS target syntax and warn (non-fatal) for hostnames.
@@ -2541,6 +2934,13 @@ fn resolve_zone(
         offline_ksk: resolve_offline_ksk(&z.offline_ksk, base, &format!("zone {name}"))?,
         signals: z.signals.clone().normalize(),
         sign_alg: resolve_sign_alg_opts(&z.signing, &format!("zone {name}"))?,
+        jitter: z.signing.jitter,
+        dnskey_ttl: if z.signing.dnskey_ttl == 0 {
+            default_dnskey_ttl()
+        } else {
+            z.signing.dnskey_ttl
+        },
+        cds_ttl: z.signing.cds_ttl,
     };
     validate_ingress_dnssec(&resolved, &format!("zone {name}"))?;
     Ok(resolved)
@@ -2728,6 +3128,12 @@ fn resolve_multi_signer(
         step_timeout: section
             .step_timeout
             .unwrap_or(crate::inline::multi_signer_recipe::DEFAULT_STEP_TIMEOUT_SECS),
+        peer_poll_timeout_ms: section.peer_poll_timeout_ms,
+        csync_ttl: if section.csync_ttl == 0 {
+            default_dnskey_ttl()
+        } else {
+            section.csync_ttl
+        },
     })
 }
 
@@ -3116,6 +3522,13 @@ fn resolve_template(
         backend_version_rr: t.backend_version_rr,
         rollover_strategy: resolve_rollover_section(&t.rollover, &format!("template {name}"))?,
         sign_alg: resolve_sign_alg_opts(&t.signing, &format!("template {name}"))?,
+        jitter: t.signing.jitter,
+        dnskey_ttl: if t.signing.dnskey_ttl == 0 {
+            default_dnskey_ttl()
+        } else {
+            t.signing.dnskey_ttl
+        },
+        cds_ttl: t.signing.cds_ttl,
     })
 }
 
@@ -3162,6 +3575,9 @@ fn resolve_catalog(
             multi_alg_policy: c.signing.multi_alg_policy.clone(),
             rrsig_algorithms: c.signing.rrsig_algorithms.clone(),
             ds_algorithms: c.signing.ds_algorithms.clone(),
+            jitter: c.signing.jitter,
+            dnskey_ttl: c.signing.dnskey_ttl,
+            cds_ttl: c.signing.cds_ttl,
         },
         listen: ZoneListenSection {
             tsig: c.listen.tsig.clone(),
@@ -3511,6 +3927,13 @@ impl ResolvedZone {
             inception: (now + self.inception_offset_secs) as u32,
             expiration: (now + self.expiration_offset_secs) as u32,
             sign_alg: self.sign_alg.clone(),
+            jitter: self.jitter,
+            dnskey_ttl: if self.dnskey_ttl == 0 {
+                3600
+            } else {
+                self.dnskey_ttl
+            },
+            cds_ttl: self.cds_ttl,
         })
     }
 }
@@ -4254,6 +4677,93 @@ allow_transfer = ["0.0.0.0/0", "::/0"]
         .unwrap();
         let err = load_file(&cfg_path).unwrap_err().to_string();
         assert!(err.contains("mtl_batch"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn parse_operator_tunables_defaults_and_override() {
+        let raw: FileConfig = toml::from_str(
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+"#,
+        )
+        .unwrap();
+        assert_eq!(raw.daemon.edns_udp_size, 1232);
+        assert_eq!(raw.daemon.udp_recv_bytes, 4096);
+        assert_eq!(raw.daemon.axfr_msg_max, 12_000);
+        assert_eq!(raw.daemon.transfer_history_cap, 512);
+        assert_eq!(raw.daemon.transfer_history_per_zone, 8);
+        assert_eq!(raw.daemon.transfer_stall_secs, 10);
+        assert_eq!(raw.daemon.xfr_connect_timeout_secs, 30);
+        assert_eq!(raw.daemon.tsig_fudge_secs, 300);
+
+        let raw: FileConfig = toml::from_str(
+            r#"
+version = 1
+[daemon]
+edns_udp_size = 1400
+udp_recv_bytes = 8192
+axfr_msg_max = 16000
+transfer_history_cap = 64
+transfer_history_per_zone = 4
+transfer_stall_secs = 20
+xfr_connect_timeout_secs = 15
+tsig_fudge_secs = 120
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.signing]
+jitter = 30
+dnskey_ttl = 300
+cds_ttl = 60
+[zones.signals]
+ttl = 120
+"#,
+        )
+        .unwrap();
+        assert_eq!(raw.daemon.edns_udp_size, 1400);
+        assert_eq!(raw.daemon.udp_recv_bytes, 8192);
+        assert_eq!(raw.daemon.axfr_msg_max, 16_000);
+        assert_eq!(raw.daemon.transfer_history_cap, 64);
+        assert_eq!(raw.daemon.transfer_history_per_zone, 4);
+        assert_eq!(raw.daemon.transfer_stall_secs, 20);
+        assert_eq!(raw.daemon.xfr_connect_timeout_secs, 15);
+        assert_eq!(raw.daemon.tsig_fudge_secs, 120);
+        assert_eq!(raw.zones[0].signing.jitter, 30);
+        assert_eq!(raw.zones[0].signing.dnskey_ttl, 300);
+        assert_eq!(raw.zones[0].signing.cds_ttl, 60);
+        assert_eq!(raw.zones[0].signals.ttl, 120);
+
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cfg.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+version = 1
+[[zones]]
+name = "example.com."
+key_dir = "keys"
+bootstrap = "example.com.zone"
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+[zones.signing]
+jitter = 30
+dnskey_ttl = 300
+cds_ttl = 60
+[zones.signals]
+ttl = 120
+"#,
+        )
+        .unwrap();
+        let r = load_file(&cfg_path).unwrap();
+        assert_eq!(r.zones[0].jitter, 30);
+        assert_eq!(r.zones[0].dnskey_ttl, 300);
+        assert_eq!(r.zones[0].cds_ttl, 60);
+        assert_eq!(r.zones[0].signals.ttl, 120);
     }
 
     #[test]

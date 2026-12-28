@@ -8,8 +8,7 @@ use crate::crypto::ds::{compute_ds, DigestType};
 use crate::crypto::keyfile::load_key_pair;
 use crate::crypto::rollover::{load_roll_state, AckKind};
 use crate::inline::dnsmsg::{
-    parse_message, CLASS_IN, EDNS_UDP_PAYLOAD, OPCODE_QUERY, QTYPE_SOA, RCODE_NOERROR,
-    RCODE_SERVFAIL, TYPE_OPT,
+    parse_message, CLASS_IN, OPCODE_QUERY, QTYPE_SOA, RCODE_NOERROR, RCODE_SERVFAIL, TYPE_OPT,
 };
 use crate::inline::tsig::{TsigKey, TsigKeyStore};
 use crate::name::wire::from_wire_name;
@@ -561,7 +560,7 @@ fn build_query(qname: &str, qtype: u16, dnssec_ok: bool) -> Result<Vec<u8>> {
         // OPT: root name, TYPE OPT, CLASS=UDP size, TTL with DO bit, RDLEN 0.
         out.push(0);
         out.extend_from_slice(&TYPE_OPT.to_be_bytes());
-        out.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+        out.extend_from_slice(&crate::inline::dnsmsg::edns_udp_payload().to_be_bytes());
         out.extend_from_slice(&0u8.to_be_bytes()); // ext rcode
         out.extend_from_slice(&0u8.to_be_bytes()); // version
         out.extend_from_slice(&0x8000u16.to_be_bytes()); // DO
