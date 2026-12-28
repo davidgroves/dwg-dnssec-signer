@@ -118,8 +118,16 @@ impl Ladder {
         );
         let mut rungs = Vec::with_capacity(count);
         for _ in 0..count {
-            let left = u64::from_be_bytes(buf[off..off + 8].try_into().unwrap());
-            let right = u64::from_be_bytes(buf[off + 8..off + 16].try_into().unwrap());
+            let left = u64::from_be_bytes(
+                buf[off..off + 8]
+                    .try_into()
+                    .expect("MTL rung left is 8 bytes"),
+            );
+            let right = u64::from_be_bytes(
+                buf[off + 8..off + 16]
+                    .try_into()
+                    .expect("MTL rung right is 8 bytes"),
+            );
             ensure!(right >= left, "rung right < left");
             let width = right - left + 1;
             ensure!(width.is_power_of_two(), "rung width not a power of two");
@@ -173,9 +181,21 @@ impl Condensed {
         let mut randomizer = [0u8; RANDOMIZER_LEN];
         randomizer.copy_from_slice(&buf[off..off + RANDOMIZER_LEN]);
         off += RANDOMIZER_LEN;
-        let leaf_index = u64::from_be_bytes(buf[off..off + 8].try_into().unwrap());
-        let rung_left = u64::from_be_bytes(buf[off + 8..off + 16].try_into().unwrap());
-        let rung_right = u64::from_be_bytes(buf[off + 16..off + 24].try_into().unwrap());
+        let leaf_index = u64::from_be_bytes(
+            buf[off..off + 8]
+                .try_into()
+                .expect("MTL leaf index is 8 bytes"),
+        );
+        let rung_left = u64::from_be_bytes(
+            buf[off + 8..off + 16]
+                .try_into()
+                .expect("MTL rung left is 8 bytes"),
+        );
+        let rung_right = u64::from_be_bytes(
+            buf[off + 16..off + 24]
+                .try_into()
+                .expect("MTL rung right is 8 bytes"),
+        );
         off += 24;
         let sib_count = u16::from_be_bytes([buf[off], buf[off + 1]]) as usize;
         off += 2;
@@ -439,7 +459,11 @@ pub fn parse_signature(signature: &[u8]) -> Result<ParsedSignature> {
         rest.len() >= l_off + 4,
         "missing underlying signature length"
     );
-    let sig_len = u32::from_be_bytes(rest[l_off..l_off + 4].try_into().unwrap()) as usize;
+    let sig_len = u32::from_be_bytes(
+        rest[l_off..l_off + 4]
+            .try_into()
+            .expect("MTL signature length is 4 bytes"),
+    ) as usize;
     ensure!(
         sig_len == ML_DSA_SIG_LEN,
         "unexpected ML-DSA sig_len {sig_len}"
@@ -613,7 +637,7 @@ impl Signer for MtlMlDsa44Key {
     }
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
         let mut batch = self.sign_batch(&[message])?;
-        Ok(batch.pop().unwrap())
+        Ok(batch.pop().expect("sign_batch returned one signature"))
     }
     fn sign_batch(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>> {
         sign_batch(&self.inner, messages)

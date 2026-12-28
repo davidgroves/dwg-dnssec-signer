@@ -1518,7 +1518,10 @@ pub fn rollover_ack_zone(
         .is_some_and(|c| c.require_parent_evidence)
     {
         let st = lock_state(state);
-        parent_ds.as_ref().unwrap().resolve_tsig(&st.tsig)?
+        parent_ds
+            .as_ref()
+            .expect("parent_ds present")
+            .resolve_tsig(&st.tsig)?
     } else {
         None
     };

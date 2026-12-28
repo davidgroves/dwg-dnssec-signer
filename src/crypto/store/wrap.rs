@@ -207,7 +207,7 @@ pub fn open_passphrase(passphrase: &str, wrap: &WrapRecord) -> Result<Zeroizing<
 }
 
 fn derive_passphrase_key(passphrase: &str, salt: &[u8]) -> Result<[u8; DEK_LEN]> {
-    let iters = NonZeroU32::new(PBKDF2_ITERS).unwrap();
+    let iters = NonZeroU32::new(PBKDF2_ITERS).expect("PBKDF2 iteration count is non-zero");
     let mut out = [0u8; DEK_LEN];
     pbkdf2::derive(
         pbkdf2::PBKDF2_HMAC_SHA256,

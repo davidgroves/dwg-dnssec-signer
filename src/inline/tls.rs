@@ -475,7 +475,7 @@ pub fn material_from_paths(
             })
         }
         (false, true) => Ok(TlsMaterial::Combined {
-            pem_file: pem_file.unwrap(),
+            pem_file: pem_file.expect("combined PEM present"),
         }),
     }
 }

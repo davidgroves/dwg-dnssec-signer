@@ -153,7 +153,11 @@ fn soa_ttls(apex: &OwnerBlock) -> Option<(u32, u32)> {
         if r.rdata.len() < 22 {
             return None;
         }
-        let m = u32::from_be_bytes(r.rdata[r.rdata.len() - 4..].try_into().unwrap());
+        let m = u32::from_be_bytes(
+            r.rdata[r.rdata.len() - 4..]
+                .try_into()
+                .expect("SOA minimum is 4 bytes"),
+        );
         ttl = Some(ttl.map_or(r.ttl, |t| t.min(r.ttl)));
         minimum = Some(minimum.map_or(m, |x| x.min(m)));
     }
@@ -705,7 +709,10 @@ impl SignPipeline {
         &self,
         next: &crate::name::SortKey,
     ) -> Option<OwnerBlock> {
-        let mut g = self.pending_backend_version.lock().unwrap();
+        let mut g = self
+            .pending_backend_version
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         match g.as_ref() {
             Some(b) if b.key <= *next => g.take(),
             _ => None,
@@ -713,7 +720,10 @@ impl SignPipeline {
     }
 
     fn take_remaining_backend_version(&self) -> Option<OwnerBlock> {
-        self.pending_backend_version.lock().unwrap().take()
+        self.pending_backend_version
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
     }
 
     /// Resolve generated-record TTLs from the apex SOA, then add the apex DNSSEC records.
@@ -793,7 +803,10 @@ impl SignPipeline {
                 .map(|r| r.ttl)
                 .unwrap_or(3600);
             let bv = crate::backend_version::make_owner_block(&self.cfg.zone, serial, soa_ttl)?;
-            *self.pending_backend_version.lock().unwrap() = Some(bv);
+            *self
+                .pending_backend_version
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(bv);
         }
         self.plan.check_apex(&block)?;
         if self.plan.dnskey_is_offline() {
@@ -923,7 +936,10 @@ impl SignPipeline {
             let progress = std::sync::Arc::new(std::sync::Mutex::new(progress));
             let mut phase_start = std::time::Instant::now();
             let mut phase_cpu = crate::mem::cpu_time_seconds();
-            progress.lock().unwrap().phase("parse");
+            progress
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .phase("parse");
             let spill_notify: std::sync::Arc<dyn Fn(SpillEvent) + Send + Sync> = {
                 let progress = std::sync::Arc::clone(&progress);
                 // Parse shards spill concurrently, each with its own run counter;
@@ -950,7 +966,7 @@ impl SignPipeline {
                         ..
                     } => {
                         let name = spill_name(&path);
-                        progress.lock().unwrap().activity(
+                        progress.lock().unwrap_or_else(|p| p.into_inner()).activity(
                             &name,
                             &format!(
                                 "spilling {name} in background ({} owners, {}) — parse continues",
@@ -960,7 +976,10 @@ impl SignPipeline {
                         );
                     }
                     SpillEvent::End { path, .. } => {
-                        progress.lock().unwrap().clear_activity(&spill_name(&path));
+                        progress
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .clear_activity(&spill_name(&path));
                     }
                 })
             };
@@ -974,7 +993,7 @@ impl SignPipeline {
                 &move |done, total| {
                     progress_cb
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|p| p.into_inner())
                         .tick_bytes(done, total, "records");
                 },
             )?;
@@ -982,13 +1001,16 @@ impl SignPipeline {
             stats.records_sorted = records_parsed;
             progress
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|p| p.into_inner())
                 .done_phase(&format!("{} records parsed", stats.records_parsed));
 
             push_phase(&mut stats, "parse", phase_start, phase_cpu);
             phase_start = std::time::Instant::now();
             phase_cpu = crate::mem::cpu_time_seconds();
-            progress.lock().unwrap().phase("sort");
+            progress
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .phase("sort");
             let finish = match parts {
                 crate::zonefile::ParseSortParts::Single(arena) => {
                     let mut notify = |ev: SpillEvent| spill_notify(ev);
@@ -1006,7 +1028,7 @@ impl SignPipeline {
             let merged = merge_runs_bounded(finish, &self.cfg.budget, self.cfg.direct_io)?;
             progress
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|p| p.into_inner())
                 .done_phase(&format!("sorted runs ready (~{} owners)", owner_total));
             push_phase(&mut stats, "sort", phase_start, phase_cpu);
             drop(spill_notify);
@@ -2671,13 +2693,13 @@ fn for_each_spill_owner_group(
         let mut group = if take_a {
             a.take_group()?
         } else {
-            b.as_mut().unwrap().take_group()?
+            b.as_mut().expect("NSEC3 reader present").take_group()?
         }
         .context("missing wire group")?;
         if a_key == b_key {
             group.extend(
                 b.as_mut()
-                    .unwrap()
+                    .expect("NSEC3 reader present")
                     .take_group()?
                     .context("missing NSEC3 group")?,
             );
@@ -2815,7 +2837,7 @@ fn merge_presentation(
         let group = if take_a {
             a.take_group()?
         } else {
-            b.as_mut().unwrap().take_group()?
+            b.as_mut().expect("NSEC3 reader present").take_group()?
         };
         let Some(group) = group else { break };
         let owner = LineGroupReader::line_owner(&group[0]);
@@ -2885,7 +2907,11 @@ fn soa_serial_from_block(block: &OwnerBlock) -> Result<u32> {
     if i + 4 > soa.rdata.len() {
         bail!("truncated SOA");
     }
-    Ok(u32::from_be_bytes(soa.rdata[i..i + 4].try_into().unwrap()))
+    Ok(u32::from_be_bytes(
+        soa.rdata[i..i + 4]
+            .try_into()
+            .expect("SOA serial is 4 bytes"),
+    ))
 }
 
 /// Resolve CDS/CDNSKEY for offline `sign --cds`, honouring roll-phase policy

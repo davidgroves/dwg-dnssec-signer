@@ -1723,7 +1723,7 @@ fn run_ctl_zonefile(base: &str, token: &str, opts: ZonefileCtlOpts<'_>) -> Resul
     } else {
         format!(
             "{base}/v1/zones/{}/zonefile?view={}&compress={}",
-            enc_apex(opts.apex.unwrap()),
+            enc_apex(opts.apex.expect("apex checked above")),
             view.as_str(),
             compress.as_str()
         )
@@ -1738,7 +1738,7 @@ fn run_ctl_zonefile(base: &str, token: &str, opts: ZonefileCtlOpts<'_>) -> Resul
                 if opts.all {
                     "--all"
                 } else {
-                    opts.apex.unwrap()
+                    opts.apex.expect("apex checked above")
                 }
             )
         })?;

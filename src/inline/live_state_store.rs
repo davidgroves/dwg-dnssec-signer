@@ -313,7 +313,7 @@ impl LiveStateStore {
     }
 
     pub fn load_catalog_claims(&self) -> Result<crate::inline::catalog::CatalogClaimLedger> {
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_read()?;
         let t = txn.open_table(T_CATALOG_CLAIMS)?;
         let decoded = t.get(CATALOG_CLAIMS_KEY)?.map(|v| v.value().to_vec());
@@ -329,7 +329,7 @@ impl LiveStateStore {
         ledger: &crate::inline::catalog::CatalogClaimLedger,
     ) -> Result<()> {
         let bytes = serde_json::to_vec(ledger).context("serialize catalog claims")?;
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_write()?;
         {
             let mut t = txn.open_table(T_CATALOG_CLAIMS)?;
@@ -341,7 +341,7 @@ impl LiveStateStore {
 
     pub fn insert_api_key(&self, rec: &ApiKeyRecord) -> Result<()> {
         let bytes = serde_json::to_vec(rec).context("serialize api key")?;
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_write().context("api key insert txn")?;
         {
             let mut keys = txn.open_table(T_API_KEYS)?;
@@ -360,7 +360,7 @@ impl LiveStateStore {
     }
 
     pub fn get_api_key_by_id(&self, id: &str) -> Result<Option<ApiKeyRecord>> {
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_read().context("api key get txn")?;
         let keys = txn.open_table(T_API_KEYS)?;
         let out = match keys.get(id)? {
@@ -371,7 +371,7 @@ impl LiveStateStore {
     }
 
     pub fn get_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKeyRecord>> {
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_read().context("api key by hash txn")?;
         let by_hash = txn.open_table(T_API_HASH)?;
         let Some(id_guard) = by_hash.get(key_hash)? else {
@@ -388,7 +388,7 @@ impl LiveStateStore {
     }
 
     pub fn list_api_keys(&self) -> Result<Vec<ApiKeyRecord>> {
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_read().context("api key list txn")?;
         let keys = txn.open_table(T_API_KEYS)?;
         let mut out: Vec<ApiKeyRecord> = Vec::new();
@@ -409,7 +409,7 @@ impl LiveStateStore {
     }
 
     pub fn revoke_api_key(&self, id: &str, now: i64) -> Result<bool> {
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_write().context("api key revoke txn")?;
         let mut changed = false;
         {
@@ -453,7 +453,7 @@ impl LiveStateStore {
     }
 
     pub fn list_authz_groups(&self) -> Result<Vec<AuthzGroup>> {
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_read().context("authz group list txn")?;
         let table = txn.open_table(T_AUTHZ_GROUPS)?;
         let mut out: Vec<AuthzGroup> = Vec::new();
@@ -466,7 +466,7 @@ impl LiveStateStore {
     }
 
     pub fn export_live(&self) -> Result<LiveStateExport> {
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_read().context("export read")?;
         let api_keys = {
             let keys = txn.open_table(T_API_KEYS)?;
@@ -508,7 +508,7 @@ impl LiveStateStore {
     }
 
     pub fn import_live(&self, export: &LiveStateExport) -> Result<()> {
-        let db = self.db.lock().expect("poison");
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let txn = db.begin_write().context("import write")?;
         {
             replace_table(&txn, T_ZONE_GATES, &export.gates)?;
@@ -646,7 +646,7 @@ fn get_json<T: for<'de> Deserialize<'de>>(
     apex: &str,
 ) -> Result<Option<T>> {
     let apex = normalize_apex(apex);
-    let db = db.lock().expect("poison");
+    let db = db.lock().unwrap_or_else(|p| p.into_inner());
     let txn = db.begin_read()?;
     let t = txn.open_table(table)?;
     let out = match t.get(apex.as_str())? {
@@ -664,7 +664,7 @@ fn put_json<T: Serialize>(
 ) -> Result<()> {
     let apex = normalize_apex(apex);
     let bytes = serde_json::to_vec(value)?;
-    let db = db.lock().expect("poison");
+    let db = db.lock().unwrap_or_else(|p| p.into_inner());
     let txn = db.begin_write()?;
     {
         let mut t = txn.open_table(table)?;
@@ -680,7 +680,7 @@ fn delete_key(
     apex: &str,
 ) -> Result<()> {
     let apex = normalize_apex(apex);
-    let db = db.lock().expect("poison");
+    let db = db.lock().unwrap_or_else(|p| p.into_inner());
     let txn = db.begin_write()?;
     {
         let mut t = txn.open_table(table)?;

@@ -443,9 +443,21 @@ pub fn rrsig_to_presentation(owner: &str, ttl: u32, rdata: &[u8]) -> Result<Stri
     let type_covered = u16::from_be_bytes([rdata[0], rdata[1]]);
     let alg = rdata[2];
     let labels = rdata[3];
-    let orig_ttl = u32::from_be_bytes(rdata[4..8].try_into().unwrap());
-    let exp = u32::from_be_bytes(rdata[8..12].try_into().unwrap());
-    let inc = u32::from_be_bytes(rdata[12..16].try_into().unwrap());
+    let orig_ttl = u32::from_be_bytes(
+        rdata[4..8]
+            .try_into()
+            .expect("RRSIG original TTL is 4 bytes"),
+    );
+    let exp = u32::from_be_bytes(
+        rdata[8..12]
+            .try_into()
+            .expect("RRSIG expiration is 4 bytes"),
+    );
+    let inc = u32::from_be_bytes(
+        rdata[12..16]
+            .try_into()
+            .expect("RRSIG inception is 4 bytes"),
+    );
     let tag = u16::from_be_bytes([rdata[16], rdata[17]]);
     // signer name wire → presentation
     let (signer, sig_start) = wire_to_presentation(&rdata[18..])?;

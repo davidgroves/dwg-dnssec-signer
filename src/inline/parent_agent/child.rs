@@ -504,14 +504,20 @@ impl DnsChildSource {
 
     /// Nameservers still unreachable past `drop_after` are left out.
     fn dropped_now(&self, child: &str, ns: &str) -> bool {
-        let since = self.unreachable_since.lock().expect("poison");
+        let since = self
+            .unreachable_since
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         since
             .get(&(child.to_string(), ns.to_string()))
             .is_some_and(|t| now_unix() - t >= self.drop_after.as_secs() as i64)
     }
 
     fn mark(&self, child: &str, ns: &str, reachable: bool) {
-        let mut m = self.unreachable_since.lock().expect("poison");
+        let mut m = self
+            .unreachable_since
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let key = (child.to_string(), ns.to_string());
         if reachable {
             m.remove(&key);

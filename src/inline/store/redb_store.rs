@@ -685,7 +685,7 @@ impl RedbStore {
                 if b.len() != 4 {
                     bail!("bad {label} meta");
                 }
-                u32::from_be_bytes(b.try_into().unwrap())
+                u32::from_be_bytes(b.try_into().expect("meta serial is 4 bytes"))
             }
             None => 0,
         };
@@ -871,7 +871,7 @@ impl ZoneStore for RedbStore {
 
     fn insert_data(&mut self, key: SortKey, data: OwnerData) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.del_data.remove(&key);
         st.mem.insert_data(key, data)
     }
@@ -879,7 +879,7 @@ impl ZoneStore for RedbStore {
     fn remove_data(&mut self, key: &SortKey) -> Result<Option<OwnerData>> {
         let old = self.get_data(key)?;
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.mem.data.remove(key);
         st.del_data.insert(key.clone());
         Ok(old)
@@ -927,7 +927,7 @@ impl ZoneStore for RedbStore {
 
     fn clear_data(&mut self) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.clear_data = true;
         st.del_data.clear();
         st.mem.data.clear();
@@ -1110,7 +1110,7 @@ impl ZoneStore for RedbStore {
 
     fn insert_nsec(&mut self, key: SortKey, node: NsecNode) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.del_nsecs.remove(&key);
         st.mem.insert_nsec(key, node)
     }
@@ -1118,7 +1118,7 @@ impl ZoneStore for RedbStore {
     fn remove_nsec(&mut self, key: &SortKey) -> Result<Option<NsecNode>> {
         let old = self.get_nsec(key)?;
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.mem.nsecs.remove(key);
         st.del_nsecs.insert(key.clone());
         Ok(old)
@@ -1164,7 +1164,7 @@ impl ZoneStore for RedbStore {
 
     fn clear_nsecs(&mut self) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.clear_nsecs = true;
         st.del_nsecs.clear();
         st.mem.nsecs.clear();
@@ -1273,7 +1273,7 @@ impl ZoneStore for RedbStore {
 
     fn insert_nsec3(&mut self, hash: [u8; 20], node: Nsec3Node) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.del_nsec3s.remove(&hash);
         st.mem.insert_nsec3(hash, node)
     }
@@ -1281,7 +1281,7 @@ impl ZoneStore for RedbStore {
     fn remove_nsec3(&mut self, hash: &[u8; 20]) -> Result<Option<Nsec3Node>> {
         let old = self.get_nsec3(hash)?;
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.mem.nsec3s.remove(hash);
         st.del_nsec3s.insert(*hash);
         Ok(old)
@@ -1327,7 +1327,7 @@ impl ZoneStore for RedbStore {
 
     fn clear_nsec3s(&mut self) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.clear_nsec3s = true;
         st.del_nsec3s.clear();
         st.mem.nsec3s.clear();
@@ -1470,7 +1470,7 @@ impl ZoneStore for RedbStore {
 
     fn insert_rrsigs(&mut self, key: SortKey, rtype: RrType, sigs: Vec<StoredRrsig>) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.del_rrsigs.remove(&(key.clone(), rtype));
         st.mem.insert_rrsigs(key, rtype, sigs)
     }
@@ -1478,7 +1478,7 @@ impl ZoneStore for RedbStore {
     fn remove_rrsigs(&mut self, key: &SortKey, rtype: RrType) -> Result<Option<Vec<StoredRrsig>>> {
         let old = self.get_rrsigs(key, rtype)?;
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.mem.rrsigs.remove(&(key.clone(), rtype));
         st.del_rrsigs.insert((key.clone(), rtype));
         Ok(old)
@@ -1486,7 +1486,7 @@ impl ZoneStore for RedbStore {
 
     fn clear_rrsigs(&mut self) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.clear_rrsigs = true;
         st.del_rrsigs.clear();
         st.mem.rrsigs.clear();
@@ -1523,7 +1523,7 @@ impl ZoneStore for RedbStore {
     fn retain_rrsigs(&mut self, f: &mut dyn FnMut(&(SortKey, RrType)) -> bool) -> Result<()> {
         let all = self.iter_rrsigs()?;
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.clear_rrsigs = true;
         st.del_rrsigs.clear();
         st.mem.rrsigs.clear();
@@ -1541,7 +1541,7 @@ impl ZoneStore for RedbStore {
 
     fn clear_all(&mut self) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.clear_all = true;
         st.del_data.clear();
         st.del_nsecs.clear();
@@ -1563,7 +1563,7 @@ impl ZoneStore for RedbStore {
 
     fn set_soa_serial(&mut self, serial: u32) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.soa = Some(serial);
         st.mem.soa_serial = serial;
         Ok(())
@@ -1581,7 +1581,7 @@ impl ZoneStore for RedbStore {
 
     fn set_unsigned_soa_serial(&mut self, serial: u32) -> Result<()> {
         self.begin_write()?;
-        let st = self.staging.as_mut().unwrap();
+        let st = self.staging.as_mut().expect("write staging");
         st.unsigned_soa = Some(serial);
         st.mem.unsigned_soa_serial = serial;
         Ok(())
@@ -2139,7 +2139,9 @@ impl RedbStore {
                 if b.len() != 4 {
                     bail!("bad published_soa meta");
                 }
-                Some(u32::from_be_bytes(b.try_into().unwrap()))
+                Some(u32::from_be_bytes(
+                    b.try_into().expect("published SOA serial is 4 bytes"),
+                ))
             }
             None => None,
         };

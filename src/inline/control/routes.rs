@@ -385,20 +385,21 @@ pub async fn health() -> Json<HealthResponse> {
     security(("bearer_auth" = [])),
     responses(
         (status = 200, description = "Daemon summary", body = StatusResponse),
-        (status = 401, description = "Missing or invalid Bearer token", body = ErrorBody)
+        (status = 401, description = "Missing or invalid Bearer token", body = ErrorBody),
+        (status = 500, description = "Control worker failed", body = ErrorBody)
     )
 )]
-pub async fn status(
-    State(state): State<ControlState>,
-    auth: AuthUserExtractor,
-) -> Result<Json<StatusResponse>, AuthRejected> {
-    auth.0.require_read()?;
+pub async fn status(State(state): State<ControlState>, auth: AuthUserExtractor) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
     let listen = state.listen.clone();
     let serve = state.serve.clone();
     let user = auth.0.clone();
-    let mut body = tokio::task::spawn_blocking(move || ops::status(&serve, &listen))
-        .await
-        .expect("spawn_blocking");
+    let mut body = match tokio::task::spawn_blocking(move || ops::status(&serve, &listen)).await {
+        Ok(body) => body,
+        Err(_) => return internal("join error"),
+    };
     if !user.is_platform_read() {
         let serve = state.serve.clone();
         let zones = tokio::task::spawn_blocking({
@@ -412,7 +413,7 @@ pub async fn status(
             .filter(|z| user.can_see_zone(&serve, &z.apex))
             .count();
     }
-    Ok(Json(body))
+    Json(body).into_response()
 }
 
 #[utoipa::path(
@@ -422,28 +423,34 @@ pub async fn status(
     security(("bearer_auth" = [])),
     responses(
         (status = 200, description = "JSON metrics subset", body = MetricsSnapshot),
-        (status = 401, description = "Unauthorized", body = ErrorBody)
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 500, description = "Control worker failed", body = ErrorBody)
     )
 )]
 pub async fn metrics_snapshot(
     State(state): State<ControlState>,
     auth: AuthUserExtractor,
-) -> Result<Json<MetricsSnapshot>, AuthRejected> {
-    auth.0.require_read()?;
+) -> Response {
+    if let Err(e) = auth.0.require_read() {
+        return e.into_response();
+    }
     let serve = state.serve.clone();
     let user = auth.0.clone();
-    let mut body = tokio::task::spawn_blocking({
+    let mut body = match tokio::task::spawn_blocking({
         let serve = serve.clone();
         move || ops::metrics_snapshot(&serve)
     })
     .await
-    .expect("spawn_blocking");
+    {
+        Ok(body) => body,
+        Err(_) => return internal("join error"),
+    };
     if !user.is_platform_read() {
         body.per_zone.retain(|z| user.can_see_zone(&serve, &z.apex));
         body.zones = body.per_zone.len();
         body.dirty_zones = body.per_zone.iter().filter(|z| z.dirty).count();
     }
-    Ok(Json(body))
+    Json(body).into_response()
 }
 
 #[utoipa::path(

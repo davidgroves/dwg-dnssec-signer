@@ -112,7 +112,11 @@ fn make_endpoint(
         .map_err(|e| anyhow::anyhow!("quic server crypto: {e}"))?;
     let mut server = QuinnServerConfig::with_crypto(Arc::new(quic_crypto));
     let transport = Arc::get_mut(&mut server.transport).expect("unique transport");
-    transport.max_idle_timeout(Some(Duration::from_secs(60).try_into().unwrap()));
+    transport.max_idle_timeout(Some(
+        Duration::from_secs(60)
+            .try_into()
+            .expect("DoQ idle timeout fits IdleTimeout"),
+    ));
     Endpoint::server(server, addr).context("bind DoQ endpoint")
 }
 

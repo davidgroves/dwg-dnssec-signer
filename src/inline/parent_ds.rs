@@ -1028,7 +1028,7 @@ pub fn auto_ack_tick(
         return Ok(None);
     };
     {
-        let mut last = auto_ack_last().lock().expect("poison");
+        let mut last = auto_ack_last().lock().unwrap_or_else(|p| p.into_inner());
         let interval = cfg.auto_ack_interval_secs.max(1) as i64;
         if last.get(child).is_some_and(|t| now - *t < interval) {
             return Ok(None);

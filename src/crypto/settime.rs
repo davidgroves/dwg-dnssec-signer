@@ -243,7 +243,7 @@ pub fn revoke_key(base: &Path) -> Result<DnssecKey> {
         let parts: Vec<&str> = trimmed
             .split(';')
             .next()
-            .unwrap()
+            .expect("split always yields at least one item")
             .split_whitespace()
             .collect();
         let mut i = 0;

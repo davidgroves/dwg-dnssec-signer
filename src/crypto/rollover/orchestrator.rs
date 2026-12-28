@@ -1059,7 +1059,7 @@ pub fn advance_rollover(
         emit_roll_hook(hooks, HookEvent::RolloverBlocked, &mut state, &keys, now);
         bail!(
             "cannot advance: {}",
-            state.blocker.as_ref().unwrap().as_label()
+            state.blocker.as_ref().expect("blocker just set").as_label()
         );
     }
     if state.blocker.is_some() && jfdi.is_none() {
@@ -1090,7 +1090,7 @@ pub fn advance_rollover(
         }
         bail!(
             "cannot advance: {}",
-            state.blocker.as_ref().unwrap().as_label()
+            state.blocker.as_ref().expect("blocker just set").as_label()
         );
     }
 
@@ -1185,7 +1185,7 @@ pub fn propose_advance_rollover(
         state.blocker = Some(b);
         bail!(
             "cannot propose advance: {}",
-            state.blocker.as_ref().unwrap().as_label()
+            state.blocker.as_ref().expect("blocker just set").as_label()
         );
     }
     if let Some(b) = state.blocker.as_ref().filter(|_| jfdi.is_none()) {
@@ -1725,14 +1725,14 @@ pub fn rollback_rollover(
             save_roll_state(key_dir, &state)?;
             bail!(
                 "cannot rollback yet: {}; ack after parent is fixed, or use JFDI",
-                state.blocker.as_ref().unwrap().as_label()
+                state.blocker.as_ref().expect("blocker just set").as_label()
             );
         }
-        let reason = jfdi.unwrap();
+        let reason = jfdi.expect("JFDI reason present");
         eprintln!(
             "*** JFDI *** rollover {} forcing past {}; reason: {reason}",
             state.id,
-            state.blocker.as_ref().unwrap().as_label()
+            state.blocker.as_ref().expect("blocker just set").as_label()
         );
         state.jfdi_used = true;
         state.jfdi_reason = Some(reason.to_owned());
@@ -1929,7 +1929,7 @@ pub fn safe_abort_rollover(
         if state.undo_stack.is_empty() {
             return abort_rollover(key_dir, now, hooks);
         }
-        let top = state.undo_stack.last().unwrap();
+        let top = state.undo_stack.last().expect("undo_stack non-empty");
         if top.point_of_no_return || top.revoked {
             bail!(
                 "safe_abort stopped: {}",
