@@ -73,7 +73,7 @@ The project remains **Experimental** and not for production use; see
 ### Notes
 
 - Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
-  and `.com` signed and verified under 8 GiB (peak 1.86 GiB, wall 4.71 min).
+  and `.com` signed and verified under 8 GiB (peak 1.98 GiB, wall 4.67 min).
 - IXFR E2E rapid/grow/mixed completed without BREAK.
 - The 0.9.0 and 0.10.0 changelog entries omitted Track B peak-RSS and wall
   figures.
