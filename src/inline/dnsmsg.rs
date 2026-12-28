@@ -48,8 +48,13 @@ pub const EDE_XFR_IN_PROGRESS_TEXT: &str = "outgoing transfer in progress";
 pub const EDE_PROHIBITED: u16 = 18;
 /// EXTRA-TEXT for block-mode XFR refusals.
 pub const EDE_ZONE_BLOCKED_TEXT: &str = "Zone Blocked By Administrator";
-/// Default UDP payload size advertised in response OPT RRs.
+/// Default UDP payload size advertised in response OPT RRs (RFC 9715).
 pub const EDNS_UDP_PAYLOAD: u16 = 1232;
+
+/// Current advertised EDNS UDP payload (`[daemon].edns_udp_size`).
+pub fn edns_udp_payload() -> u16 {
+    crate::tune::edns_udp_size()
+}
 /// ZONEVERSION TYPE 0 — SOA-SERIAL (RFC 9660).
 pub const ZONEVERSION_TYPE_SOA_SERIAL: u8 = 0;
 /// ZONEVERSION TYPE for BACKEND-SERIAL (Private Use; see [`crate::backend_version`]).
@@ -454,7 +459,7 @@ pub fn append_opt(msg: &mut Vec<u8>, opts: &OptOptions) -> Result<()> {
 
     msg.push(0); // root
     msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
-    msg.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+    msg.extend_from_slice(&edns_udp_payload().to_be_bytes());
     msg.extend_from_slice(&0u32.to_be_bytes()); // TTL
     msg.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
     msg.extend_from_slice(&rdata);
@@ -518,7 +523,7 @@ pub fn append_opt_zoneversion_request(msg: &mut Vec<u8>) -> Result<()> {
     // Root + OPT + CLASS + TTL + RDLEN(4) + option code + length 0
     msg.push(0);
     msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
-    msg.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+    msg.extend_from_slice(&edns_udp_payload().to_be_bytes());
     msg.extend_from_slice(&0u32.to_be_bytes());
     msg.extend_from_slice(&4u16.to_be_bytes());
     msg.extend_from_slice(&EDNS_OPTION_ZONEVERSION.to_be_bytes());
@@ -541,7 +546,7 @@ pub fn append_opt_report_channel(msg: &mut Vec<u8>, agent_domain: &str) -> Resul
     let rdlen = 4 + wire.len();
     msg.push(0);
     msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
-    msg.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+    msg.extend_from_slice(&edns_udp_payload().to_be_bytes());
     msg.extend_from_slice(&0u32.to_be_bytes());
     msg.extend_from_slice(&(rdlen as u16).to_be_bytes());
     msg.extend_from_slice(&EDNS_OPTION_REPORT_CHANNEL.to_be_bytes());
@@ -633,7 +638,7 @@ pub fn append_edns_option(msg: &mut Vec<u8>, code: u16, data: &[u8]) -> Result<(
     let rdlen = 4 + data.len();
     msg.push(0);
     msg.extend_from_slice(&TYPE_OPT.to_be_bytes());
-    msg.extend_from_slice(&EDNS_UDP_PAYLOAD.to_be_bytes());
+    msg.extend_from_slice(&edns_udp_payload().to_be_bytes());
     msg.extend_from_slice(&0u32.to_be_bytes());
     msg.extend_from_slice(&(rdlen as u16).to_be_bytes());
     msg.extend_from_slice(&code.to_be_bytes());
@@ -735,7 +740,9 @@ pub fn parse_ede(parsed: &ParsedMessage) -> Option<(u16, String)> {
     None
 }
 
-const AXFR_MSG_MAX: usize = 12_000;
+fn axfr_msg_max() -> usize {
+    crate::tune::axfr_msg_max()
+}
 
 /// AXFR: SOA + `rest` (no SOA) + SOA, split across TCP DNS messages.
 pub fn axfr_messages(
@@ -785,7 +792,7 @@ impl<'a> AxfrBatcher<'a> {
     pub fn push(&mut self, rr: &WireRr) -> Result<Option<Vec<u8>>> {
         let enc = encode_rr(rr)?;
         let mut flushed = None;
-        if self.size + enc.len() > AXFR_MSG_MAX && self.batch.len() > 1 {
+        if self.size + enc.len() > axfr_msg_max() && self.batch.len() > 1 {
             flushed = Some(build_response(
                 self.id,
                 OPCODE_QUERY,
@@ -805,7 +812,7 @@ impl<'a> AxfrBatcher<'a> {
     pub fn finish(mut self) -> Result<Vec<Vec<u8>>> {
         let mut msgs = Vec::new();
         let enc = encode_rr(self.soa)?;
-        if self.size + enc.len() > AXFR_MSG_MAX && !self.batch.is_empty() {
+        if self.size + enc.len() > axfr_msg_max() && !self.batch.is_empty() {
             msgs.push(build_response(
                 self.id,
                 OPCODE_QUERY,
@@ -875,13 +882,13 @@ pub fn ixfr_messages(
     let _ = client_serial;
 
     // Pack into TCP-sized messages (first message includes question).
-    const MAX: usize = 12_000;
+    let max = axfr_msg_max();
     let mut msgs = Vec::new();
     let mut batch = Vec::new();
     let mut size = 0usize;
     for rr in answers {
         let enc = encode_rr(&rr)?;
-        if size + enc.len() > MAX && !batch.is_empty() {
+        if size + enc.len() > max && !batch.is_empty() {
             msgs.push(build_response(
                 id,
                 OPCODE_QUERY,

@@ -24,6 +24,9 @@ presentation is accepted.
 checks follow the zone’s published algorithms in a permissive local mode;
 prefer an explicit policy for automation.
 
+`--max-errors` (default 100) caps printed problems. `--max-line` (default
+327680) caps accepted zonefile line length.
+
 ## Options
 
 {{#include ../generated/cli/offline-verify.md}}

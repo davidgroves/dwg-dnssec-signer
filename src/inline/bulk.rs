@@ -30,7 +30,9 @@ use std::path::{Path, PathBuf};
 const BULK_INGEST_BATCH: usize = 8192;
 
 /// Default RSS budget when the daemon has no `[daemon].memory_limit`.
-const DEFAULT_BULK_MEMORY: usize = 1 << 30;
+fn default_bulk_memory() -> usize {
+    crate::tune::bulk_memory()
+}
 
 /// Options for a from-scratch bulk resign into an [`InlineZone`].
 #[derive(Clone, Debug)]
@@ -153,7 +155,7 @@ fn run_offline_sign(
     let memory = opts
         .memory_limit
         .or(zone.memory_limit)
-        .unwrap_or(DEFAULT_BULK_MEMORY)
+        .unwrap_or_else(default_bulk_memory)
         .max(32 << 20);
     let threads = bulk_threads(memory);
     let denial = match zone.cfg.denial {
@@ -183,7 +185,11 @@ fn run_offline_sign(
         allow_nonstandard_denial_ttl: true,
         nsec3param_ttl: TtlSpec::Nsec,
         dnskey_ttl: TtlSpec::Fixed(opts.dnskey_ttl),
-        cds_ttl: TtlSpec::Dnskey,
+        cds_ttl: if zone.cfg.cds_ttl == 0 {
+            TtlSpec::Dnskey
+        } else {
+            TtlSpec::Fixed(zone.cfg.cds_ttl)
+        },
         zonemd_ttl: TtlSpec::Soa,
         budget: MemoryBudget::new(memory),
         tmp_dir: tmp_dir.to_path_buf(),
@@ -203,14 +209,18 @@ fn run_offline_sign(
         direct_io: false,
         inception: zone.cfg.inception,
         expiration: zone.cfg.expiration,
-        jitter: 0,
+        jitter: zone.cfg.jitter,
         now: opts.now,
         progress_mode: ProgressMode::Off,
-        sign_batch_owners: 4096,
-        sign_batch_bytes: 8 << 20,
-        sign_batch_tasks: zone.mtl_batch.max(1),
-        segment_owners: 8192,
-        segment_bytes: 16 << 20,
+        sign_batch_owners: crate::tune::sign_batch_owners(),
+        sign_batch_bytes: crate::tune::sign_batch_bytes(),
+        sign_batch_tasks: if zone.keys.iter().any(|k| k.algorithm.is_batch_signed()) {
+            zone.mtl_batch.max(1)
+        } else {
+            crate::tune::sign_batch_tasks()
+        },
+        segment_owners: crate::tune::segment_owners(),
+        segment_bytes: crate::tune::segment_bytes(),
         skr: zone.skr.clone(),
         sign_alg: zone.cfg.sign_alg.clone(),
         rss_current: true,
@@ -792,6 +802,9 @@ mod tests {
             inception: (now - 3600) as u32,
             expiration: (now + 14 * 86400) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let mut zone = InlineZone::new(cfg, loaded, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();
@@ -831,6 +844,9 @@ mod tests {
             inception: (now - 3600) as u32,
             expiration: (now + 14 * 86400) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let db = dir.path().join("zone.redb");
         let mut zone = InlineZone::open_redb(cfg, loaded, now, &db).unwrap();

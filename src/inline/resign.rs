@@ -405,6 +405,9 @@ mod tests {
             inception: (now - 3600) as u32,
             expiration,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");

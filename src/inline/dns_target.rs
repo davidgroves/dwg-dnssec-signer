@@ -32,7 +32,16 @@ pub const DEFAULT_DNS_PORT: u16 = 53;
 pub const MIN_REFRESH_SECS: u32 = 5;
 /// Retry interval after a lookup failure when a last-known-good set exists.
 pub const FAILURE_RETRY_SECS: u32 = 5;
-const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn min_refresh_secs() -> u32 {
+    crate::tune::hostname_min_refresh_secs()
+}
+fn failure_retry_secs() -> u32 {
+    crate::tune::hostname_failure_retry_secs()
+}
+fn query_timeout() -> Duration {
+    crate::tune::hostname_query_timeout()
+}
 
 /// DNSSEC policy for hostname-target lookups.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -355,7 +364,7 @@ fn resolve_hostname(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
 
     match current_lookup().lookup_a_aaaa(host) {
         Ok(ans) if !ans.addrs.is_empty() => {
-            let ttl = ans.ttl_secs.max(MIN_REFRESH_SECS);
+            let ttl = ans.ttl_secs.max(min_refresh_secs());
             let mut addrs: Vec<SocketAddr> = ans
                 .addrs
                 .into_iter()
@@ -385,7 +394,7 @@ fn keep_last_good_or_fail(host: &str, port: u16, fail: LookupFail) -> Result<Vec
     let mut guard = lock_or_recover(cache());
     if let Some(ent) = guard.entries.get_mut(&key) {
         if ent.last_good && !ent.addrs.is_empty() {
-            ent.refresh_at_ms = now.saturating_add(u64::from(FAILURE_RETRY_SECS) * 1000);
+            ent.refresh_at_ms = now.saturating_add(u64::from(failure_retry_secs()) * 1000);
             let kept = ent.addrs.clone();
             drop(guard);
             emit_warn(
@@ -505,8 +514,8 @@ fn lock_or_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn apply_resolver_opts(opts: &mut ResolverOpts, mode: HostnameTargetDnssec) {
     opts.ip_strategy = LookupIpStrategy::Ipv6AndIpv4;
-    opts.timeout = QUERY_TIMEOUT;
-    opts.attempts = 2;
+    opts.timeout = query_timeout();
+    opts.attempts = crate::tune::hostname_query_attempts() as usize;
     opts.try_tcp_on_error = true;
     opts.preserve_intermediates = true;
     opts.validate = matches!(mode, HostnameTargetDnssec::Require);

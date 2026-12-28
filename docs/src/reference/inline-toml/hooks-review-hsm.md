@@ -135,6 +135,10 @@ Requires Cargo features `hsm-pkcs11` / `hsm-kmip` (or umbrella `hsm`) or
 | `tls_client_cert` / `tls_client_key` | — | Client cert (often required by Cosmian) |
 | `insecure` | `false` | Lab only |
 | `tls_server_name` | — | SNI / cert name |
+| `connect_timeout_secs` | `10` | Connect timeout |
+| `read_timeout_secs` | `30` | Read timeout |
+| `write_timeout_secs` | `30` | Write timeout |
+| `pool_size` | `8` | Connection pool size |
 
 ### `[[hsm.tpm]]`
 

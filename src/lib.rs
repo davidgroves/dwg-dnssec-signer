@@ -23,6 +23,7 @@ pub mod simd;
 pub mod sort;
 #[doc(hidden)]
 pub mod test_support;
+pub mod tune;
 pub mod verify;
 pub mod zone;
 pub mod zonefile;

@@ -461,7 +461,7 @@ fn build_query(qname: &str, qtype: u16, dnssec_ok: bool) -> Result<Vec<u8>> {
     if dnssec_ok {
         out.push(0);
         out.extend_from_slice(&TYPE_OPT.to_be_bytes());
-        out.extend_from_slice(&crate::inline::dnsmsg::EDNS_UDP_PAYLOAD.to_be_bytes());
+        out.extend_from_slice(&crate::inline::dnsmsg::edns_udp_payload().to_be_bytes());
         out.extend_from_slice(&0u8.to_be_bytes());
         out.extend_from_slice(&0u8.to_be_bytes());
         out.extend_from_slice(&0x8000u16.to_be_bytes());

@@ -46,6 +46,12 @@ pub struct InlineConfig {
     pub expiration: u32,
     /// Which algorithms produce RRSIGs (default: every published algorithm).
     pub sign_alg: SignAlgOpts,
+    /// Per-RRset expiration jitter in seconds (offline `--jitter`; default 0).
+    pub jitter: u32,
+    /// Apex DNSKEY TTL when rollover timing does not override it (default 3600).
+    pub dnskey_ttl: u32,
+    /// CDS/CDNSKEY TTL; `0` means match DNSKEY TTL.
+    pub cds_ttl: u32,
 }
 
 /// Unsigned RRset content at one owner (DNSSEC meta excluded).
@@ -176,7 +182,7 @@ impl InlineZone {
             now,
             cfg.inception,
             cfg.expiration,
-            /*jitter*/ 0,
+            cfg.jitter,
             &cfg.sign_alg,
         )?;
         Ok(Self {

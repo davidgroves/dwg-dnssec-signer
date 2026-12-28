@@ -254,6 +254,28 @@ pub struct KmipServerConfig {
     pub insecure: bool,
     #[serde(default)]
     pub tls_server_name: Option<String>,
+    /// Connect timeout seconds (default 10).
+    #[serde(default = "default_kmip_connect_timeout_secs")]
+    pub connect_timeout_secs: u64,
+    /// Read timeout seconds (default 30).
+    #[serde(default = "default_kmip_io_timeout_secs")]
+    pub read_timeout_secs: u64,
+    /// Write timeout seconds (default 30).
+    #[serde(default = "default_kmip_io_timeout_secs")]
+    pub write_timeout_secs: u64,
+    /// Connection pool size (default 8).
+    #[serde(default = "default_kmip_pool_size")]
+    pub pool_size: usize,
+}
+
+fn default_kmip_connect_timeout_secs() -> u64 {
+    10
+}
+fn default_kmip_io_timeout_secs() -> u64 {
+    30
+}
+fn default_kmip_pool_size() -> usize {
+    8
 }
 
 impl fmt::Debug for KmipServerConfig {

@@ -13,7 +13,6 @@ use rustls::ClientConnection;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::time::Duration;
 
 static XFR_KEEPALIVE: AtomicBool = AtomicBool::new(true);
 static XFR_PAD_BLOCK: AtomicU16 = AtomicU16::new(468);
@@ -40,8 +39,10 @@ fn decorate_xfr_query(msg: &mut Vec<u8>, tls: bool, tsig: Option<&TsigKey>) -> R
 }
 
 /// Cap for AXFR/IXFR answers collected into RAM. Spool ingest uses
-/// [`crate::inline::xfr_spool::MAX_SPOOL_XFR_RECORDS`].
-const MAX_IN_MEMORY_XFR_RECORDS: usize = 10_000_000;
+/// [`crate::tune::xfr_spool_record_cap`].
+fn max_in_memory_xfr_records() -> usize {
+    crate::tune::xfr_ram_record_cap()
+}
 
 /// How to reach an upstream for XFR.
 #[derive(Clone, Debug, Default)]
@@ -102,10 +103,14 @@ impl Write for DnsStream {
 }
 
 fn connect_plain(addr: SocketAddr) -> Result<TcpStream> {
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(30))
+    let stream = TcpStream::connect_timeout(&addr, crate::tune::xfr_connect_timeout())
         .with_context(|| format!("connect upstream {addr}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
+    stream
+        .set_read_timeout(Some(crate::tune::xfr_io_timeout()))
+        .ok();
+    stream
+        .set_write_timeout(Some(crate::tune::xfr_io_timeout()))
+        .ok();
     Ok(stream)
 }
 
@@ -200,7 +205,7 @@ fn negotiate_gss(addr: &str, opts: &ConnectOpts) -> Result<Option<String>> {
     let name = crate::inline::gss_tsig::negotiate_client(
         &crate::inline::gss_tsig::daemon_state(),
         addr,
-        Duration::from_secs(30),
+        crate::tune::xfr_io_timeout(),
     )?;
     Ok(Some(name))
 }
@@ -356,7 +361,7 @@ pub fn axfr_pull_each(
         tsig,
         &ConnectOpts::default(),
         None,
-        crate::inline::xfr_spool::MAX_SPOOL_XFR_RECORDS,
+        crate::tune::xfr_spool_record_cap(),
         &mut on_rr,
     )
 }
@@ -374,7 +379,7 @@ fn axfr_pull_each_in_memory(
         tsig,
         opts,
         None,
-        MAX_IN_MEMORY_XFR_RECORDS,
+        max_in_memory_xfr_records(),
         &mut on_rr,
     )
 }
@@ -506,7 +511,7 @@ pub fn axfr_pull_spool_progress(
         tsig,
         opts,
         progress,
-        crate::inline::xfr_spool::MAX_SPOOL_XFR_RECORDS,
+        crate::tune::xfr_spool_record_cap(),
         &mut |rr| spool.push(&rr),
     )?;
     spool.finish()
@@ -607,7 +612,7 @@ pub fn ixfr_pull_opts(
         if all.len() == 1 && all[0].rtype == types::T_SOA {
             return Ok(IxfrResult::UpToDate);
         }
-        if all.len() > MAX_IN_MEMORY_XFR_RECORDS {
+        if all.len() > max_in_memory_xfr_records() {
             bail!("IXFR too large");
         }
         // Single-message responses are common
@@ -808,7 +813,7 @@ pub fn ixfr_pull_spool_progress(
         if n == 1 && last_soa {
             return Ok(IxfrSpoolResult::UpToDate);
         }
-        if n > crate::inline::xfr_spool::MAX_SPOOL_XFR_RECORDS {
+        if n > crate::tune::xfr_spool_record_cap() {
             bail!("IXFR too large");
         }
         if p.answers.is_empty() {

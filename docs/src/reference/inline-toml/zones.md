@@ -47,6 +47,7 @@ replaces the child list.
 | `children` | string list | `[]` | Child zones whose CDS/CDNSKEY are republished |
 | `sources` | string list | `[]` | Servers queried when the child is not local |
 | `interval_secs` | u64 | `30` | Seconds between refreshes |
+| `ttl` | u32 | `3600` | TTL of published `_dsboot` signal RRsets |
 
 ---
 
@@ -89,6 +90,9 @@ iterations = 0
 | `multi_alg_policy` | `all` \| `multi-alg-rules` | `all` | RRSIG coverage policy |
 | `rrsig_algorithms` | list string | `""` | Explicit signing set (`13` or `13,18`). Setting while `all` switches to `multi-alg-rules` |
 | `ds_algorithms` | list string | `""` | DS/TA algorithm set for multi-alg-rules |
+| `jitter` | u32 | `0` | Per-RRset expiration jitter in seconds |
+| `dnskey_ttl` | u32 | `3600` | Apex DNSKEY TTL when rollover timing does not set `ttl_dnskey` |
+| `cds_ttl` | u32 | `0` | CDS/CDNSKEY TTL; `0` matches DNSKEY TTL |
 
 **Operator tip:** prefer `publish_mode = "periodic"` with a short
 `publish_interval` (e.g. `1s`) for distributor-fed zones.

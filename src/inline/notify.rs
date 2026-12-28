@@ -17,7 +17,9 @@ use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
 const NOTIFY_ID: u16 = 0x4e4f;
-const IO_TIMEOUT: Duration = Duration::from_secs(2);
+fn io_timeout() -> Duration {
+    crate::tune::notify_timeout()
+}
 
 /// How outbound NOTIFY is delivered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,7 +112,7 @@ pub fn send_generalized_notify(
             let key = crate::inline::gss_tsig::negotiate_client(
                 &crate::inline::gss_tsig::daemon_state(),
                 &peer.to_string(),
-                IO_TIMEOUT,
+                io_timeout(),
             )?;
             let (signed, _) = crate::inline::gss_tsig::sign_request(
                 &crate::inline::gss_tsig::daemon_state(),
@@ -221,8 +223,8 @@ fn udp_socket_for(peer: SocketAddr) -> Result<UdpSocket> {
         "[::]:0"
     };
     let s = UdpSocket::bind(bind).context("bind notify UDP socket")?;
-    s.set_write_timeout(Some(IO_TIMEOUT)).ok();
-    s.set_read_timeout(Some(IO_TIMEOUT)).ok();
+    s.set_write_timeout(Some(io_timeout())).ok();
+    s.set_read_timeout(Some(io_timeout())).ok();
     Ok(s)
 }
 
@@ -255,8 +257,8 @@ fn send_one_udp(
 }
 
 fn wait_udp_ack(sock: &UdpSocket, peer: &SocketAddr) -> Result<()> {
-    let mut buf = [0u8; 4096];
-    let deadline = std::time::Instant::now() + IO_TIMEOUT;
+    let mut buf = vec![0u8; crate::tune::udp_recv_bytes()];
+    let deadline = std::time::Instant::now() + io_timeout();
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
@@ -307,10 +309,10 @@ fn send_one_tcp(
 }
 
 fn send_tcp_inner(peer: &SocketAddr, msg: &[u8], opts: &NotifySendOpts) -> Result<()> {
-    let tcp = TcpStream::connect_timeout(peer, IO_TIMEOUT)
+    let tcp = TcpStream::connect_timeout(peer, io_timeout())
         .with_context(|| format!("TCP connect {peer}"))?;
-    tcp.set_read_timeout(Some(IO_TIMEOUT)).ok();
-    tcp.set_write_timeout(Some(IO_TIMEOUT)).ok();
+    tcp.set_read_timeout(Some(io_timeout())).ok();
+    tcp.set_write_timeout(Some(io_timeout())).ok();
 
     if let Some(tls_opts) = &opts.tls {
         let cfg = tls::build_client_config(tls_opts)?;

@@ -343,9 +343,15 @@ impl ZoneRuntime {
             .timing
             .as_ref()
             .map(|t| t.ttl_dnskey)
-            .unwrap_or(3600);
+            .unwrap_or(self.zone.cfg.dnskey_ttl.max(1));
+        let cds_ttl = if self.zone.cfg.cds_ttl == 0 {
+            ttl
+        } else {
+            self.zone.cfg.cds_ttl
+        };
         crate::inline::keys::ApexDnssecPolicy {
             dnskey_ttl: ttl,
+            cds_ttl,
             ..crate::inline::keys::ApexDnssecPolicy::default()
         }
     }
@@ -2019,7 +2025,7 @@ fn refresh_zone_gauges_from(zones: &[Arc<Mutex<ZoneRuntime>>], catalogs: &[(Stri
 fn serve_udp(listen: &str, state: Arc<Mutex<ServeState>>, running: Arc<AtomicBool>) -> Result<()> {
     let sock = UdpSocket::bind(listen).context("bind UDP")?;
     sock.set_read_timeout(Some(Duration::from_secs(1))).ok();
-    let mut buf = [0u8; 4096];
+    let mut buf = vec![0u8; crate::tune::udp_recv_bytes()];
     while running.load(Ordering::Relaxed) {
         let (n, peer) = match sock.recv_from(&mut buf) {
             Ok(v) => v,
@@ -2202,8 +2208,9 @@ fn do_signals_zone(state: &Arc<Mutex<ServeState>>, apex: &str) -> Result<()> {
         let mut rt = lock_zone(&arc);
         rt.signals_last_tick = Some(Instant::now());
         rt.zone.begin_write()?;
+        let ttl = rt.zone.signals.ttl;
         let sync = (|| {
-            let mut diff = crate::inline::signals::sync_signals(&mut rt.zone, &children)?;
+            let mut diff = crate::inline::signals::sync_signals(&mut rt.zone, &children, ttl)?;
             if !diff.is_empty() {
                 let from = rt.zone.soa_serial();
                 let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -4942,6 +4949,9 @@ mod tests {
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -6388,6 +6398,9 @@ ns.example.com. 3600 IN A 192.0.2.1
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -6484,6 +6497,9 @@ child.example.com. 3600 IN NS ns.child.example.com.
             inception: (now - 3600) as u32,
             expiration: (now + 86400) as u32,
             sign_alg: Default::default(),
+            jitter: 0,
+            dnskey_ttl: 3600,
+            cds_ttl: 0,
         };
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).unwrap();
@@ -6564,6 +6580,9 @@ ns.example.com. 3600 IN A 192.0.2.1
                 inception: (now - 3600) as u32,
                 expiration: (now + 86400) as u32,
                 sign_alg: Default::default(),
+                jitter: 0,
+                dnskey_ttl: 3600,
+                cds_ttl: 0,
             };
             let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
             let zpath = dir.path().join("zone");

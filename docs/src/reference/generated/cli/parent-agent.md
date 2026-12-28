@@ -44,3 +44,10 @@
 | `--report-smtp` | `<REPORT_SMTP>` | — | — | SMTP relay HOST:PORT for RFC 10026 notices to the child SOA RNAME |
 | `--report-from` | `<REPORT_FROM>` | — | — | Envelope From address used with --report-smtp |
 | `--report-webhook` | `<REPORT_WEBHOOK>` | — | — | HTTP URL that receives a JSON POST for every reported state change |
+| `--io-timeout-secs` | `<IO_TIMEOUT_SECS>` | `30` | — | DNS / UPDATE I/O timeout seconds (default 30) |
+| `--connect-cap-secs` | `<CONNECT_CAP_SECS>` | `10` | — | TCP connect timeout cap seconds (default 10) |
+| `--recheck-secs` | `<RECHECK_SECS>` | `3600` | — | Settled-view recheck interval seconds (default 3600) |
+| `--retry-max-secs` | `<RETRY_MAX_SECS>` | `21600` | — | Longest nameserver retry back-off seconds (default 21600) |
+| `--hook-skew-secs` | `<HOOK_SKEW_SECS>` | `300` | — | Hook HMAC timestamp skew seconds (default 300) |
+| `--dsync-timeout-secs` | `<DSYNC_TIMEOUT_SECS>` | `2` | — | DSYNC NOTIFY TCP timeout seconds (default 2) |
+| `--report-backoff-max-secs` | `<REPORT_BACKOFF_MAX_SECS>` | `86400` | — | Report retry back-off cap seconds (default 86400) |

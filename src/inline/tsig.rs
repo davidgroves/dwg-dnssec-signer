@@ -91,7 +91,7 @@ impl TsigKey {
             name,
             algorithm,
             secret,
-            fudge: 300,
+            fudge: crate::tune::tsig_fudge_secs(),
         }
     }
 
