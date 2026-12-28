@@ -16,6 +16,19 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-28
+
+### Changed
+
+- Helm charts pin `appVersion` and packaging example image tags to `0.12.0`.
+  Inline chart version is `0.2.3`; parent-agent chart version is `0.1.3`.
+
+### Notes
+
+- Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
+  and `.com` signed and verified under 8 GiB (peak 1.97 GiB, wall 4.51 min).
+- IXFR E2E rapid/grow/mixed completed without BREAK.
+
 ## [0.11.0] — 2026-12-28
 
 ### Changed
@@ -512,7 +525,8 @@ Feedback / evaluation release. Entire project remains Experimental.
 - Operator docs and SECURITY point at the maturity contract for component
   stance.
 
-[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.8.0...v0.9.0
