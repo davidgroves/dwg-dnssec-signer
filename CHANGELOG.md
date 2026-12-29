@@ -16,6 +16,27 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-29
+
+### Added
+
+- Operator docs name the RFC 1035 text families (`text/master`,
+  `text/unsigned`, `text/signed`) and specify a proposed `dwgz` v1 binary
+  zone snapshot. `dwgz`, format conversion, and inline signed passthrough
+  are documented as unimplemented.
+
+### Changed
+
+- Helm charts pin `appVersion` and packaging example image tags to `0.13.0`.
+  Inline chart version stays `0.2.3`; parent-agent chart version stays
+  `0.1.3`.
+
+### Notes
+
+- Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
+  and `.com` signed and verified under 8 GiB (peak 1.93 GiB, wall 4.90 min).
+- IXFR E2E was not re-run: inline / IXFR paths did not change since 0.12.0.
+
 ## [0.12.0] — 2026-12-28
 
 ### Changed
@@ -525,7 +546,8 @@ Feedback / evaluation release. Entire project remains Experimental.
 - Operator docs and SECURITY point at the maturity contract for component
   stance.
 
-[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/davidgroves/dwg-dnssec-signer/compare/v0.9.0...v0.10.0

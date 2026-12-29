@@ -6,7 +6,7 @@ description: >
   DNSSEC policy.
 type: application
 version: 0.2.3
-appVersion: "0.12.0"
+appVersion: "0.13.0"
 home: https://github.com/davidgroves/dwg-dnssec-signer
 sources:
   - https://github.com/davidgroves/dwg-dnssec-signer
