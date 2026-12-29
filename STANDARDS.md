@@ -153,6 +153,11 @@ DNAME) and mixed RRset TTLs (RFC 2181).
 
 DNSSEC meta-types (RRSIG / NSEC / NSEC3 / NSEC3PARAM) are stripped and regenerated on sign.
 
+Named text families (`text/master`, `text/unsigned`, `text/signed`) and the
+proposed project binary layout (`dwgz` v1) are specified in
+[docs/src/reference/zone-formats.md](docs/src/reference/zone-formats.md).
+BIND raw/compressed zone I/O remains out of scope.
+
 ## Inline daemon (experimental)
 
 These apply to `dwg-dnssec-signer-inline` and related tooling unless noted.
