@@ -55,6 +55,7 @@
 # Reference
 
 - [Conventions](reference/conventions.md)
+- [Zone text and binary formats](reference/zone-formats.md)
 - [Offline CLI](reference/offline-cli.md)
   - [sign](reference/offline/sign.md)
   - [verify](reference/offline/verify.md)

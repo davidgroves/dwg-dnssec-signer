@@ -11,3 +11,10 @@
 
 Inline does **not** replace offline for bulk TLD resigns. Offline does not
 speak AXFR/IXFR or host a control UI.
+
+Zone files that move between the two binaries are RFC 1035 presentation
+today: offline `sign` writes expanded signed text, and inline bootstrap
+reads a zonefile (then strips DNSSEC and re-signs with local keys, or
+serves unsigned). Format names, the proposed `dwgz` binary snapshot, and
+the offline-to-inline import modes (default re-sign, opt-in passthrough)
+are in [Zone text and binary formats](../reference/zone-formats.md).
