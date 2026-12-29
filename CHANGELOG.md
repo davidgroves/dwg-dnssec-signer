@@ -16,6 +16,13 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Added
+
+- Operator docs name the RFC 1035 text families (`text/master`,
+  `text/unsigned`, `text/signed`) and specify a proposed `dwgz` v1 binary
+  zone snapshot. `dwgz`, format conversion, and inline signed passthrough
+  are documented as unimplemented.
+
 ## [0.12.0] — 2026-12-28
 
 ### Changed
