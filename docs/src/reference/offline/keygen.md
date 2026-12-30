@@ -1,6 +1,6 @@
 # `keygen`
 
-Generate a DNSSEC key pair.
+Generate a DNSSEC or SIG(0) key pair.
 
 ## Synopsis
 
@@ -21,6 +21,11 @@ HSM engine stubs). On success, prints the key base path on stdout.
 `--adt` sets DNSKEY flag bit 14 (Authoritative Delegation Types). Zones that
 publish DELEG need at least one ADT DNSKEY. Set the flag when generating a
 new key: changing flags on an existing key changes its key tag.
+
+`--rrtype key` writes a SIG(0) KEY (flags 0, protocol 3) BIND pair. Keep
+those files out of a zone `key_dir`: zone loaders require DNSKEY flags.
+`--rrtype key` is software BIND format only (no `--engine`, `--key-format
+pkcs8`, `--spare`, or `--adt`).
 
 Algorithm names: see [Offline CLI](../offline-cli.md#algorithms).
 
@@ -44,6 +49,14 @@ dwg-dnssec-signer keygen \
   --algorithm mldsa44 \
   --role ksk \
   --out-dir keys/
+```
+
+```bash
+dwg-dnssec-signer keygen \
+  --zone update.example. \
+  --algorithm 13 \
+  --rrtype key \
+  --out-dir sig0/
 ```
 
 <details>

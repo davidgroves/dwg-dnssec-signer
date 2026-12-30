@@ -69,6 +69,8 @@ pub struct VerifyPolicy<'a> {
     pub trust_anchor: Option<&'a Path>,
     pub allow_nonstandard_denial_ttl: bool,
     pub direct_io: bool,
+    /// Fail if any currently valid RRSIG has less than this remaining lifetime.
+    pub expire_in: Option<u32>,
 }
 
 pub fn verify_signed_zone(
@@ -90,6 +92,7 @@ pub fn verify_signed_zone(
             trust_anchor: None,
             allow_nonstandard_denial_ttl: false,
             direct_io: false,
+            expire_in: None,
         },
     )
 }

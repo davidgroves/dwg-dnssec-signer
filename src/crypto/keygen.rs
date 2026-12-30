@@ -101,10 +101,63 @@ pub fn generate_key_format_adt(
         name.push('.');
     }
     let flags = dnskey_flags(sep, adt);
+    mint_key_pair(
+        &name,
+        alg,
+        flags,
+        bits,
+        out_dir,
+        format,
+        spare,
+        if sep { "key-signing" } else { "zone-signing" },
+        "DNSKEY",
+    )
+}
 
+/// Generate a SIG(0) KEY (flags 0, protocol 3) BIND pair.
+///
+/// Keep the files out of a zone `key_dir`: zone loaders require DNSKEY flags.
+pub fn generate_sig0_key(
+    owner: &str,
+    alg: Algorithm,
+    bits: u32,
+    out_dir: &Path,
+) -> Result<PathBuf> {
+    if owner.contains(std::path::is_separator) || owner.contains(char::is_whitespace) {
+        bail!("invalid SIG(0) owner for key file name");
+    }
+    crate::name::wire::to_wire_name(owner)?;
+    let mut name = owner.to_ascii_lowercase();
+    if !name.ends_with('.') {
+        name.push('.');
+    }
+    mint_key_pair(
+        &name,
+        alg,
+        0,
+        bits,
+        out_dir,
+        KeyFormat::Bind,
+        false,
+        "SIG(0)",
+        "KEY",
+    )
+}
+
+fn mint_key_pair(
+    name: &str,
+    alg: Algorithm,
+    flags: u16,
+    bits: u32,
+    out_dir: &Path,
+    format: KeyFormat,
+    spare: bool,
+    role_comment: &str,
+    rrtype: &str,
+) -> Result<PathBuf> {
     for _ in 0..KEYTAG_MINT_ATTEMPTS {
         let generated = match alg {
-            Algorithm::Rsasha256 => gen_rsa(&name, flags, bits)?,
+            Algorithm::Rsasha256 => gen_rsa(name, flags, bits)?,
             Algorithm::Ecdsap256sha256 => gen_ecdsa_p256(flags)?,
             Algorithm::Ecdsap384sha384 => gen_ecdsa_p384(flags)?,
             Algorithm::Ed25519 => gen_ed25519(flags)?,
@@ -112,7 +165,7 @@ pub fn generate_key_format_adt(
             Algorithm::Mldsa44 => gen_mldsa44(flags)?,
             Algorithm::Mtlmldsa44 => gen_mtlmldsa44(flags)?,
         };
-        if local_keytag_taken(out_dir, &name, generated.key_tag)? {
+        if local_keytag_taken(out_dir, name, generated.key_tag)? {
             continue;
         }
 
@@ -136,10 +189,9 @@ pub fn generate_key_format_adt(
 
         let b64pub = base64::engine::general_purpose::STANDARD.encode(&generated.public_key);
         let key_body = format!(
-            "; This is a {} key, keyid {}, for {name}\n\
+            "; This is a {role_comment} key, keyid {}, for {name}\n\
              ; Created: {ts}\n\
-             {name} IN DNSKEY {flags} 3 {} {b64pub}\n",
-            if sep { "key-signing" } else { "zone-signing" },
+             {name} IN {rrtype} {flags} 3 {} {b64pub}\n",
             generated.key_tag,
             alg.number()
         );
@@ -182,7 +234,7 @@ pub fn generate_key_format_adt(
             Ok(()) => return Ok(base),
             Err(e)
                 if key_files_exist(&base)
-                    || local_keytag_taken(out_dir, &name, generated.key_tag)? =>
+                    || local_keytag_taken(out_dir, name, generated.key_tag)? =>
             {
                 let _ = e;
                 continue;

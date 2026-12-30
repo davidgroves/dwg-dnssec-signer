@@ -244,7 +244,13 @@ pub(crate) fn check_time(now: u32, inception: u32, expiration: u32) -> Result<()
 }
 
 /// Per-block signature checks; pure so batches can run in parallel.
-fn sig_check(b: &OwnerBlock, keys: &[DnskeyInfo], zone: &str, now: u32) -> SigInfo {
+fn sig_check(
+    b: &OwnerBlock,
+    keys: &[DnskeyInfo],
+    zone: &str,
+    now: u32,
+    expire_in: Option<u32>,
+) -> SigInfo {
     let mut info = SigInfo::default();
     let rrsets = b.rrsets();
     for record in b.records.iter().filter(|r| r.rtype == types::T_RRSIG) {
@@ -263,6 +269,16 @@ fn sig_check(b: &OwnerBlock, keys: &[DnskeyInfo], zone: &str, now: u32) -> SigIn
         if let Err(e) = check_time(now, sig.inception, sig.expiration) {
             info.errors.push(format!("{}/{tname}: {e}", b.owner));
             continue;
+        }
+        if let Some(min_remain) = expire_in {
+            let remain = sig.expiration.wrapping_sub(now);
+            if remain < min_remain {
+                info.errors.push(format!(
+                    "{}/{tname}: RRSIG expires in {remain}s, --expire-in requires {min_remain}s",
+                    b.owner
+                ));
+                continue;
+            }
         }
         if sig.labels != crate::sign::rrsig::count_labels(&b.owner) {
             info.errors
@@ -607,10 +623,11 @@ impl<'a> Checker<'a> {
             let keys = &self.keys;
             let zone = self.zone.as_str();
             let now = self.policy.now;
+            let expire_in = self.policy.expire_in;
             batch
                 .par_iter()
                 .with_min_len(batch.len().div_ceil(self.workers))
-                .map(|b| sig_check(b, keys, zone, now))
+                .map(|b| sig_check(b, keys, zone, now, expire_in))
                 .collect()
         };
         for (b, info) in batch.iter().zip(infos) {

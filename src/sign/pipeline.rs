@@ -45,6 +45,8 @@ pub struct SignConfig {
     /// Peer public ZSKs from `--extra-dnskey` (RFC 8901 Model 2).
     pub extra_dnskeys: Vec<crate::crypto::peer_dnskey::PeerDnskey>,
     pub cds: bool,
+    /// CDS digest types; empty means SHA-256 only.
+    pub cds_digests: Vec<crate::crypto::ds::DigestType>,
     pub cdnskey: bool,
     /// Key directory used for roll-aware CDS when `--cds` is set (optional).
     pub key_dir: Option<PathBuf>,
@@ -403,6 +405,8 @@ impl SignConfig {
             dnskey_policy: args.dnskey,
             extra_dnskeys,
             cds: args.cds,
+            cds_digests: crate::crypto::ds::parse_cds_digest_list(&args.cds_digest)
+                .context("--cds-digest")?,
             cdnskey: args.cdnskey,
             key_dir: args.key_dir.clone(),
             zonemd: args.zonemd,
@@ -761,6 +765,7 @@ impl SignPipeline {
             self.cfg.cdnskey,
             self.cfg.key_dir.as_deref(),
             (ttls.dnskey, ttls.cds),
+            &self.cfg.cds_digests,
             nsec3param.map(|rd| (rd, ttls.nsec3param)),
         )?;
         if !self.cfg.apex_txt.is_empty() {
@@ -3017,6 +3022,7 @@ fn inject_apex_dnssec(
     cdnskey: bool,
     key_dir: Option<&std::path::Path>,
     (dnskey_ttl, cds_ttl): (u32, u32),
+    cds_digests: &[crate::crypto::ds::DigestType],
     nsec3param: Option<(Vec<u8>, u32)>,
 ) -> Result<OwnerBlock> {
     match policy {
@@ -3046,6 +3052,7 @@ fn inject_apex_dnssec(
         emit_cdnskey,
         dnskey_ttl,
         cds_ttl,
+        cds_digests,
     )? {
         // Avoid dup DNSKEY if keep and already present
         if t == types::T_DNSKEY
@@ -3081,19 +3088,21 @@ fn inject_apex_dnssec(
             {
                 block.push(types::T_CDNSKEY, cds_ttl, rd.clone());
             }
-            let ds = crate::crypto::ds::cds_rdata_from_dnskey(
-                &block.owner,
-                peer.key_tag,
-                peer.algorithm,
-                &rd,
-                crate::crypto::ds::DigestType::Sha256,
-            )?;
-            if !block
-                .records
-                .iter()
-                .any(|r| r.rtype == types::T_CDS && r.rdata == ds)
-            {
-                block.push(types::T_CDS, cds_ttl, ds);
+            for digest in crate::crypto::ds::cds_digests_or_default(cds_digests) {
+                let ds = crate::crypto::ds::cds_rdata_from_dnskey(
+                    &block.owner,
+                    peer.key_tag,
+                    peer.algorithm,
+                    &rd,
+                    digest,
+                )?;
+                if !block
+                    .records
+                    .iter()
+                    .any(|r| r.rtype == types::T_CDS && r.rdata == ds)
+                {
+                    block.push(types::T_CDS, cds_ttl, ds);
+                }
             }
         }
     }

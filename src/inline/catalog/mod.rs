@@ -313,6 +313,7 @@ pub fn member_to_resolved_zone_with_props(
         jitter: tpl.jitter,
         dnskey_ttl: tpl.dnskey_ttl,
         cds_ttl: tpl.cds_ttl,
+        cds_digests: tpl.cds_digests.clone(),
     })
 }
 
@@ -392,6 +393,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("cat.zone");

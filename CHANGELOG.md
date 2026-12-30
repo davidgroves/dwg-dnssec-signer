@@ -16,6 +16,13 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Added
+
+- Offline CLI helpers: `nsec3-hash`, `revoke`, `tsig-keygen`, `ds --from-zone`,
+  `keygen --rrtype key` (SIG(0)), `verify --expire-in`, and `settime --print`.
+- Optional CDS SHA-384 via `sign --cds-digest` and inline
+  `signing.cds_digest_types` (default remains SHA-256).
+
 ## [0.13.0] — 2026-12-29
 
 ### Added

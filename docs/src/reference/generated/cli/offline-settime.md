@@ -8,3 +8,4 @@
 | `--activate` | `<ACTIVATE>` | — | — | Activate time |
 | `--inactive` | `<INACTIVE>` | — | — | Inactive time (`none` to clear) |
 | `--delete` | `<DELETE>` | — | — | Delete time (`none` to clear) |
+| `--print` | flag | `off` | — | Print current times without rewriting the key |

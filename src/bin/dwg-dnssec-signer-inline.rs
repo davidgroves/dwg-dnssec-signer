@@ -2210,5 +2210,6 @@ fn make_cfg(
         jitter: knobs.jitter,
         dnskey_ttl: knobs.dnskey_ttl,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     })
 }

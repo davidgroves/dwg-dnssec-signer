@@ -16,6 +16,7 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     let threads = super::configure_workers(args.threads, limit)?;
     let mut watchdog = RssWatchdog::start(limit);
     let wall = time::OffsetDateTime::now_utc().unix_timestamp();
+    let expire_in = args.expire_in.as_deref().map(parse_expire_in).transpose()?;
     let policy = VerifyPolicy {
         now: u32::try_from(parse_time_arg(args.now.as_deref(), wall)?.unwrap_or(wall))
             .context("--now outside DNSSEC time range")?,
@@ -23,6 +24,7 @@ pub fn run(args: VerifyArgs) -> Result<()> {
         trust_anchor: args.trust_anchor.as_deref(),
         allow_nonstandard_denial_ttl: args.allow_nonstandard_denial_ttl,
         direct_io: args.direct_io,
+        expire_in,
     };
 
     let mut protected = vec![args.input.as_path()];
@@ -46,4 +48,25 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     eprintln!("verify: ok");
     drop(work);
     Ok(())
+}
+
+fn parse_expire_in(s: &str) -> Result<u32> {
+    let s = s.trim().to_ascii_lowercase();
+    if let Ok(n) = s.parse::<u32>() {
+        return Ok(n);
+    }
+    let i = s
+        .find(|c: char| c.is_ascii_alphabetic())
+        .context("--expire-in needs a unit or bare seconds")?;
+    let (n, unit) = s.split_at(i);
+    let value: u32 = n.parse().context("--expire-in")?;
+    let scale: u32 = match unit {
+        "s" => 1,
+        "m" | "mi" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        "w" => 604800,
+        other => anyhow::bail!("unknown --expire-in unit {other}"),
+    };
+    value.checked_mul(scale).context("--expire-in overflow")
 }

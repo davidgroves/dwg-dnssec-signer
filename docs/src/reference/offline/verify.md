@@ -27,6 +27,10 @@ prefer an explicit policy for automation.
 `--max-errors` (default 100) caps printed problems. `--max-line` (default
 327680) caps accepted zonefile line length.
 
+`--expire-in` fails the run if any currently valid RRSIG has less than the
+given remaining lifetime (`7d`, `12h`, or bare seconds). Expired signatures
+still fail the usual validity check first.
+
 ## Options
 
 {{#include ../generated/cli/offline-verify.md}}

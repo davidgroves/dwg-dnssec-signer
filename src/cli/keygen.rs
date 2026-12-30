@@ -1,5 +1,5 @@
-use crate::cli::{KeyRole, KeygenArgs};
-use crate::crypto::keygen::{generate_key_format_adt, KeyFormat};
+use crate::cli::{KeyRole, KeyRrType, KeygenArgs};
+use crate::crypto::keygen::{generate_key_format_adt, generate_sig0_key, KeyFormat};
 use anyhow::{bail, Context, Result};
 
 pub fn run(args: KeygenArgs) -> Result<()> {
@@ -8,6 +8,22 @@ pub fn run(args: KeygenArgs) -> Result<()> {
         .with_context(|| format!("creating {}", args.out_dir.display()))?;
 
     let format: KeyFormat = args.key_format.into();
+    if matches!(args.rrtype, KeyRrType::Key) {
+        if args.engine.is_some() || args.hsm_server.is_some() || args.hsm_config.is_some() {
+            bail!(
+                "--rrtype key writes software BIND files; HSM / Engine SIG(0) keys are unsupported"
+            );
+        }
+        if matches!(format, KeyFormat::Pkcs8) {
+            bail!("--rrtype key requires --key-format bind");
+        }
+        if args.spare || args.adt {
+            bail!("--rrtype key cannot set --spare or --adt");
+        }
+        let base = generate_sig0_key(&args.zone, args.algorithm, args.bits, &args.out_dir)?;
+        println!("{}", base.display());
+        return Ok(());
+    }
     if matches!(format, KeyFormat::Pkcs8) && args.engine.is_some() {
         bail!(
             "--key-format pkcs8 is incompatible with --engine (HSM keys use Engine pointer pairs)"

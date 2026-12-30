@@ -314,6 +314,7 @@ pub fn run(mut args: SignArgs) -> Result<()> {
                 trust_anchor: args.trust_anchor.as_deref(),
                 allow_nonstandard_denial_ttl: args.allow_nonstandard_denial_ttl,
                 direct_io: args.direct_io,
+                expire_in: None,
             },
         )
         .context("verifying staged output")?;

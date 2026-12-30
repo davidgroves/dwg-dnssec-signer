@@ -30,6 +30,15 @@ const INCLUDE_MAP: &[(&str, &str)] = &[
     ("offline-keygen", "docs/src/reference/offline/keygen.md"),
     ("offline-ds", "docs/src/reference/offline/ds.md"),
     ("offline-settime", "docs/src/reference/offline/settime.md"),
+    ("offline-revoke", "docs/src/reference/offline/revoke.md"),
+    (
+        "offline-nsec3-hash",
+        "docs/src/reference/offline/nsec3-hash.md",
+    ),
+    (
+        "offline-tsig-keygen",
+        "docs/src/reference/offline/tsig-keygen.md",
+    ),
     ("offline-genzone", "docs/src/reference/offline/genzone.md"),
     (
         "offline-completion",

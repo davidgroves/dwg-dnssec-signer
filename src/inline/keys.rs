@@ -30,6 +30,8 @@ pub struct ApexDnssecPolicy {
     pub dnskey_ttl: u32,
     /// CDS/CDNSKEY TTL; `0` matches `dnskey_ttl`.
     pub cds_ttl: u32,
+    /// CDS digest types; empty means SHA-256 only.
+    pub cds_digests: Vec<crate::crypto::ds::DigestType>,
 }
 
 impl Default for ApexDnssecPolicy {
@@ -39,6 +41,7 @@ impl Default for ApexDnssecPolicy {
             emit_cdnskey: false,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         }
     }
 }
@@ -171,6 +174,7 @@ pub fn sync_apex_dnssec(
         } else {
             policy.cds_ttl
         },
+        &policy.cds_digests,
     )?;
     // RFC 8901 Model 2: ZSK peers → DNSKEY; SEP peers → CDS/CDNSKEY when emitting.
     for peer in &zone.peer_dnskeys {
@@ -201,23 +205,25 @@ pub fn sync_apex_dnssec(
                     rd.clone(),
                 ));
             }
-            let ds = crate::crypto::ds::cds_rdata_from_dnskey(
-                &zone.cfg.apex,
-                peer.key_tag,
-                peer.algorithm,
-                &rd,
-                crate::crypto::ds::DigestType::Sha256,
-            )?;
-            if !extra.iter().any(|(t, _, r)| *t == types::T_CDS && r == &ds) {
-                extra.push((
-                    types::T_CDS,
-                    if policy.cds_ttl == 0 {
-                        policy.dnskey_ttl
-                    } else {
-                        policy.cds_ttl
-                    },
-                    ds,
-                ));
+            for digest in crate::crypto::ds::cds_digests_or_default(&policy.cds_digests) {
+                let ds = crate::crypto::ds::cds_rdata_from_dnskey(
+                    &zone.cfg.apex,
+                    peer.key_tag,
+                    peer.algorithm,
+                    &rd,
+                    digest,
+                )?;
+                if !extra.iter().any(|(t, _, r)| *t == types::T_CDS && r == &ds) {
+                    extra.push((
+                        types::T_CDS,
+                        if policy.cds_ttl == 0 {
+                            policy.dnskey_ttl
+                        } else {
+                            policy.cds_ttl
+                        },
+                        ds,
+                    ));
+                }
             }
         }
     }
