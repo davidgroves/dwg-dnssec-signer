@@ -24,6 +24,7 @@ const LOCAL: VerifyPolicy<'static> = VerifyPolicy {
     trust_anchor: None,
     allow_nonstandard_denial_ttl: false,
     direct_io: false,
+    expire_in: None,
 };
 
 type Hash = [u8; 20];

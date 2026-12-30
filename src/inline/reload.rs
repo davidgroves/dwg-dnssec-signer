@@ -819,10 +819,12 @@ fn apply_soft_zone(
     if rt.zone.cfg.jitter != z.jitter
         || rt.zone.cfg.dnskey_ttl != z.dnskey_ttl
         || rt.zone.cfg.cds_ttl != z.cds_ttl
+        || rt.zone.cfg.cds_digests != z.cds_digests
     {
         rt.zone.cfg.jitter = z.jitter;
         rt.zone.cfg.dnskey_ttl = z.dnskey_ttl;
         rt.zone.cfg.cds_ttl = z.cds_ttl;
+        rt.zone.cfg.cds_digests = z.cds_digests.clone();
         changed = true;
     }
     if rt.zone.signals.ttl != z.signals.ttl {
@@ -1393,6 +1395,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let zone = InlineZone::new(cfg, keys, now).unwrap();
         let rt = ZoneRuntime {
@@ -1526,6 +1529,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let mut skipped = Vec::new();
         collect_zone_skips(&rt, &z, &mut skipped);
@@ -1609,6 +1613,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let mut zone = InlineZone::new(cfg, keys, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();
@@ -1750,6 +1755,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
 
         assert!(apply_soft_zone(

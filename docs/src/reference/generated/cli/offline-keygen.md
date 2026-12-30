@@ -14,3 +14,4 @@
 | `--hsm-config` | `<HSM_CONFIG>` | — | — | HSM TOML when using `--engine` offline |
 | `--spare` | flag | `off` | — | Write `Spare: yes` (for-later pool); key is not published until a rollover claims it |
 | `--adt` | flag | `off` | — | Set the DNSKEY ADT flag (Authoritative Delegation Types) for DELEG downgrade protection |
+| `--rrtype` | `dnskey` \| `key` | `dnskey` | — | Record type: `dnskey` (zone signing) or `key` (SIG(0), flags 0) |

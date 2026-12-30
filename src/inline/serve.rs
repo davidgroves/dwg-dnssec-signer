@@ -352,6 +352,7 @@ impl ZoneRuntime {
         crate::inline::keys::ApexDnssecPolicy {
             dnskey_ttl: ttl,
             cds_ttl,
+            cds_digests: self.zone.cfg.cds_digests.clone(),
             ..crate::inline::keys::ApexDnssecPolicy::default()
         }
     }
@@ -4952,6 +4953,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -6401,6 +6403,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -6500,6 +6503,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).unwrap();
@@ -6583,6 +6587,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 jitter: 0,
                 dnskey_ttl: 3600,
                 cds_ttl: 0,
+                cds_digests: Vec::new(),
             };
             let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
             let zpath = dir.path().join("zone");

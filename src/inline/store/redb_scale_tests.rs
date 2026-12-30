@@ -24,6 +24,7 @@ fn cfg(now: i64) -> InlineConfig {
         jitter: 0,
         dnskey_ttl: 3600,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     }
 }
 

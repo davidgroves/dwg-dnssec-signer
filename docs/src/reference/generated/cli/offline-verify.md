@@ -6,6 +6,7 @@
 | `--zone` | `<ZONE>` | — | yes | Zone apex |
 | `--input` | `<INPUT>` | — | yes | Signed zone file |
 | `--now` | `<NOW>` | — | — | Verification time (YYYYMMDDHHMMSS, unixtime, or relative to wall clock) |
+| `--expire-in` | `<DURATION>` | — | — | Fail if any RRSIG expires in less than this remaining lifetime (`7d`, `3600`) |
 | `--publication` | flag | `off` | — | Require signature coverage by every published algorithm (RFC 4035) |
 | `--multi-alg-rules` | flag | `off` | — | Require draft-ietf-dnsop-multi-alg-rules coverage (≥1 UNIVERSAL when selective signing is allowed; otherwise every published algorithm) |
 | `--trust-anchor` | `<FILE>` | — | — | Require a local DNSKEY or parent DS to authenticate the apex DNSKEY RRset |

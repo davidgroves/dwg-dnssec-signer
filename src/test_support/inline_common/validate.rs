@@ -52,6 +52,7 @@ pub fn assert_axfr_verifies(zone: &str, rrs: &[WireRr]) {
             // so catalog/member edge cases don't flake on RFC 9077 warnings.
             allow_nonstandard_denial_ttl: true,
             direct_io: false,
+            expire_in: None,
         },
     )
     .unwrap_or_else(|e| {

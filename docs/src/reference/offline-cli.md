@@ -17,9 +17,12 @@ Running with no arguments prints help (`arg_required_else_help`).
 |---------|------|
 | [`sign`](offline/sign.md) | Sign a zone file or AXFR |
 | [`verify`](offline/verify.md) | Verify a signed zone |
-| [`keygen`](offline/keygen.md) | Generate a DNSSEC key pair |
-| [`ds`](offline/ds.md) | Print DS / CDS / CDNSKEY for a key |
+| [`keygen`](offline/keygen.md) | Generate a DNSSEC or SIG(0) key pair |
+| [`ds`](offline/ds.md) | Print DS / CDS / CDNSKEY for a key or zone DNSKEYs |
 | [`settime`](offline/settime.md) | Set BIND Publish/Activate/Inactive/Delete times |
+| [`revoke`](offline/revoke.md) | Set the RFC 5011 REVOKE bit on a DNSKEY |
+| [`nsec3-hash`](offline/nsec3-hash.md) | Hash owner names with NSEC3 |
+| [`tsig-keygen`](offline/tsig-keygen.md) | Generate a BIND TSIG key block |
 | [`rollover`](offline/rollover.md) | Key rollover orchestration |
 | [`ksk`](offline/ksk.md) | Air-gapped KSK ceremony (KSR / SKR) |
 | [`keys`](offline/keys.md) | Key store import/export and sealed KeyBundle transport |

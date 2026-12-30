@@ -418,7 +418,8 @@ pub fn zone_strategy_tick(
                     // Timer clear but successor DNSKEY not yet observed.
                     // Still reload so a newly minted successor can publish;
                     // returning first deadlocks double-sign on the live check.
-                    let policy = apex_policy_from_strategy(&strategy);
+                    let mut policy = apex_policy_from_strategy(&strategy);
+                    policy.cds_digests = zone.cfg.cds_digests.clone();
                     if let Ok((_, Some(diff))) = zone_reload_keys(
                         zone,
                         key_dir,
@@ -448,7 +449,8 @@ pub fn zone_strategy_tick(
                         if !new_state.method.is_go_insecure()
                             || new_state.phase != crate::crypto::rollover::RolloverPhase::RemoveOld
                         {
-                            let policy = apex_policy_from_strategy(&strategy);
+                            let mut policy = apex_policy_from_strategy(&strategy);
+                            policy.cds_digests = zone.cfg.cds_digests.clone();
                             let (_, diff) = zone_reload_keys(
                                 zone,
                                 key_dir,
@@ -477,7 +479,8 @@ pub fn zone_strategy_tick(
                 );
                 // Re-apply CDS overlay: a restart or a reload that missed live
                 // state can republish a withdrawn SEP and pin the parent wait.
-                let policy = apex_policy_from_strategy(&strategy);
+                let mut policy = apex_policy_from_strategy(&strategy);
+                policy.cds_digests = zone.cfg.cds_digests.clone();
                 if let Ok((_, Some(diff))) = zone_reload_keys(
                     zone,
                     key_dir,
@@ -536,7 +539,8 @@ pub fn zone_strategy_tick(
                     },
                 );
                 ev.finish();
-                let policy = apex_policy_from_strategy(&strategy);
+                let mut policy = apex_policy_from_strategy(&strategy);
+                policy.cds_digests = zone.cfg.cds_digests.clone();
                 let (_, diff) = zone_reload_keys(
                     zone,
                     key_dir,
