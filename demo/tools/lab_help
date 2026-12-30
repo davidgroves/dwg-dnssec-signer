@@ -422,12 +422,12 @@ Catalog XFR properties (draft-axu) on xfr.catalog. / xfrmember.:
   lab-dig signer xfrmember SOA
   # primary XoT (catalog TLSA selects :853)
   dig +tls +tls-ca=/tls/ca.crt +tls-hostname=primary @primary -p 853 xfrmember SOA
-  # after allow-transfer is tls:lab-xfr-client. (script 47):
+  # after allow-transfer is tls:lab-xfr-client. (script 48):
   dig +tls +tls-ca=/tls/ca.crt +tls-hostname=signer \\
     +tls-certfile=/tls/xfr-client.crt +tls-keyfile=/tls/xfr-client.key \\
     -y "$LAB_TSIG" @signer -p 853 xfrmember AXFR
 
-Host: ./scripts/47-catalog-xfr-properties.sh
+Host: ./scripts/48-catalog-xfr-properties.sh
 EOF
 }
 
