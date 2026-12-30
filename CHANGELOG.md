@@ -29,6 +29,9 @@ The project remains **Experimental** and not for production use; see
   `keys.redb`, PKCS#8 sidecar, `ctl keys-backup` / `keys-restore`, and
   TPM-sealed `kek_tpm` against swtpm.
   `docs/src/examples/inline-keystore-lab.md`.
+- Demo lab zone `deleg.`: signed DELEG cut and ADT DNSKEY; AXFR from the
+  signer plus in-tree `verify` (`demo/scripts/46-deleg-cut-axfr.sh`). Lab
+  BIND and Unbound do not resolve DELEG as a delegation.
 
 ## [0.13.0] — 2026-12-29
 
