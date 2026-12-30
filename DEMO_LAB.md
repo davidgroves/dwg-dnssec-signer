@@ -157,8 +157,9 @@ flowchart TB
 | primary → signer | NOTIFY (UDP), AXFR/IXFR (TCP `:53`) | TSIG `xfer.lab.` |
 | signer → `distribution` | NOTIFY (UDP), AXFR/IXFR (TCP `:53`) | TSIG |
 | signer → impaired BIND hops | `tc` rate / delay / loss on signer TCP `:53` into that hop | lab only; default loops; `slow-xfr-off.sh` |
-| signer → `distribution-knot-xot` | NOTIFY (UDP `:53`); XFR **XoT** (TCP `:853`) | TSIG + TLS (`cert-hostname: signer`) |
-| signer → `distribution-knot-doq` | NOTIFY (UDP `:53`); XFR **DoQ** (UDP `:853`) | TSIG + QUIC (same CA) |
+| signer → `distribution-knot-xot` | NOTIFY (UDP `:53`); XFR **XoT** (TCP `:853`) | TSIG + TLS (`cert-hostname: signer`); client cert SAN `distribution-knot-xot` |
+| signer → `distribution-knot-doq` | NOTIFY (UDP `:53`); XFR **DoQ** (UDP `:853`) | TSIG + QUIC (same CA); client cert SAN `distribution-knot-doq` |
+| signer → Knot XoT for `xotmtls.` | XoT AXFR/IXFR | `transfer_auth=both` (TSIG and mTLS identity) |
 | signer → parent-agent | HTTP hook | HMAC secret (`hook.secret`) |
 | parent-agent → fake-root | DNS UPDATE | TSIG |
 | signer → lgtm | Prometheus scrape + OTLP/HTTP logs | lab network |

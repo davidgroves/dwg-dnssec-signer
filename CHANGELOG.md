@@ -36,6 +36,9 @@ The project remains **Experimental** and not for production use; see
   `signing.cds_digest_types = "sha384"` (digest type 4). Other lab CDS
   stays SHA-256. Dig + helper:
   `docs/src/examples/inline-cds-sha384-lab.md`.
+- Demo lab XoT mTLS transfer ACL: optional `[daemon.tls] client_auth`,
+  Knot client certs, zone `xotmtls.` (`transfer_auth=both`), and
+  `demo/scripts/48-xot-mtls-acl.sh`.
 
 ## [0.13.0] — 2026-12-29
 

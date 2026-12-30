@@ -37,7 +37,8 @@ file CSKs plus SoftHSM PKCS#11 (`pkcs11`), Cosmian KMIP
 (`keystore-tpm.`, Linux only) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
 key includes from `xfer.b64`, and keeps the shared lab CA under
 `demo/tls/` (`ca.crt` / `ca.key`, signer `server.crt` / `server.key` /
-`fullchain.pem`). The same CA signs KMIP PEMs under `demo/hsm/kmip/`.
+`fullchain.pem`, XoT/DoQ client certs `xot-client.*` / `doq-client.*`).
+The same CA signs KMIP PEMs under `demo/hsm/kmip/`.
 Re-running bootstrap keeps existing files; remint with
 `demo/scripts/rotate-lab-tls.sh`.
 
@@ -56,6 +57,7 @@ docker compose up --build -d
 ./scripts/04-distribution-catchup.sh
 ./scripts/15-knot-xot-catchup.sh         # Knot distribution over XoT
 ./scripts/16-knot-doq-catchup.sh         # Knot distribution over DoQ
+./scripts/48-xot-mtls-acl.sh             # XoT mTLS transfer ACL on xotmtls.
 ./scripts/05-catalog-add-member.sh
 ./scripts/06-delv-trust-anchor.sh
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
@@ -193,6 +195,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `04-distribution-catchup.sh` | BIND distribution QUERY/AXFR matches signer after NOTIFY |
 | `15-knot-xot-catchup.sh` | Knot XoT distribution QUERY/AXFR matches signer |
 | `16-knot-doq-catchup.sh` | Knot DoQ distribution QUERY/AXFR matches signer |
+| `48-xot-mtls-acl.sh` | XoT mTLS: Knot pull of `xotmtls.` with lab client identity; refuse without it |
 | `slow-xfr-on.sh` / `slow-xfr-off.sh` | Stop the compose `slow-xfr` loop, then apply or clear a BIND AXFR profile (`slow30`, `latency`, `loss`, `wan`, `lossy`, `highlatency`, `jittery`) |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
 | `06-delv-trust-anchor.sh` | `delv @validator` from the lab root trust-anchor |
@@ -309,7 +312,7 @@ lab-dig distribution www.demo A +dnssec
 | `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
 | `hsm/` | SoftHSM token and swtpm state (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |
-| `tls/` | Shared lab CA + signer leaf/fullchain (committed lab fixtures) |
+| `tls/` | Shared lab CA + signer leaf/fullchain + XoT/DoQ client certs (committed lab fixtures) |
 | `secrets/xfer.b64` | Lab TSIG secret (committed, lab-only) |
 
 ## Slow / impaired BIND AXFR

@@ -92,6 +92,16 @@ The real KSK private key stays in `demo/airgap/` (not mounted into the
 signer). Check with `./demo/scripts/47-offline-ksk-inline.sh`. Host-only
 ceremony dry-run: `./demo/scripts/34-offline-ksk-ceremony.sh`.
 
+### XoT mTLS transfer ACL (`xotmtls.`)
+
+The signer TLS listener requests optional client certificates from the
+shared lab CA. Zone `xotmtls.` sets `transfer_auth = "both"` and allows
+the Knot XoT client identity `distribution-knot-xot`. Knot presents
+`demo/tls/xot-client.crt` on the XoT hop. `demo/scripts/48-xot-mtls-acl.sh`
+checks that the Knot pull succeeds and that XoT AXFR without the client
+cert is refused. `demo.` stays TSIG + server TLS so scripts 15 and 16
+keep working.
+
 ### MERKLE3 ZONEMD (`zonemd-merkle3.`)
 
 The default stack loads ~100k owners on `zonemd-merkle3.`, publishes
