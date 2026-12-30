@@ -26,6 +26,7 @@ More of the lab:
   lab_help catalog     add/remove a catalog member
   lab_help parent      parent DS on fake-root and TLD parents
   lab_help dual        Model 2 dual. peers
+  lab_help zonemd      zonemd-merkle3. AXFR + verify
   lab_help hsm         pkcs11., kmip., and tpm. zones
   lab_help rndc        BIND rndc from this shell
   lab_help offline     dwg-dnssec-signer verify / keygen in this container
@@ -513,6 +514,37 @@ to primary can fail until named finishes. Other BIND hops stay usable.
 EOF
 }
 
+zonemd() {
+    cat <<'EOF'
+zonemd-merkle3. — 100k owners, MERKLE3 ZONEMD, 1 Hz UPDATE
+
+The signer publishes scheme 240 (experimental MERKLE3) in stream mode.
+Compose zonemd-merkle3-driver rewrites tick.zonemd-merkle3. every second.
+
+  lab-dig distribution zonemd-merkle3 SOA
+  lab-dig distribution zonemd-merkle3 ZONEMD +dnssec
+  lab-dig distribution tick.zonemd-merkle3 A +dnssec
+
+AXFR a signed copy (distribution QUERY/AXFR needs no TSIG). /zones is
+read-only; write the dump under /tmp:
+
+  dig @distribution zonemd-merkle3. AXFR +noall +answer +onesoa \
+    > /tmp/zonemd-merkle3.signed
+
+In-tree verify recomputes the MERKLE3 digest and checks DNSSEC:
+
+  dwg-dnssec-signer verify --zone zonemd-merkle3. \
+    --input /tmp/zonemd-merkle3.signed --publication
+
+BIND dnssec-verify checks signatures. Unknown ZONEMD scheme 240 is
+ignorable per RFC 8976, so BIND does not recompute MERKLE3:
+
+  dnssec-verify -o zonemd-merkle3 -z -q /tmp/zonemd-merkle3.signed
+
+Each AXFR is a point-in-time copy of the signed generation.
+EOF
+}
+
 offline() {
     cat <<'EOF'
 Offline CLI in this container
@@ -586,7 +618,7 @@ EOF
 case "$topic" in
     index|help|-h|--help) index ;;
     topics)
-        printf '%s\n' map update dist roll validator catalog parent dual hsm rndc offline ui trouble
+        printf '%s\n' map update dist roll validator catalog parent dual hsm rndc zonemd offline ui trouble
         ;;
     map) map ;;
     update|primary|nsupdate) update ;;
@@ -598,6 +630,7 @@ case "$topic" in
     dual) dual ;;
     hsm) hsm ;;
     rndc) rndc_topic ;;
+    zonemd|merkle3) zonemd ;;
     offline|verify) offline ;;
     ui|grafana|dnsviz) ui ;;
     trouble|troubleshooting) trouble ;;

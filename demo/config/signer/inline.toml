@@ -1319,6 +1319,43 @@ servers = ["distribution:53"]
 tsig = "xfer.lab."
 require_dnskey_evidence = true
 
+# ~100k owners, MERKLE3 ZONEMD (scheme 240), stream publish. Compose
+# zonemd-merkle3-driver UPDATEs primary once a second so each mutation
+# re-signs and refreshes the apex digest.
+[[zones]]
+name = "zonemd-merkle3."
+[zones.denial]
+mode = "nsec3optout"
+# genzone SOA TTL / MINIMUM are 900 (RFC 9077 NSEC3 TTL).
+ttl = 900
+[zones.signing]
+journal = 256
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+publish_mode = "stream"
+zonemd = "sha384"
+zonemd_scheme = "merkle3"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 2
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+
 # Opt-in bench zone (~100k owners after bench-00-genzone.sh).
 [[zones]]
 name = "bench."

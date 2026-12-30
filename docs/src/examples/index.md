@@ -11,6 +11,7 @@ these pages are the “how do I wire X” recipes. Flag and key detail lives in
 | [Inline secondary](inline-secondary.md) | Upstream XFR, TSIG, NOTIFY, durable store |
 | [Strip and serve unsigned](inline-unsign.md) | `ingress.dnssec=unsign`; lab `bindsigned.` BIND→strip→unsigned; catalog group → template |
 | [Periodic publish + ZONEMD](inline-periodic-zonemd.md) | Periodic mode, ZONEMD, review-ready |
+| [Lab MERKLE3 ZONEMD (`zonemd-merkle3.`)](inline-merkle3-lab.md) | 100k lab zone, 1 Hz UPDATE, AXFR + verify in tools |
 | [Catalog members](inline-catalog.md) | RFC 9432 catalog + template |
 | [Multi-signer (Model 2)](multi-signer.md) | Two providers, peer DNSKEY, CSYNC, parent DS |
 | [Air-gapped KSK ceremony](offline-ksk.md) | Online/air-gap KSR→SKR loop |

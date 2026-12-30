@@ -157,8 +157,8 @@ services:
         ]
       interval: 5s
       timeout: 5s
-      retries: 30
-      start_period: 20s
+      retries: 48
+      start_period: 90s
     restart: unless-stopped
 
   # Knot primary that accepts signed DDNS out for ddnslab. (UNRECOMMENDED path).
@@ -1155,6 +1155,28 @@ services:
       - ./scripts:/scripts:ro
     environment:
       CHANGER_INTERVAL_SECS: ${CHANGER_INTERVAL_SECS:-30}
+      TSIG_SECRET_FILE: /secrets/xfer.b64
+      TSIG_NAME: xfer.lab.
+    depends_on:
+      primary:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # 1 Hz unsigned UPDATE on zonemd-merkle3. (MERKLE3 ZONEMD stream publish).
+  zonemd-merkle3-driver:
+    <<: *bind_image
+    hostname: zonemd-merkle3-driver
+    networks:
+      lab:
+        ipv4_address: 10.66.0.76
+    entrypoint: ["/bin/sh", "/scripts/zonemd-merkle3-loop.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+    environment:
+      ZONEMD_MERKLE3_INTERVAL_SECS: ${ZONEMD_MERKLE3_INTERVAL_SECS:-1}
       TSIG_SECRET_FILE: /secrets/xfer.b64
       TSIG_NAME: xfer.lab.
     depends_on:

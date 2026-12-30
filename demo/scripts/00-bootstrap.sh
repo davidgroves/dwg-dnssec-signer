@@ -31,6 +31,7 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/churn1" \
   "$KEYS/churn2" \
   "$KEYS/bench" \
+  "$KEYS/zonemd-merkle3" \
   "$KEYS/ixfrstress" \
   "$KEYS/slow" \
   "$KEYS/lossy" \
@@ -128,7 +129,7 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench ixfrstress ddnslab \
+for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench zonemd-merkle3 ixfrstress ddnslab \
   alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta signal.lab boot.lab; do
   dir="$KEYS/$zone"
   mkdir -p "$dir"
@@ -467,6 +468,7 @@ if compgen -G "$KEYS/tpm/Ktpm+*" >/dev/null 2>&1; then
   TPM_DS="$(ds_line_for_keydir "$KEYS/tpm" tpm)"
 fi
 BENCH_DS="$(ds_line_for_keydir "$KEYS/bench" bench)"
+MERKLE3_DS="$(ds_line_for_keydir "$KEYS/zonemd-merkle3" zonemd-merkle3)"
 IXFR_DS="$(ds_line_for_keydir "$KEYS/ixfrstress" ixfrstress)"
 SLOW_DS="$(ds_line_for_keydir "$KEYS/slow" slow)"
 LOSSY_DS="$(ds_line_for_keydir "$KEYS/lossy" lossy)"
@@ -564,6 +566,9 @@ ns.churn2.		A	${PRIM_A}
 bench.			NS	ns.bench.
 ns.bench.		A	${DIST_A}
 $BENCH_DS
+zonemd-merkle3.		NS	ns.zonemd-merkle3.
+ns.zonemd-merkle3.	A	${DIST_A}
+$MERKLE3_DS
 ixfrstress.		NS	ns.ixfrstress.
 ns.ixfrstress.		A	${DIST_A}
 $IXFR_DS
