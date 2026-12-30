@@ -33,5 +33,8 @@ allow_transfer = ["192.0.2.0/24"]
 ```
 
 Lab material: `demo/scripts/00-bootstrap.sh` keeps a shared CA and signer
-fullchain under `demo/tls/`. Remint with `demo/scripts/rotate-lab-tls.sh`.
+fullchain under `demo/tls/`, plus Knot client certs `xot-client.*` /
+`doq-client.*`. Remint with `demo/scripts/rotate-lab-tls.sh`.
 Catch-up: `demo/scripts/15-knot-xot-catchup.sh`, `16-knot-doq-catchup.sh`.
+mTLS ACL: zone `xotmtls.` (`transfer_auth=both`) and
+`demo/scripts/48-xot-mtls-acl.sh`.

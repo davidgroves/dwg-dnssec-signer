@@ -29,6 +29,7 @@ More of the lab:
   lab_help zonemd      zonemd-merkle3. AXFR + verify; importzonemd. inbound verify
   lab_help deleg       deleg. signed DELEG cut + AXFR verify
   lab_help cds         child.veryfastroll. CDS digest type 4
+  lab_help xotmtls     XoT mTLS transfer ACL on xotmtls.
   lab_help sig0        SIG(0) AXFR/UPDATE on sig0lab.
   lab_help hsm         pkcs11., kmip., and tpm. zones
   lab_help keystore    keystore., pkcs8., keystore-tpm., KeyBundle
@@ -210,6 +211,10 @@ Knot slaves (same signed demo., different XFR transport):
 
   lab-dig distribution-knot-xot www.demo A +dnssec
   lab-dig distribution-knot-doq www.demo A +dnssec
+
+xotmtls. is served only on Knot XoT (mTLS + TSIG). See lab_help xotmtls.
+
+  lab-dig distribution-knot-xot www.xotmtls A +dnssec
 
 Impaired hops (each slave serves only its own TLD):
 
@@ -548,6 +553,33 @@ to primary can fail until named finishes. Other BIND hops stay usable.
 EOF
 }
 
+xotmtls() {
+    cat <<'EOF'
+xotmtls. — XoT mTLS transfer ACL
+
+Signer [daemon.tls] requests optional client certs (client_ca_file = lab CA).
+Zone xotmtls. uses transfer_auth=both and transfer_tls_names=
+distribution-knot-xot. Knot XoT presents /tls/xot-client.crt.
+
+  lab-dig distribution-knot-xot xotmtls SOA
+  lab-dig distribution-knot-xot www.xotmtls A +dnssec
+
+XoT AXFR with the lab client identity (TSIG is added by the shell env):
+
+  dig +tls +tls-ca=/tls/ca.crt +tls-hostname=signer \
+    +tls-certfile=/tls/xot-client.crt +tls-keyfile=/tls/xot-client.key \
+    -y "$LAB_TSIG" @signer -p 853 xotmtls AXFR
+
+Same AXFR without the client cert is refused:
+
+  dig +tls +tls-ca=/tls/ca.crt +tls-hostname=signer \
+    -y "$LAB_TSIG" @signer -p 853 xotmtls AXFR
+
+demo. stays transfer_auth open, so scripts 15/16 still catch up with TSIG
+plus server TLS. Host check: ./scripts/48-xot-mtls-acl.sh
+EOF
+}
+
 sig0() {
     cat <<'EOF'
 sig0lab. — SIG(0) transfer / UPDATE credential
@@ -744,7 +776,7 @@ EOF
 case "$topic" in
     index|help|-h|--help) index ;;
     topics)
-        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore airgap rndc zonemd deleg cds sig0 offline ui trouble
+        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore airgap rndc zonemd deleg cds xotmtls sig0 offline ui trouble
         ;;
     map) map ;;
     update|primary|nsupdate) update ;;
@@ -761,6 +793,7 @@ case "$topic" in
     zonemd|merkle3) zonemd ;;
     deleg) deleg ;;
     cds|sha384|veryfastroll) cds ;;
+    xotmtls|mtls|xot) xotmtls ;;
     sig0|sig0lab) sig0 ;;
     offline|verify) offline ;;
     ui|grafana|dnsviz) ui ;;

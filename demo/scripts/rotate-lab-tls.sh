@@ -31,4 +31,4 @@ echo "==> Recreate kms, signer, Knot XoT, Knot DoQ"
     distribution-knot-xot distribution-knot-doq
 )
 
-echo "Rotated lab TLS. Wait for signer/Knot health, then run scripts 15 and 16."
+echo "Rotated lab TLS. Wait for signer/Knot health, then run scripts 15, 16, and 48."
