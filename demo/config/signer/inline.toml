@@ -1628,3 +1628,37 @@ notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
+
+# ---------------------------------------------------------------------------
+# Signed primary + SIMPLE ZONEMD → verify inbound digest → strip-and-resign
+# Primary serves a pre-signed importzonemd. (BIND cannot emit ZONEMD).
+# See demo/scripts/44-import-zonemd.sh.
+# ---------------------------------------------------------------------------
+
+[[zones]]
+name = "importzonemd."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+
