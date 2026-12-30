@@ -33,7 +33,8 @@ Use the same DNSKEY/CDS TTL as the ceremony policy (`--dnskey-ttl` on
 
 Runnable ceremony (directories, bash, inline TOML, `ctl skr-*`):
 [Air-gapped KSK example](../examples/offline-ksk.md). Host-local dry-run:
-`./demo/scripts/34-offline-ksk-ceremony.sh`.
+`./demo/scripts/34-offline-ksk-ceremony.sh`. Compose lab zone `offline-ksk.`:
+`./demo/scripts/47-offline-ksk-inline.sh` (provisioned by bootstrap).
 
 ## Rollover notes
 

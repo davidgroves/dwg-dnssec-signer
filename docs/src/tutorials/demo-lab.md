@@ -83,6 +83,14 @@ signer checks that digest before strip-and-resign.
 `./demo/scripts/44-import-zonemd.sh` shows accept, reject of a broken digest,
 and `ignore_bad_import_zonemd`.
 
+### Air-gapped KSK (`offline-ksk.`)
+
+The default stack serves `offline-ksk.` with an `Engine: offline` SEP stub.
+DNSKEY and CDS RRSIGs come from an imported SKR (`[zones.offline_ksk]`).
+The real KSK private key stays in `demo/airgap/` (not mounted into the
+signer). Check with `./demo/scripts/47-offline-ksk-inline.sh`. Host-only
+ceremony dry-run: `./demo/scripts/34-offline-ksk-ceremony.sh`.
+
 ### MERKLE3 ZONEMD (`zonemd-merkle3.`)
 
 The default stack loads ~100k owners on `zonemd-merkle3.`, publishes

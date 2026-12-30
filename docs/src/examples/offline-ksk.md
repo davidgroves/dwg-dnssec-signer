@@ -79,3 +79,5 @@ dwg-dnssec-signer-inline ctl skr-show example.
 ```
 
 Host dry-run (no docker): `./demo/scripts/34-offline-ksk-ceremony.sh`.
+Compose lab standing zone: `offline-ksk.` (`[zones.offline_ksk]`;
+`./demo/scripts/47-offline-ksk-inline.sh`).
