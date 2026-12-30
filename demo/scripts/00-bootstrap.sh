@@ -32,6 +32,8 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/churn2" \
   "$KEYS/bench" \
   "$KEYS/zonemd-merkle3" \
+  "$KEYS/importzonemd" \
+  "$KEYS/importzonemd-primary" \
   "$KEYS/ixfrstress" \
   "$KEYS/slow" \
   "$KEYS/lossy" \
@@ -133,7 +135,7 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench zonemd-merkle3 ixfrstress ddnslab \
+for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench zonemd-merkle3 importzonemd ixfrstress ddnslab \
   alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta signal.lab boot.lab; do
   dir="$KEYS/$zone"
   mkdir -p "$dir"
@@ -488,6 +490,7 @@ if compgen -G "$KEYS/tpm/Ktpm+*" >/dev/null 2>&1; then
 fi
 BENCH_DS="$(ds_line_for_keydir "$KEYS/bench" bench)"
 MERKLE3_DS="$(ds_line_for_keydir "$KEYS/zonemd-merkle3" zonemd-merkle3)"
+IMPORTZONEMD_DS="$(ds_line_for_keydir "$KEYS/importzonemd" importzonemd)"
 IXFR_DS="$(ds_line_for_keydir "$KEYS/ixfrstress" ixfrstress)"
 SLOW_DS="$(ds_line_for_keydir "$KEYS/slow" slow)"
 LOSSY_DS="$(ds_line_for_keydir "$KEYS/lossy" lossy)"
@@ -599,6 +602,10 @@ ns.newmember.		A	${PRIM_A}
 ; bindsigned is stripped to unsigned on distribution — insecure delegation.
 bindsigned.		NS	ns.bindsigned.
 ns.bindsigned.		A	${DIST_A}
+; importzonemd is signed on the primary (SIMPLE ZONEMD) and re-signed here.
+importzonemd.		NS	ns.importzonemd.
+ns.importzonemd.	A	${DIST_A}
+$IMPORTZONEMD_DS
 churn1.			NS	ns.churn1.
 ns.churn1.		A	${PRIM_A}
 churn2.			NS	ns.churn2.

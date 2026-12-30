@@ -26,7 +26,7 @@ More of the lab:
   lab_help catalog     add/remove a catalog member
   lab_help parent      parent DS on fake-root and TLD parents
   lab_help dual        Model 2 dual. peers
-  lab_help zonemd      zonemd-merkle3. AXFR + verify
+  lab_help zonemd      zonemd-merkle3. AXFR + verify; importzonemd. inbound verify
   lab_help deleg       deleg. signed DELEG cut + AXFR verify
   lab_help hsm         pkcs11., kmip., and tpm. zones
   lab_help keystore    keystore., pkcs8., keystore-tpm., KeyBundle
@@ -570,6 +570,18 @@ ignorable per RFC 8976, so BIND does not recompute MERKLE3:
   dnssec-verify -o zonemd-merkle3 -z -q /tmp/zonemd-merkle3.signed
 
 Each AXFR is a point-in-time copy of the signed generation.
+
+importzonemd. — signed primary with SIMPLE ZONEMD
+
+BIND cannot emit ZONEMD, so bootstrap pre-signs this zone. The signer
+verifies the inbound digest, then strip-and-resigns with lab keys.
+
+  lab-dig primary importzonemd ZONEMD
+  lab-dig signer importzonemd SOA
+  lab-dig distribution importzonemd ZONEMD +dnssec
+
+Host helper: ./scripts/44-import-zonemd.sh
+  (accept good digest, reject a broken digest, ignore-bad-import-zonemd)
 EOF
 }
 

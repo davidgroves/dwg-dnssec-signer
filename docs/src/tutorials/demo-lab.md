@@ -75,6 +75,14 @@ KEK against lab swtpm. `ctl keys-backup` / `keys-restore` is
 `./demo/scripts/45-keystore-keybundle.sh`. Live-state dumps stay on
 script 27. Recipe: [Lab key store](../examples/inline-keystore-lab.md).
 
+### Inbound XFR ZONEMD (`importzonemd.`)
+
+Lab primaries the signer re-signs are otherwise unsigned, so RFC 8976 inbound
+verify never runs. `importzonemd.` is pre-signed with SIMPLE ZONEMD. The
+signer checks that digest before strip-and-resign.
+`./demo/scripts/44-import-zonemd.sh` shows accept, reject of a broken digest,
+and `ignore_bad_import_zonemd`.
+
 ### MERKLE3 ZONEMD (`zonemd-merkle3.`)
 
 The default stack loads ~100k owners on `zonemd-merkle3.`, publishes

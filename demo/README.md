@@ -219,6 +219,8 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `25-catalog-groups-nsec.sh` | Phase 5: catalog `group … TXT "nsec-group"` → NSEC template on `newmember.`; full NSEC3 vs opt-out and a deep ENT chain (`NSEC_SKIP_CATALOG=1` / `NSEC_SKIP_NSEC3=1`) |
 | `35-catalog-unsign.sh` | Catalog `group … TXT "unsign-group"` → `unsigned-secondary` (`ingress.dnssec=unsign`); no DNSKEY/RRSIG on AXFR; removal restores signed default |
 | `36-bindsigned-strip.sh` | BIND `dnssec-policy` on `bindsigned.` → signer `ingress.dnssec=unsign` → distribution remains unsigned |
+| `44-import-zonemd.sh` | Primary SIMPLE ZONEMD on `importzonemd.` → signer verifies digest, strip-and-resign; reject bad digest; `ignore_bad_import_zonemd` |
+| `importzonemd-sign-primary.sh` | Re-sign runtime `importzonemd.` primary with SIMPLE ZONEMD (also run by bootstrap / reset) |
 | `38-multi-tenant-authz.sh` | Alpha/Beta catalogs: scoped API keys and IdP groups; foreign apex 404; view cannot keyroll |
 | `27-restart-and-backup.sh` | Phase 5: `ctl backup` / restore + `docker compose restart signer` on `demo.`; serial stays monotonic, distribution (and Knot) converge |
 | `44-keystore-pkcs8.sh` | Provision `keystore.` (`keys.redb`), `pkcs8.` (PKCS#8 sidecar), and Linux `keystore-tpm.` (`kek_tpm` vs swtpm) |
@@ -283,7 +285,7 @@ lab-dig distribution www.demo A +dnssec
 | Path | Purpose |
 |------|---------|
 | `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM / KMIP / TPM `[hsm]` and isolated `ddnslab.` DDNS-out |
-| `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG |
+| `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG; `bindsigned` dnssec-policy; `importzonemd` pre-signed SIMPLE ZONEMD |
 | `config/ddns-sink/knot.conf` | Knot primary for `ddnslab.` (accepts signer DDNS out; **UNRECOMMENDED** topology) |
 | `config/fake-root/named.conf` | BIND-signed root `.` only (alg 8; writable TLD DS) |
 | `zones/fake-root/root.zone` | Root zone: TLD NS/glue/DS (rewritten by bootstrap) |
@@ -473,6 +475,22 @@ DNSSEC and ignores unknown scheme 240. Host helper:
 `./scripts/43-zonemd-merkle3-axfr.sh`. Full recipe:
 [Lab MERKLE3 ZONEMD](../docs/src/examples/inline-merkle3-lab.md).
 Pause churn with `docker compose stop zonemd-merkle3-driver`.
+
+## Inbound XFR ZONEMD (`importzonemd.`)
+
+Every other lab primary the signer re-signs is unsigned, so RFC 8976 inbound
+verify never fires. `bindsigned.` is BIND-signed and stripped to unsigned, and
+BIND 9.21 does not publish ZONEMD. Bootstrap signs `importzonemd.` with a
+SIMPLE SHA-384 digest. The signer verifies that digest before strip-and-resign.
+
+```bash
+./scripts/44-import-zonemd.sh
+```
+
+The script accepts a good digest, publishes a deliberately broken digest and
+expects reject, then sets `[daemon].ignore_bad_import_zonemd` and expects the
+same transfer to load. It restores the signed primary and the default reject
+policy afterwards.
 
 ## Observability (Grafana LGTM)
 
