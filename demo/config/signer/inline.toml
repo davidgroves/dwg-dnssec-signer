@@ -1319,6 +1319,119 @@ servers = ["distribution:53"]
 tsig = "xfer.lab."
 require_dnskey_evidence = true
 
+# Encrypted multi-zone keys.redb. Bootstrap imports /keys/keystore into
+# /keys/keystore.redb with KEK /keys/keystore.kek.
+[[zones]]
+name = "keystore."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.keys]
+backend = "database"
+store_path = "/keys/keystore.redb"
+kek_file = "/keys/keystore.kek"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+# PKCS#8 PEM sidecar CSK. Keys: 44-keystore-pkcs8.sh → /keys/pkcs8
+[[zones]]
+name = "pkcs8."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+# Software CSK whose keys.redb KEK is sealed to lab swtpm. Linux only.
+# Keys: 44-keystore-pkcs8.sh → /keys/keystore-tpm + keystore-tpm.kek.tpm
+[[zones]]
+name = "keystore-tpm."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.keys]
+backend = "database"
+store_path = "/keys/keystore-tpm.redb"
+kek_tpm = "/keys/keystore-tpm.kek.tpm"
+kek_tpm_server = "swtpm"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
 # ~100k owners, MERKLE3 ZONEMD (scheme 240), stream publish. Compose
 # zonemd-merkle3-driver UPDATEs primary once a second so each mutation
 # re-signs and refreshes the apex digest.

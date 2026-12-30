@@ -12,6 +12,9 @@ TPM keys are **Linux only** and **unsupported on macOS**. The lab uses
 swtpm, not the host firmware TPM.
 
 File-backed Ed25519 CSKs remain on `demo` and the catalog/member zones.
+`keystore-tpm.` keeps a **software** CSK in `keys.redb` and seals that
+database KEK to the same swtpm (`kek_tpm`); see
+[`44-keystore-pkcs8.sh`](../../scripts/44-keystore-pkcs8.sh).
 
 ## PKCS#11 (SoftHSM in the signer)
 

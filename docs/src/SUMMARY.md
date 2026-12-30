@@ -17,6 +17,7 @@
 - [Strip and serve unsigned](examples/inline-unsign.md)
 - [Periodic publish + ZONEMD](examples/inline-periodic-zonemd.md)
 - [Lab MERKLE3 ZONEMD (`zonemd-merkle3.`)](examples/inline-merkle3-lab.md)
+- [Lab key store, PKCS#8, and KeyBundle](examples/inline-keystore-lab.md)
 - [Catalog members](examples/inline-catalog.md)
 - [Multi-signer (Model 2)](examples/multi-signer.md)
 - [Air-gapped KSK ceremony](examples/offline-ksk.md)
