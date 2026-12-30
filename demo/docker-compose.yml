@@ -588,7 +588,10 @@ services:
           --ds-ttl 10 \
           --poll-interval-secs 10 \
           --csync-ttl 10 \
-          --dsync-listen 0.0.0.0:5359
+          --dsync-listen 0.0.0.0:5359 \
+          --report-webhook http://report-sink:8080/report \
+          --report-smtp report-sink:2525 \
+          --report-from parent-agent@lab.test
     depends_on:
       fake-root:
         condition: service_healthy
@@ -596,6 +599,22 @@ services:
         condition: service_healthy
       validator:
         condition: service_healthy
+      report-sink:
+        condition: service_started
+    restart: unless-stopped
+
+  # RFC 10026 webhook + SMTP sink for parent-agent-dual0 reports.
+  report-sink:
+    image: ${PYTHON_IMAGE:-python:3.12-alpine}
+    hostname: report-sink
+    networks:
+      lab:
+        ipv4_address: 10.66.0.45
+    volumes:
+      - ./config/report-sink/sink.py:/sink.py:ro
+    command: ["python3", "/sink.py"]
+    ports:
+      - "${REPORT_SINK_PORT:-19190}:8080"
     restart: unless-stopped
 
   parent-agent-boot:
