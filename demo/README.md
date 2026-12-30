@@ -210,6 +210,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `35-dsboot-bootstrap.sh` | RFC 9615: `signal.lab.` publishes `_dsboot` copies; parent-agent-boot installs DS for insecure `boot.lab.` |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
 | `43-zonemd-merkle3-axfr.sh` | AXFR signed `zonemd-merkle3.` from distribution; in-tree `verify` + BIND `dnssec-verify` in tools |
+| `44-cds-sha384.sh` | `child.veryfastroll.` KSK-roll CDS uses digest type 4; `dual.` stays SHA-256 |
 | `zonemd-merkle3-00-genzone.sh` | Rewrite the ~100k unsigned `zonemd-merkle3` primary (also run by bootstrap / reset) |
 | `13-fastroll-watch.sh` | Continuous rolls on `child.fastroll` (~30s/step, ZSK~4m / KSK~12m) → DS in `fastroll` |
 | `13b-veryfastroll-watch.sh` | Ultra-fast rolls on `child.veryfastroll` (ZSK~12s / KSK~40s) → DS in `veryfastroll` |
@@ -478,6 +479,23 @@ DNSSEC and ignores unknown scheme 240. Host helper:
 `./scripts/43-zonemd-merkle3-axfr.sh`. Full recipe:
 [Lab MERKLE3 ZONEMD](../docs/src/examples/inline-merkle3-lab.md).
 Pause churn with `docker compose stop zonemd-merkle3-driver`.
+
+## CDS SHA-384 (`child.veryfastroll.`)
+
+Inline CDS appears during KSK/CSK parent-DS rolls. Rolling
+`child.veryfastroll.` sets `signing.cds_digest_types = "sha384"`, so that
+CDS uses DS digest type **4**. Model 2 `dual.` keeps the default SHA-256
+CDS (digest type 2). ZSK rolls do not publish CDS; a KSK on
+`child.veryfastroll.` starts about every 40s.
+
+```bash
+docker compose exec tools bash
+lab-dig distribution-dual0 dual CDS
+lab-dig distribution child.veryfastroll CDS +dnssec
+```
+
+Host helper: `./scripts/44-cds-sha384.sh`. Full recipe:
+[Lab CDS SHA-384](../docs/src/examples/inline-cds-sha384-lab.md).
 
 ## Observability (Grafana LGTM)
 

@@ -83,6 +83,13 @@ experimental MERKLE3 ZONEMD in stream mode, and applies one unsigned
 UPDATE per second. AXFR a copy from distribution and verify it in the
 tools container: [Lab MERKLE3 ZONEMD](../examples/inline-merkle3-lab.md).
 
+### CDS SHA-384 (`child.veryfastroll.`)
+
+Rolling `child.veryfastroll.` publishes CDS digest type 4 during KSK
+rolls via `signing.cds_digest_types = "sha384"`. `dual.` keeps the
+default SHA-256 CDS. Dig both RRsets from distribution:
+[Lab CDS SHA-384](../examples/inline-cds-sha384-lab.md).
+
 ### DDNS lab path (`ddnslab.`)
 
 The lab includes an isolated **UNRECOMMENDED** DDNS path: TSIG UPDATE into
