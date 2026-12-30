@@ -27,6 +27,7 @@ More of the lab:
   lab_help parent      parent DS on fake-root and TLD parents
   lab_help dual        Model 2 dual. peers
   lab_help zonemd      zonemd-merkle3. AXFR + verify
+  lab_help deleg       deleg. signed DELEG cut + AXFR verify
   lab_help hsm         pkcs11., kmip., and tpm. zones
   lab_help keystore    keystore., pkcs8., keystore-tpm., KeyBundle
   lab_help rndc        BIND rndc from this shell
@@ -585,6 +586,25 @@ Each AXFR is a point-in-time copy of the signed generation.
 EOF
 }
 
+deleg() {
+    cat <<'EOF'
+deleg. — signed DELEG cut + ADT DNSKEY
+
+The signer bootstraps deleg. from the seed (no BIND primary). child.deleg.
+and only.deleg. publish DELEG; the CSK has the ADT flag (DNSKEY 259).
+
+  lab-dig signer deleg SOA
+  lab-dig signer deleg AXFR +noall +answer +onesoa > /tmp/deleg.signed
+
+  grep -E 'DNSKEY|DELEG|TYPE61440|TYPE54' /tmp/deleg.signed
+
+  dwg-dnssec-signer verify --zone deleg. --input /tmp/deleg.signed
+
+Lab BIND validator and Unbound do not resolve DELEG as a delegation.
+This demo shows the signed cut and in-tree verify only.
+EOF
+}
+
 offline() {
     cat <<'EOF'
 Offline CLI in this container
@@ -658,7 +678,7 @@ EOF
 case "$topic" in
     index|help|-h|--help) index ;;
     topics)
-        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore rndc zonemd offline ui trouble
+        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore rndc zonemd deleg offline ui trouble
         ;;
     map) map ;;
     update|primary|nsupdate) update ;;
@@ -672,6 +692,7 @@ case "$topic" in
     keystore|pkcs8|keybundle) keystore ;;
     rndc) rndc_topic ;;
     zonemd|merkle3) zonemd ;;
+    deleg) deleg ;;
     offline|verify) offline ;;
     ui|grafana|dnsviz) ui ;;
     trouble|troubleshooting) trouble ;;
