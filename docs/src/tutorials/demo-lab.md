@@ -47,7 +47,7 @@ content from `primary` and publish a union DNSKEY/CDS set. Continuous demos:
 - **Algorithm** — compose `dual-driver` starts the same next algorithm on both
   peers when idle, and continuously syncs public peer keys (owner-mediated)
 - **CSYNC** — `./demo/scripts/30-multi-signer-csync.sh`
-- **RFC 10026 reports** — `./demo/scripts/46-parent-report.sh`
+- **RFC 10026 reports** — `./demo/scripts/47-parent-report.sh`
 
 Operator guide: [Multi-signer (Model 2)](../guides/multi-signer.md).
 Loopback recipe (no compose): [Multi-signer example](../examples/multi-signer.md).
