@@ -67,6 +67,13 @@ docker compose logs -f slow-xfr lossy-xfr highlatency-xfr jittery-xfr
 (`http://127.0.0.1:19180/` → **Transfers**). Details:
 [`demo/README.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/demo/README.md#slow--impaired-bind-axfr).
 
+### MERKLE3 ZONEMD (`zonemd-merkle3.`)
+
+The default stack loads ~100k owners on `zonemd-merkle3.`, publishes
+experimental MERKLE3 ZONEMD in stream mode, and applies one unsigned
+UPDATE per second. AXFR a copy from distribution and verify it in the
+tools container: [Lab MERKLE3 ZONEMD](../examples/inline-merkle3-lab.md).
+
 ### DDNS lab path (`ddnslab.`)
 
 The lab includes an isolated **UNRECOMMENDED** DDNS path: TSIG UPDATE into

@@ -19,8 +19,10 @@ has no catch-up path. The lab still exercises both legs on isolated
   working memory (Grafana LGTM ~1.3 GiB, six BIND processes ~1.4 GiB, main
   signer ~0.3 GiB, Samba AD ~0.3 GiB; parent-agents and drivers are a few MiB
   each). Optional `--profile mtl` and the OIDC front (`40-oidc-up.sh`) add well
-  under 100 MiB. Loading the ~100k `bench.` zone grows the signer toward its lab
-  `memory_limit = "2G"`. Compose sets no container memory limits.
+  under 100 MiB. The default stack also loads ~100k `zonemd-merkle3.`
+  (MERKLE3 ZONEMD + 1 Hz UPDATE). Loading the opt-in ~100k `bench.` zone
+  as well grows the signer toward its lab `memory_limit = "2G"`. Compose
+  sets no container memory limits.
 - Rust toolchain (bootstrap builds `dwg-dnssec-signer` if no binary is on `PATH`)
 - SoftHSM2 on the host (`softhsm2-util` + `libsofthsm2.so`) for `pkcs11`
 - Docker image pull for Cosmian KMS (`kmip`; bootstrap runs `12-hsm-kmip.sh`)
@@ -200,6 +202,8 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `34-offline-ksk-ceremony.sh` | Host-local air-gapped KSK dry-run (KSR→SKR→`sign --skr`→verify); no dual lab |
 | `35-dsboot-bootstrap.sh` | RFC 9615: `signal.lab.` publishes `_dsboot` copies; parent-agent-boot installs DS for insecure `boot.lab.` |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
+| `43-zonemd-merkle3-axfr.sh` | AXFR signed `zonemd-merkle3.` from distribution; in-tree `verify` + BIND `dnssec-verify` in tools |
+| `zonemd-merkle3-00-genzone.sh` | Rewrite the ~100k unsigned `zonemd-merkle3` primary (also run by bootstrap / reset) |
 | `13-fastroll-watch.sh` | Continuous rolls on `child.fastroll` (~30s/step, ZSK~4m / KSK~12m) → DS in `fastroll` |
 | `13b-veryfastroll-watch.sh` | Ultra-fast rolls on `child.veryfastroll` (ZSK~12s / KSK~40s) → DS in `veryfastroll` |
 | `14-alg-cycle-watch.sh` | Lab fiction: continuous algorithm rolls on `child.algcycle` (15→13→14→8→16) → DS in `algcycle` |
@@ -439,6 +443,30 @@ healthy and repeatedly:
 Interval: `CHANGER_INTERVAL_SECS` (default 30). Logs: `docker compose logs -f changer`.
 Pre-req: bootstrap keys for `churn1` / `churn2` (included in
 `00-bootstrap.sh`). Primary named.conf already defines those zones.
+
+## MERKLE3 ZONEMD (`zonemd-merkle3.`)
+
+Bootstrap generates ~100,000 unsigned owners. The signer publishes
+experimental MERKLE3 ZONEMD (`zonemd_scheme = "merkle3"`, scheme 240) in
+**stream** mode. Compose `zonemd-merkle3-driver` UPDATEs `tick.zonemd-merkle3.`
+on the primary once a second (`ZONEMD_MERKLE3_INTERVAL_SECS`, default 1).
+
+AXFR a signed copy from distribution and validate it in the tools container:
+
+```bash
+docker compose exec tools bash
+lab-dig distribution zonemd-merkle3 ZONEMD +dnssec
+dig @distribution zonemd-merkle3. AXFR +noall +answer +onesoa \
+  > /tmp/zonemd-merkle3.signed
+dwg-dnssec-signer verify --zone zonemd-merkle3. \
+  --input /tmp/zonemd-merkle3.signed --publication
+```
+
+In-tree `verify` checks the MERKLE3 digest. BIND `dnssec-verify` checks
+DNSSEC and ignores unknown scheme 240. Host helper:
+`./scripts/43-zonemd-merkle3-axfr.sh`. Full recipe:
+[Lab MERKLE3 ZONEMD](../docs/src/examples/inline-merkle3-lab.md).
+Pause churn with `docker compose stop zonemd-merkle3-driver`.
 
 ## Observability (Grafana LGTM)
 

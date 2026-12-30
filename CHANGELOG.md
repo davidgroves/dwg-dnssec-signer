@@ -22,6 +22,9 @@ The project remains **Experimental** and not for production use; see
   `keygen --rrtype key` (SIG(0)), `verify --expire-in`, and `settime --print`.
 - Optional CDS SHA-384 via `sign --cds-digest` and inline
   `signing.cds_digest_types` (default remains SHA-256).
+- Demo lab zone `zonemd-merkle3.`: ~100k owners, MERKLE3 ZONEMD, stream
+  publish, and a 1 Hz unsigned UPDATE driver. AXFR + tools-container
+  verify: `docs/src/examples/inline-merkle3-lab.md`.
 
 ## [0.13.0] — 2026-12-29
 
