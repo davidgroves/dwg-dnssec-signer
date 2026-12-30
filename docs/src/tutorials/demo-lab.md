@@ -76,6 +76,14 @@ KEK against lab swtpm. `ctl keys-backup` / `keys-restore` is
 `./demo/scripts/45-keystore-keybundle.sh`. Live-state dumps stay on
 script 27. Recipe: [Lab key store](../examples/inline-keystore-lab.md).
 
+### Air-gapped KSK (`offline-ksk.`)
+
+The default stack serves `offline-ksk.` with an `Engine: offline` SEP stub.
+DNSKEY and CDS RRSIGs come from an imported SKR (`[zones.offline_ksk]`).
+The real KSK private key stays in `demo/airgap/` (not mounted into the
+signer). Check with `./demo/scripts/47-offline-ksk-inline.sh`. Host-only
+ceremony dry-run: `./demo/scripts/34-offline-ksk-ceremony.sh`.
+
 ### MERKLE3 ZONEMD (`zonemd-merkle3.`)
 
 The default stack loads ~100k owners on `zonemd-merkle3.`, publishes

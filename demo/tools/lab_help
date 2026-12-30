@@ -31,6 +31,7 @@ More of the lab:
   lab_help cds         child.veryfastroll. CDS digest type 4
   lab_help hsm         pkcs11., kmip., and tpm. zones
   lab_help keystore    keystore., pkcs8., keystore-tpm., KeyBundle
+  lab_help airgap      offline-ksk. (Engine: offline SEP + SKR)
   lab_help rndc        BIND rndc from this shell
   lab_help offline     dwg-dnssec-signer verify / keygen in this container
   lab_help ui          Web UI, Grafana, DNSViz (open these on the host)
@@ -618,6 +619,26 @@ CDS RDATA is key tag, algorithm, digest type, digest. Type 4 digests are
 EOF
 }
 
+airgap() {
+    cat <<'EOF'
+offline-ksk. — air-gapped KSK in the compose lab
+
+The SEP is an Engine: offline stub. DNSKEY / CDS / CDNSKEY RRSIGs come
+from the imported SKR. The real KSK private key is not in /keys (host
+demo/airgap/, not mounted into the signer).
+
+  lab-dig distribution offline-ksk SOA
+  lab-dig distribution offline-ksk DNSKEY +dnssec
+  lab-dig distribution offline-ksk CDS +dnssec
+  lab-dig distribution www.offline-ksk A +dnssec
+  ctl skr-show offline-ksk.
+
+Host ceremony refresh: demo/scripts/47-offline-ksk-provision.sh
+Live checks: demo/scripts/47-offline-ksk-inline.sh
+Host-only dry-run (no docker): demo/scripts/34-offline-ksk-ceremony.sh
+EOF
+}
+
 offline() {
     cat <<'EOF'
 Offline CLI in this container
@@ -691,7 +712,7 @@ EOF
 case "$topic" in
     index|help|-h|--help) index ;;
     topics)
-        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore rndc zonemd deleg cds offline ui trouble
+        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore airgap rndc zonemd deleg cds offline ui trouble
         ;;
     map) map ;;
     update|primary|nsupdate) update ;;
@@ -703,6 +724,7 @@ case "$topic" in
     dual) dual ;;
     hsm) hsm ;;
     keystore|pkcs8|keybundle) keystore ;;
+    airgap|offline-ksk) airgap ;;
     rndc) rndc_topic ;;
     zonemd|merkle3) zonemd ;;
     deleg) deleg ;;
