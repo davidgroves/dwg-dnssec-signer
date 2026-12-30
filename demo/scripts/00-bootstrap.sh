@@ -36,6 +36,7 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/zonemd-merkle3" \
   "$KEYS/importzonemd" \
   "$KEYS/importzonemd-primary" \
+  "$KEYS/xotmtls" \
   "$KEYS/ixfrstress" \
   "$KEYS/slow" \
   "$KEYS/lossy" \
@@ -111,6 +112,7 @@ TLS="$DEMO/tls"
 source "$DEMO/scripts/lab-tls-lib.sh"
 lab_tls_ensure_ca_and_signer "$TLS"
 echo "    $TLS/ca.crt $TLS/server.crt $TLS/fullchain.pem $TLS/primary.crt $TLS/xfr-client.crt"
+echo "    $TLS/xot-client.crt $TLS/doq-client.crt"
 
 echo "==> DNSSEC CSKs (alg 19 MTL for mtl./sigtag.mtl.; Ed25519 for classical lab zones)"
 BIN="$(command -v dwg-dnssec-signer || true)"
@@ -138,7 +140,7 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo slow lossy highlatency jittery catalog member newmember xfr.catalog xfrmember churn1 churn2 bench zonemd-merkle3 importzonemd ixfrstress ddnslab \
+for zone in demo slow lossy highlatency jittery catalog member newmember xfr.catalog xfrmember churn1 churn2 bench zonemd-merkle3 importzonemd xotmtls ixfrstress ddnslab \
   alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta signal.lab boot.lab; do
   dir="$KEYS/$zone"
   mkdir -p "$dir"
