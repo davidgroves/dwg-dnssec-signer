@@ -82,5 +82,6 @@ abc123.zones.catalog.example. PTR example.com.
 ```
 
 After the catalog XFR lands, `ctl zones` lists `example.com.`. Lab:
-`demo/scripts/05-catalog-add-member.sh`. Guide: [Catalogs](../guides/catalogs.md).
+`demo/scripts/05-catalog-add-member.sh`. Catalog XFR properties:
+`demo/scripts/44-catalog-xfr-properties.sh`. Guide: [Catalogs](../guides/catalogs.md).
 Full sample: `examples/inline-multizone.toml`.

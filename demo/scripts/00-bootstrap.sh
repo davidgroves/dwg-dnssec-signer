@@ -23,6 +23,8 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/catalog" \
   "$KEYS/member" \
   "$KEYS/newmember" \
+  "$KEYS/xfr.catalog" \
+  "$KEYS/xfrmember" \
   "$KEYS/alpha.catalog" \
   "$KEYS/shop.alpha" \
   "$KEYS/legacy.alpha" \
@@ -99,12 +101,12 @@ key:
 EOF
 echo "    wrote $SECRETS/xfer.knot.conf"
 
-echo "==> Lab TLS material (shared CA for XoT / DoQ / KMIP)"
+echo "==> Lab TLS material (shared CA for XoT / DoQ / KMIP / catalog mTLS)"
 TLS="$DEMO/tls"
 # shellcheck source=lab-tls-lib.sh
 source "$DEMO/scripts/lab-tls-lib.sh"
 lab_tls_ensure_ca_and_signer "$TLS"
-echo "    $TLS/ca.crt $TLS/server.crt $TLS/fullchain.pem"
+echo "    $TLS/ca.crt $TLS/server.crt $TLS/fullchain.pem $TLS/primary.crt $TLS/xfr-client.crt"
 
 echo "==> DNSSEC CSKs (alg 19 MTL for mtl./sigtag.mtl.; Ed25519 for classical lab zones)"
 BIN="$(command -v dwg-dnssec-signer || true)"
@@ -132,7 +134,7 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench zonemd-merkle3 ixfrstress ddnslab \
+for zone in demo slow lossy highlatency jittery catalog member newmember xfr.catalog xfrmember churn1 churn2 bench zonemd-merkle3 ixfrstress ddnslab \
   alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta signal.lab boot.lab; do
   dir="$KEYS/$zone"
   mkdir -p "$dir"
@@ -583,6 +585,10 @@ member.			NS	ns.member.
 ns.member.		A	${PRIM_A}
 newmember.		NS	ns.newmember.
 ns.newmember.		A	${PRIM_A}
+xfr.catalog.		NS	ns.xfr.catalog.
+ns.xfr.catalog.		A	${PRIM_A}
+xfrmember.		NS	ns.xfrmember.
+ns.xfrmember.		A	${PRIM_A}
 ; bindsigned is stripped to unsigned on distribution — insecure delegation.
 bindsigned.		NS	ns.bindsigned.
 ns.bindsigned.		A	${DIST_A}

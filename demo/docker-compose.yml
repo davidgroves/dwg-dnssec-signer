@@ -26,6 +26,7 @@ services:
       - ./config/primary/named.conf:/etc/bind/named.conf:ro
       - ./zones/primary:/var/lib/bind/zones
       - ./secrets:/etc/bind/secrets:ro
+      - ./tls:/tls:ro
     ports:
       - "${PRIMARY_DNS_PORT:-15354}:53/tcp"
       - "${PRIMARY_DNS_PORT:-15354}:53/udp"

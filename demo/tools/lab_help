@@ -23,7 +23,7 @@ Start here:
   lab_help validator   4. query the fake validating resolver
 
 More of the lab:
-  lab_help catalog     add/remove a catalog member
+  lab_help catalog     add/remove a catalog member; XFR properties on xfr.catalog.
   lab_help parent      parent DS on fake-root and TLD parents
   lab_help dual        Model 2 dual. peers
   lab_help zonemd      zonemd-merkle3. AXFR + verify
@@ -412,6 +412,19 @@ Remove:
 Group templates: TXT "nsec-group" or "unsign-group" on the member
 PTR owner. See host scripts 25-catalog-groups-nsec.sh and
 35-catalog-unsign.sh.
+
+Catalog XFR properties (draft-axu) on xfr.catalog. / xfrmember.:
+
+  lab-dig primary xfr.catalog AXFR
+  lab-dig signer xfrmember SOA
+  # primary XoT (catalog TLSA selects :853)
+  dig +tls +tls-ca=/tls/ca.crt +tls-hostname=primary @primary -p 853 xfrmember SOA
+  # after allow-transfer is tls:lab-xfr-client. (script 44):
+  dig +tls +tls-ca=/tls/ca.crt +tls-hostname=signer \\
+    +tls-certfile=/tls/xfr-client.crt +tls-keyfile=/tls/xfr-client.key \\
+    -y "$LAB_TSIG" @signer -p 853 xfrmember AXFR
+
+Host: ./scripts/44-catalog-xfr-properties.sh
 EOF
 }
 

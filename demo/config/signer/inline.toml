@@ -23,6 +23,10 @@ control_token_file = "/secrets/control.token"
 listen = "0.0.0.0:853"
 cert_file = "/tls/fullchain.pem"
 key_file = "/tls/server.key"
+# Optional client certs so catalog allow-transfer tls: identities can be
+# exercised without breaking Knot XoT (no client cert).
+client_ca_file = "/tls/ca.crt"
+client_auth = "optional"
 
 [daemon.quic]
 listen = "0.0.0.0:853"
@@ -259,6 +263,55 @@ refresh_secs = 15
 [catalogs.egress]
 notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+
+# Catalog XFR properties (draft-axu) lab: xfr.catalog. / xfrmember.
+# Template TLS CA/SNI are inherited when catalog TLSA selects XoT :853.
+[[templates]]
+name = "xfr-secondary"
+[templates.denial]
+mode = "nsec"
+[templates.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+[templates.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[templates.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+upstream_tls_ca = "/tls/ca.crt"
+upstream_tls_server_name = "primary"
+refresh_secs = 15
+[templates.egress]
+notify = ["distribution:53"]
+notify_tsig = "xfer.lab."
+[[templates.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+
+[[catalogs]]
+name = "xfr.catalog."
+template = "xfr-secondary"
+[catalogs.xfr_properties]
+enabled = true
+allow_override = true
+[catalogs.denial]
+mode = "nsec"
+[catalogs.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[catalogs.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
 [catalogs.acl]
 allow_transfer = ["0.0.0.0/0", "::/0"]
 

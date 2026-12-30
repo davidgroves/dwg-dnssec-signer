@@ -122,7 +122,7 @@ flowchart TB
 
 | Service | Role |
 |---------|------|
-| `primary` | Unsigned BIND master (content + catalog) |
+| `primary` | Unsigned BIND master (content + catalog); lab XoT `:853` for catalog TLSA pulls |
 | `fake-root` | Fake root / parent zones for DS UPDATEs |
 | `signer` | Incremental DNSSEC signer; plaintext `:53` + XoT/DoQ `:853` |
 | `dual-signer0` / `dual-signer1` | RFC 8901 Model 2 peers for TLD `dual.` (peer ZSK/SEP + CSYNC); dual0 `lab_fast` ZSK/KSK |
