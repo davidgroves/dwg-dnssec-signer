@@ -55,7 +55,8 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/ddnslab" \
   "$KEYS/keystore" \
   "$KEYS/pkcs8" \
-  "$KEYS/keystore-tpm"
+  "$KEYS/keystore-tpm" \
+  "$KEYS/deleg"
 
 echo "==> Lab secrets (committed under demo/secrets/ — not for production)"
 if [[ ! -f "$SECRETS/xfer.b64" ]]; then
@@ -143,6 +144,16 @@ for zone in demo slow lossy highlatency jittery catalog member newmember churn1 
     echo "    generated CSK in $dir"
   fi
 done
+
+# DELEG lab zone: CSK with DNSKEY ADT (flags 259). Keep existing keys.
+DELEG_DIR="$KEYS/deleg"
+mkdir -p "$DELEG_DIR"
+if compgen -G "$DELEG_DIR/Kdeleg+*" >/dev/null 2>&1; then
+  echo "    keep keys in $DELEG_DIR"
+else
+  "$BIN" keygen --zone deleg. --algorithm ed25519 --role csk --adt --out-dir "$DELEG_DIR"
+  echo "    generated ADT CSK in $DELEG_DIR"
+fi
 
 # TLD parents of the roll children: KSK + ZSK (root DS tracks the KSK).
 for zone in fastroll veryfastroll algcycle; do
@@ -437,10 +448,12 @@ mkdir -p "$DEMO/zones/signer-bootstrap" "$DEMO/zones/ddns-sink"
 cp -f -- "$DEMO/zones/seeds/ddnslab.zone" "$DEMO/zones/signer-bootstrap/ddnslab.zone"
 cp -f -- "$DEMO/zones/seeds/signal.lab.zone" "$DEMO/zones/signer-bootstrap/signal.lab.zone"
 cp -f -- "$DEMO/zones/seeds/boot.lab.zone" "$DEMO/zones/signer-bootstrap/boot.lab.zone"
+cp -f -- "$DEMO/zones/seeds/deleg.zone" "$DEMO/zones/signer-bootstrap/deleg.zone"
 cp -f -- "$DEMO/zones/seeds/ddnslab.zone" "$DEMO/zones/ddns-sink/ddnslab.zone"
 rm -f -- "$DEMO/zones/ddns-sink"/*.jnl 2>/dev/null || true
 chmod a+rwX "$DEMO/zones/ddns-sink" "$DEMO/zones/ddns-sink/ddnslab.zone" 2>/dev/null || true
 echo "    ddnslab.zone → signer-bootstrap + ddns-sink"
+echo "    deleg.zone → signer-bootstrap"
 
 echo "==> Child DS for sigtag.mtl. in unsigned mtl. (signer will sign the parent)"
 SIGTAG_KEY="$(pick_sep_key "$KEYS/sigtag.mtl" sigtag.mtl)"

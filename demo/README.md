@@ -225,6 +225,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `27-restart-and-backup.sh` | Phase 5: `ctl backup` / restore + `docker compose restart signer` on `demo.`; serial stays monotonic, distribution (and Knot) converge |
 | `44-keystore-pkcs8.sh` | Provision `keystore.` (`keys.redb`), `pkcs8.` (PKCS#8 sidecar), and Linux `keystore-tpm.` (`kek_tpm` vs swtpm) |
 | `45-keystore-keybundle.sh` | Encrypted `keys.redb`, PKCS#8 sidecar, `ctl keys-backup` / `keys-restore` (Mode A1), TPM-sealed `kek_tpm` unseal after signer restart |
+| `46-deleg-cut-axfr.sh` | Signer-only `deleg.`: signed DELEG cut + ADT DNSKEY; AXFR + in-tree `verify`. Lab BIND/Unbound do not resolve DELEG as a delegation |
 | `26-observability-assert.sh` | Prometheus `inline_*` / `parent_agent_*` series (via Grafana proxy) + Loki OTLP events; exits 1 if empty |
 | `smoke.sh` | Non-interactive fail-fast runner: 01 02 03 04 05 06 08 09 10 15 16 (`SMOKE_SKIP`, `SMOKE_EXTRAS="18 21 26"`) |
 | *(UI)* | Manual rolls: `manual-zsk-roll` / `manual-ksk-roll` / `manual-csk-roll` (~30s gates; Approve/Next) |
@@ -296,7 +297,7 @@ lab-dig distribution www.demo A +dnssec
 | DNSViz zone dropdown | Built live from `zones/seeds/*.zone` + `config/primary/named.conf` |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
 | `config/hsm/` | SoftHSM / Cosmian / swtpm lab notes |
-| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `tpm` = TPM, `keystore` = `keys.redb`, `pkcs8` = PKCS#8 sidecar, `keystore-tpm` = TPM-sealed KEK, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR) |
+| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `tpm` = TPM, `keystore` = `keys.redb`, `pkcs8` = PKCS#8 sidecar, `keystore-tpm` = TPM-sealed KEK, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR, `deleg` = DELEG cut, signer bootstrap) |
 | `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
 | `hsm/` | SoftHSM token and swtpm state (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |
