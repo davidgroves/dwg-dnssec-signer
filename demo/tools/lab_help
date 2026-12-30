@@ -461,6 +461,9 @@ dual-driver keeps peer keys in sync.
   ctl0 peer-dnskey-list dual.
   ctl1 peer-dnskey-list dual.
 
+Disjoint UNIVERSAL peer import (alg 8 vs live local keys) is
+  demo/scripts/32-dual-disjoint-alg-sketch.sh on the host.
+
 Host UI: http://127.0.0.1:19180/dual0/  and  /dual1/
 EOF
 }

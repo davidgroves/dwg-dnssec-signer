@@ -123,6 +123,8 @@ starts coordinated algorithm rolls; dual-signer0 also runs continuous ZSK/KSK
 (`lab_fast`). See [docs/src/guides/multi-signer.md](../docs/src/guides/multi-signer.md).
 Resilience “break a signer” demo: `./scripts/32-dual-resilience.sh`
 ([docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md)).
+Disjoint UNIVERSAL algorithms: `./scripts/32-dual-disjoint-alg-sketch.sh`
+imports an alg-8 peer ZSK on the live dual signers (`multi-alg-rules`).
 Mint API keys there for `ctl`; direct `:19101` stays break-glass Bearer.
 
 Tear down:
@@ -199,6 +201,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `33-dsync-notify.sh` | RFC 9859: dig `dual._dsync` on fake-root; CSYNC publish → NOTIFY nudges both dual parent-agents |
 | `31-dual-fastroll-watch.sh` | Host watch for dual0 rolls + peer sync (optional; `dual-driver` does this in compose) |
 | `32-dual-resilience.sh` | Stop peer0 + distribution; assert survivor `:15364` still serves signed `www.dual`; heal — [docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md) |
+| `32-dual-disjoint-alg-sketch.sh` | Import a disjoint UNIVERSAL peer ZSK (alg 8 vs live alg 13) on `dual-signer0/1` under existing `multi-alg-rules`; DNSKEY union, local RRSIGs unchanged, then remove the demo key |
 | `34-offline-ksk-ceremony.sh` | Host-local air-gapped KSK dry-run (KSR→SKR→`sign --skr`→verify); no dual lab |
 | `35-dsboot-bootstrap.sh` | RFC 9615: `signal.lab.` publishes `_dsboot` copies; parent-agent-boot installs DS for insecure `boot.lab.` |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
