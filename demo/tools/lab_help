@@ -463,6 +463,11 @@ dual-driver keeps peer keys in sync.
   ctl1 peer-dnskey-list dual.
 
 Host UI: http://127.0.0.1:19180/dual0/  and  /dual1/
+
+RFC 10026 reports (parent-agent-dual0 → report-sink):
+
+  curl -s http://report-sink:8080/reports
+  curl -s http://report-sink:8080/mail
 EOF
 }
 

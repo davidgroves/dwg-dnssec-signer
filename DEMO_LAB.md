@@ -128,7 +128,8 @@ flowchart TB
 | `dual-signer0` / `dual-signer1` | RFC 8901 Model 2 peers for TLD `dual.` (peer ZSK/SEP + CSYNC); dual0 `lab_fast` ZSK/KSK |
 | `dual-driver` | Owner peer-sync + coordinated algorithm rolls on both dual peers |
 | `distribution-dual0` / `distribution-dual1` | Per-peer BIND slaves of `dual.` |
-| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack` (no pusher hooks) |
+| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack` (no pusher hooks). dual0 reports to `report-sink` |
+| `report-sink` | RFC 10026 webhook (`:8080`) and SMTP (`:2525`) sink for parental-agent reports |
 | `distribution` | BIND signed slave (plaintext XFR); `dnskey_evidence` target |
 | `distribution-slow` / `-lossy` / `-highlatency` / `-jittery` | One-zone BIND slaves for impaired AXFR demos |
 | `slow-xfr` / `lossy-xfr` / `highlatency-xfr` / `jittery-xfr` | Default-on loops: shape that hop and retransfer with a 5s gap |

@@ -146,7 +146,8 @@ cd demo && docker compose down -v
 | `dual-driver` | Peer sync + coordinated algorithm rolls on `dual.` | — |
 | `distribution-dual0` | Slave of dual-signer0 | 15363 → 53 |
 | `distribution-dual1` | Slave of dual-signer1 | 15364 → 53 |
-| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack` | — |
+| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack`. dual0 also `--report-webhook` / `--report-smtp` | — |
+| `report-sink` | RFC 10026 webhook + SMTP sink for `parent-agent-dual0` | 19190 → 8080 |
 | `ui-proxy`  | Caddy → control UIs (`/` + `/dual0/` + `/dual1/`); basic auth by default, OIDC via `40-oidc-up.sh` | 19180 → 80 |
 | `auth-gateway` / `entra` / `oauth2-proxy` | Optional IdP front (`--profile auth`) | 18444 → Entra |
 | `parent-agent` | Hook → DS UPDATE in fake-root `.` for `demo.` | 19200 → 9200 |
@@ -199,6 +200,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `30-multi-signer-csync.sh` | Model 2 `dual-signer0/1`: peer DNSKEY/CDS union, CSYNC publish, parental NS sync |
 | `33-dsync-notify.sh` | RFC 9859: dig `dual._dsync` on fake-root; CSYNC publish → NOTIFY nudges both dual parent-agents |
+| `44-parent-report.sh` | RFC 10026 / RFC 9567: add a `dual.` DS that is not in CDS; `report-sink` shows the parental webhook |
 | `31-dual-fastroll-watch.sh` | Host watch for dual0 rolls + peer sync (optional; `dual-driver` does this in compose) |
 | `32-dual-resilience.sh` | Stop peer0 + distribution; assert survivor `:15364` still serves signed `www.dual`; heal — [docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md) |
 | `34-offline-ksk-ceremony.sh` | Host-local air-gapped KSK dry-run (KSR→SKR→`sign --skr`→verify); no dual lab |
