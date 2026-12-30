@@ -972,6 +972,7 @@ services:
     restart: unless-stopped
 
   # Knot slaves for encrypted XFR interop; validator + dnskey_evidence stay on BIND distribution.
+  # XoT hop presents /tls/xot-client.crt (mTLS demo zone xotmtls.).
   distribution-knot-xot:
     <<: *knot_image
     hostname: distribution-knot-xot
