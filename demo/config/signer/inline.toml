@@ -1538,6 +1538,28 @@ template = "#Unsigned_Serial: {serial}"
 # See demo/scripts/36-bindsigned-strip.sh and docs/src/examples/inline-unsign.md.
 # ---------------------------------------------------------------------------
 
+# DELEG at a cut (draft-ietf-deleg). Signer-only bootstrap: lab BIND primary
+# may not be the demo path, and BIND/Unbound resolvers in this lab do not
+# follow DELEG as a referral. AXFR the signer and verify in-tree.
+# Keys: /keys/deleg (bootstrap keygen --adt).
+[[zones]]
+name = "deleg."
+bootstrap = "/zones/deleg.zone"
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+
 [[zones]]
 name = "bindsigned."
 [zones.denial]
