@@ -26,13 +26,15 @@ has no catch-up path. The lab still exercises both legs on isolated
 - Rust toolchain (bootstrap builds `dwg-dnssec-signer` if no binary is on `PATH`)
 - SoftHSM2 on the host (`softhsm2-util` + `libsofthsm2.so`) for `pkcs11`
 - Docker image pull for Cosmian KMS (`kmip`; bootstrap runs `12-hsm-kmip.sh`)
-- Linux only: Docker `swtpm` for zone `tpm.` (`13-tpm.sh`), plus host `libtss2-dev` / `libtss2-tcti-swtpm0` so bootstrap can `keygen --engine tpm`. TPM signing is **unsupported on macOS**.
+- Linux only: Docker `swtpm` for zone `tpm.` (`13-tpm.sh`) and TPM-sealed `keystore-tpm.` (`44-keystore-pkcs8.sh`), plus host `libtss2-dev` / `libtss2-tcti-swtpm0` so bootstrap can `keygen --engine tpm` and seal `kek_tpm`. TPM signing is **unsupported on macOS**.
 - Lab images we build run as user `dwg`. Compose sets `user: "${DWG_LAB_UID:-1000}:${DWG_LAB_GID:-1000}"` so bind-mounted `0600` keys stay readable by the host operator. Override `DWG_LAB_UID` / `DWG_LAB_GID` when your uid/gid is not 1000. Impair and xfr sidecars start as root only long enough to grant ambient `NET_ADMIN`, then drop to that uid. After an older root-running lab, reset named volumes (`docker compose down -v`) and recreate `demo/hsm/tpm` if swtpm cannot write its state.
 
 Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
 lab-only — never reuse outside this compose stack**). Bootstrap generates
 file CSKs plus SoftHSM PKCS#11 (`pkcs11`), Cosmian KMIP
-(`kmip`), and swtpm TPM (`tpm`, Linux only) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
+(`kmip`), swtpm TPM (`tpm`, Linux only), encrypted `keys.redb`
+(`keystore.`), PKCS#8 sidecar (`pkcs8.`), and TPM-sealed KEK
+(`keystore-tpm.`, Linux only) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
 key includes from `xfer.b64`, and keeps the shared lab CA under
 `demo/tls/` (`ca.crt` / `ca.key`, signer `server.crt` / `server.key` /
 `fullchain.pem`). The same CA signs KMIP PEMs under `demo/hsm/kmip/`.
@@ -219,6 +221,8 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `36-bindsigned-strip.sh` | BIND `dnssec-policy` on `bindsigned.` → signer `ingress.dnssec=unsign` → distribution remains unsigned |
 | `38-multi-tenant-authz.sh` | Alpha/Beta catalogs: scoped API keys and IdP groups; foreign apex 404; view cannot keyroll |
 | `27-restart-and-backup.sh` | Phase 5: `ctl backup` / restore + `docker compose restart signer` on `demo.`; serial stays monotonic, distribution (and Knot) converge |
+| `44-keystore-pkcs8.sh` | Provision `keystore.` (`keys.redb`), `pkcs8.` (PKCS#8 sidecar), and Linux `keystore-tpm.` (`kek_tpm` vs swtpm) |
+| `45-keystore-keybundle.sh` | Encrypted `keys.redb`, PKCS#8 sidecar, `ctl keys-backup` / `keys-restore` (Mode A1), TPM-sealed `kek_tpm` unseal after signer restart |
 | `26-observability-assert.sh` | Prometheus `inline_*` / `parent_agent_*` series (via Grafana proxy) + Loki OTLP events; exits 1 if empty |
 | `smoke.sh` | Non-interactive fail-fast runner: 01 02 03 04 05 06 08 09 10 15 16 (`SMOKE_SKIP`, `SMOKE_EXTRAS="18 21 26"`) |
 | *(UI)* | Manual rolls: `manual-zsk-roll` / `manual-ksk-roll` / `manual-csk-roll` (~30s gates; Approve/Next) |
@@ -231,6 +235,7 @@ after pulling so keys/DS for `algcycle.` exist.
 | `11-hsm-pkcs11.sh` | SoftHSM **PKCS#11** CSK for `pkcs11` (bootstrap); `ctl rollover-start pkcs11. --method csk` |
 | `12-hsm-kmip.sh` | Cosmian **KMIP** CSK for `kmip` (certs + `kms` + keygen); `ctl rollover-start kmip. --method csk` |
 | `13-tpm.sh` | swtpm **TPM** CSK for `tpm` (Linux only; unsupported on macOS); `ctl rollover-start tpm. --method csk` |
+| `44-keystore-pkcs8.sh` | `keystore.` database backend, `pkcs8.` sidecar, `keystore-tpm.` sealed KEK (bootstrap) |
 | `bench-00-genzone.sh` | Generate ~100k-owner `bench` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
 | `bench-04-alg-notify-rate.sh` | Per-alg paced UPDATE rate (X deltas/s × Y RR; live-lib; Track B `--run-perf-matrix`) |
@@ -289,7 +294,7 @@ lab-dig distribution www.demo A +dnssec
 | DNSViz zone dropdown | Built live from `zones/seeds/*.zone` + `config/primary/named.conf` |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
 | `config/hsm/` | SoftHSM / Cosmian / swtpm lab notes |
-| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `tpm` = TPM, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR) |
+| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `tpm` = TPM, `keystore` = `keys.redb`, `pkcs8` = PKCS#8 sidecar, `keystore-tpm` = TPM-sealed KEK, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR) |
 | `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
 | `hsm/` | SoftHSM token and swtpm state (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |

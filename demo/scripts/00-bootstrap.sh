@@ -52,7 +52,10 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/dual-signer1/peers" \
   "$KEYS/mtl" \
   "$KEYS/sigtag.mtl" \
-  "$KEYS/ddnslab"
+  "$KEYS/ddnslab" \
+  "$KEYS/keystore" \
+  "$KEYS/pkcs8" \
+  "$KEYS/keystore-tpm"
 
 echo "==> Lab secrets (committed under demo/secrets/ — not for production)"
 if [[ ! -f "$SECRETS/xfer.b64" ]]; then
@@ -365,6 +368,9 @@ echo "==> Cosmian CSK for kmip (KMIP; starts compose kms)"
 echo "==> swtpm CSK for tpm (TPM; Linux only)"
 "$DEMO/scripts/13-tpm.sh"
 
+echo "==> Encrypted key store, PKCS#8 sidecar, TPM-sealed KEK"
+"$DEMO/scripts/44-keystore-pkcs8.sh"
+
 echo "==> BIND alg 8 RSA-2048 keys for fake-root zone ."
 ensure_bind_alg8_ksk_zsk "$FAKE_ROOT_KEYS/root" "."
 
@@ -474,6 +480,12 @@ SLOW_DS="$(ds_line_for_keydir "$KEYS/slow" slow)"
 LOSSY_DS="$(ds_line_for_keydir "$KEYS/lossy" lossy)"
 HIGHLATENCY_DS="$(ds_line_for_keydir "$KEYS/highlatency" highlatency)"
 JITTERY_DS="$(ds_line_for_keydir "$KEYS/jittery" jittery)"
+KEYSTORE_DS="$(ds_line_for_keydir "$KEYS/keystore" keystore)"
+PKCS8_DS="$(ds_line_for_keydir "$KEYS/pkcs8" pkcs8)"
+KEYSTORE_TPM_DS=""
+if compgen -G "$KEYS/keystore-tpm/Kkeystore-tpm+*" >/dev/null 2>&1; then
+  KEYSTORE_TPM_DS="$(ds_line_for_keydir "$KEYS/keystore-tpm" keystore-tpm)"
+fi
 SIGNAL_DS="$(ds_line_for_keydir "$KEYS/signal.lab" signal.lab)"
 FASTROLL_DS="$(ds_line_for_keydir "$KEYS/fastroll" fastroll)"
 VFROLL_DS="$(ds_line_for_keydir "$KEYS/veryfastroll" veryfastroll)"
@@ -545,6 +557,21 @@ if [[ -n "$TPM_DS" ]]; then
 tpm.			NS	ns.tpm.
 ns.tpm.		A	${DIST_A}
 $TPM_DS
+EOF
+fi
+cat >>"$FAKE_ROOT/root.zone" <<EOF
+keystore.		NS	ns.keystore.
+ns.keystore.		A	${DIST_A}
+$KEYSTORE_DS
+pkcs8.			NS	ns.pkcs8.
+ns.pkcs8.		A	${DIST_A}
+$PKCS8_DS
+EOF
+if [[ -n "$KEYSTORE_TPM_DS" ]]; then
+  cat >>"$FAKE_ROOT/root.zone" <<EOF
+keystore-tpm.		NS	ns.keystore-tpm.
+ns.keystore-tpm.		A	${DIST_A}
+$KEYSTORE_TPM_DS
 EOF
 fi
 cat >>"$FAKE_ROOT/root.zone" <<EOF

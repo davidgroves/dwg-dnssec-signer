@@ -67,6 +67,14 @@ docker compose logs -f slow-xfr lossy-xfr highlatency-xfr jittery-xfr
 (`http://127.0.0.1:19180/` → **Transfers**). Details:
 [`demo/README.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/demo/README.md#slow--impaired-bind-axfr).
 
+### Key store, PKCS#8, and KeyBundle
+
+The default stack serves `keystore.` from encrypted `keys.redb`, `pkcs8.`
+from a PKCS#8 PEM sidecar, and (Linux) `keystore-tpm.` with a TPM-sealed
+KEK against lab swtpm. `ctl keys-backup` / `keys-restore` is
+`./demo/scripts/45-keystore-keybundle.sh`. Live-state dumps stay on
+script 27. Recipe: [Lab key store](../examples/inline-keystore-lab.md).
+
 ### MERKLE3 ZONEMD (`zonemd-merkle3.`)
 
 The default stack loads ~100k owners on `zonemd-merkle3.`, publishes
