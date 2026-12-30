@@ -58,7 +58,8 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/keystore" \
   "$KEYS/pkcs8" \
   "$KEYS/keystore-tpm" \
-  "$KEYS/deleg"
+  "$KEYS/deleg" \
+  "$KEYS/offline-ksk"
 
 echo "==> Lab secrets (committed under demo/secrets/ — not for production)"
 if [[ ! -f "$SECRETS/xfer.b64" ]]; then
@@ -384,6 +385,9 @@ echo "==> swtpm CSK for tpm (TPM; Linux only)"
 echo "==> Encrypted key store, PKCS#8 sidecar, TPM-sealed KEK"
 "$DEMO/scripts/44-keystore-pkcs8.sh"
 
+echo "==> Air-gapped KSK for offline-ksk. (Engine: offline stub + SKR)"
+"$DEMO/scripts/47-offline-ksk-provision.sh"
+
 echo "==> BIND alg 8 RSA-2048 keys for fake-root zone ."
 ensure_bind_alg8_ksk_zsk "$FAKE_ROOT_KEYS/root" "."
 
@@ -505,6 +509,7 @@ SIGNAL_DS="$(ds_line_for_keydir "$KEYS/signal.lab" signal.lab)"
 FASTROLL_DS="$(ds_line_for_keydir "$KEYS/fastroll" fastroll)"
 VFROLL_DS="$(ds_line_for_keydir "$KEYS/veryfastroll" veryfastroll)"
 ALGCYCLE_DS="$(ds_line_for_keydir "$KEYS/algcycle" algcycle)"
+OFFLINE_KSK_DS="$(ds_line_for_keydir "$KEYS/offline-ksk" offline-ksk)"
 
 # Signed TLD answers come from BIND distribution; unsigned catalog/churn stay on primary.
 DIST_A=10.66.0.30
@@ -566,6 +571,9 @@ $PKCS11_DS
 kmip.			NS	ns.kmip.
 ns.kmip.		A	${DIST_A}
 $KMIP_DS
+offline-ksk.		NS	ns.offline-ksk.
+ns.offline-ksk.		A	${DIST_A}
+$OFFLINE_KSK_DS
 EOF
 if [[ -n "$TPM_DS" ]]; then
   cat >>"$FAKE_ROOT/root.zone" <<EOF

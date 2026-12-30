@@ -162,6 +162,13 @@ pub fn sync_apex_dnssec(
         policy.cds_mode = CdsMode::SepKeys { include_tags: None };
         policy.emit_cdnskey = true;
     }
+    // Offline KSK: the ceremony SKR covers DNSKEY/CDS/CDNSKEY. Publish CDS so
+    // those pre-signed RRSIGs can be spliced (inline otherwise omits CDS until
+    // a parent-DS roll phase).
+    if zone.skr.is_some() && matches!(policy.cds_mode, CdsMode::None) {
+        policy.cds_mode = CdsMode::SepKeys { include_tags: None };
+        policy.emit_cdnskey = true;
+    }
     let mut extra = apex_dnssec_records(
         &zone.cfg.apex,
         &zone.keys,

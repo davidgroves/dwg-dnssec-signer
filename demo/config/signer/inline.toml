@@ -1340,6 +1340,47 @@ servers = ["distribution:53"]
 tsig = "xfer.lab."
 require_dnskey_evidence = true
 
+# Air-gapped KSK: SEP is Engine: offline; DNSKEY/CDS RRSIGs come from the SKR.
+# Keys: 47-offline-ksk-provision.sh → /keys/offline-ksk (stub + ZSK + SKR).
+# Real KSK private material stays in demo/airgap/ (not mounted into signer).
+[[zones]]
+name = "offline-ksk."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+dnskey_ttl = 3600
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.offline_ksk]
+enabled = true
+# Ceremony validity is 30d; warn a week before the covering bundle expires.
+warn_before_secs = 604800
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
 # swtpm TPM CSK (alg 13). Keys: 13-tpm.sh → /keys/tpm. Linux only; unsupported on macOS.
 [[zones]]
 name = "tpm."

@@ -207,6 +207,8 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `32-dual-resilience.sh` | Stop peer0 + distribution; assert survivor `:15364` still serves signed `www.dual`; heal — [docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md) |
 | `32-dual-disjoint-alg-sketch.sh` | Import a disjoint UNIVERSAL peer ZSK (alg 8 vs live alg 13) on `dual-signer0/1` under existing `multi-alg-rules`; DNSKEY union, local RRSIGs unchanged, then remove the demo key |
 | `34-offline-ksk-ceremony.sh` | Host-local air-gapped KSK dry-run (KSR→SKR→`sign --skr`→verify); no dual lab |
+| `47-offline-ksk-provision.sh` | Mint air-gap KSK + online ZSK/`Engine: offline` stub; KSR→SKR→import for standing `offline-ksk.` (also run by bootstrap) |
+| `47-offline-ksk-inline.sh` | Compose `offline-ksk.`: `Engine: offline` SEP, SKR DNSKEY/CDS RRSIGs, AXFR verify + `delv` |
 | `35-dsboot-bootstrap.sh` | RFC 9615: `signal.lab.` publishes `_dsboot` copies; parent-agent-boot installs DS for insecure `boot.lab.` |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
 | `43-zonemd-merkle3-axfr.sh` | AXFR signed `zonemd-merkle3.` from distribution; in-tree `verify` + BIND `dnssec-verify` in tools |
@@ -288,7 +290,7 @@ lab-dig distribution www.demo A +dnssec
 
 | Path | Purpose |
 |------|---------|
-| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM / KMIP / TPM `[hsm]` and isolated `ddnslab.` DDNS-out |
+| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM / KMIP / TPM `[hsm]`, isolated `ddnslab.` DDNS-out, `keystore.` / `pkcs8.` / `keystore-tpm.`, and `offline-ksk.` (`[zones.offline_ksk]`) |
 | `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG |
 | `config/ddns-sink/knot.conf` | Knot primary for `ddnslab.` (accepts signer DDNS out; **UNRECOMMENDED** topology) |
 | `config/fake-root/named.conf` | BIND-signed root `.` only (alg 8; writable TLD DS) |
@@ -301,7 +303,7 @@ lab-dig distribution www.demo A +dnssec
 | DNSViz zone dropdown | Built live from `zones/seeds/*.zone` + `config/primary/named.conf` |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
 | `config/hsm/` | SoftHSM / Cosmian / swtpm lab notes |
-| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `tpm` = TPM, `keystore` = `keys.redb`, `pkcs8` = PKCS#8 sidecar, `keystore-tpm` = TPM-sealed KEK, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR, `deleg` = DELEG cut, signer bootstrap) |
+| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `tpm` = TPM, `keystore` = `keys.redb`, `pkcs8` = PKCS#8 sidecar, `keystore-tpm` = TPM-sealed KEK, `offline-ksk` = air-gapped KSK, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR, `deleg` = DELEG cut, signer bootstrap) |
 | `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
 | `hsm/` | SoftHSM token and swtpm state (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |
