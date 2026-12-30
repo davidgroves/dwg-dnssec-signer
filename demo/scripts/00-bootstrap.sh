@@ -59,6 +59,8 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/pkcs8" \
   "$KEYS/keystore-tpm" \
   "$KEYS/deleg" \
+  "$KEYS/sig0lab" \
+  "$KEYS/sig0" \
   "$KEYS/offline-ksk"
 
 echo "==> Lab secrets (committed under demo/secrets/ — not for production)"
@@ -136,7 +138,7 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench zonemd-merkle3 importzonemd ixfrstress ddnslab \
+for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench zonemd-merkle3 importzonemd ixfrstress ddnslab sig0lab \
   alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta signal.lab boot.lab; do
   dir="$KEYS/$zone"
   mkdir -p "$dir"
@@ -460,6 +462,20 @@ rm -f -- "$DEMO/zones/ddns-sink"/*.jnl 2>/dev/null || true
 chmod a+rwX "$DEMO/zones/ddns-sink" "$DEMO/zones/ddns-sink/ddnslab.zone" 2>/dev/null || true
 echo "    ddnslab.zone → signer-bootstrap + ddns-sink"
 echo "    deleg.zone → signer-bootstrap"
+
+echo "==> SIG(0) lab key + sig0lab. bootstrap"
+SIG0_DIR="$KEYS/sig0"
+mkdir -p "$SIG0_DIR" "$DEMO/zones/signer-bootstrap"
+if [[ -f "$SIG0_DIR/lab.key" && -f "$SIG0_DIR/lab.private" ]]; then
+  echo "    keep SIG(0) key in $SIG0_DIR"
+else
+  SIG0_BASE="$("$BIN" keygen --zone xfer-sig0.lab. --algorithm ed25519 --rrtype key --out-dir "$SIG0_DIR")"
+  ln -sfn "$(basename "$SIG0_BASE").key" "$SIG0_DIR/lab.key"
+  ln -sfn "$(basename "$SIG0_BASE").private" "$SIG0_DIR/lab.private"
+  echo "    generated SIG(0) KEY xfer-sig0.lab. → $SIG0_DIR/lab.key"
+fi
+cp -f -- "$DEMO/zones/seeds/sig0lab.zone" "$DEMO/zones/signer-bootstrap/sig0lab.zone"
+echo "    sig0lab.zone → signer-bootstrap"
 
 echo "==> Child DS for sigtag.mtl. in unsigned mtl. (signer will sign the parent)"
 SIGTAG_KEY="$(pick_sep_key "$KEYS/sigtag.mtl" sigtag.mtl)"

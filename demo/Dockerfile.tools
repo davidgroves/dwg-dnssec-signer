@@ -18,6 +18,8 @@ RUN apk add --no-cache \
         drill \
         jq \
         less \
+        python3 \
+        py3-cryptography \
     && addgroup -g 1000 dwg \
     && adduser -D -u 1000 -G dwg -h /home/dwg -s /bin/bash dwg
 

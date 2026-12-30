@@ -29,6 +29,7 @@ More of the lab:
   lab_help zonemd      zonemd-merkle3. AXFR + verify; importzonemd. inbound verify
   lab_help deleg       deleg. signed DELEG cut + AXFR verify
   lab_help cds         child.veryfastroll. CDS digest type 4
+  lab_help sig0        SIG(0) AXFR/UPDATE on sig0lab.
   lab_help hsm         pkcs11., kmip., and tpm. zones
   lab_help keystore    keystore., pkcs8., keystore-tpm., KeyBundle
   lab_help airgap      offline-ksk. (Engine: offline SEP + SKR)
@@ -547,6 +548,30 @@ to primary can fail until named finishes. Other BIND hops stay usable.
 EOF
 }
 
+sig0() {
+    cat <<'EOF'
+sig0lab. — SIG(0) transfer / UPDATE credential
+
+Default lab zones stay TSIG. Isolated sig0lab. loads [[sig0.keys]]
+xfer-sig0.lab., requires that name for AXFR (transfer_sig0_keys), and
+allows UPDATE only with that SIG(0) key (allow_update_sig0). BIND
+dig/nsupdate speak TSIG; use the Python helper (python3 + cryptography
+in this image):
+
+  python3 /scripts/lab_sig0.py soa sig0lab.
+  python3 /scripts/lab_sig0.py axfr sig0lab.
+  python3 /scripts/lab_sig0.py update sig0lab. probe.sig0lab. 198.51.100.90
+
+TSIG AXFR/UPDATE on this zone is refused. A message that carries both
+TSIG and SIG(0) is refused:
+
+  python3 /scripts/lab_sig0.py mixed-axfr sig0lab.
+  python3 /scripts/lab_sig0.py mixed-update sig0lab. mixed.sig0lab. 198.51.100.92
+
+Host script: demo/scripts/48-sig0-transfer.sh
+EOF
+}
+
 zonemd() {
     cat <<'EOF'
 zonemd-merkle3. — 100k owners, MERKLE3 ZONEMD, 1 Hz UPDATE
@@ -719,7 +744,7 @@ EOF
 case "$topic" in
     index|help|-h|--help) index ;;
     topics)
-        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore airgap rndc zonemd deleg cds offline ui trouble
+        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore airgap rndc zonemd deleg cds sig0 offline ui trouble
         ;;
     map) map ;;
     update|primary|nsupdate) update ;;
@@ -736,6 +761,7 @@ case "$topic" in
     zonemd|merkle3) zonemd ;;
     deleg) deleg ;;
     cds|sha384|veryfastroll) cds ;;
+    sig0|sig0lab) sig0 ;;
     offline|verify) offline ;;
     ui|grafana|dnsviz) ui ;;
     trouble|troubleshooting) trouble ;;
