@@ -953,6 +953,8 @@ budget = 200
 resign_limit = 50
 publish_mode = "periodic"
 publish_interval = "5s"
+# KSK rolls publish CDS; SHA-384 (digest type 4) instead of the lab default SHA-256.
+cds_digest_types = "sha384"
 [zones.listen]
 tsig = ["xfer.lab."]
 tsig_required = true

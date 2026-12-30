@@ -28,6 +28,7 @@ More of the lab:
   lab_help dual        Model 2 dual. peers
   lab_help zonemd      zonemd-merkle3. AXFR + verify
   lab_help deleg       deleg. signed DELEG cut + AXFR verify
+  lab_help cds         child.veryfastroll. CDS digest type 4
   lab_help hsm         pkcs11., kmip., and tpm. zones
   lab_help keystore    keystore., pkcs8., keystore-tpm., KeyBundle
   lab_help rndc        BIND rndc from this shell
@@ -608,6 +609,23 @@ This demo shows the signed cut and in-tree verify only.
 EOF
 }
 
+cds() {
+    cat <<'EOF'
+child.veryfastroll. — CDS digest type 4 (SHA-384)
+
+The signer sets signing.cds_digest_types = "sha384" on this rolling zone.
+CDS appears during KSK rolls (about every 40s). dual. still publishes the
+default SHA-256 CDS (digest type 2). ZSK rolls do not publish CDS.
+
+  lab-dig distribution-dual0 dual CDS
+  lab-dig distribution child.veryfastroll CDS +dnssec
+  lab-dig distribution child.veryfastroll CDNSKEY +dnssec
+
+CDS RDATA is key tag, algorithm, digest type, digest. Type 4 digests are
+96 hex digits; type 2 digests are 64.
+EOF
+}
+
 offline() {
     cat <<'EOF'
 Offline CLI in this container
@@ -681,7 +699,7 @@ EOF
 case "$topic" in
     index|help|-h|--help) index ;;
     topics)
-        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore rndc zonemd deleg offline ui trouble
+        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore rndc zonemd deleg cds offline ui trouble
         ;;
     map) map ;;
     update|primary|nsupdate) update ;;
@@ -696,6 +714,7 @@ case "$topic" in
     rndc) rndc_topic ;;
     zonemd|merkle3) zonemd ;;
     deleg) deleg ;;
+    cds|sha384|veryfastroll) cds ;;
     offline|verify) offline ;;
     ui|grafana|dnsviz) ui ;;
     trouble|troubleshooting) trouble ;;
