@@ -64,5 +64,5 @@ template.
 Copy-paste sketch: [Catalog members example](../examples/inline-catalog.md).
 Working TOML: `examples/inline-multizone.toml`. Lab scripts:
 `demo/scripts/05-catalog-add-member.sh` (PTR add) and
-`demo/scripts/48-catalog-xfr-properties.sh` (`[catalogs.xfr_properties]`,
+`demo/scripts/49-catalog-xfr-properties.sh` (`[catalogs.xfr_properties]`,
 TLSA→XoT, `tls:` identities).
