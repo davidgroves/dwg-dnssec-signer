@@ -13,7 +13,7 @@
 # report-sink). Rebuild/restart after pulling so report_agent and
 # --report-webhook / --report-smtp are live.
 #
-#   ./demo/scripts/48-parent-report.sh
+#   ./demo/scripts/49-parent-report.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

@@ -184,4 +184,4 @@ the legacy AXFR source) and set `report_agent = "errors.ns0.dual."`.
 (`--report-webhook` / `--report-smtp`). Fake-root publishes `dual._dsync` /
 `*._dsync` (seeded by `00-bootstrap.sh`). Exercise DSYNC with
 `./demo/scripts/33-dsync-notify.sh` and reporting with
-`./demo/scripts/48-parent-report.sh`.
+`./demo/scripts/49-parent-report.sh`.

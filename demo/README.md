@@ -209,7 +209,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `30-multi-signer-csync.sh` | Model 2 `dual-signer0/1`: peer DNSKEY/CDS union, CSYNC publish, parental NS sync |
 | `33-dsync-notify.sh` | RFC 9859: dig `dual._dsync` on fake-root; CSYNC publish → NOTIFY nudges both dual parent-agents |
-| `48-parent-report.sh` | RFC 10026 / RFC 9567: add a `dual.` DS that is not in CDS; `report-sink` shows the parental webhook |
+| `49-parent-report.sh` | RFC 10026 / RFC 9567: add a `dual.` DS that is not in CDS; `report-sink` shows the parental webhook |
 | `31-dual-fastroll-watch.sh` | Host watch for dual0 rolls + peer sync (optional; `dual-driver` does this in compose) |
 | `32-dual-resilience.sh` | Stop peer0 + distribution; assert survivor `:15364` still serves signed `www.dual`; heal — [docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md) |
 | `32-dual-disjoint-alg-sketch.sh` | Import a disjoint UNIVERSAL peer ZSK (alg 8 vs live alg 13) on `dual-signer0/1` under existing `multi-alg-rules`; DNSKEY union, local RRSIGs unchanged, then remove the demo key |
