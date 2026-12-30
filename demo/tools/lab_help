@@ -28,6 +28,7 @@ More of the lab:
   lab_help dual        Model 2 dual. peers
   lab_help zonemd      zonemd-merkle3. AXFR + verify
   lab_help hsm         pkcs11., kmip., and tpm. zones
+  lab_help keystore    keystore., pkcs8., keystore-tpm., KeyBundle
   lab_help rndc        BIND rndc from this shell
   lab_help offline     dwg-dnssec-signer verify / keygen in this container
   lab_help ui          Web UI, Grafana, DNSViz (open these on the host)
@@ -493,6 +494,32 @@ Provisioning is host bootstrap: demo/scripts/11-hsm-pkcs11.sh,
 EOF
 }
 
+keystore() {
+    cat <<'EOF'
+Encrypted key store, PKCS#8, KeyBundle
+
+  keystore.      [zones.keys] backend = "database"  (/keys/keystore.redb)
+  pkcs8.         Engine: pkcs8 + PEM sidecar         (/keys/pkcs8)
+  keystore-tpm.  keys.redb KEK sealed to swtpm       (Linux only)
+
+  lab-dig distribution keystore SOA
+  lab-dig distribution pkcs8 DNSKEY +dnssec
+  lab-dig distribution keystore-tpm SOA
+  ls /keys/keystore.redb /keys/keystore.kek /keys/pkcs8
+  grep Engine /keys/pkcs8/*.private
+
+KeyBundle (ctl; live-state dumps stay on script 27):
+
+  dwg-dnssec-signer keys gen-transport-key --out-priv /tmp/op-a.priv --out-pub /tmp/op-a.pub
+  ctl keys-backup keystore. -o /tmp/keystore.keys.bundle --mode a1 \
+    --operator-a-pub /tmp/op-a.pub --operator-b-pub /tmp/op-b.pub
+  ctl keys-restore keystore. --bundle /tmp/keystore.keys.bundle --mode a1 \
+    --operator-a-priv /tmp/op-a.priv --operator-b-priv /tmp/op-b.priv --replace
+
+Host: ./scripts/45-keystore-keybundle.sh
+EOF
+}
+
 rndc_topic() {
     cat <<'EOF'
 rndc from this shell
@@ -621,7 +648,7 @@ EOF
 case "$topic" in
     index|help|-h|--help) index ;;
     topics)
-        printf '%s\n' map update dist roll validator catalog parent dual hsm rndc zonemd offline ui trouble
+        printf '%s\n' map update dist roll validator catalog parent dual hsm keystore rndc zonemd offline ui trouble
         ;;
     map) map ;;
     update|primary|nsupdate) update ;;
@@ -632,6 +659,7 @@ case "$topic" in
     parent|ds) parent ;;
     dual) dual ;;
     hsm) hsm ;;
+    keystore|pkcs8|keybundle) keystore ;;
     rndc) rndc_topic ;;
     zonemd|merkle3) zonemd ;;
     offline|verify) offline ;;

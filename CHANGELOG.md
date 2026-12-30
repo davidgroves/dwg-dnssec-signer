@@ -25,6 +25,10 @@ The project remains **Experimental** and not for production use; see
 - Demo lab zone `zonemd-merkle3.`: ~100k owners, MERKLE3 ZONEMD, stream
   publish, and a 1 Hz unsigned UPDATE driver. AXFR + tools-container
   verify: `docs/src/examples/inline-merkle3-lab.md`.
+- Demo lab zones `keystore.`, `pkcs8.`, and `keystore-tpm.`: encrypted
+  `keys.redb`, PKCS#8 sidecar, `ctl keys-backup` / `keys-restore`, and
+  TPM-sealed `kek_tpm` against swtpm.
+  `docs/src/examples/inline-keystore-lab.md`.
 
 ## [0.13.0] — 2026-12-29
 

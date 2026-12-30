@@ -112,6 +112,13 @@ TPM-backed keys also carry the wrapped `.tpm` sidecar. Restore works only
 on the originating TPM ([TPM keys](tpm.md); **Linux only; unsupported on
 macOS**).
 
+## Lab
+
+The compose lab zones `keystore.`, `pkcs8.`, and `keystore-tpm.` exercise
+the database backend, PKCS#8 sidecar, `ctl keys-backup` / `keys-restore`,
+and TPM-sealed `kek_tpm` against swtpm. See
+[Lab key store](../examples/inline-keystore-lab.md).
+
 ## Relation to SignerDump
 
 - Prefer KeyBundle for private-key transport between hosts.
