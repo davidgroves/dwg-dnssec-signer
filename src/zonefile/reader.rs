@@ -48,6 +48,9 @@ pub struct ZoneReaderConfig {
     pub apex: String,
     pub chunk_size: usize,
     pub threads: usize,
+    /// Keep RRSIG / NSEC / NSEC3 / NSEC3PARAM. Sign strips them; `checkzone`
+    /// needs the signed records.
+    pub keep_dnssec: bool,
 }
 
 pub struct ZoneReader {
@@ -92,6 +95,7 @@ impl ZoneReader {
         let base = path.parent().unwrap_or(Path::new(".")).to_owned();
         let mut state = ParseState::new(&self.config.apex, base);
         state.cancelled = self.cancelled.clone();
+        state.keep_dnssec = self.config.keep_dnssec;
         let capacity = self.config.chunk_size.clamp(1, READ_BUFFER);
         let mut input = BufReader::with_capacity(capacity, file);
         let mut done = 0;
@@ -232,8 +236,12 @@ impl ZoneReader {
                     let mut bytes = 0;
                     let mut notify = |e| spill_notify(e);
                     let flat = visit_range(path, len, i as u64 * width, width, &mut |line| {
-                        let rec = fastpath::try_parse_line(line, &self.config.apex)
-                            .context("zone changed during parallel parse")??;
+                        let rec = fastpath::try_parse_line_keep(
+                            line,
+                            &self.config.apex,
+                            self.config.keep_dnssec,
+                        )
+                        .context("zone changed during parallel parse")??;
                         if !rec.strip {
                             arena.push_record_notified(rec, &mut notify)?;
                             count += 1;

@@ -27,6 +27,10 @@ const FRAGMENTS_REL: &str = "docs/src/reference/fragments";
 const INCLUDE_MAP: &[(&str, &str)] = &[
     ("offline-sign", "docs/src/reference/offline/sign.md"),
     ("offline-verify", "docs/src/reference/offline/verify.md"),
+    (
+        "offline-checkzone",
+        "docs/src/reference/offline/checkzone.md",
+    ),
     ("offline-keygen", "docs/src/reference/offline/keygen.md"),
     ("offline-ds", "docs/src/reference/offline/ds.md"),
     ("offline-settime", "docs/src/reference/offline/settime.md"),

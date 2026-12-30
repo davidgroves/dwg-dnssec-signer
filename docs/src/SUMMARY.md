@@ -59,6 +59,7 @@
 - [Offline CLI](reference/offline-cli.md)
   - [sign](reference/offline/sign.md)
   - [verify](reference/offline/verify.md)
+  - [checkzone](reference/offline/checkzone.md)
   - [keygen](reference/offline/keygen.md)
   - [ds](reference/offline/ds.md)
   - [settime](reference/offline/settime.md)

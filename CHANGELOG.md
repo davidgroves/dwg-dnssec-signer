@@ -18,6 +18,10 @@ The project remains **Experimental** and not for production use; see
 
 ### Added
 
+- Offline `checkzone` validates unsigned and signed zones, verifies DNSSEC
+  when the zone is signed, and prints `--stats` (soonest signature expiry,
+  remaining-lifetime histogram, signed-delegation percentage). `--tui` shows
+  progress on large zones.
 - Offline CLI helpers: `nsec3-hash`, `revoke`, `tsig-keygen`, `ds --from-zone`,
   `keygen --rrtype key` (SIG(0)), `verify --expire-in`, and `settime --print`.
 - Optional CDS SHA-384 via `sign --cds-digest` and inline
