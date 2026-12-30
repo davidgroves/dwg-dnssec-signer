@@ -135,6 +135,12 @@ name = "xfer.lab."
 algorithm = "hmac-sha512"
 secret_file = "/secrets/xfer.b64"
 
+# SIG(0) KEY for isolated sig0lab. (AXFR/UPDATE). Private material stays
+# under /keys/sig0; do not place SIG(0) files in a zone key_dir.
+[[sig0.keys]]
+name = "xfer-sig0.lab."
+key_file = "/keys/sig0/lab.key"
+
 # Parental / lifecycle hooks → dwg-dnssec-parent-agent (compose service).
 [hooks]
 retries = 2
@@ -584,6 +590,30 @@ allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 [zones.egress]
 ddns = ["ddns-sink:53"]
 ddns_tsig = "xfer.lab."
+
+# Isolated SIG(0) lab zone. Do not set listen.tsig: that would bind
+# allow_transfer to the lab HMAC key and refuse SIG(0)-only AXFR.
+# AXFR/IXFR requires SIG(0) name xfer-sig0.lab. UPDATE requires the same key.
+# Exercise with demo/scripts/48-sig0-transfer.sh (tools container).
+[[zones]]
+name = "sig0lab."
+bootstrap = "/zones/sig0lab.zone"
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+publish_mode = "stream"
+[zones.listen]
+tsig_required = true
+transfer_sig0_keys = ["xfer-sig0.lab."]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_update_sig0 = ["xfer-sig0.lab."]
 
 # Alg 19 MTL / SigTag lab. Public authoritative is mtl-mode-nsd (10.66.0.41),
 # not BIND distribution. Keys: /keys/mtl and /keys/sigtag.mtl (bootstrap).

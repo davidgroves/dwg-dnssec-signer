@@ -165,6 +165,7 @@ flowchart TB
 | signer ↔ kms | KMIP over TLS | mTLS client certs |
 | host → ui-proxy → control | HTTP | basic-auth or oauth2-proxy → `X-Auth-Request-*` |
 | host GSS client → `samba-ad` | TKEY + GSS-TSIG (`gss-tsig.`) | Kerberos (`GSS-TSIG-SAMBA.LAB`); lab script `42-gss-tsig-ad.sh` |
+| tools → signer `sig0lab.` | AXFR / UPDATE | SIG(0) `xfer-sig0.lab.`; lab script `48-sig0-transfer.sh` |
 | dual-signer0 ↔ dual-signer1 | — | **none** (Model 2: owner helper imports public keys; see `31-dual-fastroll-watch.sh`) |
 
 ### Model 2 (`dual.`)
