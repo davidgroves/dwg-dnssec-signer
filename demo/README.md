@@ -12,6 +12,9 @@ secondary that falls behind recovers with a full AXFR; a missed DDNS push
 has no catch-up path. The lab still exercises both legs on isolated
 `ddnslab.` (`38-ddns-out.sh`).
 
+SIG(0) as a transfer/UPDATE credential is on isolated `sig0lab.`
+(`48-sig0-transfer.sh`). Default lab hops stay TSIG-only.
+
 ## Prerequisites
 
 - Docker with Compose v2 (`docker compose`)
@@ -204,6 +207,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `41-dnsviz.sh` | DNSViz UI analyzes `www.demo` from the lab root (optional; not in default smoke) |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
 | `42-gss-tsig-ad.sh` | GSS-TSIG SOA refresh and UPDATE against the default `samba-ad` DC; needs a host `--features gssapi` inline binary |
+| `48-sig0-transfer.sh` | SIG(0) AXFR + UPDATE on `sig0lab.` from tools; TSIG-only and mixed TSIG+SIG(0) refused |
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `30-multi-signer-csync.sh` | Model 2 `dual-signer0/1`: peer DNSKEY/CDS union, CSYNC publish, parental NS sync |
 | `33-dsync-notify.sh` | RFC 9859: dig `dual._dsync` on fake-root; CSYNC publish → NOTIFY nudges both dual parent-agents |
@@ -296,7 +300,7 @@ lab-dig distribution www.demo A +dnssec
 
 | Path | Purpose |
 |------|---------|
-| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM / KMIP / TPM `[hsm]`, isolated `ddnslab.` DDNS-out, `keystore.` / `pkcs8.` / `keystore-tpm.`, and `offline-ksk.` (`[zones.offline_ksk]`) |
+| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM / KMIP / TPM `[hsm]`, isolated `ddnslab.` DDNS-out, `keystore.` / `pkcs8.` / `keystore-tpm.`, `offline-ksk.` (`[zones.offline_ksk]`), and SIG(0) `sig0lab.` |
 | `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG; `bindsigned` dnssec-policy; `importzonemd` pre-signed SIMPLE ZONEMD |
 | `config/ddns-sink/knot.conf` | Knot primary for `ddnslab.` (accepts signer DDNS out; **UNRECOMMENDED** topology) |
 | `config/fake-root/named.conf` | BIND-signed root `.` only (alg 8; writable TLD DS) |

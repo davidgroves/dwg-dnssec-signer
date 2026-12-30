@@ -123,6 +123,15 @@ the signer for `ddnslab.`, then signed UPDATE out to Knot `ddns-sink`
 Script `demo/scripts/38-ddns-out.sh`. Prefer the `demo.` AXFR/IXFR + NOTIFY
 distribution path for real topologies.
 
+### SIG(0) (`sig0lab.`)
+
+Isolated `sig0lab.` exercises `[[sig0.keys]]`, `allow_update_sig0`, and
+`transfer_sig0_keys`. BIND `dig` / `nsupdate` stay TSIG-only; the tools
+container signs SIG(0) with `scripts/lab_sig0.py`. Script
+`demo/scripts/48-sig0-transfer.sh` AXFRs and UPDATEs with SIG(0), then
+checks refusal of TSIG-only transfer/UPDATE and of a message that carries
+both TSIG and SIG(0). Other lab zones remain TSIG.
+
 ### GSS-TSIG (`samba-ad`)
 
 The default stack starts a Samba AD DC (`GSS-TSIG-SAMBA.LAB`) for RFC 3645. Exercise it
