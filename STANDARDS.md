@@ -235,7 +235,7 @@ has ≥1 UNIVERSAL and no FORMERLY-UNIVERSAL), peers may use a **different**
 algorithm (typically another UNIVERSAL such as 8 vs 13). Each provider still
 signs only with its own keys; the peer public key is apex/CDS ballast for the
 Model 2 union. Orphan NEVER-UNIVERSAL peer keys without a signing peer remain
-useless for validation. Sketch: `demo/scripts/32-dual-disjoint-alg-sketch.sh`.
+useless for validation. Lab: `demo/scripts/32-dual-disjoint-alg-sketch.sh`.
 
 Keytags must not collide locally; **do not rely on reserved keytag ranges across
 providers** — track owned SEP tags instead. Empty `owned_key_tags` keeps legacy
