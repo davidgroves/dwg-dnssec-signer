@@ -105,7 +105,7 @@ with its own private keys. Keytags must not collide locally.
 multi_alg_policy = "multi-alg-rules"
 ```
 
-See also `demo/scripts/32-dual-disjoint-alg-sketch.sh`.
+See also `demo/scripts/32-dual-disjoint-alg-sketch.sh` (compose lab: mint a disjoint peer ZSK and `peer-dnskey-add` it on `dual-signer0/1`).
 
 ## Key rolls
 
