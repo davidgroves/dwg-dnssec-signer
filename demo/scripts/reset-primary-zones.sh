@@ -51,6 +51,8 @@ awk -v s="$SERIAL" '
   { print }
 ' "$PRIMARY/zonemd-merkle3.zone" >"$PRIMARY/zonemd-merkle3.zone.tmp"
 mv "$PRIMARY/zonemd-merkle3.zone.tmp" "$PRIMARY/zonemd-merkle3.zone"
+echo "==> Signing importzonemd. primary with SIMPLE ZONEMD"
+"$DEMO/scripts/importzonemd-sign-primary.sh"
 # Drop journals / inline-signing artifacts before chmod — often owned by BIND uid.
 for jnl in "$PRIMARY"/*.jnl "$PRIMARY"/*.signed "$PRIMARY"/*.signed.jnl; do
   rm -f -- "$jnl" 2>/dev/null || true
