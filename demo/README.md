@@ -57,7 +57,7 @@ docker compose up --build -d
 ./scripts/15-knot-xot-catchup.sh         # Knot distribution over XoT
 ./scripts/16-knot-doq-catchup.sh         # Knot distribution over DoQ
 ./scripts/05-catalog-add-member.sh
-./scripts/44-catalog-xfr-properties.sh  # catalog primaries/notify/allow-transfer + TLSA XoT
+./scripts/46-catalog-xfr-properties.sh  # catalog primaries/notify/allow-transfer + TLSA XoT
 ./scripts/06-delv-trust-anchor.sh
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
 ```
@@ -193,7 +193,7 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `16-knot-doq-catchup.sh` | Knot DoQ distribution QUERY/AXFR matches signer |
 | `slow-xfr-on.sh` / `slow-xfr-off.sh` | Stop the compose `slow-xfr` loop, then apply or clear a BIND AXFR profile (`slow30`, `latency`, `loss`, `wan`, `lossy`, `highlatency`, `jittery`) |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
-| `44-catalog-xfr-properties.sh` | Catalog `xfr.catalog.` draft-axu `primaries`/`notify`/`allow-transfer`, TLSA→XoT `:853`, `tls:` mTLS identity |
+| `46-catalog-xfr-properties.sh` | Catalog `xfr.catalog.` draft-axu `primaries`/`notify`/`allow-transfer`, TLSA→XoT `:853`, `tls:` mTLS identity |
 | `06-delv-trust-anchor.sh` | `delv @validator` from the lab root trust-anchor |
 | `41-dnsviz.sh` | DNSViz UI analyzes `www.demo` from the lab root (optional; not in default smoke) |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
@@ -387,7 +387,7 @@ Run `00-bootstrap.sh` so `config/dnsviz/root.dnskey` exists, then `docker compos
 Confirm primary catalog UPDATE succeeded (`dig @primary m2.zones.catalog PTR`). Signer refresh is 15s; script 05 waits and nudges.
 
 **Catalog XFR properties / xfrmember missing**  
-Confirm `xfr.catalog.` AXFR shows `primaries` / TLSA / `notify` / `allow-transfer`. Primary must listen XoT on `:853` (`demo/tls/primary.crt`). Script 44 restores TSIG `allow-transfer` on exit.
+Confirm `xfr.catalog.` AXFR shows `primaries` / TLSA / `notify` / `allow-transfer`. Primary must listen XoT on `:853` (`demo/tls/primary.crt`). Script 46 restores TSIG `allow-transfer` on exit.
 
 ## Bench / proof (~100k owners)
 
