@@ -10,6 +10,14 @@ FROM ${BIND_IMAGE}
 
 USER root
 
+# Optional extra trust roots (e.g. a TLS-inspecting corporate proxy); see
+# demo/extra-ca/. Seed apk's bundle first, then ca-certificates takes over.
+COPY demo/extra-ca/ /usr/local/share/ca-certificates/extra/
+RUN mkdir -p /etc/ssl/certs \
+    && for f in /usr/local/share/ca-certificates/extra/*.crt; do \
+         [ -e "$f" ] && cat "$f" >> /etc/ssl/certs/ca-certificates.crt; \
+       done; true
+
 # ISC BIND 9.21 image is Alpine. Signer binaries are glibc (debian bookworm).
 RUN apk add --no-cache \
         bash \

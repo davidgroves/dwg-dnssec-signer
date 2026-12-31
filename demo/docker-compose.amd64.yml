@@ -1,0 +1,74 @@
+# Apple Silicon / arm64 hosts: pin linux/amd64 on services that must be amd64.
+#   - internetsystemsconsortium/bind9:9.21 is published for amd64 only.
+#   - `tools` is built FROM that image and copies the signer's glibc + binaries
+#     into it, so the signer image must be amd64 too (one Rust build under
+#     Rosetta/QEMU, ~9 min on an M-series Mac).
+# Everything else (Knot, KMS, LGTM, Caddy, ...) stays native.
+#
+#   export COMPOSE_FILE=docker-compose.yml:docker-compose.amd64.yml
+#   docker compose up --build -d
+#
+# Not needed on x86_64 Linux. Needs Rosetta enabled in Docker Desktop.
+services:
+  algcycle-driver:
+    platform: linux/amd64
+  changer:
+    platform: linux/amd64
+  distribution:
+    platform: linux/amd64
+  distribution-dual0:
+    platform: linux/amd64
+  distribution-dual1:
+    platform: linux/amd64
+  distribution-highlatency:
+    platform: linux/amd64
+  distribution-jittery:
+    platform: linux/amd64
+  distribution-lossy:
+    platform: linux/amd64
+  distribution-slow:
+    platform: linux/amd64
+  dual-driver:
+    platform: linux/amd64
+  dual-signer0:
+    platform: linux/amd64
+  dual-signer1:
+    platform: linux/amd64
+  fake-root:
+    platform: linux/amd64
+  highlatency-xfr:
+    platform: linux/amd64
+  jittery-xfr:
+    platform: linux/amd64
+  lossy-xfr:
+    platform: linux/amd64
+  parent-agent:
+    platform: linux/amd64
+  parent-agent-algcycle:
+    platform: linux/amd64
+  parent-agent-boot:
+    platform: linux/amd64
+  parent-agent-dual0:
+    platform: linux/amd64
+  parent-agent-dual1:
+    platform: linux/amd64
+  parent-agent-fastroll:
+    platform: linux/amd64
+  parent-agent-manual-csk:
+    platform: linux/amd64
+  parent-agent-manual-ksk:
+    platform: linux/amd64
+  parent-agent-veryfastroll:
+    platform: linux/amd64
+  primary:
+    platform: linux/amd64
+  signer:
+    platform: linux/amd64
+  slow-xfr:
+    platform: linux/amd64
+  tools:
+    platform: linux/amd64
+  validator:
+    platform: linux/amd64
+  zonemd-merkle3-driver:
+    platform: linux/amd64
