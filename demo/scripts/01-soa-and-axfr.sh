@@ -17,12 +17,11 @@ dig_at_notsig distribution demo SOA +noall +answer
 
 header "AXFR from signer (RRSIG / NSEC3 excerpt)"
 dig_at signer demo. AXFR +noall +answer +onesoa \
-  | awk '/RRSIG|NSEC3|NSEC3PARAM|DNSKEY|SOA|www/ {print}' \
-  | head -40
+  | awk 'n < 40 && /RRSIG|NSEC3|NSEC3PARAM|DNSKEY|SOA|www/ {print; n++}'
 
 header "Signer-owned apex TXT (#Unsigned_Serial from unsigned primary SOA)"
 primary_serial="$(dig_at_notsig primary demo SOA +short | awk '{print $3}')"
-txt="$(dig_at signer demo. TXT +short)"
+txt="$(signer_apex_txt demo.)"
 echo "    primary SOA serial=$primary_serial"
 echo "    signer apex TXT=$txt"
 if ! echo "$txt" | grep -q "#Unsigned_Serial: ${primary_serial}"; then
