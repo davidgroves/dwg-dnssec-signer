@@ -645,7 +645,7 @@ ddns_tsig = "xfer.lab."
 # Isolated SIG(0) lab zone. Do not set listen.tsig: that would bind
 # allow_transfer to the lab HMAC key and refuse SIG(0)-only AXFR.
 # AXFR/IXFR requires SIG(0) name xfer-sig0.lab. UPDATE requires the same key.
-# Exercise with demo/scripts/48-sig0-transfer.sh (tools container).
+# Exercise with demo/scripts/51-sig0-transfer.sh (tools container).
 [[zones]]
 name = "sig0lab."
 bootstrap = "/zones/sig0lab.zone"

@@ -129,7 +129,7 @@ distribution path for real topologies.
 Isolated `sig0lab.` exercises `[[sig0.keys]]`, `allow_update_sig0`, and
 `transfer_sig0_keys`. BIND `dig` / `nsupdate` stay TSIG-only; the tools
 container signs SIG(0) with `scripts/lab_sig0.py`. Script
-`demo/scripts/48-sig0-transfer.sh` AXFRs and UPDATEs with SIG(0), then
+`demo/scripts/51-sig0-transfer.sh` AXFRs and UPDATEs with SIG(0), then
 checks refusal of TSIG-only transfer/UPDATE and of a message that carries
 both TSIG and SIG(0). Other lab zones remain TSIG.
 
