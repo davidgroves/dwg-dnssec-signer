@@ -20,7 +20,7 @@ EOF
 wait_soa signer demo. "$((before + 1))" 1
 
 header "Confirm via AXFR (signer QUERY is SOA/AXFR/IXFR only)"
-axfr_has signer demo. '^smoke\.demo\.example\.' | head -5
+axfr_has signer demo. '^smoke\.demo\.[[:space:]]' | head -5
 
 echo
 echo "OK — signer accepted UPDATE, bumped serial, and signed the RRset."

@@ -56,13 +56,13 @@ ctl publish "$ZONE"
 sleep 1
 
 header "Confirm via-primary + #Unsigned_Serial in published view"
-if ! axfr_has signer "$ZONE" '^via-primary\.demo\.example\.' >/dev/null 2>&1; then
+if ! axfr_has signer "$ZONE" '^via-primary\.demo\.[[:space:]]' >/dev/null 2>&1; then
   echo "published AXFR missing via-primary.demo after publish" >&2
   exit 1
 fi
-axfr_has signer "$ZONE" '^via-primary\.demo\.example\.' | head -5
+axfr_has signer "$ZONE" '^via-primary\.demo\.[[:space:]]' | head -5
 dig_at signer "$ZONE" SOA +short
-txt="$(dig_at signer "$ZONE" TXT +short)"
+txt="$(signer_apex_txt "$ZONE")"
 echo "    signer apex TXT=$txt"
 if ! echo "$txt" | grep -q "#Unsigned_Serial: ${target_serial}"; then
   echo "expected #Unsigned_Serial: ${target_serial} after IXFR (got: $txt)" >&2

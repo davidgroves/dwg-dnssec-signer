@@ -12,7 +12,7 @@ wait_soa distribution demo "$signer_serial" 0
 
 header "Compare www.demo A (signer via AXFR, distribution via QUERY)"
 echo -n "    signer AXFR: "
-axfr_has signer demo. 'www\.demo\.example\..*[[:space:]]A[[:space:]]' | awk '/\yA\y/ {print $NF; exit}'
+axfr_has signer demo. '^www\.demo\.[[:space:]]+[0-9]+[[:space:]]+IN[[:space:]]+A[[:space:]]' | awk '{print $NF; exit}'
 echo -n "    distribution:   "
 dig_at_notsig distribution www.demo A +short
 

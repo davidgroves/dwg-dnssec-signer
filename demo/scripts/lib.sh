@@ -92,6 +92,16 @@ axfr_has() {
   dig_at "$host" "$zone" AXFR +noall +answer 2>/dev/null | grep -E "$pat"
 }
 
+# Apex TXT RRset (e.g. "#Unsigned_Serial: N") as seen in the signer's AXFR.
+# The signer answers only SOA / AXFR / IXFR (other QTYPEs are REFUSED), so a
+# plain `dig @signer <zone> TXT` cannot be used. RRSIG TXT lines are excluded.
+#   signer_apex_txt <zone>
+signer_apex_txt() {
+  local zone="$1" esc
+  esc="${zone//./\\.}"
+  axfr_has signer "$zone" "^${esc}[[:space:]]+[0-9]+[[:space:]]+IN[[:space:]]+TXT[[:space:]]" || true
+}
+
 header() {
   echo
   echo "=== $* ==="
