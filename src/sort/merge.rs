@@ -397,10 +397,10 @@ mod tests {
             fs::write(&path, bytes)?;
             assert!(SpillRun::read_all(&path).is_err());
         }
-        let frame = lz4_flex::decompress_size_prepended(&good[20..])?;
+        let frame = lz4_flex::block::decompress_size_prepended(&good[20..])?;
         let check = |bad: &[u8]| -> Result<()> {
             let mut bytes = good[..16].to_vec();
-            let compressed = lz4_flex::compress_prepend_size(bad);
+            let compressed = lz4_flex::block::compress_prepend_size(bad);
             bytes.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
             bytes.extend_from_slice(&compressed);
             fs::write(&path, bytes)?;
