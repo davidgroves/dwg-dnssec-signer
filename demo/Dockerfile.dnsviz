@@ -5,7 +5,7 @@
 # dnsviz 0.11.2 setup.py uses distutils `requires=` (not install_requires), so
 # pip does not pull dnspython / cryptography unless they are named explicitly.
 
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
