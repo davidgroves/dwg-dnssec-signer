@@ -374,6 +374,21 @@ pub fn message_has_sig0(msg: &[u8]) -> Result<bool> {
     Ok(find_sig0(msg)?.is_some())
 }
 
+/// True when the additional section carries both a TSIG and a SIG(0).
+pub fn message_has_tsig_and_sig0(msg: &[u8]) -> Result<bool> {
+    let parsed = parse_message(msg)?;
+    let has_tsig = parsed
+        .additional
+        .iter()
+        .any(|rr| rr.rtype == crate::inline::tsig::T_TSIG);
+    let has_sig0 = parsed.additional.iter().any(|rr| {
+        rr.rtype == T_SIG
+            && rr.rdata.len() >= 2
+            && u16::from_be_bytes([rr.rdata[0], rr.rdata[1]]) == 0
+    });
+    Ok(has_tsig && has_sig0)
+}
+
 /// Sign a DNS request with SIG(0). The SIG RR is appended last.
 pub fn sign_request(msg: Vec<u8>, key: &Sig0Key) -> Result<Vec<u8>> {
     sign_request_at(msg, key, now_unix(), crate::tune::sig0_fudge_secs())
@@ -439,7 +454,7 @@ pub fn verify_request_at(
     _fudge: u32,
 ) -> Result<(Vec<u8>, String)> {
     let sig = find_sig0(msg)?.context("missing SIG(0)")?;
-    if crate::inline::tsig::message_has_tsig(msg)? {
+    if message_has_tsig_and_sig0(msg)? {
         bail!("message has both TSIG and SIG(0)");
     }
     let Some(key) = store.get(&sig.signer_name) else {
@@ -525,6 +540,49 @@ mod tests {
         let (stripped, name) = verify_request(&signed, &store).unwrap();
         assert_eq!(name, "sig0.example.");
         assert_eq!(stripped, sample_query());
+    }
+
+    #[test]
+    fn mixed_tsig_and_sig0_is_detected_and_rejected() {
+        let dir = TempDir::new().unwrap();
+        let key = load_generated(&dir, "sig0.example.");
+        let signed = sign_request(sample_query(), &key).unwrap();
+        assert!(!message_has_tsig_and_sig0(&signed).unwrap());
+
+        // TSIG after SIG(0): SIG is no longer last, but both RRs are present.
+        let mut mixed = signed.clone();
+        mixed.extend_from_slice(&[
+            0x04, b't', b's', b'i', b'g', 0x00, // owner tsig.
+            0x00, 0xfa, // TYPE TSIG
+            0x00, 0xff, // CLASS ANY
+            0x00, 0x00, 0x00, 0x00, // TTL
+            0x00, 0x00, // RDLEN
+        ]);
+        let ar = u16::from_be_bytes([mixed[10], mixed[11]]).saturating_add(1);
+        mixed[10..12].copy_from_slice(&ar.to_be_bytes());
+        assert!(message_has_tsig_and_sig0(&mixed).unwrap());
+
+        // SIG(0) last with a preceding TSIG: verify must refuse the pair.
+        let query = sample_query();
+        let sig_rr = signed[query.len()..].to_vec();
+        let mut mixed_last_sig = query;
+        mixed_last_sig.extend_from_slice(&[
+            0x04, b't', b's', b'i', b'g', 0x00, 0x00, 0xfa, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+        ]);
+        let ar = u16::from_be_bytes([mixed_last_sig[10], mixed_last_sig[11]]).saturating_add(1);
+        mixed_last_sig[10..12].copy_from_slice(&ar.to_be_bytes());
+        mixed_last_sig.extend_from_slice(&sig_rr);
+        let ar = u16::from_be_bytes([mixed_last_sig[10], mixed_last_sig[11]]).saturating_add(1);
+        mixed_last_sig[10..12].copy_from_slice(&ar.to_be_bytes());
+        assert!(message_has_tsig_and_sig0(&mixed_last_sig).unwrap());
+        let mut store = Sig0KeyStore::new();
+        store.insert(key);
+        let err = verify_request(&mixed_last_sig, &store).unwrap_err();
+        assert!(
+            err.to_string().contains("both TSIG and SIG(0)"),
+            "unexpected error: {err:#}"
+        );
     }
 
     #[test]

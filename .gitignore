@@ -19,6 +19,7 @@
 # Demo lab: TSIG/control/hook secrets are committed (lab-only, not production).
 # Zone keys and runtime artefacts stay local.
 /demo/keys/
+/demo/airgap/
 /demo/hsm/*
 !/demo/hsm/kmip/
 /demo/hsm/kmip/*

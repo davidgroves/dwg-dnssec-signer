@@ -1,0 +1,12 @@
+$TTL 3600
+@	IN SOA	ns.zonemd-merkle3. admin.zonemd-merkle3. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.zonemd-merkle3.
+ns.zonemd-merkle3.		A	10.66.0.30
+; Stub. Bootstrap / reset replace this with ~100k owners:
+;   ./demo/scripts/zonemd-merkle3-00-genzone.sh

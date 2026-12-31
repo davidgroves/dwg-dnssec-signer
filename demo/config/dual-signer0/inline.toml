@@ -120,6 +120,9 @@ parent_zone = "."
 resolvers = ["fake-root:53"]
 endpoints = ["10.66.0.35:5359", "10.66.0.36:5359"]
 delay_ms = 500
+# RFC 9567 Report-Channel: under delegated NS ns0.dual. so the parental
+# agent may send RFC 10026 error report queries.
+report_agent = "errors.ns0.dual."
 # Local distribution only — peer never puts our KSK in its DNSKEY (Model 2).
 [zones.dnskey_evidence]
 servers = ["distribution-dual0:53"]

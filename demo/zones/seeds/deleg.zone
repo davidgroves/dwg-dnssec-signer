@@ -1,0 +1,19 @@
+$TTL 3600
+@	IN SOA	ns.deleg. admin.deleg. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.deleg.
+ns.deleg.		A	10.66.0.20
+www.deleg.		A	192.0.2.90
+; DELEGPARAM is ordinary signed data (not a cut).
+params.deleg.		DELEGPARAM server-name=ns.example.net.
+; NS+DELEG cut: DELEG is authoritative at the parent and must be signed.
+child.deleg.		NS	ns.child.example.net.
+child.deleg.		DELEG	server-name=ns.child.example.net.
+child.deleg.		DS	12345 13 2 AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899
+; DELEG-only cut (no NS). Lab BIND/Unbound will not follow this as a referral.
+only.deleg.		DELEG	server-ipv4=192.0.2.53

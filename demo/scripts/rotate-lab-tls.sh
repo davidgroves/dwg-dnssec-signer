@@ -24,11 +24,11 @@ else
   exit 0
 fi
 
-echo "==> Recreate kms, signer, Knot XoT, Knot DoQ"
+echo "==> Recreate primary, kms, signer, Knot XoT, Knot DoQ"
 (
   cd "$DEMO"
-  "${COMPOSE[@]}" up -d --force-recreate --no-deps kms signer \
+  "${COMPOSE[@]}" up -d --force-recreate --no-deps primary kms signer \
     distribution-knot-xot distribution-knot-doq
 )
 
-echo "Rotated lab TLS. Wait for signer/Knot health, then run scripts 15 and 16."
+echo "Rotated lab TLS. Wait for primary/signer/Knot health, then run scripts 15, 16, 48, 49, and 50."

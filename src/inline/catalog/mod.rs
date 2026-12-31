@@ -217,7 +217,7 @@ pub fn member_to_resolved_zone_with_props(
         if let Some(p) = props {
             props_fingerprint = p.fingerprint();
             if let Some(primaries) = &p.primaries {
-                upstreams = primaries_to_upstreams(primaries);
+                upstreams = primaries_to_upstreams(primaries, tpl.upstreams.first());
                 if let Some(sig0) = tpl.upstreams.first().and_then(|u| u.sig0.clone()) {
                     for u in &mut upstreams {
                         u.sig0 = Some(sig0.clone());
@@ -317,7 +317,10 @@ pub fn member_to_resolved_zone_with_props(
     })
 }
 
-fn primaries_to_upstreams(primaries: &[PrimaryEndpoint]) -> Vec<UpstreamEndpoint> {
+fn primaries_to_upstreams(
+    primaries: &[PrimaryEndpoint],
+    tls_from: Option<&UpstreamEndpoint>,
+) -> Vec<UpstreamEndpoint> {
     let mut out = Vec::new();
     for p in primaries {
         if p.addrs.is_empty() {
@@ -327,18 +330,33 @@ fn primaries_to_upstreams(primaries: &[PrimaryEndpoint]) -> Vec<UpstreamEndpoint
         let (port, tls) = if p.has_tlsa { (853, true) } else { (53, false) };
         for addr in &p.addrs {
             let sock = SocketAddr::new(*addr, port);
+            // Catalog TLSA pin validation is a follow-up. Inherit template CA /
+            // SNI / client cert so operators can trust a private XoT primary.
+            let (tls_server_name, tls_ca, tls_insecure, tls_client_cert, tls_client_key) = if tls {
+                match tls_from {
+                    Some(u) => (
+                        u.tls_server_name.clone(),
+                        u.tls_ca.clone(),
+                        u.tls_insecure,
+                        u.tls_client_cert.clone(),
+                        u.tls_client_key.clone(),
+                    ),
+                    None => (None, None, false, None, None),
+                }
+            } else {
+                (None, None, false, None, None)
+            };
             out.push(UpstreamEndpoint {
                 addr: sock.to_string(),
                 tsig: p.tsig.clone(),
                 sig0: None,
                 gss: false,
                 tls,
-                tls_server_name: None,
-                tls_ca: None,
-                // Catalog TLSA pin validation is a follow-up; require web PKI / CA config.
-                tls_insecure: false,
-                tls_client_cert: None,
-                tls_client_key: None,
+                tls_server_name,
+                tls_ca,
+                tls_insecure,
+                tls_client_cert,
+                tls_client_key,
             });
         }
     }
@@ -457,5 +475,37 @@ version.catalog.example. 0 IN TXT \"1\"
         assert_eq!(decode_txt(&w).unwrap(), "2");
         let (n, _) = from_wire_name(&to_wire_name("example.com.").unwrap()).unwrap();
         assert_eq!(n, "example.com.");
+    }
+
+    #[test]
+    fn tlsa_primary_inherits_template_tls_trust() {
+        let primaries = [PrimaryEndpoint {
+            label: "ns1".into(),
+            addrs: vec!["10.66.0.10".parse().unwrap()],
+            tsig: Some("xfer.lab.".into()),
+            has_tlsa: true,
+        }];
+        let tpl = UpstreamEndpoint {
+            addr: "primary:53".into(),
+            tsig: Some("xfer.lab.".into()),
+            sig0: None,
+            gss: false,
+            tls: false,
+            tls_server_name: Some("primary".into()),
+            tls_ca: Some(PathBuf::from("/tls/ca.crt")),
+            tls_insecure: false,
+            tls_client_cert: None,
+            tls_client_key: None,
+        };
+        let up = primaries_to_upstreams(&primaries, Some(&tpl));
+        assert_eq!(up.len(), 1);
+        assert_eq!(up[0].addr, "10.66.0.10:853");
+        assert!(up[0].tls);
+        assert_eq!(up[0].tls_server_name.as_deref(), Some("primary"));
+        assert_eq!(
+            up[0].tls_ca.as_deref(),
+            Some(std::path::Path::new("/tls/ca.crt"))
+        );
+        assert!(!up[0].tls_insecure);
     }
 }

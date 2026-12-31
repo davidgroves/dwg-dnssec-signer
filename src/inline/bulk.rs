@@ -174,7 +174,7 @@ fn run_offline_sign(
     } else {
         TtlSpec::Fixed(zone.cfg.nsec_ttl)
     };
-    let cds = zone.peer_dnskeys.iter().any(|p| p.is_sep());
+    let cds = zone.skr.is_some() || zone.peer_dnskeys.iter().any(|p| p.is_sep());
     let cfg = SignConfig {
         zone: zone.cfg.apex.clone(),
         input: unsigned.to_path_buf(),
