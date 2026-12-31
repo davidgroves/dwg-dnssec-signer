@@ -16,6 +16,8 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-31
+
 ### Added
 
 - Offline `checkzone` validates unsigned and signed zones, verifies DNSSEC
@@ -60,6 +62,18 @@ The project remains **Experimental** and not for production use; see
 ### Changed
 
 - Offline sort spill uses `lz4_flex` 1.0.
+- Helm charts pin `appVersion` and packaging example image tags to `0.14.0`.
+  Inline chart version stays `0.2.3`; parent-agent chart version stays
+  `0.1.3`.
+
+### Notes
+
+- Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
+  and `.com` signed and verified under 8 GiB (peak 1.92 GiB, wall 4.83 min).
+- IXFR E2E rapid/grow/mixed completed without BREAK
+  (rapid p50 1.38 s / p99 2.83 s, n=200;
+  grow p50 3.05 s / p99 8.74 s, n=9;
+  mixed p50 3.36 s / p99 17.05 s, n=15).
 
 ## [0.13.0] — 2026-12-29
 
