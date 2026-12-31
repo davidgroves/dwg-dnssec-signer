@@ -5,12 +5,6 @@
 #     Rosetta/QEMU, ~9 min on an M-series Mac).
 # Everything else (Knot, KMS, LGTM, Caddy, ...) stays native.
 #
-# The AXFR impairment sidecars + loops (`*-impair`, `*-xfr`) are moved into the
-# `impair` profile so they do not start here. They shape traffic with tc via an
-# `ifb0` device, and Docker Desktop's VM kernel has no `ifb` module (netem/htb/
-# tbf/u32 are present; only ifb is missing). The impaired BIND slaves still run,
-# unshaped. Opt in on a Linux Docker host with `docker compose --profile impair up -d`.
-#
 #   export COMPOSE_FILE=docker-compose.yml:docker-compose.amd64.yml
 #   docker compose up --build -d
 #
@@ -44,13 +38,10 @@ services:
     platform: linux/amd64
   highlatency-xfr:
     platform: linux/amd64
-    profiles: ["impair"]
   jittery-xfr:
     platform: linux/amd64
-    profiles: ["impair"]
   lossy-xfr:
     platform: linux/amd64
-    profiles: ["impair"]
   parent-agent:
     platform: linux/amd64
   parent-agent-algcycle:
@@ -75,18 +66,9 @@ services:
     platform: linux/amd64
   slow-xfr:
     platform: linux/amd64
-    profiles: ["impair"]
   tools:
     platform: linux/amd64
   validator:
     platform: linux/amd64
   zonemd-merkle3-driver:
     platform: linux/amd64
-  distribution-slow-impair:
-    profiles: ["impair"]
-  distribution-lossy-impair:
-    profiles: ["impair"]
-  distribution-highlatency-impair:
-    profiles: ["impair"]
-  distribution-jittery-impair:
-    profiles: ["impair"]

@@ -1,0 +1,36 @@
+# macOS (Docker Desktop) overrides. Use together with docker-compose.amd64.yml:
+#   export COMPOSE_FILE=docker-compose.yml:docker-compose.amd64.yml:docker-compose.macos.yml
+#
+# 1. TPM is dropped. TPM signing is Linux only and unsupported on macOS (no
+#    Secure Enclave substitute). 00-bootstrap.sh writes
+#    config/signer/inline.macos.toml (inline.toml minus [[hsm.tpm]] and the
+#    `tpm.` / `keystore-tpm.` zones); the signer uses it and no longer waits
+#    for `swtpm`, which moves to the opt-in `tpm` profile.
+# 2. The AXFR impairment sidecars + loops (`*-impair`, `*-xfr`) shape traffic
+#    with tc via an `ifb0` device, and Docker Desktop's VM kernel has no `ifb`
+#    module (netem/htb/tbf/u32 are present; only ifb is missing). They move to
+#    the opt-in `impair` profile; the impaired BIND slaves still run, unshaped.
+services:
+  signer:
+    volumes:
+      - ./config/signer/inline.macos.toml:/config/inline.toml:ro
+    depends_on:
+      swtpm: !reset null
+  swtpm:
+    profiles: ["tpm"]
+  distribution-slow-impair:
+    profiles: ["impair"]
+  distribution-lossy-impair:
+    profiles: ["impair"]
+  distribution-highlatency-impair:
+    profiles: ["impair"]
+  distribution-jittery-impair:
+    profiles: ["impair"]
+  slow-xfr:
+    profiles: ["impair"]
+  lossy-xfr:
+    profiles: ["impair"]
+  highlatency-xfr:
+    profiles: ["impair"]
+  jittery-xfr:
+    profiles: ["impair"]
