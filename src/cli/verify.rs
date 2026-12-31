@@ -50,7 +50,7 @@ pub fn run(args: VerifyArgs) -> Result<()> {
     Ok(())
 }
 
-fn parse_expire_in(s: &str) -> Result<u32> {
+pub(crate) fn parse_expire_in(s: &str) -> Result<u32> {
     let s = s.trim().to_ascii_lowercase();
     if let Ok(n) = s.parse::<u32>() {
         return Ok(n);

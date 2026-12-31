@@ -1,5 +1,6 @@
 //! Command-line interface.
 
+pub mod checkzone;
 pub mod complete;
 pub mod ctl_output;
 pub mod ds;
@@ -88,6 +89,8 @@ pub enum Commands {
     Sign(SignArgs),
     /// Verify a signed zone
     Verify(VerifyArgs),
+    /// Check zone validity and, when signed, DNSSEC signatures
+    Checkzone(CheckzoneArgs),
     /// Generate a DNSSEC or SIG(0) key pair
     Keygen(KeygenArgs),
     /// Print DS / CDS / CDNSKEY for a key or zone DNSKEYs
@@ -909,6 +912,94 @@ pub struct VerifyArgs {
     /// Max zonefile line bytes accepted by verify (default 327680)
     #[arg(long, default_value_t = 327680)]
     pub max_line: usize,
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct CheckzoneArgs {
+    /// Zone apex
+    #[arg(long)]
+    pub zone: String,
+
+    /// Zone file (`text/master` or expanded signed text)
+    #[arg(long)]
+    pub input: PathBuf,
+
+    /// Verification time (YYYYMMDDHHMMSS, unixtime, or relative to wall clock)
+    #[arg(long, allow_hyphen_values = true)]
+    pub now: Option<String>,
+
+    /// Fail if any RRSIG expires in less than this remaining lifetime (`7d`, `3600`)
+    #[arg(long = "expire-in", value_name = "DURATION")]
+    pub expire_in: Option<String>,
+
+    /// Require signature coverage by every published algorithm (RFC 4035)
+    #[arg(long, conflicts_with = "multi_alg_rules")]
+    pub publication: bool,
+
+    /// Require draft-ietf-dnsop-multi-alg-rules coverage (≥1 UNIVERSAL when
+    /// selective signing is allowed; otherwise every published algorithm)
+    #[arg(long = "multi-alg-rules", conflicts_with = "publication")]
+    pub multi_alg_rules: bool,
+
+    /// Require a local DNSKEY or parent DS to authenticate the apex DNSKEY RRset
+    #[arg(long, value_name = "FILE")]
+    pub trust_anchor: Option<PathBuf>,
+
+    /// Allow NSEC/NSEC3 TTLs other than min(SOA TTL, SOA MINIMUM), with a warning
+    #[arg(long)]
+    pub allow_nonstandard_denial_ttl: bool,
+
+    /// Use O_DIRECT for spill I/O (Linux only)
+    #[arg(long)]
+    pub direct_io: bool,
+
+    /// Peak RSS memory limit
+    #[arg(long, default_value = "auto")]
+    pub memory_limit: String,
+
+    /// Directory for spill files (must be empty unless --start-clean)
+    #[arg(long = "tmpdir", visible_alias = "tmp-dir", value_name = "DIR")]
+    pub tmp_dir: Option<PathBuf>,
+
+    /// Empty --tmpdir before starting (required if it already has files)
+    #[arg(long, default_value_t = false, requires = "tmp_dir")]
+    pub start_clean: bool,
+
+    /// Keep spill files after exit (for debugging)
+    #[arg(long, default_value_t = false)]
+    pub skip_clean: bool,
+
+    /// Worker threads
+    #[arg(long)]
+    pub threads: Option<usize>,
+
+    /// Print stats
+    #[arg(long, default_value_t = false)]
+    pub stats: bool,
+
+    /// Max checkzone errors printed before suppression (default 100)
+    #[arg(long, default_value_t = 100)]
+    pub max_errors: u64,
+
+    /// Max master-file logical record bytes (default 524288)
+    #[arg(long, default_value_t = 524288)]
+    pub max_line: usize,
+
+    /// Max `$INCLUDE` nesting depth (default 16)
+    #[arg(long, default_value_t = 16)]
+    pub max_include_depth: usize,
+
+    /// Line-by-line progress on stderr (one update per line)
+    #[arg(long, default_value_t = false, conflicts_with = "tui")]
+    pub progress_lines: bool,
+
+    /// Full-screen TUI progress dashboard
+    #[arg(long, default_value_t = false, conflicts_with = "progress_lines")]
+    pub tui: bool,
+
+    /// Suppress progress output
+    #[arg(long, default_value_t = false, conflicts_with_all = ["progress_lines", "tui"])]
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, Parser)]

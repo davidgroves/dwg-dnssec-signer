@@ -30,6 +30,7 @@ pub struct ParseState {
     pub apex: String,
     pub include_base: PathBuf,
     pub(super) cancelled: Option<Arc<AtomicBool>>,
+    pub keep_dnssec: bool,
 }
 
 impl ParseState {
@@ -46,6 +47,7 @@ impl ParseState {
             apex: origin,
             include_base,
             cancelled: None,
+            keep_dnssec: false,
         }
     }
 
@@ -185,7 +187,9 @@ pub(super) fn parse_stream(
             let part = &data[start..end];
             start = end + 1;
             if line.text.is_empty() && !line.comment && part.len() <= max_text() {
-                if let Some(record) = fastpath::try_parse_line(part, &state.apex) {
+                if let Some(record) =
+                    fastpath::try_parse_line_keep(part, &state.apex, state.keep_dnssec)
+                {
                     let r = record?;
                     state.last_owner = Some(r.owner.clone());
                     state.last_ttl = Some(r.ttl);
@@ -386,7 +390,7 @@ fn parse_rr(mut rest: &str, state: &mut ParseState, sink: &mut Sink<'_>) -> Resu
     }
     let rtype = types::rr_type_from_str(kind).with_context(|| format!("unknown RR type {kind}"))?;
     let mut ttl = explicit.or(state.dollar_ttl).or(state.last_ttl);
-    if types::is_dnssec_meta(rtype) {
+    if types::is_dnssec_meta(rtype) && !state.keep_dnssec {
         state.last_ttl = ttl;
         return Ok(());
     }
@@ -583,12 +587,135 @@ pub(crate) fn parse_rdata_general(rtype: RrType, text: &str, origin: &str) -> Re
         types::T_SVCB | types::T_HTTPS => {
             return crate::rr::svcb::parse_presentation(text, origin);
         }
+        types::T_RRSIG | types::T_NSEC | types::T_NSEC3 | types::T_NSEC3PARAM => {
+            return parse_dnssec_rdata(rtype, text, origin);
+        }
         _ => bail!(
             "unsupported RDATA for type {}",
             types::rr_type_to_str(rtype)
         ),
     }
     ensure!(fields.next().is_none(), "unexpected trailing RDATA");
+    Ok(out)
+}
+
+fn parse_dnssec_rdata(rtype: RrType, text: &str, origin: &str) -> Result<Vec<u8>> {
+    match rtype {
+        types::T_RRSIG => parse_rrsig_text(text, origin),
+        types::T_NSEC => parse_nsec_text(text, origin),
+        types::T_NSEC3 => parse_nsec3_text(text),
+        types::T_NSEC3PARAM => parse_nsec3param_text(text),
+        _ => bail!("not a DNSSEC meta type"),
+    }
+}
+
+fn parse_salt(s: &str) -> Result<Vec<u8>> {
+    if s == "-" {
+        Ok(Vec::new())
+    } else if s.len() > 510 {
+        bail!("NSEC3 salt longer than 255 octets");
+    } else {
+        Ok(hex::decode(s)?)
+    }
+}
+
+fn nsec3_prefix(parts: &mut std::str::SplitWhitespace<'_>) -> Result<Vec<u8>> {
+    let hash: u8 = parts.next().context("NSEC3 algorithm")?.parse()?;
+    let flags: u8 = parts.next().context("NSEC3 flags")?.parse()?;
+    let iter: u16 = parts.next().context("NSEC3 iterations")?.parse()?;
+    let salt = parse_salt(parts.next().context("NSEC3 salt")?)?;
+    let mut out = Vec::with_capacity(5 + salt.len());
+    out.push(hash);
+    out.push(flags);
+    out.extend_from_slice(&iter.to_be_bytes());
+    out.push(salt.len() as u8);
+    out.extend_from_slice(&salt);
+    Ok(out)
+}
+
+fn parse_nsec3param_text(text: &str) -> Result<Vec<u8>> {
+    let mut parts = text.split_whitespace();
+    let out = nsec3_prefix(&mut parts)?;
+    ensure!(parts.next().is_none(), "NSEC3PARAM needs 4 fields");
+    Ok(out)
+}
+
+fn parse_types<'a>(tokens: impl Iterator<Item = &'a str>) -> Result<Vec<RrType>> {
+    tokens
+        .map(|t| types::rr_type_from_str(t).with_context(|| format!("unknown type {t} in bitmap")))
+        .collect()
+}
+
+fn parse_nsec3_text(text: &str) -> Result<Vec<u8>> {
+    let mut parts = text.split_whitespace();
+    let mut out = nsec3_prefix(&mut parts)?;
+    let next = parts.next().context("NSEC3 successor")?;
+    ensure!(
+        next.len() == 32,
+        "NSEC3 requires a 32-character SHA-1 successor hash"
+    );
+    let next = crate::denial::nsec3::base32hex_decode(next)?;
+    let bm = crate::rr::TypeBitmap::from_types(&parse_types(parts)?);
+    out.push(next.len() as u8);
+    out.extend_from_slice(&next);
+    out.extend_from_slice(bm.as_bytes());
+    Ok(out)
+}
+
+fn parse_nsec_text(text: &str, origin: &str) -> Result<Vec<u8>> {
+    let mut parts = text.split_whitespace();
+    let next = absolute_name(parts.next().context("NSEC needs a next name")?, origin)?;
+    let mut out = to_wire_name(&next)?;
+    let bm = crate::rr::TypeBitmap::from_types(&parse_types(parts)?);
+    out.extend_from_slice(bm.as_bytes());
+    Ok(out)
+}
+
+fn parse_rrsig_time(s: &str) -> Result<u32> {
+    if !s.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("invalid RRSIG time");
+    }
+    if s.len() == 14 {
+        let y: i32 = s[0..4].parse()?;
+        let mo: u8 = s[4..6].parse()?;
+        let d: u8 = s[6..8].parse()?;
+        let h: u8 = s[8..10].parse()?;
+        let mi: u8 = s[10..12].parse()?;
+        let se: u8 = s[12..14].parse()?;
+        let date = time::Date::from_calendar_date(y, time::Month::try_from(mo)?, d)?;
+        let tod = time::Time::from_hms(h, mi, se)?;
+        return Ok(date.with_time(tod).assume_utc().unix_timestamp() as u32);
+    }
+    Ok(s.parse()?)
+}
+
+fn parse_rrsig_text(text: &str, origin: &str) -> Result<Vec<u8>> {
+    let mut parts = text.split_whitespace();
+    let covered = parts
+        .next()
+        .and_then(types::rr_type_from_str)
+        .context("RRSIG type covered")?;
+    let alg: u8 = parts.next().context("RRSIG algorithm")?.parse()?;
+    let labels: u8 = parts.next().context("RRSIG labels")?.parse()?;
+    let ottl: u32 = parts.next().context("RRSIG original TTL")?.parse()?;
+    let exp = parse_rrsig_time(parts.next().context("RRSIG expiration")?)?;
+    let inc = parse_rrsig_time(parts.next().context("RRSIG inception")?)?;
+    let tag: u16 = parts.next().context("RRSIG key tag")?.parse()?;
+    let signer = absolute_name(parts.next().context("RRSIG signer")?, origin)?;
+    let signer = to_wire_name(&signer)?;
+    use base64::Engine;
+    let sig = base64::engine::general_purpose::STANDARD.decode(parts.collect::<String>())?;
+    ensure!(!sig.is_empty(), "missing RRSIG signature");
+    let mut out = Vec::with_capacity(18 + signer.len() + sig.len());
+    out.extend_from_slice(&covered.to_be_bytes());
+    out.push(alg);
+    out.push(labels);
+    out.extend_from_slice(&ottl.to_be_bytes());
+    out.extend_from_slice(&exp.to_be_bytes());
+    out.extend_from_slice(&inc.to_be_bytes());
+    out.extend_from_slice(&tag.to_be_bytes());
+    out.extend_from_slice(&signer);
+    out.extend_from_slice(&sig);
     Ok(out)
 }
 

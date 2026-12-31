@@ -238,6 +238,7 @@ fn peek_unsigned_serial(path: &Path, apex: &str) -> Result<u32> {
         apex: apex.to_string(),
         chunk_size: 1 << 16,
         threads: 1,
+        keep_dnssec: false,
     });
     let mut serial = None;
     reader.parse_into(path, &mut |rec| {

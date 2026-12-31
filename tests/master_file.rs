@@ -34,6 +34,7 @@ fn reader(chunk_size: usize) -> ZoneReader {
         apex: "example.".into(),
         threads: 4,
         chunk_size,
+        keep_dnssec: false,
     })
 }
 

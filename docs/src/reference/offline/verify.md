@@ -12,7 +12,8 @@ dwg-dnssec-signer verify [OPTIONS] --zone <ZONE> --input <INPUT>
 
 Checks signatures, coverage, denial of existence, and ZONEMD. This is **local
 consistency only** — no recursive trust path to a root TA unless you supply
-`--trust-anchor`.
+`--trust-anchor`. For unsigned zones, or a combined zone-validity plus
+signature check with `--stats`, use [`checkzone`](checkzone.md).
 
 Input must be expanded text: one RR per line, absolute owners, numeric TTLs.
 

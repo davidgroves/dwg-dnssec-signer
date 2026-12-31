@@ -917,6 +917,7 @@ impl SignPipeline {
             apex: self.cfg.zone.clone(),
             chunk_size: self.cfg.budget.parse_chunk_size(),
             threads: self.cfg.threads,
+            keep_dnssec: false,
         });
         // Parser scratch plus one owner on each side of the rendezvous.
         let owner_limit = (self.cfg.budget.remaining() / 32).min(16 << 20);

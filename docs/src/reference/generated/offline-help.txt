@@ -8,6 +8,7 @@ Usage: dwg-dnssec-signer <COMMAND>
 Commands:
   sign         Sign a zone file or AXFR
   verify       Verify a signed zone
+  checkzone    Check zone validity and, when signed, DNSSEC signatures
   keygen       Generate a DNSSEC or SIG(0) key pair
   ds           Print DS / CDS / CDNSKEY for a key or zone DNSKEYs
   settime      Set BIND Publish/Activate/Inactive/Delete times on a key
