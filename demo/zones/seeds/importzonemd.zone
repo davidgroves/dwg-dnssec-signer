@@ -1,0 +1,11 @@
+$TTL 3600
+@	IN SOA	ns.importzonemd. admin.importzonemd. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.importzonemd.
+ns.importzonemd.	A	10.66.0.30
+www.importzonemd.	A	192.0.2.93

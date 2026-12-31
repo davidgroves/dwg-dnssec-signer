@@ -195,6 +195,7 @@ impl GlueSpill {
             key,
             owner,
             records,
+            coalesced: 0,
         })
     }
 }

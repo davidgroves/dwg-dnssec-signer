@@ -352,6 +352,7 @@ impl ZoneRuntime {
         crate::inline::keys::ApexDnssecPolicy {
             dnskey_ttl: ttl,
             cds_ttl,
+            cds_digests: self.zone.cfg.cds_digests.clone(),
             ..crate::inline::keys::ApexDnssecPolicy::default()
         }
     }
@@ -3181,6 +3182,16 @@ fn stream_axfr_if_requested(
         return Ok(false);
     }
 
+    let id = if buf.len() >= 2 {
+        u16::from_be_bytes([buf[0], buf[1]])
+    } else {
+        0
+    };
+    if crate::inline::sig0::message_has_tsig_and_sig0(buf).unwrap_or(false) {
+        write_tcp_msg(stream, &build_error(id, OPCODE_QUERY, RCODE_NOTAUTH, None)?)?;
+        return Ok(true);
+    }
+
     // Soften TSIG requirement when the peer already presented a client cert.
     let sig0_present = crate::inline::sig0::message_has_sig0(buf).unwrap_or(false);
     let (tsig_store, sig0_store, required, primary) = {
@@ -3192,11 +3203,6 @@ fn stream_axfr_if_requested(
             required,
             st.tsig.primary().cloned(),
         )
-    };
-    let id = if buf.len() >= 2 {
-        u16::from_be_bytes([buf[0], buf[1]])
-    } else {
-        0
     };
     let gss_state = lock_state(state).gss.clone();
     let gss_tsig = crate::inline::gss_tsig::message_has_gss_tsig(buf).unwrap_or(false);
@@ -3614,6 +3620,23 @@ fn process_message(
     }
     ev.set_u64("request_bytes", buf.len() as u64);
 
+    let id = if buf.len() >= 2 {
+        u16::from_be_bytes([buf[0], buf[1]])
+    } else {
+        0
+    };
+    let opcode_peek = if buf.len() >= 3 {
+        (buf[2] >> 3) & 0x0f
+    } else {
+        OPCODE_QUERY
+    };
+    if crate::inline::sig0::message_has_tsig_and_sig0(buf).unwrap_or(false) {
+        ev.error("message has both TSIG and SIG(0)");
+        ev.set_str("rcode", rcode_name(RCODE_NOTAUTH));
+        record_dns_metrics(&ev, "", opcode_name(opcode_peek), "NOTAUTH");
+        return Ok(vec![build_error(id, opcode_peek, RCODE_NOTAUTH, None)?]);
+    }
+
     let sig0_present = crate::inline::sig0::message_has_sig0(buf).unwrap_or(false);
     let (tsig_store, sig0_store, required, primary) = {
         let st = lock_state(state);
@@ -3627,16 +3650,6 @@ fn process_message(
         )
     };
 
-    let id = if buf.len() >= 2 {
-        u16::from_be_bytes([buf[0], buf[1]])
-    } else {
-        0
-    };
-    let opcode_peek = if buf.len() >= 3 {
-        (buf[2] >> 3) & 0x0f
-    } else {
-        OPCODE_QUERY
-    };
     ev.set_str("opcode", opcode_name(opcode_peek));
 
     let gss_state = lock_state(state).gss.clone();
@@ -4952,6 +4965,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -6401,6 +6415,7 @@ ns.example.com. 3600 IN A 192.0.2.1
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
         let zpath = dir.path().join("zone");
@@ -6500,6 +6515,7 @@ child.example.com. 3600 IN NS ns.child.example.com.
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).unwrap();
@@ -6583,6 +6599,7 @@ ns.example.com. 3600 IN A 192.0.2.1
                 jitter: 0,
                 dnskey_ttl: 3600,
                 cds_ttl: 0,
+                cds_digests: Vec::new(),
             };
             let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
             let zpath = dir.path().join("zone");

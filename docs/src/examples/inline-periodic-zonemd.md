@@ -1,7 +1,9 @@
 # Example: periodic publish + ZONEMD
 
-ZONEMD is computed only at **periodic** publish. Streaming publish + ZONEMD
-refuses to start.
+RFC 8976 SIMPLE ZONEMD is computed only at **periodic** publish. Streaming
+publish + SIMPLE ZONEMD refuses to start. Experimental MERKLE3 may use
+stream mode; the compose lab zone `zonemd-merkle3.` is documented in
+[Lab MERKLE3 ZONEMD](inline-merkle3-lab.md).
 
 ```toml
 [[zones]]

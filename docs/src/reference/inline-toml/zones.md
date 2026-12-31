@@ -93,6 +93,7 @@ iterations = 0
 | `jitter` | u32 | `0` | Per-RRset expiration jitter in seconds |
 | `dnskey_ttl` | u32 | `3600` | Apex DNSKEY TTL when rollover timing does not set `ttl_dnskey` |
 | `cds_ttl` | u32 | `0` | CDS/CDNSKEY TTL; `0` matches DNSKEY TTL |
+| `cds_digest_types` | string | `""` / `sha256` | CDS digests: `sha256`, `sha384`, or `sha256,sha384` |
 
 **Operator tip:** prefer `publish_mode = "periodic"` with a short
 `publish_interval` (e.g. `1s`) for distributor-fed zones.

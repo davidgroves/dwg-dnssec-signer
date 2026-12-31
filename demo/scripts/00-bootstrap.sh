@@ -23,6 +23,8 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/catalog" \
   "$KEYS/member" \
   "$KEYS/newmember" \
+  "$KEYS/xfr.catalog" \
+  "$KEYS/xfrmember" \
   "$KEYS/alpha.catalog" \
   "$KEYS/shop.alpha" \
   "$KEYS/legacy.alpha" \
@@ -31,6 +33,10 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/churn1" \
   "$KEYS/churn2" \
   "$KEYS/bench" \
+  "$KEYS/zonemd-merkle3" \
+  "$KEYS/importzonemd" \
+  "$KEYS/importzonemd-primary" \
+  "$KEYS/xotmtls" \
   "$KEYS/ixfrstress" \
   "$KEYS/slow" \
   "$KEYS/lossy" \
@@ -51,7 +57,14 @@ mkdir -p "$KEYS" "$SECRETS" "$TA" "$DNSVIZ_TA" "$FAKE_ROOT" "$FAKE_ROOT_KEYS" \
   "$KEYS/dual-signer1/peers" \
   "$KEYS/mtl" \
   "$KEYS/sigtag.mtl" \
-  "$KEYS/ddnslab"
+  "$KEYS/ddnslab" \
+  "$KEYS/keystore" \
+  "$KEYS/pkcs8" \
+  "$KEYS/keystore-tpm" \
+  "$KEYS/deleg" \
+  "$KEYS/sig0lab" \
+  "$KEYS/sig0" \
+  "$KEYS/offline-ksk"
 
 echo "==> Lab secrets (committed under demo/secrets/ — not for production)"
 if [[ ! -f "$SECRETS/xfer.b64" ]]; then
@@ -95,12 +108,13 @@ key:
 EOF
 echo "    wrote $SECRETS/xfer.knot.conf"
 
-echo "==> Lab TLS material (shared CA for XoT / DoQ / KMIP)"
+echo "==> Lab TLS material (shared CA for XoT / DoQ / KMIP / catalog mTLS)"
 TLS="$DEMO/tls"
 # shellcheck source=lab-tls-lib.sh
 source "$DEMO/scripts/lab-tls-lib.sh"
 lab_tls_ensure_ca_and_signer "$TLS"
-echo "    $TLS/ca.crt $TLS/server.crt $TLS/fullchain.pem"
+echo "    $TLS/ca.crt $TLS/server.crt $TLS/fullchain.pem $TLS/primary.crt $TLS/xfr-client.crt"
+echo "    $TLS/xot-client.crt $TLS/doq-client.crt"
 
 echo "==> DNSSEC CSKs (alg 19 MTL for mtl./sigtag.mtl.; Ed25519 for classical lab zones)"
 BIN="$(command -v dwg-dnssec-signer || true)"
@@ -128,7 +142,7 @@ for zone in mtl sigtag.mtl; do
   fi
 done
 
-for zone in demo slow lossy highlatency jittery catalog member newmember churn1 churn2 bench ixfrstress ddnslab \
+for zone in demo slow lossy highlatency jittery catalog member newmember xfr.catalog xfrmember churn1 churn2 bench zonemd-merkle3 importzonemd xotmtls ixfrstress ddnslab sig0lab \
   alpha.catalog shop.alpha legacy.alpha beta.catalog shop.beta signal.lab boot.lab; do
   dir="$KEYS/$zone"
   mkdir -p "$dir"
@@ -139,6 +153,16 @@ for zone in demo slow lossy highlatency jittery catalog member newmember churn1 
     echo "    generated CSK in $dir"
   fi
 done
+
+# DELEG lab zone: CSK with DNSKEY ADT (flags 259). Keep existing keys.
+DELEG_DIR="$KEYS/deleg"
+mkdir -p "$DELEG_DIR"
+if compgen -G "$DELEG_DIR/Kdeleg+*" >/dev/null 2>&1; then
+  echo "    keep keys in $DELEG_DIR"
+else
+  "$BIN" keygen --zone deleg. --algorithm ed25519 --role csk --adt --out-dir "$DELEG_DIR"
+  echo "    generated ADT CSK in $DELEG_DIR"
+fi
 
 # TLD parents of the roll children: KSK + ZSK (root DS tracks the KSK).
 for zone in fastroll veryfastroll algcycle; do
@@ -364,6 +388,12 @@ echo "==> Cosmian CSK for kmip (KMIP; starts compose kms)"
 echo "==> swtpm CSK for tpm (TPM; Linux only)"
 "$DEMO/scripts/13-tpm.sh"
 
+echo "==> Encrypted key store, PKCS#8 sidecar, TPM-sealed KEK"
+"$DEMO/scripts/44-keystore-pkcs8.sh"
+
+echo "==> Air-gapped KSK for offline-ksk. (Engine: offline stub + SKR)"
+"$DEMO/scripts/47-offline-ksk-provision.sh"
+
 echo "==> BIND alg 8 RSA-2048 keys for fake-root zone ."
 ensure_bind_alg8_ksk_zsk "$FAKE_ROOT_KEYS/root" "."
 
@@ -430,10 +460,26 @@ mkdir -p "$DEMO/zones/signer-bootstrap" "$DEMO/zones/ddns-sink"
 cp -f -- "$DEMO/zones/seeds/ddnslab.zone" "$DEMO/zones/signer-bootstrap/ddnslab.zone"
 cp -f -- "$DEMO/zones/seeds/signal.lab.zone" "$DEMO/zones/signer-bootstrap/signal.lab.zone"
 cp -f -- "$DEMO/zones/seeds/boot.lab.zone" "$DEMO/zones/signer-bootstrap/boot.lab.zone"
+cp -f -- "$DEMO/zones/seeds/deleg.zone" "$DEMO/zones/signer-bootstrap/deleg.zone"
 cp -f -- "$DEMO/zones/seeds/ddnslab.zone" "$DEMO/zones/ddns-sink/ddnslab.zone"
 rm -f -- "$DEMO/zones/ddns-sink"/*.jnl 2>/dev/null || true
 chmod a+rwX "$DEMO/zones/ddns-sink" "$DEMO/zones/ddns-sink/ddnslab.zone" 2>/dev/null || true
 echo "    ddnslab.zone → signer-bootstrap + ddns-sink"
+echo "    deleg.zone → signer-bootstrap"
+
+echo "==> SIG(0) lab key + sig0lab. bootstrap"
+SIG0_DIR="$KEYS/sig0"
+mkdir -p "$SIG0_DIR" "$DEMO/zones/signer-bootstrap"
+if [[ -f "$SIG0_DIR/lab.key" && -f "$SIG0_DIR/lab.private" ]]; then
+  echo "    keep SIG(0) key in $SIG0_DIR"
+else
+  SIG0_BASE="$("$BIN" keygen --zone xfer-sig0.lab. --algorithm ed25519 --rrtype key --out-dir "$SIG0_DIR")"
+  ln -sfn "$(basename "$SIG0_BASE").key" "$SIG0_DIR/lab.key"
+  ln -sfn "$(basename "$SIG0_BASE").private" "$SIG0_DIR/lab.private"
+  echo "    generated SIG(0) KEY xfer-sig0.lab. → $SIG0_DIR/lab.key"
+fi
+cp -f -- "$DEMO/zones/seeds/sig0lab.zone" "$DEMO/zones/signer-bootstrap/sig0lab.zone"
+echo "    sig0lab.zone → signer-bootstrap"
 
 echo "==> Child DS for sigtag.mtl. in unsigned mtl. (signer will sign the parent)"
 SIGTAG_KEY="$(pick_sep_key "$KEYS/sigtag.mtl" sigtag.mtl)"
@@ -467,15 +513,24 @@ if compgen -G "$KEYS/tpm/Ktpm+*" >/dev/null 2>&1; then
   TPM_DS="$(ds_line_for_keydir "$KEYS/tpm" tpm)"
 fi
 BENCH_DS="$(ds_line_for_keydir "$KEYS/bench" bench)"
+MERKLE3_DS="$(ds_line_for_keydir "$KEYS/zonemd-merkle3" zonemd-merkle3)"
+IMPORTZONEMD_DS="$(ds_line_for_keydir "$KEYS/importzonemd" importzonemd)"
 IXFR_DS="$(ds_line_for_keydir "$KEYS/ixfrstress" ixfrstress)"
 SLOW_DS="$(ds_line_for_keydir "$KEYS/slow" slow)"
 LOSSY_DS="$(ds_line_for_keydir "$KEYS/lossy" lossy)"
 HIGHLATENCY_DS="$(ds_line_for_keydir "$KEYS/highlatency" highlatency)"
 JITTERY_DS="$(ds_line_for_keydir "$KEYS/jittery" jittery)"
+KEYSTORE_DS="$(ds_line_for_keydir "$KEYS/keystore" keystore)"
+PKCS8_DS="$(ds_line_for_keydir "$KEYS/pkcs8" pkcs8)"
+KEYSTORE_TPM_DS=""
+if compgen -G "$KEYS/keystore-tpm/Kkeystore-tpm+*" >/dev/null 2>&1; then
+  KEYSTORE_TPM_DS="$(ds_line_for_keydir "$KEYS/keystore-tpm" keystore-tpm)"
+fi
 SIGNAL_DS="$(ds_line_for_keydir "$KEYS/signal.lab" signal.lab)"
 FASTROLL_DS="$(ds_line_for_keydir "$KEYS/fastroll" fastroll)"
 VFROLL_DS="$(ds_line_for_keydir "$KEYS/veryfastroll" veryfastroll)"
 ALGCYCLE_DS="$(ds_line_for_keydir "$KEYS/algcycle" algcycle)"
+OFFLINE_KSK_DS="$(ds_line_for_keydir "$KEYS/offline-ksk" offline-ksk)"
 
 # Signed TLD answers come from BIND distribution; unsigned catalog/churn stay on primary.
 DIST_A=10.66.0.30
@@ -537,12 +592,30 @@ $PKCS11_DS
 kmip.			NS	ns.kmip.
 ns.kmip.		A	${DIST_A}
 $KMIP_DS
+offline-ksk.		NS	ns.offline-ksk.
+ns.offline-ksk.		A	${DIST_A}
+$OFFLINE_KSK_DS
 EOF
 if [[ -n "$TPM_DS" ]]; then
   cat >>"$FAKE_ROOT/root.zone" <<EOF
 tpm.			NS	ns.tpm.
 ns.tpm.		A	${DIST_A}
 $TPM_DS
+EOF
+fi
+cat >>"$FAKE_ROOT/root.zone" <<EOF
+keystore.		NS	ns.keystore.
+ns.keystore.		A	${DIST_A}
+$KEYSTORE_DS
+pkcs8.			NS	ns.pkcs8.
+ns.pkcs8.		A	${DIST_A}
+$PKCS8_DS
+EOF
+if [[ -n "$KEYSTORE_TPM_DS" ]]; then
+  cat >>"$FAKE_ROOT/root.zone" <<EOF
+keystore-tpm.		NS	ns.keystore-tpm.
+ns.keystore-tpm.		A	${DIST_A}
+$KEYSTORE_TPM_DS
 EOF
 fi
 cat >>"$FAKE_ROOT/root.zone" <<EOF
@@ -554,9 +627,17 @@ member.			NS	ns.member.
 ns.member.		A	${PRIM_A}
 newmember.		NS	ns.newmember.
 ns.newmember.		A	${PRIM_A}
+xfr.catalog.		NS	ns.xfr.catalog.
+ns.xfr.catalog.		A	${PRIM_A}
+xfrmember.		NS	ns.xfrmember.
+ns.xfrmember.		A	${PRIM_A}
 ; bindsigned is stripped to unsigned on distribution — insecure delegation.
 bindsigned.		NS	ns.bindsigned.
 ns.bindsigned.		A	${DIST_A}
+; importzonemd is signed on the primary (SIMPLE ZONEMD) and re-signed here.
+importzonemd.		NS	ns.importzonemd.
+ns.importzonemd.	A	${DIST_A}
+$IMPORTZONEMD_DS
 churn1.			NS	ns.churn1.
 ns.churn1.		A	${PRIM_A}
 churn2.			NS	ns.churn2.
@@ -564,6 +645,9 @@ ns.churn2.		A	${PRIM_A}
 bench.			NS	ns.bench.
 ns.bench.		A	${DIST_A}
 $BENCH_DS
+zonemd-merkle3.		NS	ns.zonemd-merkle3.
+ns.zonemd-merkle3.	A	${DIST_A}
+$MERKLE3_DS
 ixfrstress.		NS	ns.ixfrstress.
 ns.ixfrstress.		A	${DIST_A}
 $IXFR_DS

@@ -694,6 +694,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let mut zone = InlineZone::new(cfg, keys, now).unwrap();
         assert!(!update_targets_owned(&zone, "example.com.", types::T_NS));

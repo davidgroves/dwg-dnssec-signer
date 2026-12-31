@@ -44,6 +44,41 @@ impl FromStr for DigestType {
     }
 }
 
+/// SHA-256 only: BIND `cds-digest-types` default and this signer's historical CDS set.
+pub fn default_cds_digests() -> Vec<DigestType> {
+    vec![DigestType::Sha256]
+}
+
+/// Empty input selects [`default_cds_digests`]. Accepts comma/space lists.
+pub fn parse_cds_digest_list(s: &str) -> Result<Vec<DigestType>> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(default_cds_digests());
+    }
+    let mut out = Vec::new();
+    for part in s.split(|c: char| c == ',' || c.is_whitespace()) {
+        if part.is_empty() {
+            continue;
+        }
+        let d = DigestType::parse_cli(part)?;
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    if out.is_empty() {
+        bail!("CDS digest list is empty");
+    }
+    Ok(out)
+}
+
+pub fn cds_digests_or_default(digests: &[DigestType]) -> Vec<DigestType> {
+    if digests.is_empty() {
+        default_cds_digests()
+    } else {
+        digests.to_vec()
+    }
+}
+
 pub struct DsRecord {
     pub name: String,
     pub key_tag: u16,
@@ -148,5 +183,19 @@ mod tests {
         assert_eq!(DigestType::parse_cli("sha256").unwrap(), DigestType::Sha256);
         assert_eq!(DigestType::parse_cli("4").unwrap(), DigestType::Sha384);
         assert!(DigestType::parse_cli("1").is_err());
+    }
+
+    #[test]
+    fn parse_cds_digest_list_defaults_and_dedups() {
+        assert_eq!(parse_cds_digest_list("").unwrap(), default_cds_digests());
+        assert_eq!(
+            parse_cds_digest_list("sha256,sha384").unwrap(),
+            vec![DigestType::Sha256, DigestType::Sha384]
+        );
+        assert_eq!(
+            parse_cds_digest_list("4 2 4").unwrap(),
+            vec![DigestType::Sha384, DigestType::Sha256]
+        );
+        assert!(parse_cds_digest_list("1").is_err());
     }
 }

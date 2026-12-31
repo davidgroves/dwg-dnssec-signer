@@ -8,7 +8,9 @@ secondary. This XFR path is preferred. Inbound UPDATE and outbound DDNS are
 Ingress DNSSEC policy (`[zones.ingress] dnssec`):
 
 - `strip_resign` (default) — drop RRSIG/NSEC/NSEC3/DNSKEY from upstream XFR and
-  sign with local keys (this page)
+  sign with local keys (this page). When the transfer carries ZONEMD, the
+  daemon verifies that digest first; see lab zone `importzonemd.`
+  (`demo/scripts/44-import-zonemd.sh`).
 - `unsign` — same strip, but serve unsigned — see
   [Strip and serve unsigned](inline-unsign.md). For a staged parent-safe exit
   from DNSSEC use `ctl rollover-start --method go_insecure`

@@ -1,0 +1,11 @@
+$TTL 3600
+@	IN SOA	ns.xotmtls. admin.xotmtls. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.xotmtls.
+ns.xotmtls.		A	10.66.0.31
+www.xotmtls.	A	192.0.2.81

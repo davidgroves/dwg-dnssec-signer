@@ -179,6 +179,9 @@ only.
 
 **Demo lab:** `dual-signer0/1` enable `[zones.dsync]` (static endpoints to both
 `parent-agent-dual*` on `:5359`; dual0 is a DNS-source parental agent, dual1
-the legacy AXFR source). Fake-root publishes `dual._dsync` /
-`*._dsync` (seeded by `00-bootstrap.sh`). Exercise with
-`./demo/scripts/33-dsync-notify.sh`.
+the legacy AXFR source) and set `report_agent = "errors.ns0.dual."`.
+`parent-agent-dual0` sends reports to compose `report-sink`
+(`--report-webhook` / `--report-smtp`). Fake-root publishes `dual._dsync` /
+`*._dsync` (seeded by `00-bootstrap.sh`). Exercise DSYNC with
+`./demo/scripts/33-dsync-notify.sh` and reporting with
+`./demo/scripts/49-parent-report.sh`.

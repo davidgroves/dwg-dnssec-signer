@@ -83,6 +83,8 @@ pub fn bulk_sign_unsigned_file(
         opts.now,
         &ApexDnssecPolicy {
             dnskey_ttl: opts.dnskey_ttl,
+            cds_ttl: zone.cfg.cds_ttl,
+            cds_digests: zone.cfg.cds_digests.clone(),
             ..ApexDnssecPolicy::default()
         },
     )?;
@@ -172,7 +174,7 @@ fn run_offline_sign(
     } else {
         TtlSpec::Fixed(zone.cfg.nsec_ttl)
     };
-    let cds = zone.peer_dnskeys.iter().any(|p| p.is_sep());
+    let cds = zone.skr.is_some() || zone.peer_dnskeys.iter().any(|p| p.is_sep());
     let cfg = SignConfig {
         zone: zone.cfg.apex.clone(),
         input: unsigned.to_path_buf(),
@@ -198,6 +200,7 @@ fn run_offline_sign(
         dnskey_policy: DnskeyPolicy::DropForeign,
         extra_dnskeys: zone.peer_dnskeys.clone(),
         cds,
+        cds_digests: zone.cfg.cds_digests.clone(),
         cdnskey: cds,
         key_dir: None,
         zonemd: None,
@@ -235,6 +238,7 @@ fn peek_unsigned_serial(path: &Path, apex: &str) -> Result<u32> {
         apex: apex.to_string(),
         chunk_size: 1 << 16,
         threads: 1,
+        keep_dnssec: false,
     });
     let mut serial = None;
     reader.parse_into(path, &mut |rec| {
@@ -805,6 +809,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let mut zone = InlineZone::new(cfg, loaded, now).unwrap();
         bootstrap_from_zonefile(&mut zone, &zonefile, now, 3600).unwrap();
@@ -847,6 +852,7 @@ mod tests {
             jitter: 0,
             dnskey_ttl: 3600,
             cds_ttl: 0,
+            cds_digests: Vec::new(),
         };
         let db = dir.path().join("zone.redb");
         let mut zone = InlineZone::open_redb(cfg, loaded, now, &db).unwrap();

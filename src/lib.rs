@@ -7,6 +7,7 @@
 
 pub mod apex_txt;
 pub mod backend_version;
+pub mod checkzone;
 pub mod cli;
 pub mod crypto;
 pub mod denial;

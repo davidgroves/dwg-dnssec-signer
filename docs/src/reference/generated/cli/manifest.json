@@ -384,9 +384,35 @@
     "denial",
     "updates"
   ],
+  "offline-checkzone": [
+    "zone",
+    "input",
+    "now",
+    "expire-in",
+    "publication",
+    "multi-alg-rules",
+    "trust-anchor",
+    "allow-nonstandard-denial-ttl",
+    "direct-io",
+    "memory-limit",
+    "tmpdir",
+    "start-clean",
+    "skip-clean",
+    "threads",
+    "stats",
+    "max-errors",
+    "max-line",
+    "max-include-depth",
+    "progress-lines",
+    "tui",
+    "quiet"
+  ],
   "offline-completion": [],
   "offline-ds": [
     "key",
+    "from-zone",
+    "zone",
+    "all-keys",
     "digest",
     "cds",
     "cdnskey"
@@ -411,7 +437,8 @@
     "hsm-server",
     "hsm-config",
     "spare",
-    "adt"
+    "adt",
+    "rrtype"
   ],
   "offline-keys": [
     "hsm-config"
@@ -541,6 +568,14 @@
     "cdnskey",
     "now"
   ],
+  "offline-nsec3-hash": [
+    "name",
+    "salt",
+    "iterations"
+  ],
+  "offline-revoke": [
+    "key"
+  ],
   "offline-rollover": [
     "now"
   ],
@@ -588,7 +623,8 @@
     "publish",
     "activate",
     "inactive",
-    "delete"
+    "delete",
+    "print"
   ],
   "offline-sign": [
     "zone",
@@ -625,6 +661,7 @@
     "dnskey",
     "extra-dnskey",
     "cds",
+    "cds-digest",
     "cdnskey",
     "skr",
     "zonemd",
@@ -651,10 +688,16 @@
     "tui",
     "quiet"
   ],
+  "offline-tsig-keygen": [
+    "name",
+    "algorithm",
+    "out"
+  ],
   "offline-verify": [
     "zone",
     "input",
     "now",
+    "expire-in",
     "publication",
     "multi-alg-rules",
     "trust-anchor",

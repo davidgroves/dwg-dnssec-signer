@@ -122,13 +122,14 @@ flowchart TB
 
 | Service | Role |
 |---------|------|
-| `primary` | Unsigned BIND master (content + catalog) |
+| `primary` | Unsigned BIND master (content + catalog); lab XoT `:853` for catalog TLSA pulls |
 | `fake-root` | Fake root / parent zones for DS UPDATEs |
 | `signer` | Incremental DNSSEC signer; plaintext `:53` + XoT/DoQ `:853` |
 | `dual-signer0` / `dual-signer1` | RFC 8901 Model 2 peers for TLD `dual.` (peer ZSK/SEP + CSYNC); dual0 `lab_fast` ZSK/KSK |
 | `dual-driver` | Owner peer-sync + coordinated algorithm rolls on both dual peers |
 | `distribution-dual0` / `distribution-dual1` | Per-peer BIND slaves of `dual.` |
-| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack` (no pusher hooks) |
+| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack` (no pusher hooks). dual0 reports to `report-sink` |
+| `report-sink` | RFC 10026 webhook (`:8080`) and SMTP (`:2525`) sink for parental-agent reports |
 | `distribution` | BIND signed slave (plaintext XFR); `dnskey_evidence` target |
 | `distribution-slow` / `-lossy` / `-highlatency` / `-jittery` | One-zone BIND slaves for impaired AXFR demos |
 | `slow-xfr` / `lossy-xfr` / `highlatency-xfr` / `jittery-xfr` | Default-on loops: shape that hop and retransfer with a 5s gap |
@@ -156,14 +157,16 @@ flowchart TB
 | primary → signer | NOTIFY (UDP), AXFR/IXFR (TCP `:53`) | TSIG `xfer.lab.` |
 | signer → `distribution` | NOTIFY (UDP), AXFR/IXFR (TCP `:53`) | TSIG |
 | signer → impaired BIND hops | `tc` rate / delay / loss on signer TCP `:53` into that hop | lab only; default loops; `slow-xfr-off.sh` |
-| signer → `distribution-knot-xot` | NOTIFY (UDP `:53`); XFR **XoT** (TCP `:853`) | TSIG + TLS (`cert-hostname: signer`) |
-| signer → `distribution-knot-doq` | NOTIFY (UDP `:53`); XFR **DoQ** (UDP `:853`) | TSIG + QUIC (same CA) |
+| signer → `distribution-knot-xot` | NOTIFY (UDP `:53`); XFR **XoT** (TCP `:853`) | TSIG + TLS (`cert-hostname: signer`); client cert SAN `distribution-knot-xot` |
+| signer → `distribution-knot-doq` | NOTIFY (UDP `:53`); XFR **DoQ** (UDP `:853`) | TSIG + QUIC (same CA); client cert SAN `distribution-knot-doq` |
+| signer → Knot XoT for `xotmtls.` | XoT AXFR/IXFR | `transfer_auth=both` (TSIG and mTLS identity) |
 | signer → parent-agent | HTTP hook | HMAC secret (`hook.secret`) |
 | parent-agent → fake-root | DNS UPDATE | TSIG |
 | signer → lgtm | Prometheus scrape + OTLP/HTTP logs | lab network |
 | signer ↔ kms | KMIP over TLS | mTLS client certs |
 | host → ui-proxy → control | HTTP | basic-auth or oauth2-proxy → `X-Auth-Request-*` |
 | host GSS client → `samba-ad` | TKEY + GSS-TSIG (`gss-tsig.`) | Kerberos (`GSS-TSIG-SAMBA.LAB`); lab script `42-gss-tsig-ad.sh` |
+| tools → signer `sig0lab.` | AXFR / UPDATE | SIG(0) `xfer-sig0.lab.`; lab script `51-sig0-transfer.sh` |
 | dual-signer0 ↔ dual-signer1 | — | **none** (Model 2: owner helper imports public keys; see `31-dual-fastroll-watch.sh`) |
 
 ### Model 2 (`dual.`)

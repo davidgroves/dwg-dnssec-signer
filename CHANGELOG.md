@@ -16,6 +16,34 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+### Added
+
+- Offline `checkzone` validates unsigned and signed zones, verifies DNSSEC
+  when the zone is signed, and prints `--stats` (soonest signature expiry,
+  remaining-lifetime histogram, signed-delegation percentage). `--tui` shows
+  progress on large zones.
+- Offline CLI helpers: `nsec3-hash`, `revoke`, `tsig-keygen`, `ds --from-zone`,
+  `keygen --rrtype key` (SIG(0)), `verify --expire-in`, and `settime --print`.
+- Optional CDS SHA-384 via `sign --cds-digest` and inline
+  `signing.cds_digest_types` (default remains SHA-256).
+- Demo lab zone `zonemd-merkle3.`: ~100k owners, MERKLE3 ZONEMD, stream
+  publish, and a 1 Hz unsigned UPDATE driver. AXFR + tools-container
+  verify: `docs/src/examples/inline-merkle3-lab.md`.
+- Demo lab zones `keystore.`, `pkcs8.`, and `keystore-tpm.`: encrypted
+  `keys.redb`, PKCS#8 sidecar, `ctl keys-backup` / `keys-restore`, and
+  TPM-sealed `kek_tpm` against swtpm.
+  `docs/src/examples/inline-keystore-lab.md`.
+- Demo lab zone `deleg.`: signed DELEG cut and ADT DNSKEY; AXFR from the
+  signer plus in-tree `verify` (`demo/scripts/46-deleg-cut-axfr.sh`). Lab
+  BIND and Unbound do not resolve DELEG as a delegation.
+- Demo lab `child.veryfastroll.`: KSK-roll CDS uses
+  `signing.cds_digest_types = "sha384"` (digest type 4). Other lab CDS
+  stays SHA-256. Dig + helper:
+  `docs/src/examples/inline-cds-sha384-lab.md`.
+- Demo lab XoT mTLS transfer ACL: optional `[daemon.tls] client_auth`,
+  Knot client certs, zone `xotmtls.` (`transfer_auth=both`), and
+  `demo/scripts/48-xot-mtls-acl.sh`.
+
 ## [0.13.0] — 2026-12-29
 
 ### Added

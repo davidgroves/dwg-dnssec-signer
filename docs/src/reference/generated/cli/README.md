@@ -86,10 +86,11 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`inline-load`](inline-load.md) | `dwg-dnssec-signer-inline load` | 8 |
 | [`inline-serve`](inline-serve.md) | `dwg-dnssec-signer-inline serve` | 55 |
 | [`inline-smoke`](inline-smoke.md) | `dwg-dnssec-signer-inline smoke` | 3 |
+| [`offline-checkzone`](offline-checkzone.md) | `dwg-dnssec-signer checkzone` | 21 |
 | [`offline-completion`](offline-completion.md) | `dwg-dnssec-signer completion` | 0 |
-| [`offline-ds`](offline-ds.md) | `dwg-dnssec-signer ds` | 4 |
+| [`offline-ds`](offline-ds.md) | `dwg-dnssec-signer ds` | 7 |
 | [`offline-genzone`](offline-genzone.md) | `dwg-dnssec-signer genzone` | 7 |
-| [`offline-keygen`](offline-keygen.md) | `dwg-dnssec-signer keygen` | 11 |
+| [`offline-keygen`](offline-keygen.md) | `dwg-dnssec-signer keygen` | 12 |
 | [`offline-keys`](offline-keys.md) | `dwg-dnssec-signer keys` | 1 |
 | [`offline-keys-backup`](offline-keys-backup.md) | `dwg-dnssec-signer keys backup` | 14 |
 | [`offline-keys-export`](offline-keys-export.md) | `dwg-dnssec-signer keys export` | 9 |
@@ -103,6 +104,8 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`offline-ksk-request`](offline-ksk-request.md) | `dwg-dnssec-signer ksk request` | 10 |
 | [`offline-ksk-show`](offline-ksk-show.md) | `dwg-dnssec-signer ksk show` | 4 |
 | [`offline-ksk-sign`](offline-ksk-sign.md) | `dwg-dnssec-signer ksk sign` | 8 |
+| [`offline-nsec3-hash`](offline-nsec3-hash.md) | `dwg-dnssec-signer nsec3-hash` | 3 |
+| [`offline-revoke`](offline-revoke.md) | `dwg-dnssec-signer revoke` | 1 |
 | [`offline-rollover`](offline-rollover.md) | `dwg-dnssec-signer rollover` | 1 |
 | [`offline-rollover-abort`](offline-rollover-abort.md) | `dwg-dnssec-signer rollover abort` | 1 |
 | [`offline-rollover-ack`](offline-rollover-ack.md) | `dwg-dnssec-signer rollover ack` | 2 |
@@ -111,7 +114,8 @@ Longer narrative lives in the ARM pages and optional fragments under `docs/src/r
 | [`offline-rollover-show`](offline-rollover-show.md) | `dwg-dnssec-signer rollover show` | 1 |
 | [`offline-rollover-start`](offline-rollover-start.md) | `dwg-dnssec-signer rollover start` | 15 |
 | [`offline-rollover-status`](offline-rollover-status.md) | `dwg-dnssec-signer rollover status` | 2 |
-| [`offline-settime`](offline-settime.md) | `dwg-dnssec-signer settime` | 5 |
-| [`offline-sign`](offline-sign.md) | `dwg-dnssec-signer sign` | 59 |
-| [`offline-verify`](offline-verify.md) | `dwg-dnssec-signer verify` | 16 |
+| [`offline-settime`](offline-settime.md) | `dwg-dnssec-signer settime` | 6 |
+| [`offline-sign`](offline-sign.md) | `dwg-dnssec-signer sign` | 60 |
+| [`offline-tsig-keygen`](offline-tsig-keygen.md) | `dwg-dnssec-signer tsig-keygen` | 3 |
+| [`offline-verify`](offline-verify.md) | `dwg-dnssec-signer verify` | 17 |
 | [`parent-agent`](parent-agent.md) | `dwg-dnssec-parent-agent` | 48 |

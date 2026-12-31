@@ -3,7 +3,9 @@
 //! Hand-rolled (no `toml` dependency): the shape is flat tables of scalars, so
 //! all we need is quoting and `=` alignment within each table.
 
+use crate::checkzone::CheckzoneResult;
 use crate::mem::format_bytes;
+use crate::rr::types::rr_type_to_str;
 use crate::sign::pipeline::SignStats;
 use std::fmt::Write;
 
@@ -92,6 +94,120 @@ pub fn verify_toml(wall_secs: f64, peak_rss: usize) -> String {
         .float("wall_secs", wall_secs)
         .int("peak_rss_bytes", peak_rss)
         .str("peak_rss", &format_bytes(peak_rss))])
+}
+
+/// Stats for `checkzone`: zone census, delegations, and signature lifetimes.
+pub fn checkzone_toml(
+    wall_secs: f64,
+    peak_rss: usize,
+    threads: usize,
+    result: &CheckzoneResult,
+) -> String {
+    let s = &result.stats;
+    let mut tables = vec![
+        Table::new("stats")
+            .float("wall_secs", wall_secs)
+            .int("peak_rss_bytes", peak_rss)
+            .str("peak_rss", &format_bytes(peak_rss))
+            .int("threads", threads)
+            .int("errors", result.errors)
+            .int("warnings", result.warnings),
+        Table::new("stats.zone")
+            .str("mode", s.mode)
+            .int("records", s.records)
+            .int("owners", s.owners)
+            .int("rrsets", s.rrsets)
+            .int("wildcards", s.wildcards)
+            .int("cname", s.cname)
+            .int("dname", s.dname)
+            .int("glue_owners", s.glue_owners)
+            .str("denial", &s.denial),
+        Table::new("stats.delegations")
+            .int("delegations", s.delegations)
+            .int("secure_delegations", s.secure_delegations)
+            .int("insecure_delegations", s.insecure_delegations)
+            .float("signed_delegations_pct", s.signed_delegations_pct()),
+    ];
+    let mut soa = Table::new("stats.soa");
+    if let Some(v) = s.soa_serial {
+        soa = soa.int("serial", v);
+    }
+    if let Some(v) = s.soa_ttl {
+        soa = soa.int("ttl", v);
+    }
+    if let Some(v) = s.soa_minimum {
+        soa = soa.int("minimum", v);
+    }
+    tables.push(soa);
+    if s.mode == "signed" {
+        let algs = s
+            .dnskey_algs
+            .iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        tables.push(
+            Table::new("stats.dnssec")
+                .int("dnskeys", s.dnskeys)
+                .str("algorithms", &algs)
+                .int("ksks", s.ksks)
+                .int("zsks", s.zsks)
+                .int("rrsigs", s.rrsigs)
+                .int("nsec", s.nsec)
+                .int("nsec3", s.nsec3)
+                .int("zonemd", u8::from(s.zonemd))
+                .int("cds", u8::from(s.cds))
+                .int("cdnskey", u8::from(s.cdnskey)),
+        );
+        if let Some(iter) = s.nsec3_iterations {
+            tables.push(
+                Table::new("stats.nsec3")
+                    .int("iterations", iter)
+                    .int("salt", u8::from(s.nsec3_salt)),
+            );
+        }
+        if let Some(v) = &s.verify {
+            tables.push(
+                Table::new("stats.signatures")
+                    .int("rrsigs_ok", v.rrsigs_ok)
+                    .int("zonemd_checked", v.zonemd_checked)
+                    .int("zonemd_ok", u8::from(v.zonemd_ok)),
+            );
+            if let Some(exp) = v.expiry.soonest_expiration {
+                let mut soon = Table::new("stats.soonest_expiration")
+                    .int("expiration", exp)
+                    .int("remaining_secs", v.expiry.soonest_remaining.unwrap_or(0));
+                if let Some(owner) = &v.expiry.soonest_owner {
+                    soon = soon.str("owner", owner);
+                }
+                if let Some(t) = v.expiry.soonest_type {
+                    soon = soon.str("type", &rr_type_to_str(t));
+                }
+                if let Some(tag) = v.expiry.soonest_key_tag {
+                    soon = soon.int("key_tag", tag);
+                }
+                tables.push(soon);
+            }
+            tables.push(
+                Table::new("stats.expiry_histogram")
+                    .int("lt_1d", v.expiry.hist_lt_1d)
+                    .int("d1_7", v.expiry.hist_1_7d)
+                    .int("d7_14", v.expiry.hist_7_14d)
+                    .int("d14_30", v.expiry.hist_14_30d)
+                    .int("d30_90", v.expiry.hist_30_90d)
+                    .int("ge_90d", v.expiry.hist_ge_90d),
+            );
+            let mut life = Table::new("stats.signature_lifetime");
+            if let Some(v) = v.expiry.lifetime_min {
+                life = life.int("min_secs", v);
+            }
+            if let Some(v) = v.expiry.lifetime_max {
+                life = life.int("max_secs", v);
+            }
+            tables.push(life);
+        }
+    }
+    render(&tables)
 }
 
 /// Stats for `sign`: totals, per-phase timing, and sign-window behaviour.

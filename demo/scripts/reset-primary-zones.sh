@@ -39,6 +39,20 @@ for zf in "$PRIMARY"/*.zone; do
   ' "$zf" >"${zf}.tmp"
   mv "${zf}.tmp" "$zf"
 done
+echo "==> Generating ~100k-owner zonemd-merkle3. working set"
+"$DEMO/scripts/zonemd-merkle3-00-genzone.sh"
+# genzone writes SOA serial 1 with no "; serial" comment.
+awk -v s="$SERIAL" '
+  BEGIN { done = 0 }
+  !done && tolower($0) ~ /[[:space:]]soa[[:space:]]/ {
+    sub(/[[:space:]][0-9]+[[:space:]]/, " " s " ")
+    done = 1
+  }
+  { print }
+' "$PRIMARY/zonemd-merkle3.zone" >"$PRIMARY/zonemd-merkle3.zone.tmp"
+mv "$PRIMARY/zonemd-merkle3.zone.tmp" "$PRIMARY/zonemd-merkle3.zone"
+echo "==> Signing importzonemd. primary with SIMPLE ZONEMD"
+"$DEMO/scripts/importzonemd-sign-primary.sh"
 # Drop journals / inline-signing artifacts before chmod — often owned by BIND uid.
 for jnl in "$PRIMARY"/*.jnl "$PRIMARY"/*.signed "$PRIMARY"/*.signed.jnl; do
   rm -f -- "$jnl" 2>/dev/null || true

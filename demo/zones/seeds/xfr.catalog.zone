@@ -1,0 +1,25 @@
+$TTL 3600
+@	IN SOA	ns.xfr.catalog. admin.xfr.catalog. (
+			1          ; serial
+			7200       ; refresh
+			3600       ; retry
+			1209600    ; expire
+			3600       ; minimum
+			)
+		NS	ns.xfr.catalog.
+ns.xfr.catalog.	A	10.66.0.10
+version.xfr.catalog. TXT	"2"
+; RFC 9432 member. Catalog XFR properties (draft-axu) live on this member.
+m1.zones.xfr.catalog. PTR	xfrmember.
+; Labeled primary + TLSA → signer pulls xfrmember. over XoT :853 (RFC 9103).
+; Pin bytes are informational; the daemon currently trusts the template CA.
+ns1.primaries.m1.zones.xfr.catalog. A	10.66.0.10
+ns1.primaries.m1.zones.xfr.catalog. TXT	"xfer.lab."
+_853._tcp.ns1.primaries.m1.zones.xfr.catalog. TLSA 3 1 1 0000000000000000000000000000000000000000000000000000000000000000
+; Catalog notify replaces the template NOTIFY list.
+dist.notify.m1.zones.xfr.catalog. A	10.66.0.30
+dist.notify.m1.zones.xfr.catalog. TXT	"xfer.lab."
+; Lab subnet + TSIG. demo/scripts/50-catalog-xfr-properties.sh switches this
+; RRset to tls:lab-xfr-client. and restores it afterwards.
+allow-transfer.m1.zones.xfr.catalog. APL	1:10.66.0.0/24
+allow-transfer.m1.zones.xfr.catalog. TXT	"xfer.lab."

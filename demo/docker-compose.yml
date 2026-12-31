@@ -26,6 +26,7 @@ services:
       - ./config/primary/named.conf:/etc/bind/named.conf:ro
       - ./zones/primary:/var/lib/bind/zones
       - ./secrets:/etc/bind/secrets:ro
+      - ./tls:/tls:ro
     ports:
       - "${PRIMARY_DNS_PORT:-15354}:53/tcp"
       - "${PRIMARY_DNS_PORT:-15354}:53/udp"
@@ -157,8 +158,8 @@ services:
         ]
       interval: 5s
       timeout: 5s
-      retries: 30
-      start_period: 20s
+      retries: 48
+      start_period: 90s
     restart: unless-stopped
 
   # Knot primary that accepts signed DDNS out for ddnslab. (UNRECOMMENDED path).
@@ -588,7 +589,10 @@ services:
           --ds-ttl 10 \
           --poll-interval-secs 10 \
           --csync-ttl 10 \
-          --dsync-listen 0.0.0.0:5359
+          --dsync-listen 0.0.0.0:5359 \
+          --report-webhook http://report-sink:8080/report \
+          --report-smtp report-sink:2525 \
+          --report-from parent-agent@lab.test
     depends_on:
       fake-root:
         condition: service_healthy
@@ -596,6 +600,22 @@ services:
         condition: service_healthy
       validator:
         condition: service_healthy
+      report-sink:
+        condition: service_started
+    restart: unless-stopped
+
+  # RFC 10026 webhook + SMTP sink for parent-agent-dual0 reports.
+  report-sink:
+    image: ${PYTHON_IMAGE:-python:3.12-alpine}
+    hostname: report-sink
+    networks:
+      lab:
+        ipv4_address: 10.66.0.45
+    volumes:
+      - ./config/report-sink/sink.py:/sink.py:ro
+    command: ["python3", "/sink.py"]
+    ports:
+      - "${REPORT_SINK_PORT:-19190}:8080"
     restart: unless-stopped
 
   parent-agent-boot:
@@ -972,6 +992,7 @@ services:
     restart: unless-stopped
 
   # Knot slaves for encrypted XFR interop; validator + dnskey_evidence stay on BIND distribution.
+  # XoT hop presents /tls/xot-client.crt (mTLS demo zone xotmtls.).
   distribution-knot-xot:
     <<: *knot_image
     hostname: distribution-knot-xot
@@ -1155,6 +1176,28 @@ services:
       - ./scripts:/scripts:ro
     environment:
       CHANGER_INTERVAL_SECS: ${CHANGER_INTERVAL_SECS:-30}
+      TSIG_SECRET_FILE: /secrets/xfer.b64
+      TSIG_NAME: xfer.lab.
+    depends_on:
+      primary:
+        condition: service_healthy
+      signer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # 1 Hz unsigned UPDATE on zonemd-merkle3. (MERKLE3 ZONEMD stream publish).
+  zonemd-merkle3-driver:
+    <<: *bind_image
+    hostname: zonemd-merkle3-driver
+    networks:
+      lab:
+        ipv4_address: 10.66.0.76
+    entrypoint: ["/bin/sh", "/scripts/zonemd-merkle3-loop.sh"]
+    volumes:
+      - ./secrets:/secrets:ro
+      - ./scripts:/scripts:ro
+    environment:
+      ZONEMD_MERKLE3_INTERVAL_SECS: ${ZONEMD_MERKLE3_INTERVAL_SECS:-1}
       TSIG_SECRET_FILE: /secrets/xfer.b64
       TSIG_NAME: xfer.lab.
     depends_on:

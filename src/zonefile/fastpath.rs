@@ -66,17 +66,34 @@ pub(super) fn is_independent(line: &[u8]) -> bool {
 
 /// Try one absolute, simple RR. `None` means the general parser must resolve it.
 pub fn try_parse_line(line: &[u8], apex: &str) -> Option<Result<ParsedRecord>> {
+    try_parse_line_keep(line, apex, false)
+}
+
+/// Like [`try_parse_line`], optionally retaining DNSSEC meta records.
+pub fn try_parse_line_keep(
+    line: &[u8],
+    apex: &str,
+    keep_dnssec: bool,
+) -> Option<Result<ParsedRecord>> {
     let mut fields: [&[u8]; 16] = [&[]; 16];
     let (raw, ttl, rtype, n) = independent(line, &mut fields)?;
     let mut owner_buf = raw.to_vec();
     lowercase_ascii(&mut owner_buf);
     let owner = String::from_utf8(owner_buf).ok()?;
-    let strip = types::is_dnssec_meta(rtype);
+    let dnssec = types::is_dnssec_meta(rtype);
+    let strip = dnssec && !keep_dnssec;
     Some((|| {
         let key = encode_sort_key(&owner, apex)
             .ok_or_else(|| anyhow::anyhow!("name {owner} outside apex {apex}"))?;
         let rdata = if strip {
             Vec::new()
+        } else if dnssec {
+            let text = fields[..n]
+                .iter()
+                .map(|t| std::str::from_utf8(t).unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join(" ");
+            crate::zonefile::general::parse_rdata_general(rtype, &text, apex)?
         } else {
             parse_hot_rdata(rtype, &fields[..n])?
         };
