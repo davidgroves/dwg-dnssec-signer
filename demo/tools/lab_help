@@ -618,7 +618,7 @@ TSIG and SIG(0) is refused:
   python3 /scripts/lab_sig0.py mixed-axfr sig0lab.
   python3 /scripts/lab_sig0.py mixed-update sig0lab. mixed.sig0lab. 198.51.100.92
 
-Host script: demo/scripts/48-sig0-transfer.sh
+Host script: demo/scripts/51-sig0-transfer.sh
 EOF
 }
 
