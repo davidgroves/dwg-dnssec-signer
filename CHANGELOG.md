@@ -16,6 +16,8 @@ The project remains **Experimental** and not for production use; see
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-31
+
 ### Added
 
 - Offline `checkzone` validates unsigned and signed zones, verifies DNSSEC
@@ -43,6 +45,35 @@ The project remains **Experimental** and not for production use; see
 - Demo lab XoT mTLS transfer ACL: optional `[daemon.tls] client_auth`,
   Knot client certs, zone `xotmtls.` (`transfer_auth=both`), and
   `demo/scripts/48-xot-mtls-acl.sh`.
+- Demo lab `offline-ksk.`: compose zone with an `Engine: offline` SEP and
+  SKR DNSKEY/CDS RRSIGs (`demo/scripts/47-offline-ksk-inline.sh`).
+- Demo lab `importzonemd.`: inbound SIMPLE ZONEMD verify, then
+  strip-and-resign (`demo/scripts/44-import-zonemd.sh`).
+- Demo lab RFC 10026 parent-agent reporting on `dual.`
+  (`demo/scripts/49-parent-report.sh`).
+- Demo lab catalog XFR properties: draft-axu `primaries` / `notify` /
+  `allow-transfer`, TLSA to XoT, and `tls:` mTLS identity
+  (`demo/scripts/50-catalog-xfr-properties.sh`).
+- Demo lab SIG(0) as a transfer/UPDATE credential on isolated `sig0lab.`
+  (`demo/scripts/51-sig0-transfer.sh`). Default lab hops stay TSIG-only.
+- Dual-signer lab: import a disjoint UNIVERSAL alg-8 peer ZSK on
+  `dual-signer0/1` (`demo/scripts/32-dual-disjoint-alg-sketch.sh`).
+
+### Changed
+
+- Offline sort spill uses `lz4_flex` 1.0.
+- Helm charts pin `appVersion` and packaging example image tags to `0.14.0`.
+  Inline chart version stays `0.2.3`; parent-agent chart version stays
+  `0.1.3`.
+
+### Notes
+
+- Track B 6M-owner stress stayed under the 1 GiB and 4 GiB peak-RSS gates,
+  and `.com` signed and verified under 8 GiB (peak 1.92 GiB, wall 4.83 min).
+- IXFR E2E rapid/grow/mixed completed without BREAK
+  (rapid p50 1.38 s / p99 2.83 s, n=200;
+  grow p50 3.05 s / p99 8.74 s, n=9;
+  mixed p50 3.36 s / p99 17.05 s, n=15).
 
 ## [0.13.0] — 2026-12-29
 
