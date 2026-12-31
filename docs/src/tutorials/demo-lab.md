@@ -47,6 +47,7 @@ content from `primary` and publish a union DNSKEY/CDS set. Continuous demos:
 - **Algorithm** — compose `dual-driver` starts the same next algorithm on both
   peers when idle, and continuously syncs public peer keys (owner-mediated)
 - **CSYNC** — `./demo/scripts/30-multi-signer-csync.sh`
+- **RFC 10026 reports** — `./demo/scripts/49-parent-report.sh`
 
 Operator guide: [Multi-signer (Model 2)](../guides/multi-signer.md).
 Loopback recipe (no compose): [Multi-signer example](../examples/multi-signer.md).
@@ -67,6 +68,54 @@ docker compose logs -f slow-xfr lossy-xfr highlatency-xfr jittery-xfr
 (`http://127.0.0.1:19180/` → **Transfers**). Details:
 [`demo/README.md`](https://github.com/davidgroves/dwg-dnssec-signer/blob/main/demo/README.md#slow--impaired-bind-axfr).
 
+### Key store, PKCS#8, and KeyBundle
+
+The default stack serves `keystore.` from encrypted `keys.redb`, `pkcs8.`
+from a PKCS#8 PEM sidecar, and (Linux) `keystore-tpm.` with a TPM-sealed
+KEK against lab swtpm. `ctl keys-backup` / `keys-restore` is
+`./demo/scripts/45-keystore-keybundle.sh`. Live-state dumps stay on
+script 27. Recipe: [Lab key store](../examples/inline-keystore-lab.md).
+
+### Inbound XFR ZONEMD (`importzonemd.`)
+
+Lab primaries the signer re-signs are otherwise unsigned, so RFC 8976 inbound
+verify never runs. `importzonemd.` is pre-signed with SIMPLE ZONEMD. The
+signer checks that digest before strip-and-resign.
+`./demo/scripts/44-import-zonemd.sh` shows accept, reject of a broken digest,
+and `ignore_bad_import_zonemd`.
+
+### Air-gapped KSK (`offline-ksk.`)
+
+The default stack serves `offline-ksk.` with an `Engine: offline` SEP stub.
+DNSKEY and CDS RRSIGs come from an imported SKR (`[zones.offline_ksk]`).
+The real KSK private key stays in `demo/airgap/` (not mounted into the
+signer). Check with `./demo/scripts/47-offline-ksk-inline.sh`. Host-only
+ceremony dry-run: `./demo/scripts/34-offline-ksk-ceremony.sh`.
+
+### XoT mTLS transfer ACL (`xotmtls.`)
+
+The signer TLS listener requests optional client certificates from the
+shared lab CA. Zone `xotmtls.` sets `transfer_auth = "both"` and allows
+the Knot XoT client identity `distribution-knot-xot`. Knot presents
+`demo/tls/xot-client.crt` on the XoT hop. `demo/scripts/48-xot-mtls-acl.sh`
+checks that the Knot pull succeeds and that XoT AXFR without the client
+cert is refused. `demo.` stays TSIG + server TLS so scripts 15 and 16
+keep working.
+
+### MERKLE3 ZONEMD (`zonemd-merkle3.`)
+
+The default stack loads ~100k owners on `zonemd-merkle3.`, publishes
+experimental MERKLE3 ZONEMD in stream mode, and applies one unsigned
+UPDATE per second. AXFR a copy from distribution and verify it in the
+tools container: [Lab MERKLE3 ZONEMD](../examples/inline-merkle3-lab.md).
+
+### CDS SHA-384 (`child.veryfastroll.`)
+
+Rolling `child.veryfastroll.` publishes CDS digest type 4 during KSK
+rolls via `signing.cds_digest_types = "sha384"`. `dual.` keeps the
+default SHA-256 CDS. Dig both RRsets from distribution:
+[Lab CDS SHA-384](../examples/inline-cds-sha384-lab.md).
+
 ### DDNS lab path (`ddnslab.`)
 
 The lab includes an isolated **UNRECOMMENDED** DDNS path: TSIG UPDATE into
@@ -74,6 +123,15 @@ the signer for `ddnslab.`, then signed UPDATE out to Knot `ddns-sink`
 (BIND 9.21 refuses explicit NSEC updates in secure zones).
 Script `demo/scripts/38-ddns-out.sh`. Prefer the `demo.` AXFR/IXFR + NOTIFY
 distribution path for real topologies.
+
+### SIG(0) (`sig0lab.`)
+
+Isolated `sig0lab.` exercises `[[sig0.keys]]`, `allow_update_sig0`, and
+`transfer_sig0_keys`. BIND `dig` / `nsupdate` stay TSIG-only; the tools
+container signs SIG(0) with `scripts/lab_sig0.py`. Script
+`demo/scripts/51-sig0-transfer.sh` AXFRs and UPDATEs with SIG(0), then
+checks refusal of TSIG-only transfer/UPDATE and of a message that carries
+both TSIG and SIG(0). Other lab zones remain TSIG.
 
 ### GSS-TSIG (`samba-ad`)
 

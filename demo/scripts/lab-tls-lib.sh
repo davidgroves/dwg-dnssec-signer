@@ -103,19 +103,131 @@ EOF
   chmod 600 "$certs/server.key" "$certs/client.key"
 }
 
+lab_tls_primary_ok() {
+  local tls="$1"
+  [[ -f "$tls/primary.crt" && -f "$tls/primary.key" ]] || return 1
+  lab_tls_ca_ok "$tls" || return 1
+  openssl verify -CAfile "$tls/ca.crt" "$tls/primary.crt" >/dev/null 2>&1
+}
+
+lab_tls_xfr_client_ok() {
+  local tls="$1"
+  [[ -f "$tls/xfr-client.crt" && -f "$tls/xfr-client.key" ]] || return 1
+  lab_tls_ca_ok "$tls" || return 1
+  openssl verify -CAfile "$tls/ca.crt" "$tls/xfr-client.crt" >/dev/null 2>&1 || return 1
+  openssl x509 -in "$tls/xfr-client.crt" -noout -ext subjectAltName 2>/dev/null \
+    | grep -q 'DNS:lab-xfr-client'
+}
+
+lab_tls_mint_primary() {
+  local tls="$1"
+  lab_tls_need_openssl
+  lab_tls_ca_ok "$tls" || lab_tls_mint_ca "$tls"
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tls/primary.key"
+  openssl req -new -key "$tls/primary.key" -subj "/CN=primary" -out "$tls/primary.csr"
+  cat >"$tls/primary.ext" <<'EOF'
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:primary,DNS:localhost,IP:10.66.0.10,IP:127.0.0.1
+EOF
+  openssl x509 -req -in "$tls/primary.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" \
+    -CAcreateserial -out "$tls/primary.crt" -days 3650 -sha256 -extfile "$tls/primary.ext"
+  rm -f "$tls/primary.csr" "$tls/primary.ext" "$tls/ca.srl"
+  # BIND in the primary container must read the leaf; lab-only PEMs.
+  chmod 644 "$tls/primary.crt" "$tls/primary.key"
+}
+
+lab_tls_mint_xfr_client() {
+  local tls="$1"
+  lab_tls_need_openssl
+  lab_tls_ca_ok "$tls" || lab_tls_mint_ca "$tls"
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tls/xfr-client.key"
+  openssl req -new -key "$tls/xfr-client.key" -subj "/CN=lab-xfr-client" -out "$tls/xfr-client.csr"
+  cat >"$tls/xfr-client.ext" <<'EOF'
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = clientAuth
+subjectAltName = DNS:lab-xfr-client
+EOF
+  openssl x509 -req -in "$tls/xfr-client.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" \
+    -CAcreateserial -out "$tls/xfr-client.crt" -days 3650 -sha256 -extfile "$tls/xfr-client.ext"
+  rm -f "$tls/xfr-client.csr" "$tls/xfr-client.ext" "$tls/ca.srl"
+  chmod 644 "$tls/xfr-client.crt"
+  chmod 600 "$tls/xfr-client.key"
+}
+
+lab_tls_client_ok() {
+  local tls="$1" stem="$2" san="$3"
+  [[ -f "$tls/${stem}.crt" && -f "$tls/${stem}.key" ]] || return 1
+  lab_tls_ca_ok "$tls" || return 1
+  openssl verify -CAfile "$tls/ca.crt" "$tls/${stem}.crt" >/dev/null 2>&1 || return 1
+  openssl x509 -in "$tls/${stem}.crt" -noout -ext subjectAltName 2>/dev/null \
+    | grep -q "DNS:${san}" || return 1
+  openssl pkey -in "$tls/${stem}.key" -noout >/dev/null 2>&1
+}
+
+lab_tls_mint_client() {
+  local tls="$1" stem="$2" cn="$3" san="$4"
+  lab_tls_need_openssl
+  lab_tls_ca_ok "$tls" || lab_tls_mint_ca "$tls"
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tls/${stem}.key"
+  openssl req -new -key "$tls/${stem}.key" -subj "/CN=${cn}" -out "$tls/${stem}.csr"
+  cat >"$tls/${stem}.ext" <<EOF
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = clientAuth
+subjectAltName = DNS:${san}
+EOF
+  openssl x509 -req -in "$tls/${stem}.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" \
+    -CAcreateserial -out "$tls/${stem}.crt" -days 3650 -sha256 -extfile "$tls/${stem}.ext"
+  rm -f "$tls/${stem}.csr" "$tls/${stem}.ext" "$tls/ca.srl"
+  chmod 644 "$tls/${stem}.crt" "$tls/${stem}.key"
+}
+
+lab_tls_ensure_xfr_clients() {
+  local tls="$1"
+  lab_tls_ca_ok "$tls" || lab_tls_mint_ca "$tls"
+  if lab_tls_client_ok "$tls" "xot-client" "distribution-knot-xot"; then
+    echo "    keep existing XoT client cert"
+  else
+    echo "    minting XoT client cert (SAN distribution-knot-xot)"
+    lab_tls_mint_client "$tls" "xot-client" "distribution-knot-xot" "distribution-knot-xot"
+  fi
+  if lab_tls_client_ok "$tls" "doq-client" "distribution-knot-doq"; then
+    echo "    keep existing DoQ client cert"
+  else
+    echo "    minting DoQ client cert (SAN distribution-knot-doq)"
+    lab_tls_mint_client "$tls" "doq-client" "distribution-knot-doq" "distribution-knot-doq"
+  fi
+}
+
 lab_tls_ensure_ca_and_signer() {
   local tls="$1"
   mkdir -p "$tls"
   if lab_tls_signer_ok "$tls"; then
     echo "    keep existing lab CA and signer cert"
-    return 0
+  else
+    if ! lab_tls_ca_ok "$tls"; then
+      echo "    minting lab CA"
+      lab_tls_mint_ca "$tls"
+    fi
+    echo "    minting signer leaf"
+    lab_tls_mint_signer "$tls"
   fi
-  if ! lab_tls_ca_ok "$tls"; then
-    echo "    minting lab CA"
-    lab_tls_mint_ca "$tls"
+  if lab_tls_primary_ok "$tls"; then
+    echo "    keep existing primary XoT cert"
+  else
+    echo "    minting primary XoT leaf"
+    lab_tls_mint_primary "$tls"
   fi
-  echo "    minting signer leaf"
-  lab_tls_mint_signer "$tls"
+  if lab_tls_xfr_client_ok "$tls"; then
+    echo "    keep existing XFR mTLS client cert"
+  else
+    echo "    minting XFR mTLS client leaf (SAN lab-xfr-client)"
+    lab_tls_mint_xfr_client "$tls"
+  fi
+  lab_tls_ensure_xfr_clients "$tls"
 }
 
 lab_tls_ensure_kmip() {
@@ -131,8 +243,12 @@ lab_tls_ensure_kmip() {
 
 lab_tls_rotate_all() {
   local tls="$1" certs="$2"
-  echo "    reminting lab CA, signer leaf, and KMIP certs"
+  echo "    reminting lab CA, signer leaf, XFR client certs, and KMIP certs"
   lab_tls_mint_ca "$tls"
   lab_tls_mint_signer "$tls"
+  lab_tls_mint_primary "$tls"
+  lab_tls_mint_xfr_client "$tls"
+  lab_tls_mint_client "$tls" "xot-client" "distribution-knot-xot" "distribution-knot-xot"
+  lab_tls_mint_client "$tls" "doq-client" "distribution-knot-doq" "distribution-knot-doq"
   lab_tls_mint_kmip "$tls" "$certs"
 }

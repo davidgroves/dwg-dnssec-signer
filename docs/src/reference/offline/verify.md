@@ -12,7 +12,8 @@ dwg-dnssec-signer verify [OPTIONS] --zone <ZONE> --input <INPUT>
 
 Checks signatures, coverage, denial of existence, and ZONEMD. This is **local
 consistency only** — no recursive trust path to a root TA unless you supply
-`--trust-anchor`.
+`--trust-anchor`. For unsigned zones, or a combined zone-validity plus
+signature check with `--stats`, use [`checkzone`](checkzone.md).
 
 Input must be expanded text: one RR per line, absolute owners, numeric TTLs.
 
@@ -26,6 +27,10 @@ prefer an explicit policy for automation.
 
 `--max-errors` (default 100) caps printed problems. `--max-line` (default
 327680) caps accepted zonefile line length.
+
+`--expire-in` fails the run if any currently valid RRSIG has less than the
+given remaining lifetime (`7d`, `12h`, or bare seconds). Expired signatures
+still fail the usual validity check first.
 
 ## Options
 

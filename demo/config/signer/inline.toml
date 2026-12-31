@@ -19,10 +19,15 @@ control_token_file = "/secrets/control.token"
 # API keys / live state persist under {paths.data_root}/state.redb
 
 # Lab XoT (TCP/853) + DoQ/XoQ (UDP/853); PEMs from demo/scripts/00-bootstrap.sh.
+# Optional client auth: existing hops may omit a cert; xotmtls. requires mTLS.
 [daemon.tls]
 listen = "0.0.0.0:853"
 cert_file = "/tls/fullchain.pem"
 key_file = "/tls/server.key"
+# Optional client certs so catalog allow-transfer tls: identities and
+# xotmtls. mTLS can be exercised; existing hops may omit a cert.
+client_ca_file = "/tls/ca.crt"
+client_auth = "optional"
 
 [daemon.quic]
 listen = "0.0.0.0:853"
@@ -131,6 +136,12 @@ tcti = "swtpm:host=swtpm,port=2321"
 name = "xfer.lab."
 algorithm = "hmac-sha512"
 secret_file = "/secrets/xfer.b64"
+
+# SIG(0) KEY for isolated sig0lab. (AXFR/UPDATE). Private material stays
+# under /keys/sig0; do not place SIG(0) files in a zone key_dir.
+[[sig0.keys]]
+name = "xfer-sig0.lab."
+key_file = "/keys/sig0/lab.key"
 
 # Parental / lifecycle hooks → dwg-dnssec-parent-agent (compose service).
 [hooks]
@@ -259,6 +270,55 @@ refresh_secs = 15
 [catalogs.egress]
 notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
 notify_tsig = "xfer.lab."
+[catalogs.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+
+# Catalog XFR properties (draft-axu) lab: xfr.catalog. / xfrmember.
+# Template TLS CA/SNI are inherited when catalog TLSA selects XoT :853.
+[[templates]]
+name = "xfr-secondary"
+[templates.denial]
+mode = "nsec"
+[templates.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+[templates.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[templates.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[templates.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+upstream_tls_ca = "/tls/ca.crt"
+upstream_tls_server_name = "primary"
+refresh_secs = 15
+[templates.egress]
+notify = ["distribution:53"]
+notify_tsig = "xfer.lab."
+[[templates.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+
+[[catalogs]]
+name = "xfr.catalog."
+template = "xfr-secondary"
+[catalogs.xfr_properties]
+enabled = true
+allow_override = true
+[catalogs.denial]
+mode = "nsec"
+[catalogs.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[catalogs.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
 [catalogs.acl]
 allow_transfer = ["0.0.0.0/0", "::/0"]
 
@@ -582,6 +642,30 @@ allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 ddns = ["ddns-sink:53"]
 ddns_tsig = "xfer.lab."
 
+# Isolated SIG(0) lab zone. Do not set listen.tsig: that would bind
+# allow_transfer to the lab HMAC key and refuse SIG(0)-only AXFR.
+# AXFR/IXFR requires SIG(0) name xfer-sig0.lab. UPDATE requires the same key.
+# Exercise with demo/scripts/51-sig0-transfer.sh (tools container).
+[[zones]]
+name = "sig0lab."
+bootstrap = "/zones/sig0lab.zone"
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+publish_mode = "stream"
+[zones.listen]
+tsig_required = true
+transfer_sig0_keys = ["xfer-sig0.lab."]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_update_sig0 = ["xfer-sig0.lab."]
+
 # Alg 19 MTL / SigTag lab. Public authoritative is mtl-mode-nsd (10.66.0.41),
 # not BIND distribution. Keys: /keys/mtl and /keys/sigtag.mtl (bootstrap).
 [[zones]]
@@ -900,6 +984,8 @@ budget = 200
 resign_limit = 50
 publish_mode = "periodic"
 publish_interval = "5s"
+# KSK rolls publish CDS; SHA-384 (digest type 4) instead of the lab default SHA-256.
+cds_digest_types = "sha384"
 [zones.listen]
 tsig = ["xfer.lab."]
 tsig_required = true
@@ -1285,6 +1371,47 @@ servers = ["distribution:53"]
 tsig = "xfer.lab."
 require_dnskey_evidence = true
 
+# Air-gapped KSK: SEP is Engine: offline; DNSKEY/CDS RRSIGs come from the SKR.
+# Keys: 47-offline-ksk-provision.sh → /keys/offline-ksk (stub + ZSK + SKR).
+# Real KSK private material stays in demo/airgap/ (not mounted into signer).
+[[zones]]
+name = "offline-ksk."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+dnskey_ttl = 3600
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.offline_ksk]
+enabled = true
+# Ceremony validity is 30d; warn a week before the covering bundle expires.
+warn_before_secs = 604800
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
 # swtpm TPM CSK (alg 13). Keys: 13-tpm.sh → /keys/tpm. Linux only; unsupported on macOS.
 [[zones]]
 name = "tpm."
@@ -1318,6 +1445,156 @@ template = "#Unsigned_Serial: {serial}"
 servers = ["distribution:53"]
 tsig = "xfer.lab."
 require_dnskey_evidence = true
+
+# Encrypted multi-zone keys.redb. Bootstrap imports /keys/keystore into
+# /keys/keystore.redb with KEK /keys/keystore.kek.
+[[zones]]
+name = "keystore."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.keys]
+backend = "database"
+store_path = "/keys/keystore.redb"
+kek_file = "/keys/keystore.kek"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+# PKCS#8 PEM sidecar CSK. Keys: 44-keystore-pkcs8.sh → /keys/pkcs8
+[[zones]]
+name = "pkcs8."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+# Software CSK whose keys.redb KEK is sealed to lab swtpm. Linux only.
+# Keys: 44-keystore-pkcs8.sh → /keys/keystore-tpm + keystore-tpm.kek.tpm
+[[zones]]
+name = "keystore-tpm."
+[zones.denial]
+mode = "nsec3optout"
+[zones.signing]
+journal = 64
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+[zones.keys]
+backend = "database"
+store_path = "/keys/keystore-tpm.redb"
+kek_tpm = "/keys/keystore-tpm.kek.tpm"
+kek_tpm_server = "swtpm"
+[zones.dnskey_evidence]
+servers = ["distribution:53"]
+tsig = "xfer.lab."
+require_dnskey_evidence = true
+
+# ~100k owners, MERKLE3 ZONEMD (scheme 240), stream publish. Compose
+# zonemd-merkle3-driver UPDATEs primary once a second so each mutation
+# re-signs and refreshes the apex digest.
+[[zones]]
+name = "zonemd-merkle3."
+[zones.denial]
+mode = "nsec3optout"
+# genzone SOA TTL / MINIMUM are 900 (RFC 9077 NSEC3 TTL).
+ttl = 900
+[zones.signing]
+journal = 256
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+budget = 500
+resign_limit = 50
+publish_mode = "stream"
+zonemd = "sha384"
+zonemd_scheme = "merkle3"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 2
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
 
 # Opt-in bench zone (~100k owners after bench-00-genzone.sh).
 [[zones]]
@@ -1382,11 +1659,61 @@ notify_tsig = "xfer.lab."
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
 
+# XoT mTLS transfer ACL: Knot XoT presents SAN distribution-knot-xot.
+# Plaintext BIND slaves cannot AXFR this zone (needs_mtls). See 48-xot-mtls-acl.sh.
+[[zones]]
+name = "xotmtls."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+transfer_auth = "both"
+transfer_tls_names = ["distribution-knot-xot."]
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution-knot-xot:53"]
+notify_tsig = "xfer.lab."
+
 # ---------------------------------------------------------------------------
 # BIND dnssec-policy → strip → unsigned distribution
 # Primary signs bindsigned. via dnssec-policy; we strip and serve unsigned.
 # See demo/scripts/36-bindsigned-strip.sh and docs/src/examples/inline-unsign.md.
 # ---------------------------------------------------------------------------
+
+# DELEG at a cut (draft-ietf-deleg). Signer-only bootstrap: lab BIND primary
+# may not be the demo path, and BIND/Unbound resolvers in this lab do not
+# follow DELEG as a referral. AXFR the signer and verify in-tree.
+# Keys: /keys/deleg (bootstrap keygen --adt).
+[[zones]]
+name = "deleg."
+bootstrap = "/zones/deleg.zone"
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
 
 [[zones]]
 name = "bindsigned."
@@ -1413,3 +1740,37 @@ notify_tsig = "xfer.lab."
 [[zones.apex_txt]]
 match = "^#Unsigned_Serial:"
 template = "#Unsigned_Serial: {serial}"
+
+# ---------------------------------------------------------------------------
+# Signed primary + SIMPLE ZONEMD → verify inbound digest → strip-and-resign
+# Primary serves a pre-signed importzonemd. (BIND cannot emit ZONEMD).
+# See demo/scripts/44-import-zonemd.sh.
+# ---------------------------------------------------------------------------
+
+[[zones]]
+name = "importzonemd."
+[zones.denial]
+mode = "nsec"
+[zones.signing]
+journal = 32
+inception = "now-1h"
+expiration = "now+14d"
+refresh = "7d"
+[zones.listen]
+tsig = ["xfer.lab."]
+tsig_required = true
+[zones.acl]
+allow_transfer = ["0.0.0.0/0", "::/0"]
+allow_update = ["10.66.0.0/24", "127.0.0.1", "::1"]
+allow_notify = ["10.66.0.0/24", "127.0.0.1", "::1"]
+[zones.ingress]
+upstream = "primary:53"
+upstream_tsig = "xfer.lab."
+refresh_secs = 15
+[zones.egress]
+notify = ["distribution:53", "distribution-knot-xot:53", "distribution-knot-doq:53"]
+notify_tsig = "xfer.lab."
+[[zones.apex_txt]]
+match = "^#Unsigned_Serial:"
+template = "#Unsigned_Serial: {serial}"
+

@@ -1306,6 +1306,9 @@ pub struct SigningSection {
     /// CDS/CDNSKEY TTL; `0` matches DNSKEY TTL.
     #[serde(default)]
     pub cds_ttl: u32,
+    /// CDS digest types: empty/`sha256` (default), `sha384`, or `sha256,sha384`.
+    #[serde(default)]
+    pub cds_digest_types: String,
 }
 
 fn default_dnskey_ttl() -> u32 {
@@ -1336,6 +1339,7 @@ impl Default for SigningSection {
             jitter: 0,
             dnskey_ttl: default_dnskey_ttl(),
             cds_ttl: 0,
+            cds_digest_types: String::new(),
         }
     }
 }
@@ -1710,6 +1714,8 @@ pub struct ResolvedZone {
     pub dnskey_ttl: u32,
     /// CDS/CDNSKEY TTL; `0` matches DNSKEY TTL.
     pub cds_ttl: u32,
+    /// CDS digest types; empty means SHA-256 only.
+    pub cds_digests: Vec<crate::crypto::ds::DigestType>,
 }
 
 /// Resolved offline-KSK settings.
@@ -1819,6 +1825,8 @@ pub struct ResolvedTemplate {
     pub dnskey_ttl: u32,
     /// CDS/CDNSKEY TTL; `0` matches DNSKEY TTL.
     pub cds_ttl: u32,
+    /// CDS digest types; empty means SHA-256 only.
+    pub cds_digests: Vec<crate::crypto::ds::DigestType>,
 }
 
 impl ResolvedTemplate {
@@ -2941,6 +2949,8 @@ fn resolve_zone(
             z.signing.dnskey_ttl
         },
         cds_ttl: z.signing.cds_ttl,
+        cds_digests: crate::crypto::ds::parse_cds_digest_list(&z.signing.cds_digest_types)
+            .with_context(|| format!("zone {name}: signing.cds_digest_types"))?,
     };
     validate_ingress_dnssec(&resolved, &format!("zone {name}"))?;
     Ok(resolved)
@@ -3529,6 +3539,8 @@ fn resolve_template(
             t.signing.dnskey_ttl
         },
         cds_ttl: t.signing.cds_ttl,
+        cds_digests: crate::crypto::ds::parse_cds_digest_list(&t.signing.cds_digest_types)
+            .with_context(|| format!("template {name}: signing.cds_digest_types"))?,
     })
 }
 
@@ -3578,6 +3590,7 @@ fn resolve_catalog(
             jitter: c.signing.jitter,
             dnskey_ttl: c.signing.dnskey_ttl,
             cds_ttl: c.signing.cds_ttl,
+            cds_digest_types: c.signing.cds_digest_types.clone(),
         },
         listen: ZoneListenSection {
             tsig: c.listen.tsig.clone(),
@@ -3934,6 +3947,7 @@ impl ResolvedZone {
                 self.dnskey_ttl
             },
             cds_ttl: self.cds_ttl,
+            cds_digests: self.cds_digests.clone(),
         })
     }
 }

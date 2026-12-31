@@ -13,14 +13,16 @@
 //!
 //! The expectations are re-derived here, not shared with the signer.
 
-mod check;
+pub(crate) mod check;
 mod sigs;
 mod store;
-mod text;
+pub(crate) mod text;
 
 pub(crate) use check::check_time;
+pub use check::{CheckStats, Checker, ExpiryStats, Report, SigExpiry};
 pub(crate) use sigs::parse_rrsig_rdata;
 pub use sigs::{verify_sig, DnskeyInfo};
+pub use text::Census;
 
 use crate::mem::MemoryBudget;
 use crate::name::encode_sort_key;
@@ -69,6 +71,8 @@ pub struct VerifyPolicy<'a> {
     pub trust_anchor: Option<&'a Path>,
     pub allow_nonstandard_denial_ttl: bool,
     pub direct_io: bool,
+    /// Fail if any currently valid RRSIG has less than this remaining lifetime.
+    pub expire_in: Option<u32>,
 }
 
 pub fn verify_signed_zone(
@@ -90,6 +94,7 @@ pub fn verify_signed_zone(
             trust_anchor: None,
             allow_nonstandard_denial_ttl: false,
             direct_io: false,
+            expire_in: None,
         },
     )
 }

@@ -511,6 +511,7 @@ pub fn apex_dnssec_records(
     emit_cdnskey: bool,
     dnskey_ttl: u32,
     cds_ttl: u32,
+    cds_digests: &[crate::crypto::ds::DigestType],
 ) -> Result<Vec<(RrType, u32, Vec<u8>)>> {
     let mut out = Vec::new();
     for k in keys {
@@ -540,16 +541,18 @@ pub fn apex_dnssec_records(
                     }
                 }
             }
+            let digests = crate::crypto::ds::cds_digests_or_default(cds_digests);
             for k in keys {
                 if k.is_published(now) && k.signer.is_sep() && tag_ok(k.key_tag) {
-                    let ds =
-                        crate::crypto::ds::compute_ds(k, crate::crypto::ds::DigestType::Sha256)?;
-                    let mut rdata = Vec::new();
-                    rdata.extend_from_slice(&ds.key_tag.to_be_bytes());
-                    rdata.push(ds.algorithm);
-                    rdata.push(ds.digest_type);
-                    rdata.extend_from_slice(&ds.digest);
-                    out.push((types::T_CDS, cds_ttl, rdata));
+                    for digest in &digests {
+                        let ds = crate::crypto::ds::compute_ds(k, *digest)?;
+                        let mut rdata = Vec::new();
+                        rdata.extend_from_slice(&ds.key_tag.to_be_bytes());
+                        rdata.push(ds.algorithm);
+                        rdata.push(ds.digest_type);
+                        rdata.extend_from_slice(&ds.digest);
+                        out.push((types::T_CDS, cds_ttl, rdata));
+                    }
                 }
             }
         }

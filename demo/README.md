@@ -12,6 +12,9 @@ secondary that falls behind recovers with a full AXFR; a missed DDNS push
 has no catch-up path. The lab still exercises both legs on isolated
 `ddnslab.` (`38-ddns-out.sh`).
 
+SIG(0) as a transfer/UPDATE credential is on isolated `sig0lab.`
+(`51-sig0-transfer.sh`). Default lab hops stay TSIG-only.
+
 ## Prerequisites
 
 - Docker with Compose v2 (`docker compose`)
@@ -19,21 +22,27 @@ has no catch-up path. The lab still exercises both legs on isolated
   working memory (Grafana LGTM ~1.3 GiB, six BIND processes ~1.4 GiB, main
   signer ~0.3 GiB, Samba AD ~0.3 GiB; parent-agents and drivers are a few MiB
   each). Optional `--profile mtl` and the OIDC front (`40-oidc-up.sh`) add well
-  under 100 MiB. Loading the ~100k `bench.` zone grows the signer toward its lab
-  `memory_limit = "2G"`. Compose sets no container memory limits.
+  under 100 MiB. The default stack also loads ~100k `zonemd-merkle3.`
+  (MERKLE3 ZONEMD + 1 Hz UPDATE). Loading the opt-in ~100k `bench.` zone
+  as well grows the signer toward its lab `memory_limit = "2G"`. Compose
+  sets no container memory limits.
 - Rust toolchain (bootstrap builds `dwg-dnssec-signer` if no binary is on `PATH`)
 - SoftHSM2 on the host (`softhsm2-util` + `libsofthsm2.so`) for `pkcs11`
 - Docker image pull for Cosmian KMS (`kmip`; bootstrap runs `12-hsm-kmip.sh`)
-- Linux only: Docker `swtpm` for zone `tpm.` (`13-tpm.sh`), plus host `libtss2-dev` / `libtss2-tcti-swtpm0` so bootstrap can `keygen --engine tpm`. TPM signing is **unsupported on macOS**.
+- Linux only: Docker `swtpm` for zone `tpm.` (`13-tpm.sh`) and TPM-sealed `keystore-tpm.` (`44-keystore-pkcs8.sh`), plus host `libtss2-dev` / `libtss2-tcti-swtpm0` so bootstrap can `keygen --engine tpm` and seal `kek_tpm`. TPM signing is **unsupported on macOS**.
 - Lab images we build run as user `dwg`. Compose sets `user: "${DWG_LAB_UID:-1000}:${DWG_LAB_GID:-1000}"` so bind-mounted `0600` keys stay readable by the host operator. Override `DWG_LAB_UID` / `DWG_LAB_GID` when your uid/gid is not 1000. Impair and xfr sidecars start as root only long enough to grant ambient `NET_ADMIN`, then drop to that uid. After an older root-running lab, reset named volumes (`docker compose down -v`) and recreate `demo/hsm/tpm` if swtpm cannot write its state.
 
 Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
 lab-only — never reuse outside this compose stack**). Bootstrap generates
 file CSKs plus SoftHSM PKCS#11 (`pkcs11`), Cosmian KMIP
-(`kmip`), and swtpm TPM (`tpm`, Linux only) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
+(`kmip`), swtpm TPM (`tpm`, Linux only), encrypted `keys.redb`
+(`keystore.`), PKCS#8 sidecar (`pkcs8.`), and TPM-sealed KEK
+(`keystore-tpm.`, Linux only) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
 key includes from `xfer.b64`, and keeps the shared lab CA under
 `demo/tls/` (`ca.crt` / `ca.key`, signer `server.crt` / `server.key` /
-`fullchain.pem`). The same CA signs KMIP PEMs under `demo/hsm/kmip/`.
+`fullchain.pem`, primary `primary.crt` / `primary.key`, XFR client
+`xfr-client.*`, XoT/DoQ client certs `xot-client.*` / `doq-client.*`).
+The same CA signs KMIP PEMs under `demo/hsm/kmip/`.
 Re-running bootstrap keeps existing files; remint with
 `demo/scripts/rotate-lab-tls.sh`.
 
@@ -52,7 +61,9 @@ docker compose up --build -d
 ./scripts/04-distribution-catchup.sh
 ./scripts/15-knot-xot-catchup.sh         # Knot distribution over XoT
 ./scripts/16-knot-doq-catchup.sh         # Knot distribution over DoQ
+./scripts/48-xot-mtls-acl.sh             # XoT mTLS transfer ACL on xotmtls.
 ./scripts/05-catalog-add-member.sh
+./scripts/50-catalog-xfr-properties.sh  # catalog primaries/notify/allow-transfer + TLSA XoT
 ./scripts/06-delv-trust-anchor.sh
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
 ```
@@ -121,6 +132,8 @@ starts coordinated algorithm rolls; dual-signer0 also runs continuous ZSK/KSK
 (`lab_fast`). See [docs/src/guides/multi-signer.md](../docs/src/guides/multi-signer.md).
 Resilience “break a signer” demo: `./scripts/32-dual-resilience.sh`
 ([docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md)).
+Disjoint UNIVERSAL algorithms: `./scripts/32-dual-disjoint-alg-sketch.sh`
+imports an alg-8 peer ZSK on the live dual signers (`multi-alg-rules`).
 Mint API keys there for `ctl`; direct `:19101` stays break-glass Bearer.
 
 Tear down:
@@ -133,7 +146,7 @@ cd demo && docker compose down -v
 
 | Service     | Role                                      | Host port (default) |
 |-------------|-------------------------------------------|---------------------|
-| `primary`   | Unsigned TLD / child content              | 15354 → 53        |
+| `primary`   | Unsigned TLD / child content; lab XoT `:853` | 15354 → 53        |
 | `fake-root` | BIND-signed root `.` only (alg 8 KSK+ZSK; writable DS) | —            |
 | `signer`    | Inline incremental signer                 | 15353 → 53, 15358 → 853/tcp (XoT) + 853/udp (DoQ), 19100 metrics, 19101 control |
 | `ddns-sink` | Knot primary that accepts signed DDNS out for `ddnslab.` (**UNRECOMMENDED**; Knot because BIND 9.21 refuses explicit NSEC updates) | — |
@@ -142,7 +155,8 @@ cd demo && docker compose down -v
 | `dual-driver` | Peer sync + coordinated algorithm rolls on `dual.` | — |
 | `distribution-dual0` | Slave of dual-signer0 | 15363 → 53 |
 | `distribution-dual1` | Slave of dual-signer1 | 15364 → 53 |
-| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack` | — |
+| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack`. dual0 also `--report-webhook` / `--report-smtp` | — |
+| `report-sink` | RFC 10026 webhook + SMTP sink for `parent-agent-dual0` | 19190 → 8080 |
 | `ui-proxy`  | Caddy → control UIs (`/` + `/dual0/` + `/dual1/`); basic auth by default, OIDC via `40-oidc-up.sh` | 19180 → 80 |
 | `auth-gateway` / `entra` / `oauth2-proxy` | Optional IdP front (`--profile auth`) | 18444 → Entra |
 | `parent-agent` | Hook → DS UPDATE in fake-root `.` for `demo.` | 19200 → 9200 |
@@ -186,20 +200,30 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `04-distribution-catchup.sh` | BIND distribution QUERY/AXFR matches signer after NOTIFY |
 | `15-knot-xot-catchup.sh` | Knot XoT distribution QUERY/AXFR matches signer |
 | `16-knot-doq-catchup.sh` | Knot DoQ distribution QUERY/AXFR matches signer |
+| `48-xot-mtls-acl.sh` | XoT mTLS: Knot pull of `xotmtls.` with lab client identity; refuse without it |
 | `slow-xfr-on.sh` / `slow-xfr-off.sh` | Stop the compose `slow-xfr` loop, then apply or clear a BIND AXFR profile (`slow30`, `latency`, `loss`, `wan`, `lossy`, `highlatency`, `jittery`) |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
+| `50-catalog-xfr-properties.sh` | Catalog `xfr.catalog.` draft-axu `primaries`/`notify`/`allow-transfer`, TLSA→XoT `:853`, `tls:` mTLS identity |
 | `06-delv-trust-anchor.sh` | `delv @validator` from the lab root trust-anchor |
 | `41-dnsviz.sh` | DNSViz UI analyzes `www.demo` from the lab root (optional; not in default smoke) |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
 | `42-gss-tsig-ad.sh` | GSS-TSIG SOA refresh and UPDATE against the default `samba-ad` DC; needs a host `--features gssapi` inline binary |
+| `51-sig0-transfer.sh` | SIG(0) AXFR + UPDATE on `sig0lab.` from tools; TSIG-only and mixed TSIG+SIG(0) refused |
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `30-multi-signer-csync.sh` | Model 2 `dual-signer0/1`: peer DNSKEY/CDS union, CSYNC publish, parental NS sync |
 | `33-dsync-notify.sh` | RFC 9859: dig `dual._dsync` on fake-root; CSYNC publish → NOTIFY nudges both dual parent-agents |
+| `49-parent-report.sh` | RFC 10026 / RFC 9567: add a `dual.` DS that is not in CDS; `report-sink` shows the parental webhook |
 | `31-dual-fastroll-watch.sh` | Host watch for dual0 rolls + peer sync (optional; `dual-driver` does this in compose) |
 | `32-dual-resilience.sh` | Stop peer0 + distribution; assert survivor `:15364` still serves signed `www.dual`; heal — [docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md) |
+| `32-dual-disjoint-alg-sketch.sh` | Import a disjoint UNIVERSAL peer ZSK (alg 8 vs live alg 13) on `dual-signer0/1` under existing `multi-alg-rules`; DNSKEY union, local RRSIGs unchanged, then remove the demo key |
 | `34-offline-ksk-ceremony.sh` | Host-local air-gapped KSK dry-run (KSR→SKR→`sign --skr`→verify); no dual lab |
+| `47-offline-ksk-provision.sh` | Mint air-gap KSK + online ZSK/`Engine: offline` stub; KSR→SKR→import for standing `offline-ksk.` (also run by bootstrap) |
+| `47-offline-ksk-inline.sh` | Compose `offline-ksk.`: `Engine: offline` SEP, SKR DNSKEY/CDS RRSIGs, AXFR verify + `delv` |
 | `35-dsboot-bootstrap.sh` | RFC 9615: `signal.lab.` publishes `_dsboot` copies; parent-agent-boot installs DS for insecure `boot.lab.` |
 | `09-zonemd-periodic.sh` | Periodic publish + apex ZONEMD (`ctl publish`, metrics) |
+| `43-zonemd-merkle3-axfr.sh` | AXFR signed `zonemd-merkle3.` from distribution; in-tree `verify` + BIND `dnssec-verify` in tools |
+| `44-cds-sha384.sh` | `child.veryfastroll.` KSK-roll CDS uses digest type 4; `dual.` stays SHA-256 |
+| `zonemd-merkle3-00-genzone.sh` | Rewrite the ~100k unsigned `zonemd-merkle3` primary (also run by bootstrap / reset) |
 | `13-fastroll-watch.sh` | Continuous rolls on `child.fastroll` (~30s/step, ZSK~4m / KSK~12m) → DS in `fastroll` |
 | `13b-veryfastroll-watch.sh` | Ultra-fast rolls on `child.veryfastroll` (ZSK~12s / KSK~40s) → DS in `veryfastroll` |
 | `14-alg-cycle-watch.sh` | Lab fiction: continuous algorithm rolls on `child.algcycle` (15→13→14→8→16) → DS in `algcycle` |
@@ -213,8 +237,13 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `25-catalog-groups-nsec.sh` | Phase 5: catalog `group … TXT "nsec-group"` → NSEC template on `newmember.`; full NSEC3 vs opt-out and a deep ENT chain (`NSEC_SKIP_CATALOG=1` / `NSEC_SKIP_NSEC3=1`) |
 | `35-catalog-unsign.sh` | Catalog `group … TXT "unsign-group"` → `unsigned-secondary` (`ingress.dnssec=unsign`); no DNSKEY/RRSIG on AXFR; removal restores signed default |
 | `36-bindsigned-strip.sh` | BIND `dnssec-policy` on `bindsigned.` → signer `ingress.dnssec=unsign` → distribution remains unsigned |
+| `44-import-zonemd.sh` | Primary SIMPLE ZONEMD on `importzonemd.` → signer verifies digest, strip-and-resign; reject bad digest; `ignore_bad_import_zonemd` |
+| `importzonemd-sign-primary.sh` | Re-sign runtime `importzonemd.` primary with SIMPLE ZONEMD (also run by bootstrap / reset) |
 | `38-multi-tenant-authz.sh` | Alpha/Beta catalogs: scoped API keys and IdP groups; foreign apex 404; view cannot keyroll |
 | `27-restart-and-backup.sh` | Phase 5: `ctl backup` / restore + `docker compose restart signer` on `demo.`; serial stays monotonic, distribution (and Knot) converge |
+| `44-keystore-pkcs8.sh` | Provision `keystore.` (`keys.redb`), `pkcs8.` (PKCS#8 sidecar), and Linux `keystore-tpm.` (`kek_tpm` vs swtpm) |
+| `45-keystore-keybundle.sh` | Encrypted `keys.redb`, PKCS#8 sidecar, `ctl keys-backup` / `keys-restore` (Mode A1), TPM-sealed `kek_tpm` unseal after signer restart |
+| `46-deleg-cut-axfr.sh` | Signer-only `deleg.`: signed DELEG cut + ADT DNSKEY; AXFR + in-tree `verify`. Lab BIND/Unbound do not resolve DELEG as a delegation |
 | `26-observability-assert.sh` | Prometheus `inline_*` / `parent_agent_*` series (via Grafana proxy) + Loki OTLP events; exits 1 if empty |
 | `smoke.sh` | Non-interactive fail-fast runner: 01 02 03 04 05 06 08 09 10 15 16 (`SMOKE_SKIP`, `SMOKE_EXTRAS="18 21 26"`) |
 | *(UI)* | Manual rolls: `manual-zsk-roll` / `manual-ksk-roll` / `manual-csk-roll` (~30s gates; Approve/Next) |
@@ -227,6 +256,7 @@ after pulling so keys/DS for `algcycle.` exist.
 | `11-hsm-pkcs11.sh` | SoftHSM **PKCS#11** CSK for `pkcs11` (bootstrap); `ctl rollover-start pkcs11. --method csk` |
 | `12-hsm-kmip.sh` | Cosmian **KMIP** CSK for `kmip` (certs + `kms` + keygen); `ctl rollover-start kmip. --method csk` |
 | `13-tpm.sh` | swtpm **TPM** CSK for `tpm` (Linux only; unsupported on macOS); `ctl rollover-start tpm. --method csk` |
+| `44-keystore-pkcs8.sh` | `keystore.` database backend, `pkcs8.` sidecar, `keystore-tpm.` sealed KEK (bootstrap) |
 | `bench-00-genzone.sh` | Generate ~100k-owner `bench` (opt-in) |
 | `bench-01`…`03` | Signing speed / updates / rapid correctness |
 | `bench-04-alg-notify-rate.sh` | Per-alg paced UPDATE rate (X deltas/s × Y RR; live-lib; Track B `--run-perf-matrix`) |
@@ -272,8 +302,8 @@ lab-dig distribution www.demo A +dnssec
 
 | Path | Purpose |
 |------|---------|
-| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM / KMIP / TPM `[hsm]` and isolated `ddnslab.` DDNS-out |
-| `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG |
+| `config/signer/inline.toml` | Multi-zone + catalog TOML (compose DNS names); includes SoftHSM / KMIP / TPM `[hsm]`, isolated `ddnslab.` DDNS-out, `keystore.` / `pkcs8.` / `keystore-tpm.`, `offline-ksk.` (`[zones.offline_ksk]`), and SIG(0) `sig0lab.` |
+| `config/primary/named.conf` | Unsigned primaries + `allow-update` TSIG; `bindsigned` dnssec-policy; `importzonemd` pre-signed SIMPLE ZONEMD |
 | `config/ddns-sink/knot.conf` | Knot primary for `ddnslab.` (accepts signer DDNS out; **UNRECOMMENDED** topology) |
 | `config/fake-root/named.conf` | BIND-signed root `.` only (alg 8; writable TLD DS) |
 | `zones/fake-root/root.zone` | Root zone: TLD NS/glue/DS (rewritten by bootstrap) |
@@ -285,11 +315,11 @@ lab-dig distribution www.demo A +dnssec
 | DNSViz zone dropdown | Built live from `zones/seeds/*.zone` + `config/primary/named.conf` |
 | `config/lgtm/` | Prometheus scrape + Grafana dashboard provisioning |
 | `config/hsm/` | SoftHSM / Cosmian / swtpm lab notes |
-| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `tpm` = TPM, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR) |
+| `zones/seeds/*.zone` | Starters (`pkcs11` = PKCS#11, `kmip` = KMIP, `tpm` = TPM, `keystore` = `keys.redb`, `pkcs8` = PKCS#8 sidecar, `keystore-tpm` = TPM-sealed KEK, `offline-ksk` = air-gapped KSK, `mtl` / `sigtag.mtl` = alg 19, `slow` = rate-limited BIND AXFR, `deleg` = DELEG cut, signer bootstrap) |
 | `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
 | `hsm/` | SoftHSM token and swtpm state (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |
-| `tls/` | Shared lab CA + signer leaf/fullchain (committed lab fixtures) |
+| `tls/` | Shared lab CA + signer/primary leaves + XFR mTLS client + XoT/DoQ client certs (committed lab fixtures) |
 | `secrets/xfer.b64` | Lab TSIG secret (committed, lab-only) |
 
 ## Slow / impaired BIND AXFR
@@ -375,6 +405,9 @@ Run `00-bootstrap.sh` so `config/dnsviz/root.dnskey` exists, then `docker compos
 **Catalog member missing**  
 Confirm primary catalog UPDATE succeeded (`dig @primary m2.zones.catalog PTR`). Signer refresh is 15s; script 05 waits and nudges.
 
+**Catalog XFR properties / xfrmember missing**  
+Confirm `xfr.catalog.` AXFR shows `primaries` / TLSA / `notify` / `allow-transfer`. Primary must listen XoT on `:853` (`demo/tls/primary.crt`). Script 50 restores TSIG `allow-transfer` on exit.
+
 ## Bench / proof (~100k owners)
 
 Opt-in harness for signing speed, update handling, and correctness under rapid
@@ -439,6 +472,63 @@ healthy and repeatedly:
 Interval: `CHANGER_INTERVAL_SECS` (default 30). Logs: `docker compose logs -f changer`.
 Pre-req: bootstrap keys for `churn1` / `churn2` (included in
 `00-bootstrap.sh`). Primary named.conf already defines those zones.
+
+## MERKLE3 ZONEMD (`zonemd-merkle3.`)
+
+Bootstrap generates ~100,000 unsigned owners. The signer publishes
+experimental MERKLE3 ZONEMD (`zonemd_scheme = "merkle3"`, scheme 240) in
+**stream** mode. Compose `zonemd-merkle3-driver` UPDATEs `tick.zonemd-merkle3.`
+on the primary once a second (`ZONEMD_MERKLE3_INTERVAL_SECS`, default 1).
+
+AXFR a signed copy from distribution and validate it in the tools container:
+
+```bash
+docker compose exec tools bash
+lab-dig distribution zonemd-merkle3 ZONEMD +dnssec
+dig @distribution zonemd-merkle3. AXFR +noall +answer +onesoa \
+  > /tmp/zonemd-merkle3.signed
+dwg-dnssec-signer verify --zone zonemd-merkle3. \
+  --input /tmp/zonemd-merkle3.signed --publication
+```
+
+In-tree `verify` checks the MERKLE3 digest. BIND `dnssec-verify` checks
+DNSSEC and ignores unknown scheme 240. Host helper:
+`./scripts/43-zonemd-merkle3-axfr.sh`. Full recipe:
+[Lab MERKLE3 ZONEMD](../docs/src/examples/inline-merkle3-lab.md).
+Pause churn with `docker compose stop zonemd-merkle3-driver`.
+
+## Inbound XFR ZONEMD (`importzonemd.`)
+
+Every other lab primary the signer re-signs is unsigned, so RFC 8976 inbound
+verify never fires. `bindsigned.` is BIND-signed and stripped to unsigned, and
+BIND 9.21 does not publish ZONEMD. Bootstrap signs `importzonemd.` with a
+SIMPLE SHA-384 digest. The signer verifies that digest before strip-and-resign.
+
+```bash
+./scripts/44-import-zonemd.sh
+```
+
+The script accepts a good digest, publishes a deliberately broken digest and
+expects reject, then sets `[daemon].ignore_bad_import_zonemd` and expects the
+same transfer to load. It restores the signed primary and the default reject
+policy afterwards.
+
+## CDS SHA-384 (`child.veryfastroll.`)
+
+Inline CDS appears during KSK/CSK parent-DS rolls. Rolling
+`child.veryfastroll.` sets `signing.cds_digest_types = "sha384"`, so that
+CDS uses DS digest type **4**. Model 2 `dual.` keeps the default SHA-256
+CDS (digest type 2). ZSK rolls do not publish CDS; a KSK on
+`child.veryfastroll.` starts about every 40s.
+
+```bash
+docker compose exec tools bash
+lab-dig distribution-dual0 dual CDS
+lab-dig distribution child.veryfastroll CDS +dnssec
+```
+
+Host helper: `./scripts/44-cds-sha384.sh`. Full recipe:
+[Lab CDS SHA-384](../docs/src/examples/inline-cds-sha384-lab.md).
 
 ## Observability (Grafana LGTM)
 

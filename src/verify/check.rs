@@ -35,22 +35,46 @@ const BATCH_BLOCKS: usize = 4096;
 const BATCH_BYTES: usize = 16 << 20;
 
 /// Error sink: prints the first `verify_max_errors` problems, counts the rest.
-#[derive(Default)]
 pub struct Report {
     pub count: u64,
+    pub warnings: u64,
     shown: u64,
+    prefix: &'static str,
+}
+
+impl Default for Report {
+    fn default() -> Self {
+        Self::with_prefix("verify")
+    }
 }
 
 impl Report {
+    pub fn with_prefix(prefix: &'static str) -> Self {
+        Self {
+            count: 0,
+            warnings: 0,
+            shown: 0,
+            prefix,
+        }
+    }
+
     pub fn error(&mut self, msg: impl std::fmt::Display) {
         self.count += 1;
         if self.shown < max_shown() {
-            eprintln!("verify: {msg}");
+            eprintln!("{}: {msg}", self.prefix);
             self.shown += 1;
         } else if self.shown == max_shown() {
-            eprintln!("verify: (further problems suppressed; see the count at the end)");
+            eprintln!(
+                "{}: (further problems suppressed; see the count at the end)",
+                self.prefix
+            );
             self.shown += 1;
         }
+    }
+
+    pub fn warn(&mut self, msg: impl std::fmt::Display) {
+        self.warnings += 1;
+        eprintln!("{}: warning: {msg}", self.prefix);
     }
 }
 
@@ -91,6 +115,71 @@ struct SigInfo {
     covered: Vec<RrType>,
     errors: Vec<String>,
     ok: u64,
+    expiries: Vec<SigExpiry>,
+}
+
+/// One currently valid RRSIG, used for remaining-lifetime stats.
+#[derive(Clone, Debug)]
+pub struct SigExpiry {
+    pub owner: String,
+    pub type_covered: RrType,
+    pub key_tag: u16,
+    pub expiration: u32,
+    pub remaining: u32,
+    pub lifetime: u32,
+}
+
+/// Running remaining-lifetime census. O(1) memory.
+#[derive(Clone, Debug, Default)]
+pub struct ExpiryStats {
+    pub count: u64,
+    pub soonest_expiration: Option<u32>,
+    pub soonest_remaining: Option<u32>,
+    pub soonest_owner: Option<String>,
+    pub soonest_type: Option<RrType>,
+    pub soonest_key_tag: Option<u16>,
+    pub lifetime_min: Option<u32>,
+    pub lifetime_max: Option<u32>,
+    pub hist_lt_1d: u64,
+    pub hist_1_7d: u64,
+    pub hist_7_14d: u64,
+    pub hist_14_30d: u64,
+    pub hist_30_90d: u64,
+    pub hist_ge_90d: u64,
+}
+
+impl ExpiryStats {
+    pub fn observe(&mut self, sample: &SigExpiry) {
+        self.count += 1;
+        match self.lifetime_min {
+            Some(v) => self.lifetime_min = Some(v.min(sample.lifetime)),
+            None => self.lifetime_min = Some(sample.lifetime),
+        }
+        match self.lifetime_max {
+            Some(v) => self.lifetime_max = Some(v.max(sample.lifetime)),
+            None => self.lifetime_max = Some(sample.lifetime),
+        }
+        let sooner = self
+            .soonest_remaining
+            .map(|r| sample.remaining < r)
+            .unwrap_or(true);
+        if sooner {
+            self.soonest_remaining = Some(sample.remaining);
+            self.soonest_expiration = Some(sample.expiration);
+            self.soonest_owner = Some(sample.owner.clone());
+            self.soonest_type = Some(sample.type_covered);
+            self.soonest_key_tag = Some(sample.key_tag);
+        }
+        const DAY: u32 = 86400;
+        match sample.remaining {
+            r if r < DAY => self.hist_lt_1d += 1,
+            r if r < 7 * DAY => self.hist_1_7d += 1,
+            r if r < 14 * DAY => self.hist_7_14d += 1,
+            r if r < 30 * DAY => self.hist_14_30d += 1,
+            r if r < 90 * DAY => self.hist_30_90d += 1,
+            _ => self.hist_ge_90d += 1,
+        }
+    }
 }
 
 enum ZonemdCheck {
@@ -120,7 +209,7 @@ struct Nsec3Ctx {
     _queue_memory: Reservation,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CheckStats {
     pub blocks: u64,
     pub members: u64,
@@ -128,6 +217,8 @@ pub struct CheckStats {
     pub dnskeys: u64,
     pub nsec3_actual: u64,
     pub zonemd_checked: u64,
+    pub zonemd_ok: bool,
+    pub expiry: ExpiryStats,
 }
 
 pub struct Checker<'a> {
@@ -165,6 +256,8 @@ pub struct Checker<'a> {
     store_mem: usize,
     saw_deleg: bool,
     saw_adt: bool,
+    pending: Vec<OwnerBlock>,
+    pending_bytes: usize,
 }
 
 fn present_types(b: &OwnerBlock) -> Vec<RrType> {
@@ -244,7 +337,13 @@ pub(crate) fn check_time(now: u32, inception: u32, expiration: u32) -> Result<()
 }
 
 /// Per-block signature checks; pure so batches can run in parallel.
-fn sig_check(b: &OwnerBlock, keys: &[DnskeyInfo], zone: &str, now: u32) -> SigInfo {
+fn sig_check(
+    b: &OwnerBlock,
+    keys: &[DnskeyInfo],
+    zone: &str,
+    now: u32,
+    expire_in: Option<u32>,
+) -> SigInfo {
     let mut info = SigInfo::default();
     let rrsets = b.rrsets();
     for record in b.records.iter().filter(|r| r.rtype == types::T_RRSIG) {
@@ -263,6 +362,16 @@ fn sig_check(b: &OwnerBlock, keys: &[DnskeyInfo], zone: &str, now: u32) -> SigIn
         if let Err(e) = check_time(now, sig.inception, sig.expiration) {
             info.errors.push(format!("{}/{tname}: {e}", b.owner));
             continue;
+        }
+        if let Some(min_remain) = expire_in {
+            let remain = sig.expiration.wrapping_sub(now);
+            if remain < min_remain {
+                info.errors.push(format!(
+                    "{}/{tname}: RRSIG expires in {remain}s, --expire-in requires {min_remain}s",
+                    b.owner
+                ));
+                continue;
+            }
         }
         if sig.labels != crate::sign::rrsig::count_labels(&b.owner) {
             info.errors
@@ -344,6 +453,14 @@ fn sig_check(b: &OwnerBlock, keys: &[DnskeyInfo], zone: &str, now: u32) -> SigIn
         if valid {
             info.verified.push((sig.type_covered, sig.algorithm));
             info.ok += 1;
+            info.expiries.push(SigExpiry {
+                owner: b.owner.clone(),
+                type_covered: sig.type_covered,
+                key_tag: sig.key_tag,
+                expiration: sig.expiration,
+                remaining: sig.expiration.wrapping_sub(now),
+                lifetime: sig.expiration.wrapping_sub(sig.inception),
+            });
         } else {
             info.errors.push(format!(
                 "{}/{tname}: bad RRSIG (alg {} tag {})",
@@ -409,6 +526,8 @@ impl<'a> Checker<'a> {
             store_mem: (budget.remaining() / 4).min(512 << 20),
             saw_deleg: false,
             saw_adt: false,
+            pending: Vec::new(),
+            pending_bytes: 0,
         })
     }
 
@@ -607,10 +726,11 @@ impl<'a> Checker<'a> {
             let keys = &self.keys;
             let zone = self.zone.as_str();
             let now = self.policy.now;
+            let expire_in = self.policy.expire_in;
             batch
                 .par_iter()
                 .with_min_len(batch.len().div_ceil(self.workers))
-                .map(|b| sig_check(b, keys, zone, now))
+                .map(|b| sig_check(b, keys, zone, now, expire_in))
                 .collect()
         };
         for (b, info) in batch.iter().zip(infos) {
@@ -711,8 +831,20 @@ impl<'a> Checker<'a> {
     fn check_block(&mut self, b: &OwnerBlock, info: SigInfo) -> Result<()> {
         self.stats.blocks += 1;
         self.stats.rrsigs_ok += info.ok;
+        for sample in &info.expiries {
+            self.stats.expiry.observe(sample);
+        }
         for e in &info.errors {
             self.report.error(e);
+        }
+        let ttl_pairs: Vec<_> = b
+            .records
+            .iter()
+            .filter(|r| r.rtype != types::T_RRSIG)
+            .map(|r| (r.rtype, r.ttl))
+            .collect();
+        if let Err(e) = crate::zone::shape::check_rrset_ttls(&b.owner, &ttl_pairs) {
+            self.report.error(format!("{e:#}"));
         }
         for z in &mut self.zonemd {
             match z {
@@ -1260,7 +1392,8 @@ impl<'a> Checker<'a> {
             self.finish_nsec3()?;
         }
         if self.saw_deleg && !self.saw_adt {
-            eprintln!("verify: warning: zone publishes DELEG but no DNSKEY has the ADT flag");
+            self.report
+                .warn("zone publishes DELEG but no DNSKEY has the ADT flag");
         }
         if let Some(first) = &self.ttl_first {
             let msg = format!(
@@ -1268,7 +1401,7 @@ impl<'a> Checker<'a> {
                 self.ttl_mismatch
             );
             if self.policy.allow_nonstandard_denial_ttl {
-                eprintln!("verify: warning: {msg}");
+                self.report.warn(msg);
             } else {
                 self.report.error(format!(
                     "{msg}; use --allow-nonstandard-denial-ttl to permit"
@@ -1302,9 +1435,52 @@ impl<'a> Checker<'a> {
                     hex::encode(&expected),
                     hex::encode(&digest)
                 ));
+            } else {
+                self.stats.zonemd_ok = true;
             }
         }
         Ok(())
+    }
+
+    /// Feed one already-sorted owner block. Used by `checkzone` so the
+    /// zone-validity pass and DNSSEC pass share a single merge stream.
+    pub fn ingest(&mut self, block: OwnerBlock) -> Result<()> {
+        if self.stats.blocks == 0 && self.pending.is_empty() {
+            if block.key != self.apex_key {
+                self.report
+                    .error(format!("no records at the zone apex {}", self.zone));
+                bail!("verify failed: {} problem(s)", self.report.count);
+            }
+            self.apex_memory = Some(self.budget.reserve(batch_cost(&block))?);
+            self.begin(&block)?;
+            return self.process(vec![block]);
+        }
+        let cost = batch_cost(&block);
+        if !self.pending.is_empty()
+            && (self.pending.len() >= BATCH_BLOCKS || self.pending_bytes + cost > self.batch_bytes)
+        {
+            let batch = std::mem::take(&mut self.pending);
+            self.process(batch)?;
+            crate::mem::check_rss(self.budget.hard_limit())?;
+            self.pending_bytes = 0;
+        }
+        if cost > self.batch_bytes {
+            let _extra = self.budget.reserve(cost - self.batch_bytes)?;
+            self.process(vec![block])?;
+        } else {
+            self.pending_bytes += cost;
+            self.pending.push(block);
+        }
+        Ok(())
+    }
+
+    pub fn ingest_finish(&mut self) -> Result<()> {
+        if !self.pending.is_empty() {
+            let batch = std::mem::take(&mut self.pending);
+            self.process(batch)?;
+            self.pending_bytes = 0;
+        }
+        self.finish()
     }
 
     pub fn summary(&self) -> String {

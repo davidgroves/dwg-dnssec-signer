@@ -3,7 +3,10 @@
 
 | Option | Value | Default | Required | Description |
 |--------|-------|---------|----------|-------------|
-| `--key` | `<KEY>` | — | yes | Key base path (without .key/.private suffix) |
+| `--key` | `<KEY>` | — | — | Key base path (without .key/.private suffix) |
+| `--from-zone` | `<FILE>` | — | — | Signed or unsigned zone file; read apex DNSKEY records |
+| `--zone` | `<NAME>` | — | — | Zone apex (required with `--from-zone`) |
+| `--all-keys` | flag | `off` | — | With `--from-zone`, include ZSK DNSKEYs (default: SEP / KSK / CSK only) |
 | `--digest` | `<NAME|NUM>` | `sha256` | — | Digest name or number (2=SHA-256, 4=SHA-384) |
 | `--cds` | flag | `off` | — | Also print CDS |
 | `--cdnskey` | flag | `off` | — | Also print CDNSKEY |

@@ -53,6 +53,7 @@ fn make_zone(denial: DenialMode) -> (TempDir, InlineZone) {
         jitter: 0,
         dnskey_ttl: 3600,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     };
     let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
     let zpath = dir.path().join("zone");
@@ -122,6 +123,7 @@ fn mtl_batch_limit_splits_ladders() {
         jitter: 0,
         dnskey_ttl: 3600,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     };
     let mut zone = InlineZone::new(cfg, keys_loaded, now).unwrap();
     zone.mtl_batch = 2;

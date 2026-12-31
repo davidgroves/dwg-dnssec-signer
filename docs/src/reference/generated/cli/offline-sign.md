@@ -37,6 +37,7 @@
 | `--dnskey` | `keep` \| `drop-foreign` | `drop-foreign` | — | How to treat DNSKEYs already in the zone |
 | `--extra-dnskey` | `<PATH>` | — | — | Extra peer public ZSK (BIND `.key` path) for multi-signer Model 2. Repeatable. Merged into apex DNSKEY; signed by local KSK/CSK only |
 | `--cds` | flag | `off` | — | Emit CDS records for KSK/CSK keys |
+| `--cds-digest` | `<LIST>` | `sha256` | — | CDS digest types: `sha256`, `sha384`, or `sha256,sha384` (default sha256) |
 | `--cdnskey` | flag | `off` | — | Emit CDNSKEY records for KSK/CSK keys |
 | `--skr` | `<FILE>` | — | — | Opt-in offline-KSK: path to an SKR from `ksk sign` (requires Engine: offline stubs) |
 | `--zonemd` | `sha384` \| `sha512` | — | — | Add ZONEMD (implies --order canonical) |

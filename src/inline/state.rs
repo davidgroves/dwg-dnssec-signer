@@ -52,6 +52,8 @@ pub struct InlineConfig {
     pub dnskey_ttl: u32,
     /// CDS/CDNSKEY TTL; `0` means match DNSKEY TTL.
     pub cds_ttl: u32,
+    /// CDS digest types; empty means SHA-256 only.
+    pub cds_digests: Vec<crate::crypto::ds::DigestType>,
 }
 
 /// Unsigned RRset content at one owner (DNSSEC meta excluded).

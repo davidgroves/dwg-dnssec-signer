@@ -123,6 +123,7 @@ fn inline_sync_apex_includes_peer_zsk() {
         jitter: 0,
         dnskey_ttl: 3600,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     };
     let mut zone = InlineZone::new(cfg, keys, now).unwrap();
     // Minimal apex
@@ -227,6 +228,7 @@ fn inline_peer_sep_emits_cds_not_dnskey() {
         jitter: 0,
         dnskey_ttl: 3600,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     };
     let mut zone = InlineZone::new(cfg, keys, now).unwrap();
     let apex_key = zone.apex_key().unwrap();
@@ -339,6 +341,7 @@ fn inline_ns_merge_adds_peer_and_leave_drops() {
         jitter: 0,
         dnskey_ttl: 3600,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     };
     let mut zone = InlineZone::new(cfg, keys, now).unwrap();
     let apex_key = zone.apex_key().unwrap();
@@ -496,6 +499,7 @@ fn inline_csync_publish_and_clear() {
         jitter: 0,
         dnskey_ttl: 3600,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     };
     let mut zone = InlineZone::new(cfg, keys, now).unwrap();
     let apex_key = zone.apex_key().unwrap();
@@ -592,6 +596,7 @@ fn reload_keys_keeps_csync_serial_aligned_with_soa() {
         jitter: 0,
         dnskey_ttl: 3600,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     };
     let mut zone = InlineZone::new(cfg, keys, now).unwrap();
     let apex_key = zone.apex_key().unwrap();
@@ -691,6 +696,7 @@ fn sync_apex_dnssec_rewrites_dnskey_ttl() {
         jitter: 0,
         dnskey_ttl: 3600,
         cds_ttl: 0,
+        cds_digests: Vec::new(),
     };
     let mut zone = InlineZone::new(cfg, keys, now).unwrap();
     let apex_key = zone.apex_key().unwrap();

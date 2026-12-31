@@ -18,6 +18,8 @@ pub struct OwnerBlock {
     /// Absolute presentation owner (lowercase, trailing dot).
     pub owner: String,
     pub records: Vec<RecordRef>,
+    /// Identical RRs dropped by [`Self::sort_records`] (same type, RDATA, TTL).
+    pub coalesced: u64,
 }
 
 impl OwnerBlock {
@@ -26,6 +28,7 @@ impl OwnerBlock {
             key,
             owner,
             records: Vec::new(),
+            coalesced: 0,
         }
     }
 
@@ -33,12 +36,23 @@ impl OwnerBlock {
         self.records.push(RecordRef { rtype, ttl, rdata });
     }
 
-    /// Sort records by (type, rdata) so RRsets are contiguous and canonical.
+    /// Sort records by (type, rdata, ttl) so RRsets are contiguous and canonical.
+    ///
+    /// Identical RRs (same type, RDATA and TTL) are coalesced. Same RDATA with a
+    /// different TTL is kept so RFC 2181 mixed-TTL checks can see it.
     pub fn sort_records(&mut self) {
+        self.records.sort_unstable_by(|a, b| {
+            a.rtype
+                .cmp(&b.rtype)
+                .then_with(|| a.rdata.cmp(&b.rdata))
+                .then_with(|| a.ttl.cmp(&b.ttl))
+        });
+        let before = self.records.len();
         self.records
-            .sort_unstable_by(|a, b| a.rtype.cmp(&b.rtype).then_with(|| a.rdata.cmp(&b.rdata)));
-        self.records
-            .dedup_by(|a, b| a.rtype == b.rtype && a.rdata == b.rdata);
+            .dedup_by(|a, b| a.rtype == b.rtype && a.rdata == b.rdata && a.ttl == b.ttl);
+        self.coalesced = self
+            .coalesced
+            .saturating_add((before - self.records.len()) as u64);
     }
 
     /// Iterate RRsets as (type, ttl, &[rdata]).
@@ -147,6 +161,7 @@ impl OwnerBlock {
                 key,
                 owner,
                 records,
+                coalesced: 0,
             },
             i,
         ))

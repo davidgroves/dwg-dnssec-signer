@@ -63,8 +63,12 @@ dwg-dnssec-signer sign \
   --memory-limit 8G \
   --serial unixtime \
   --cds --cdnskey \
+  --cds-digest sha256 \
   --tui
 ```
+
+`--cds-digest` selects CDS digest types (`sha256`, `sha384`, or
+`sha256,sha384`). Default is SHA-256 only. Offline-KSK SKR CDS stays SHA-256.
 
 `--tui` opens a full-screen progress dashboard for the signing process. See
 the [offline sign tutorial](../../tutorials/offline-sign.md) for a prerecorded
