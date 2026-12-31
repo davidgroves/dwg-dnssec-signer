@@ -31,7 +31,8 @@ slow_xfr_require_sidecar() {
     return 0
   fi
   if ! compose ps --status running --services 2>/dev/null | grep -qx "$SLOW_XFR_SIDECAR"; then
-    echo "$SLOW_XFR_SIDECAR is not running; docker compose up -d $SLOW_XFR_SIDECAR" >&2
+    echo "$SLOW_XFR_SIDECAR is not running; docker compose --profile impair up -d $SLOW_XFR_SIDECAR" >&2
+    echo "(not started by default with docker-compose.amd64.yml / macOS: needs the ifb kernel module)" >&2
     exit 1
   fi
 }

@@ -117,7 +117,12 @@ echo "    $TLS/ca.crt $TLS/server.crt $TLS/fullchain.pem $TLS/primary.crt $TLS/x
 echo "    $TLS/xot-client.crt $TLS/doq-client.crt"
 
 echo "==> DNSSEC CSKs (alg 19 MTL for mtl./sigtag.mtl.; Ed25519 for classical lab zones)"
-BIN="$(command -v dwg-dnssec-signer || true)"
+BIN="${DWG_SIGNER_BIN:-}"
+if [[ -z "$BIN" ]]; then
+  # An installed release on PATH (e.g. the Homebrew tap) can be older than this
+  # tree and lack newer keygen flags; set DWG_SIGNER_BIN to pin a binary.
+  BIN="$(command -v dwg-dnssec-signer || true)"
+fi
 if [[ -z "$BIN" ]]; then
   if [[ -x "$ROOT/target/release/dwg-dnssec-signer" ]]; then
     BIN="$ROOT/target/release/dwg-dnssec-signer"
@@ -385,6 +390,11 @@ echo "==> SoftHSM CSK for pkcs11 (PKCS#11)"
 echo "==> Cosmian CSK for kmip (KMIP; starts compose kms)"
 "$DEMO/scripts/12-hsm-kmip.sh"
 
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  echo "==> macOS: dropping TPM (tpm., keystore-tpm.) from the signer config"
+  python3 "$DEMO/scripts/macos-signer-config.py"
+fi
+
 echo "==> swtpm CSK for tpm (TPM; Linux only)"
 "$DEMO/scripts/13-tpm.sh"
 
@@ -509,7 +519,7 @@ ZSKROLL_DS="$(ds_line_for_keydir "$KEYS/manual-zsk-roll" manual-zsk-roll)"
 PKCS11_DS="$(ds_line_for_keydir "$KEYS/pkcs11" pkcs11)"
 KMIP_DS="$(ds_line_for_keydir "$KEYS/kmip" kmip)"
 TPM_DS=""
-if compgen -G "$KEYS/tpm/Ktpm+*" >/dev/null 2>&1; then
+if [[ "$(uname -s)" != "Darwin" ]] && compgen -G "$KEYS/tpm/Ktpm+*" >/dev/null 2>&1; then
   TPM_DS="$(ds_line_for_keydir "$KEYS/tpm" tpm)"
 fi
 BENCH_DS="$(ds_line_for_keydir "$KEYS/bench" bench)"
@@ -523,7 +533,7 @@ JITTERY_DS="$(ds_line_for_keydir "$KEYS/jittery" jittery)"
 KEYSTORE_DS="$(ds_line_for_keydir "$KEYS/keystore" keystore)"
 PKCS8_DS="$(ds_line_for_keydir "$KEYS/pkcs8" pkcs8)"
 KEYSTORE_TPM_DS=""
-if compgen -G "$KEYS/keystore-tpm/Kkeystore-tpm+*" >/dev/null 2>&1; then
+if [[ "$(uname -s)" != "Darwin" ]] && compgen -G "$KEYS/keystore-tpm/Kkeystore-tpm+*" >/dev/null 2>&1; then
   KEYSTORE_TPM_DS="$(ds_line_for_keydir "$KEYS/keystore-tpm" keystore-tpm)"
 fi
 SIGNAL_DS="$(ds_line_for_keydir "$KEYS/signal.lab" signal.lab)"

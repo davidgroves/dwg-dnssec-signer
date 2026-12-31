@@ -32,6 +32,16 @@ SIG(0) as a transfer/UPDATE credential is on isolated `sig0lab.`
 - Linux only: Docker `swtpm` for zone `tpm.` (`13-tpm.sh`) and TPM-sealed `keystore-tpm.` (`44-keystore-pkcs8.sh`), plus host `libtss2-dev` / `libtss2-tcti-swtpm0` so bootstrap can `keygen --engine tpm` and seal `kek_tpm`. TPM signing is **unsupported on macOS**.
 - Lab images we build run as user `dwg`. Compose sets `user: "${DWG_LAB_UID:-1000}:${DWG_LAB_GID:-1000}"` so bind-mounted `0600` keys stay readable by the host operator. Override `DWG_LAB_UID` / `DWG_LAB_GID` when your uid/gid is not 1000. Impair and xfr sidecars start as root only long enough to grant ambient `NET_ADMIN`, then drop to that uid. After an older root-running lab, reset named volumes (`docker compose down -v`) and recreate `demo/hsm/tpm` if swtpm cannot write its state.
 
+### macOS / Apple Silicon
+
+- `brew install softhsm` and `export SOFTHSM_MODULE=/opt/homebrew/lib/softhsm/libsofthsm2.so` before `00-bootstrap.sh`.
+- Set `DWG_SIGNER_BIN=target/debug/dwg-dnssec-signer` (or a release build) if an older `dwg-dnssec-signer` is on `PATH`, e.g. from the Homebrew tap.
+- `internetsystemsconsortium/bind9:9.21` is amd64-only and `tools` embeds the signer binaries, so run with `docker-compose.amd64.yml` (needs Rosetta in Docker Desktop). Only services we build and BIND are emulated.
+- Behind a TLS-inspecting proxy (e.g. Zscaler), put its root CA as `*.crt` in `demo/extra-ca/`; image builds then trust it. Not needed otherwise.
+- Use all three compose files: `export COMPOSE_FILE=docker-compose.yml:docker-compose.amd64.yml:docker-compose.macos.yml` (`docker-compose.macos.yml` holds the two OS-level drops below). `00-bootstrap.sh` writes the gitignored `config/signer/inline.macos.toml` that it needs.
+- **TPM is not supported on macOS and is dropped** (no Secure Enclave substitute). The signer config for macOS omits the `[[hsm.tpm]]` backend and the `tpm.` / `keystore-tpm.` zones, `swtpm` is not started (opt-in `tpm` profile), and bootstrap publishes no DS for those zones. The primary / distribution configs still declare them; they stay empty and unsigned.
+- **AXFR impairment hops are not started on Docker Desktop:** the `slow-` / `lossy-` / `highlatency-` / `jittery-xfr` loops and their `distribution-*-impair` sidecars shape AXFR with `tc` through an `ifb0` device, and Docker Desktop's VM kernel has no `ifb` module (netem, htb, tbf and u32 are present). They are in the `impair` profile. The impaired BIND slaves (`distribution-slow` etc.) still run and the `slow.` / `lossy.` / `highlatency.` / `jittery.` zones still resolve and validate, just unshaped. On a Linux Docker host with `ifb`, `docker compose --profile impair up -d` starts them.
+
 Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
 lab-only — never reuse outside this compose stack**). Bootstrap generates
 file CSKs plus SoftHSM PKCS#11 (`pkcs11`), Cosmian KMIP
@@ -376,6 +386,7 @@ Sparklines appear once the session lasts 10s. Logs:
 
 Validator queries, NOTIFY, Knot hops, and `demo.` catch-up stay unshaped.
 
+Docker Desktop (macOS) cannot create `ifb0`; these hops are not started there, see the macOS section above.
 If `ifb0` cannot be created, load host modules `ifb`, `act_mirred`,
 `sch_ingress`, `sch_tbf`, `sch_htb`, and `sch_netem`.
 
