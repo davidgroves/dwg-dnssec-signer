@@ -6,7 +6,7 @@ description: >
   inline signer, with the parent-agent entrypoint.
 type: application
 version: 0.1.3
-appVersion: "0.13.0"
+appVersion: "0.14.0"
 home: https://github.com/davidgroves/dwg-dnssec-signer
 sources:
   - https://github.com/davidgroves/dwg-dnssec-signer
