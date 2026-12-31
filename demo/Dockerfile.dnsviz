@@ -7,6 +7,11 @@
 
 FROM python:3.15-slim-bookworm
 
+# Optional extra trust roots (e.g. a TLS-inspecting corporate proxy); see
+# demo/extra-ca/. pip ignores the system store unless PIP_CERT is set.
+COPY extra-ca/ /usr/local/share/ca-certificates/extra/
+ENV PIP_CERT=/etc/ssl/certs/ca-certificates.crt
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -15,6 +20,7 @@ RUN apt-get update \
         libgraphviz-dev \
         pkg-config \
         python3-dev \
+    && update-ca-certificates \
     && pip install --no-cache-dir 'dnsviz==0.11.2' dnspython cryptography pygraphviz \
     && apt-get purge -y --auto-remove gcc libgraphviz-dev pkg-config python3-dev \
     && rm -rf /var/lib/apt/lists/*

@@ -5,8 +5,12 @@
 FROM rust:1.100-bookworm AS builder
 
 WORKDIR /src
+# Optional extra trust roots (e.g. a TLS-inspecting corporate proxy) so cargo
+# can reach crates.io. Drop *.crt files in demo/extra-ca/; empty on most hosts.
+COPY demo/extra-ca/ /usr/local/share/ca-certificates/extra/
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential pkg-config libtss2-dev \
+    && apt-get install -y --no-install-recommends build-essential pkg-config libtss2-dev ca-certificates \
+    && update-ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY Cargo.toml Cargo.lock build.rs ./

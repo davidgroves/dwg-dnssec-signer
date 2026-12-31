@@ -32,6 +32,14 @@ SIG(0) as a transfer/UPDATE credential is on isolated `sig0lab.`
 - Linux only: Docker `swtpm` for zone `tpm.` (`13-tpm.sh`) and TPM-sealed `keystore-tpm.` (`44-keystore-pkcs8.sh`), plus host `libtss2-dev` / `libtss2-tcti-swtpm0` so bootstrap can `keygen --engine tpm` and seal `kek_tpm`. TPM signing is **unsupported on macOS**.
 - Lab images we build run as user `dwg`. Compose sets `user: "${DWG_LAB_UID:-1000}:${DWG_LAB_GID:-1000}"` so bind-mounted `0600` keys stay readable by the host operator. Override `DWG_LAB_UID` / `DWG_LAB_GID` when your uid/gid is not 1000. Impair and xfr sidecars start as root only long enough to grant ambient `NET_ADMIN`, then drop to that uid. After an older root-running lab, reset named volumes (`docker compose down -v`) and recreate `demo/hsm/tpm` if swtpm cannot write its state.
 
+### macOS / Apple Silicon
+
+- `brew install softhsm` and `export SOFTHSM_MODULE=/opt/homebrew/lib/softhsm/libsofthsm2.so` before `00-bootstrap.sh`.
+- Set `DWG_SIGNER_BIN=target/debug/dwg-dnssec-signer` (or a release build) if an older `dwg-dnssec-signer` is on `PATH`, e.g. from the Homebrew tap.
+- `internetsystemsconsortium/bind9:9.21` is amd64-only and `tools` embeds the signer binaries, so run with `export COMPOSE_FILE=docker-compose.yml:docker-compose.amd64.yml` (needs Rosetta in Docker Desktop). Only services we build and BIND are emulated.
+- Behind a TLS-inspecting proxy (e.g. Zscaler), put its root CA as `*.crt` in `demo/extra-ca/`; image builds then trust it. Not needed otherwise.
+- Not working on Docker Desktop: the `slow-` / `lossy-` / `highlatency-` / `jittery-xfr` sidecars (need the `ifb` kernel module). TPM zones (`tpm.`, `keystore-tpm.`) are skipped by bootstrap on macOS; provision them from the Linux signer image against `swtpm` instead.
+
 Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
 lab-only — never reuse outside this compose stack**). Bootstrap generates
 file CSKs plus SoftHSM PKCS#11 (`pkcs11`), Cosmian KMIP

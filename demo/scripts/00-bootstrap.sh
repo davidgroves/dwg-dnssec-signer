@@ -117,7 +117,12 @@ echo "    $TLS/ca.crt $TLS/server.crt $TLS/fullchain.pem $TLS/primary.crt $TLS/x
 echo "    $TLS/xot-client.crt $TLS/doq-client.crt"
 
 echo "==> DNSSEC CSKs (alg 19 MTL for mtl./sigtag.mtl.; Ed25519 for classical lab zones)"
-BIN="$(command -v dwg-dnssec-signer || true)"
+BIN="${DWG_SIGNER_BIN:-}"
+if [[ -z "$BIN" ]]; then
+  # An installed release on PATH (e.g. the Homebrew tap) can be older than this
+  # tree and lack newer keygen flags; set DWG_SIGNER_BIN to pin a binary.
+  BIN="$(command -v dwg-dnssec-signer || true)"
+fi
 if [[ -z "$BIN" ]]; then
   if [[ -x "$ROOT/target/release/dwg-dnssec-signer" ]]; then
     BIN="$ROOT/target/release/dwg-dnssec-signer"
