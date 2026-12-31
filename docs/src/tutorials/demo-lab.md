@@ -47,6 +47,7 @@ content from `primary` and publish a union DNSKEY/CDS set. Continuous demos:
 - **Algorithm** — compose `dual-driver` starts the same next algorithm on both
   peers when idle, and continuously syncs public peer keys (owner-mediated)
 - **CSYNC** — `./demo/scripts/30-multi-signer-csync.sh`
+- **RFC 10026 reports** — `./demo/scripts/49-parent-report.sh`
 
 Operator guide: [Multi-signer (Model 2)](../guides/multi-signer.md).
 Loopback recipe (no compose): [Multi-signer example](../examples/multi-signer.md).
@@ -128,7 +129,7 @@ distribution path for real topologies.
 Isolated `sig0lab.` exercises `[[sig0.keys]]`, `allow_update_sig0`, and
 `transfer_sig0_keys`. BIND `dig` / `nsupdate` stay TSIG-only; the tools
 container signs SIG(0) with `scripts/lab_sig0.py`. Script
-`demo/scripts/48-sig0-transfer.sh` AXFRs and UPDATEs with SIG(0), then
+`demo/scripts/51-sig0-transfer.sh` AXFRs and UPDATEs with SIG(0), then
 checks refusal of TSIG-only transfer/UPDATE and of a message that carries
 both TSIG and SIG(0). Other lab zones remain TSIG.
 

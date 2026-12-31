@@ -17,6 +17,7 @@ Running with no arguments prints help (`arg_required_else_help`).
 |---------|------|
 | [`sign`](offline/sign.md) | Sign a zone file or AXFR |
 | [`verify`](offline/verify.md) | Verify a signed zone |
+| [`checkzone`](offline/checkzone.md) | Check unsigned or signed zone validity, signatures, and stats |
 | [`keygen`](offline/keygen.md) | Generate a DNSSEC or SIG(0) key pair |
 | [`ds`](offline/ds.md) | Print DS / CDS / CDNSKEY for a key or zone DNSKEYs |
 | [`settime`](offline/settime.md) | Set BIND Publish/Activate/Inactive/Delete times |

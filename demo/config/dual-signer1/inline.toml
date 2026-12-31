@@ -119,6 +119,8 @@ parent_zone = "."
 resolvers = ["fake-root:53"]
 endpoints = ["10.66.0.35:5359", "10.66.0.36:5359"]
 delay_ms = 500
+# RFC 9567 Report-Channel: under delegated NS ns0.dual. (see dual-signer0).
+report_agent = "errors.ns0.dual."
 [zones.dnskey_evidence]
 servers = ["distribution-dual1:53"]
 tsig = "xfer.lab."

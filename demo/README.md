@@ -13,7 +13,7 @@ has no catch-up path. The lab still exercises both legs on isolated
 `ddnslab.` (`38-ddns-out.sh`).
 
 SIG(0) as a transfer/UPDATE credential is on isolated `sig0lab.`
-(`48-sig0-transfer.sh`). Default lab hops stay TSIG-only.
+(`51-sig0-transfer.sh`). Default lab hops stay TSIG-only.
 
 ## Prerequisites
 
@@ -40,7 +40,8 @@ file CSKs plus SoftHSM PKCS#11 (`pkcs11`), Cosmian KMIP
 (`keystore-tpm.`, Linux only) keys, refreshes BIND (`xfer.key`) and Knot (`xfer.knot.conf`)
 key includes from `xfer.b64`, and keeps the shared lab CA under
 `demo/tls/` (`ca.crt` / `ca.key`, signer `server.crt` / `server.key` /
-`fullchain.pem`, XoT/DoQ client certs `xot-client.*` / `doq-client.*`).
+`fullchain.pem`, primary `primary.crt` / `primary.key`, XFR client
+`xfr-client.*`, XoT/DoQ client certs `xot-client.*` / `doq-client.*`).
 The same CA signs KMIP PEMs under `demo/hsm/kmip/`.
 Re-running bootstrap keeps existing files; remint with
 `demo/scripts/rotate-lab-tls.sh`.
@@ -62,6 +63,7 @@ docker compose up --build -d
 ./scripts/16-knot-doq-catchup.sh         # Knot distribution over DoQ
 ./scripts/48-xot-mtls-acl.sh             # XoT mTLS transfer ACL on xotmtls.
 ./scripts/05-catalog-add-member.sh
+./scripts/50-catalog-xfr-properties.sh  # catalog primaries/notify/allow-transfer + TLSA XoT
 ./scripts/06-delv-trust-anchor.sh
 ./scripts/07-alg18-optional.sh   # offline ML-DSA + dnssec-verify in tools
 ```
@@ -144,7 +146,7 @@ cd demo && docker compose down -v
 
 | Service     | Role                                      | Host port (default) |
 |-------------|-------------------------------------------|---------------------|
-| `primary`   | Unsigned TLD / child content              | 15354 → 53        |
+| `primary`   | Unsigned TLD / child content; lab XoT `:853` | 15354 → 53        |
 | `fake-root` | BIND-signed root `.` only (alg 8 KSK+ZSK; writable DS) | —            |
 | `signer`    | Inline incremental signer                 | 15353 → 53, 15358 → 853/tcp (XoT) + 853/udp (DoQ), 19100 metrics, 19101 control |
 | `ddns-sink` | Knot primary that accepts signed DDNS out for `ddnslab.` (**UNRECOMMENDED**; Knot because BIND 9.21 refuses explicit NSEC updates) | — |
@@ -153,7 +155,8 @@ cd demo && docker compose down -v
 | `dual-driver` | Peer sync + coordinated algorithm rolls on `dual.` | — |
 | `distribution-dual0` | Slave of dual-signer0 | 15363 → 53 |
 | `distribution-dual1` | Slave of dual-signer1 | 15364 → 53 |
-| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack` | — |
+| `parent-agent-dual0` / `dual1` | dual0: parental mode, DNS child source; dual1: parental mode, legacy AXFR source. Both `--dsync-listen :5359`. Dual signers `auto_ack`. dual0 also `--report-webhook` / `--report-smtp` | — |
+| `report-sink` | RFC 10026 webhook + SMTP sink for `parent-agent-dual0` | 19190 → 8080 |
 | `ui-proxy`  | Caddy → control UIs (`/` + `/dual0/` + `/dual1/`); basic auth by default, OIDC via `40-oidc-up.sh` | 19180 → 80 |
 | `auth-gateway` / `entra` / `oauth2-proxy` | Optional IdP front (`--profile auth`) | 18444 → Entra |
 | `parent-agent` | Hook → DS UPDATE in fake-root `.` for `demo.` | 19200 → 9200 |
@@ -200,14 +203,16 @@ Override ports via `demo/.env` (see `.env.example`). Lab scripts always talk **i
 | `48-xot-mtls-acl.sh` | XoT mTLS: Knot pull of `xotmtls.` with lab client identity; refuse without it |
 | `slow-xfr-on.sh` / `slow-xfr-off.sh` | Stop the compose `slow-xfr` loop, then apply or clear a BIND AXFR profile (`slow30`, `latency`, `loss`, `wan`, `lossy`, `highlatency`, `jittery`) |
 | `05-catalog-add-member.sh` | Catalog PTR add → member zone appears on signer |
+| `50-catalog-xfr-properties.sh` | Catalog `xfr.catalog.` draft-axu `primaries`/`notify`/`allow-transfer`, TLSA→XoT `:853`, `tls:` mTLS identity |
 | `06-delv-trust-anchor.sh` | `delv @validator` from the lab root trust-anchor |
 | `41-dnsviz.sh` | DNSViz UI analyzes `www.demo` from the lab root (optional; not in default smoke) |
 | `07-alg18-optional.sh` | Offline ML-DSA-44 zone verified by BIND 9.21 |
 | `42-gss-tsig-ad.sh` | GSS-TSIG SOA refresh and UPDATE against the default `samba-ad` DC; needs a host `--features gssapi` inline binary |
-| `48-sig0-transfer.sh` | SIG(0) AXFR + UPDATE on `sig0lab.` from tools; TSIG-only and mixed TSIG+SIG(0) refused |
+| `51-sig0-transfer.sh` | SIG(0) AXFR + UPDATE on `sig0lab.` from tools; TSIG-only and mixed TSIG+SIG(0) refused |
 | `08-parent-ksk-roll.sh` | CSK roll for TLD `demo.`; parent-agent UPDATEs DS in fake-root `.`; evidence vs fake-root |
 | `30-multi-signer-csync.sh` | Model 2 `dual-signer0/1`: peer DNSKEY/CDS union, CSYNC publish, parental NS sync |
 | `33-dsync-notify.sh` | RFC 9859: dig `dual._dsync` on fake-root; CSYNC publish → NOTIFY nudges both dual parent-agents |
+| `49-parent-report.sh` | RFC 10026 / RFC 9567: add a `dual.` DS that is not in CDS; `report-sink` shows the parental webhook |
 | `31-dual-fastroll-watch.sh` | Host watch for dual0 rolls + peer sync (optional; `dual-driver` does this in compose) |
 | `32-dual-resilience.sh` | Stop peer0 + distribution; assert survivor `:15364` still serves signed `www.dual`; heal — [docs/RESILIENCE_BREAK_PLAN.md](docs/RESILIENCE_BREAK_PLAN.md) |
 | `32-dual-disjoint-alg-sketch.sh` | Import a disjoint UNIVERSAL peer ZSK (alg 8 vs live alg 13) on `dual-signer0/1` under existing `multi-alg-rules`; DNSKEY union, local RRSIGs unchanged, then remove the demo key |
@@ -314,7 +319,7 @@ lab-dig distribution www.demo A +dnssec
 | `config/mtl-nsd/` / `config/mtl-unbound/` | NSD secondary + Unbound SigTag recursor (`--profile mtl`) |
 | `zones/primary/` | Runtime copies (gitignored; restored by bootstrap / `reset-primary-zones.sh`) |
 | `hsm/` | SoftHSM token and swtpm state (gitignored); KMIP mTLS PEMs under `hsm/kmip/` are committed lab fixtures |
-| `tls/` | Shared lab CA + signer leaf/fullchain + XoT/DoQ client certs (committed lab fixtures) |
+| `tls/` | Shared lab CA + signer/primary leaves + XFR mTLS client + XoT/DoQ client certs (committed lab fixtures) |
 | `secrets/xfer.b64` | Lab TSIG secret (committed, lab-only) |
 
 ## Slow / impaired BIND AXFR
@@ -399,6 +404,9 @@ Run `00-bootstrap.sh` so `config/dnsviz/root.dnskey` exists, then `docker compos
 
 **Catalog member missing**  
 Confirm primary catalog UPDATE succeeded (`dig @primary m2.zones.catalog PTR`). Signer refresh is 15s; script 05 waits and nudges.
+
+**Catalog XFR properties / xfrmember missing**  
+Confirm `xfr.catalog.` AXFR shows `primaries` / TLSA / `notify` / `allow-transfer`. Primary must listen XoT on `:853` (`demo/tls/primary.crt`). Script 50 restores TSIG `allow-transfer` on exit.
 
 ## Bench / proof (~100k owners)
 
