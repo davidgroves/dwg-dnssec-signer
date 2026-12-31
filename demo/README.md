@@ -38,7 +38,8 @@ SIG(0) as a transfer/UPDATE credential is on isolated `sig0lab.`
 - Set `DWG_SIGNER_BIN=target/debug/dwg-dnssec-signer` (or a release build) if an older `dwg-dnssec-signer` is on `PATH`, e.g. from the Homebrew tap.
 - `internetsystemsconsortium/bind9:9.21` is amd64-only and `tools` embeds the signer binaries, so run with `export COMPOSE_FILE=docker-compose.yml:docker-compose.amd64.yml` (needs Rosetta in Docker Desktop). Only services we build and BIND are emulated.
 - Behind a TLS-inspecting proxy (e.g. Zscaler), put its root CA as `*.crt` in `demo/extra-ca/`; image builds then trust it. Not needed otherwise.
-- Not working on Docker Desktop: the `slow-` / `lossy-` / `highlatency-` / `jittery-xfr` sidecars (need the `ifb` kernel module). TPM zones (`tpm.`, `keystore-tpm.`) are skipped by bootstrap on macOS; provision them from the Linux signer image against `swtpm` instead.
+- Not started on Docker Desktop: the `slow-` / `lossy-` / `highlatency-` / `jittery-xfr` loops and their `distribution-*-impair` sidecars. They shape AXFR with `tc` through an `ifb0` device, and Docker Desktop's VM kernel has no `ifb` module (netem, htb, tbf and u32 are present). `docker-compose.amd64.yml` puts them in the `impair` profile. The impaired BIND slaves (`distribution-slow` etc.) still run and the `slow.` / `lossy.` / `highlatency.` / `jittery.` zones still resolve and validate, just unshaped. On a Linux Docker host with `ifb`, `docker compose --profile impair up -d` starts them.
+- TPM zones (`tpm.`, `keystore-tpm.`) are skipped by bootstrap on macOS; provision them from the Linux signer image against `swtpm` instead.
 
 Lab TSIG / control-token / hook HMAC live under `demo/secrets/` (**committed,
 lab-only — never reuse outside this compose stack**). Bootstrap generates
@@ -384,6 +385,7 @@ Sparklines appear once the session lasts 10s. Logs:
 
 Validator queries, NOTIFY, Knot hops, and `demo.` catch-up stay unshaped.
 
+Docker Desktop (macOS) cannot create `ifb0`; these hops are not started there, see the macOS section above.
 If `ifb0` cannot be created, load host modules `ifb`, `act_mirred`,
 `sch_ingress`, `sch_tbf`, `sch_htb`, and `sch_netem`.
 
